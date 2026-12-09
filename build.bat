@@ -8,7 +8,7 @@ call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Buil
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 pushd "%ROOT%build"
 cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
-   "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" ^
+   "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" ^
    /LD /Fe:ddraw.dll /link /DEF:"%ROOT%ddraw.def" /MACHINE:X86 /LARGEADDRESSAWARE /MAP:ddraw.map user32.lib
 if errorlevel 1 ( popd & exit /b 1 )
 popd

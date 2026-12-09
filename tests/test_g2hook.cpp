@@ -12,6 +12,7 @@
 #include "g2hook_init.h"
 #include "engine_probe.h"
 #include "g2_addresses.h"
+#include "exports_resolve.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -75,6 +76,21 @@ static void test_forwarding_resolves_all_exports() {
     CHECK(g_devices >= 1);
     std::string log = ReadFileStr(ExeDir() + L"fwd\\gothic_d3d12.log");
     CHECK(log.find("exe checksum 0x") != std::string::npos);
+}
+
+// Review Important 2: with neither GOG's nor the system ddraw providing an export, the stub jumped to 0.
+static void test_missing_exports_fail_cleanly() {
+    void* fn[kExportCount];
+    ResolveExports(nullptr, nullptr, fn);
+    for (int i = 0; i < kExportCount; ++i) CHECK(fn[i] != nullptr);
+    auto create = (HRESULT(WINAPI*)(GUID*, void**, IUnknown*))fn[5];        // DirectDrawCreate, 12 bytes
+    void* dd = (void*)1;
+    CHECK(create(nullptr, &dd, nullptr) == (HRESULT)0x80004005);
+    auto createEx = (HRESULT(WINAPI*)(GUID*, void**, REFIID, IUnknown*))fn[7];   // DirectDrawCreateEx, 16 bytes
+    CHECK(createEx(nullptr, &dd, IID_IUnknown, nullptr) == (HRESULT)0x80004005);
+    auto lock = (void(WINAPI*)())fn[0];                                     // AcquireDDThreadLock, 0 bytes
+    lock();
+    CHECK(true);   // reaching here with /RTCs-free code and a balanced stack: ret N matched
 }
 
 // Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
@@ -234,6 +250,7 @@ int main() {
     RUN(test_paths_from_module_dir);
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
+    RUN(test_missing_exports_fail_cleanly);
     RUN(test_hook_local_function);
     RUN(test_hook_rejects_mismatched_prologue);
     RUN(test_classdef_read_without_calling);

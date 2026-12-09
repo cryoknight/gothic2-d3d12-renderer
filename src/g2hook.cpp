@@ -3,15 +3,10 @@
 #include "common.h"
 #include "build_id.h"
 #include "g2hook_init.h"
+#include "exports_resolve.h"
 #include <wchar.h>
 
-static const char* const kNames[] = {
-    "AcquireDDThreadLock", "CompleteCreateSysmemSurface", "D3DParseUnknownCommand", "DDInternalLock",
-    "DDInternalUnlock", "DirectDrawCreate", "DirectDrawCreateClipper", "DirectDrawCreateEx",
-    "DirectDrawEnumerateA", "DirectDrawEnumerateExA", "DirectDrawEnumerateExW", "DirectDrawEnumerateW",
-    "DllGetClassObject", "ReleaseDDThreadLock"};
-const int kCount = sizeof(kNames) / sizeof(kNames[0]);
-extern "C" void* g_fn[kCount] = {};
+extern "C" void* g_fn[kExportCount] = {};
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
 static HMODULE LoadTarget() {
@@ -27,18 +22,9 @@ static HMODULE LoadTarget() {
 
 static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*) {
     HMODULE target = LoadTarget();
-    HMODULE sys = nullptr;
-    for (int i = 0; i < kCount; ++i) {
-        g_fn[i] = target ? (void*)GetProcAddress(target, kNames[i]) : nullptr;
-        if (!g_fn[i]) {   // fall back per export so every stub always has a real target with the right ABI
-            if (!sys) {
-                wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
-                sys = LoadLibraryW(path);
-            }
-            g_fn[i] = sys ? (void*)GetProcAddress(sys, kNames[i]) : nullptr;
-            Log("g2hook: export %s missing in target, using system ddraw (%p)", kNames[i], g_fn[i]);
-        }
-    }
+    wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
+    HMODULE sys = LoadLibraryW(path);
+    ResolveExports(target, sys, g_fn);   // never leaves an entry null
     G2HookInitWithChecksum(LoadedExeChecksum());
     return TRUE;
 }
