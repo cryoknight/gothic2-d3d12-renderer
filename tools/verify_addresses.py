@@ -6,6 +6,7 @@ InstallJmpHook compares before patching.
 
 CLI: python -I tools/verify_addresses.py <exe> <g2_addresses.h> <out g2_prologues.h>
 """
+import os
 import re
 import struct
 import sys
@@ -87,17 +88,27 @@ def _sections(image):
     for k in range(count):
         o = pe + 24 + opt_size + 40 * k
         vsize, va, rsize, raw = struct.unpack_from("<IIII", image, o + 8)
-        secs.append((va, max(vsize, rsize), raw))
+        chars = struct.unpack_from("<I", image, o + 36)[0]
+        secs.append((va, vsize or rsize, rsize, raw, chars))
     return base, secs
 
 
-def va_to_offset(image, va):
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+
+
+def _section_of(image, va):
     base, secs = _sections(image)
     rva = va - base
-    for sva, size, raw in secs:
-        if sva <= rva < sva + size:
-            return rva - sva + raw
+    for sva, vsize, rsize, raw, chars in secs:
+        if sva <= rva < sva + vsize:
+            if rva - sva >= rsize:
+                raise ValueError("VA 0x%08X is in the section's zero-filled tail (no file data)" % va)
+            return rva - sva + raw, chars
     raise ValueError("VA 0x%08X outside all sections" % va)
+
+
+def va_to_offset(image, va):
+    return _section_of(image, va)[0]
 
 
 def parse_addresses(header_text):
@@ -113,7 +124,9 @@ def verify(image, header_text, functions):
     for name in functions:
         if name not in addrs:
             raise ValueError("%s: not in g2_addresses.h" % name)
-        off = va_to_offset(image, addrs[name])
+        off, chars = _section_of(image, addrs[name])
+        if not chars & IMAGE_SCN_MEM_EXECUTE:
+            raise ValueError("%s (0x%08X): section is not executable" % (name, addrs[name]))
         before = image[off - 1]
         if not (before in (0xCC, 0x90, 0xC3) or image[off - 3] == 0xC2):
             raise ValueError("%s (0x%08X): not on a function boundary (preceded by 0x%02X)"
@@ -141,8 +154,10 @@ def main(argv):
     except ValueError as e:
         print("FAILED: %s" % e)
         return 1
-    with open(argv[3], "w", newline="\n") as f:
+    tmp = argv[3] + ".tmp"
+    with open(tmp, "w", newline="\n") as f:
         f.write(out)
+    os.replace(tmp, argv[3])
     print("ok: %d functions verified -> %s" % (len(HOOKED_FUNCTIONS), argv[3]))
     return 0
 

@@ -38,8 +38,14 @@ def set_laa(path, enable):
     struct.pack_into("<H", data, chars_off, chars)
     checksum = pe_checksum(bytes(data), sum_off)
     struct.pack_into("<I", data, sum_off, checksum)
-    with open(path, "wb") as f:
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
         f.write(data)
+    try:
+        os.replace(tmp, path)   # the exe is either old or new, never half-written
+    except OSError:
+        os.remove(tmp)
+        raise
     return checksum
 
 

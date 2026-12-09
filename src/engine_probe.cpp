@@ -53,7 +53,9 @@ bool Readable(const void* p, size_t n) {
     MEMORY_BASIC_INFORMATION mi;
     ++g_memQueries;
     if (!VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) return false;
-    if (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    const DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if (!(mi.Protect & kReadable) || (mi.Protect & PAGE_GUARD)) return false;
     const uint8_t* hi = (const uint8_t*)mi.BaseAddress + mi.RegionSize;
     if (a + n > hi) return false;
     g_regions[g_regionNext] = {(const uint8_t*)mi.BaseAddress, hi};
@@ -83,12 +85,25 @@ float Dist(const float a[3], const float b[3]) {
 
 // Camera position from the active camera's connected vob; false if unavailable.
 bool CameraPose(float pos[3], float fwd[3], float fov[2], float clip[2]) {
-    Item* it = FindItem("camera");
-    if (it->disabled) return false;
-    void* cam = nullptr; void* vob = nullptr;
+    void* cam = nullptr;
     __try {
         if (!Rd((const void*)g2::Var_ActiveCam, 0, &cam) || !cam) return false;
-        if (!Rd(cam, g2::Cam_ConnectedVob, &vob) || !vob || !VobPos(vob, pos)) { Fault(it); return false; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return ProbeCameraFrom(cam, pos, fwd, fov, clip);
+}
+}  // namespace
+
+bool ProbeReadable(const void* p, size_t n) { return Readable(p, n); }
+int ProbeItemFaults(const char* item) { return FindItem(item)->faults; }
+
+bool ProbeCameraFrom(void* cam, float pos[3], float fwd[3], float fov[2], float clip[2]) {
+    Item* it = FindItem("camera");
+    if (it->disabled) return false;
+    void* vob = nullptr;
+    __try {
+        if (!Rd(cam, g2::Cam_ConnectedVob, &vob)) { Fault(it); return false; }
+        if (!vob) return false;   // menus and cutscenes: no camera vob, not a fault
+        if (!VobPos(vob, pos)) { Fault(it); return false; }
         float m[16];
         if (!Rd(vob, g2::Vob_TrafoObjToWorld, &m)) { Fault(it); return false; }
         fwd[0] = m[2]; fwd[1] = m[6]; fwd[2] = m[10];
@@ -98,6 +113,7 @@ bool CameraPose(float pos[3], float fwd[3], float fov[2], float clip[2]) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { Fault(it); return false; }
 }
 
+namespace {
 // Reads one vob (no C++ objects here so __try is allowed). Returns false on a bad vob.
 bool ReadVob(void* v, const float camPos[3], bool haveCam, uintptr_t* cd, bool* nearCam, bool* isLight, ProbeLight* l) {
     __try {

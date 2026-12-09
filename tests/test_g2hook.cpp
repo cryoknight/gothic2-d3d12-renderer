@@ -90,9 +90,29 @@ static void test_missing_exports_fail_cleanly() {
     CHECK(create(nullptr, &dd, nullptr) == (HRESULT)0x80004005);
     auto createEx = (HRESULT(WINAPI*)(GUID*, void**, REFIID, IUnknown*))fn[7];   // DirectDrawCreateEx, 16 bytes
     CHECK(createEx(nullptr, &dd, IID_IUnknown, nullptr) == (HRESULT)0x80004005);
-    auto lock = (void(WINAPI*)())fn[0];                                     // AcquireDDThreadLock, 0 bytes
-    lock();
-    CHECK(true);   // reaching here with /RTCs-free code and a balanced stack: ret N matched
+    // every stub must pop exactly its export's argument bytes: ESP is the same before and after
+    for (int i = 0; i < kExportCount; ++i) {
+        void* f = fn[i];
+        int words = kExportArgBytes[i] / 4;
+        uintptr_t before, after;
+        __asm {
+            mov before, esp
+            mov ecx, words
+        push_args:
+            test ecx, ecx
+            jz call_it
+            push 0
+            dec ecx
+            jmp push_args
+        call_it:
+            call f
+            mov after, esp
+            mov esp, before
+        }
+        if (before != after) printf("  %s pops %d bytes, expected %d\n", kExportNames[i],
+                                    (int)(after - before) + kExportArgBytes[i], kExportArgBytes[i]);
+        CHECK(before == after);
+    }
 }
 
 // Session 2 left an unexplained exit with no WER record: serious exceptions must reach our log.
@@ -133,6 +153,42 @@ static void test_trace_counts_vtable_calls() {
     TraceDump("test");
     std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
     CHECK(log.find("trace IFake::b 2") != std::string::npos);
+}
+
+// Deferred minor: in menus and cutscenes the camera has no connected vob; that is not a fault.
+static void test_camera_without_vob_is_not_a_fault() {
+    auto cam = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   // zeroed
+    int f0 = ProbeItemFaults("camera");
+    float pos[3], fwd[3], fov[2], clip[2];
+    for (int i = 0; i < 5; ++i) CHECK(!ProbeCameraFrom(cam, pos, fwd, fov, clip));
+    CHECK(ProbeItemFaults("camera") == f0);
+    CHECK(!ProbeItemDisabled("camera"));
+    VirtualFree(cam, 0, MEM_RELEASE);
+}
+
+// Deferred minor: execute-only pages cannot be read; Readable must say so.
+static void test_execute_only_page_not_readable() {
+    auto rw = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    auto x = VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN, PAGE_EXECUTE);
+    CHECK(ProbeReadable(rw, 16));
+    CHECK(!ProbeReadable(x, 16));
+    VirtualFree(rw, 0, MEM_RELEASE);
+    VirtualFree(x, 0, MEM_RELEASE);
+}
+
+// Deferred minor: GOG's wrapper calling back into our exports while we load it must not deadlock.
+static ReentrantOnce g_once2;
+static int g_runs = 0, g_innerReturned = 0;
+static void InnerInit() { ++g_runs; g_once2.Run(InnerInit); ++g_innerReturned; }
+static DWORD WINAPI ReentryThread(void*) { g_once2.Run(InnerInit); return 0; }
+static void test_reentrant_init_does_not_deadlock() {
+    HANDLE t = CreateThread(nullptr, 0, ReentryThread, nullptr, 0, nullptr);
+    CHECK(WaitForSingleObject(t, 3000) == WAIT_OBJECT_0);
+    CloseHandle(t);
+    CHECK(g_runs == 1);
+    CHECK(g_innerReturned == 1);
+    g_once2.Run(InnerInit);   // later calls: nothing runs again
+    CHECK(g_runs == 1);
 }
 
 // Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
@@ -299,11 +355,16 @@ static void test_world_cleared_on_dispose() {
     ProbeOnFrame(world);
     ProbeOnVobAdded(world, vob);
     ProbeOnDispose(world);
+    CHECK(VobCount(world) == 0);
+    DWORD old;
+    VirtualProtect(world, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);   // any read clears the guard
+    VirtualProtect(vob, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);
+    ProbeSampleNow();
+    MEMORY_BASIC_INFORMATION mi;
+    VirtualQuery(world, &mi, sizeof(mi)); CHECK((mi.Protect & PAGE_GUARD) != 0);
+    VirtualQuery(vob, &mi, sizeof(mi)); CHECK((mi.Protect & PAGE_GUARD) != 0);
     VirtualFree(world, 0, MEM_RELEASE);
     VirtualFree(vob, 0, MEM_RELEASE);
-    CHECK(VobCount(world) == 0);
-    ProbeSampleNow();   // must not touch the freed world or vob
-    CHECK(true);
 }
 
 static void test_probe_survives_bad_pointer() {
@@ -335,6 +396,7 @@ static void test_light_fields_decode() {
 }
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);
     RUN(test_unsupported_checksum_passthrough);
@@ -353,6 +415,9 @@ int main() {
     RUN(test_world_cleared_on_dispose);
     RUN(test_probe_survives_bad_pointer);
     RUN(test_light_fields_decode);
+    RUN(test_camera_without_vob_is_not_a_fault);
+    RUN(test_execute_only_page_not_readable);
+    RUN(test_reentrant_init_does_not_deadlock);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

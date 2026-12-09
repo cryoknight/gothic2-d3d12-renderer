@@ -9,7 +9,7 @@
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
-static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
+static ReentrantOnce g_once;
 
 static HMODULE LoadTarget() {
     wchar_t path[MAX_PATH];
@@ -22,17 +22,17 @@ static HMODULE LoadTarget() {
     return LoadLibraryW(path);
 }
 
-static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*) {
+static void InitOnce() {
+    FailExports(g_fn);   // a re-entrant call while GOG's wrapper loads gets DDERR_GENERIC, not address 0
     HMODULE target = LoadTarget();
     wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
     HMODULE sys = LoadLibraryW(path);
     ResolveExports(target, sys, g_fn);   // never leaves an entry null
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(LoadedExeChecksum());
-    return TRUE;
 }
 
-extern "C" void __stdcall EnsureInit() { InitOnceExecuteOnce(&g_once, InitOnce, nullptr, nullptr); }
+extern "C" void __stdcall EnsureInit() { g_once.Run(InitOnce); }
 
 #define FWD(name, idx) \
     extern "C" __declspec(naked) void Fwd_##name() { \

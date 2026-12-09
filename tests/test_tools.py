@@ -149,6 +149,26 @@ class LaaTests(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_laa_failed_write_leaves_exe_intact(self):
+        original = make_pe(0x11111111, 0x010E, size=0x1001)
+        path = write_temp(original)
+        real_replace = os.replace
+
+        def boom(src, dst):
+            raise OSError("disk full")
+        try:
+            os.replace = boom
+            with self.assertRaises(OSError):
+                laa.set_laa(path, True)
+        finally:
+            os.replace = real_replace
+        try:
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertFalse(os.path.exists(path + ".tmp"))
+        finally:
+            os.remove(path)
+
     def test_laa_on_26fix_gives_known_checksum(self):
         if not os.path.exists(GAME_EXE) or exeinfo.identify(GAME_EXE)["build"] != "g2_26fix":
             self.skipTest("installed exe is not plain 2.6 fix")
@@ -161,14 +181,15 @@ class LaaTests(unittest.TestCase):
             os.remove(path)
 
 
-def make_image(code_at):
-    """PE32 with one .text section at RVA 0x1000 (file offset 0x400). code_at: {va: bytes}."""
+def make_image(code_at, characteristics=0x60000020, vsize=0x1000):
+    """PE32 with one .text section at RVA 0x1000 (file offset 0x400, 0x1000 bytes in the file). code_at: {va: bytes}."""
     d = bytearray(make_pe(size=0x400 + 0x1000))
     struct.pack_into("<H", d, E_LFANEW + 6, 1)                    # NumberOfSections
     struct.pack_into("<I", d, E_LFANEW + 24 + 28, 0x400000)       # ImageBase
     sec = E_LFANEW + 24 + 0xE0
     d[sec:sec + 8] = b".text\0\0\0"
-    struct.pack_into("<IIII", d, sec + 8, 0x1000, 0x1000, 0x1000, 0x400)
+    struct.pack_into("<IIII", d, sec + 8, vsize, 0x1000, 0x1000, 0x400)
+    struct.pack_into("<I", d, sec + 36, characteristics)           # code | execute | read
     for i in range(0x400, 0x1400):
         d[i] = 0xCC
     for va, code in code_at.items():
@@ -206,6 +227,19 @@ class VerifyAddressesTests(unittest.TestCase):
         out = verify_addresses.verify(image, hdr, functions=["zA", "zB"])
         self.assertIn("constexpr uint8_t zA_prologue[5] = {0x83, 0xEC, 0x08, 0x53, 0x55};", out)
         self.assertIn("constexpr uint8_t zB_prologue[5] = {0x8B, 0x44, 0x24, 0x04, 0x56};", out)
+
+    def test_va_past_file_data_rejected(self):
+        # section is 0x2000 bytes in memory but only 0x1000 in the file: the tail is zero-fill, not code
+        image = make_image({}, vsize=0x2000)
+        self.assertEqual(verify_addresses.va_to_offset(image, 0x401800), 0x400 + 0x800)
+        with self.assertRaises(ValueError):
+            verify_addresses.va_to_offset(image, 0x402100)
+
+    def test_verify_requires_executable_section(self):
+        image = make_image({0x401010: bytes.fromhex("83EC0853555657")}, characteristics=0x40000040)  # data
+        with self.assertRaises(ValueError) as e:
+            verify_addresses.verify(image, "constexpr uintptr_t zA = 0x00401010;\n", functions=["zA"])
+        self.assertIn("not executable", str(e.exception))
 
     def test_verify_rejects_mid_function_address(self):
         image = make_image({0x401010: bytes.fromhex("83EC0853555657")})

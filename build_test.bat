@@ -3,7 +3,7 @@ rem Builds and prepares the unit tests: build\test_g2hook.exe, plus build\fwd\ (
 setlocal
 set ROOT=%~dp0
 call "%ROOT%build.bat" || exit /b 1
-call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || exit /b 1
+call "%~dp0tools\vsenv.bat" || exit /b 1
 pushd "%ROOT%build"
 if not exist fwd mkdir fwd
 copy /y ddraw.dll fwd\ddraw.dll >nul || ( popd & exit /b 1 )

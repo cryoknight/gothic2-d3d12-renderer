@@ -4,7 +4,7 @@ rem (only while Gothic2.exe is closed); GOG's ddraw.dll is kept as ddraw.dll.gog
 setlocal
 set ROOT=%~dp0
 set GAME=%ROOT%..\system\
-call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || exit /b 1
+call "%~dp0tools\vsenv.bat" || exit /b 1
 python -I "%ROOT%tools\gen_stubs.py" "%WindowsSdkDir%Include\10.0.26100.0\um" "%ROOT%src\d3d7" >nul || exit /b 1
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 pushd "%ROOT%build"
