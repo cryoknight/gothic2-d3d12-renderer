@@ -25,6 +25,11 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
+### Gothic's own settings that matter (`system\Gothic.ini`)
+- `[INTERNAL] extendedMenu=1`: the video menu lists every resolution. With `0`, Gothic hides modes above
+  1600x1200 or with an aspect ratio outside 1.2-1.6 (so no 16:9 such as 1920x1080).
+- `[GAME] scaleVideos=1`: in the d3d12 renderer, videos are stretched to fill the screen (aspect kept).
+
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.
 
