@@ -1,0 +1,270 @@
+// Tests for the D3D12 backend (rd::): renders into a hidden window's scene target and reads pixels back.
+#include "common.h"
+#include "rd/renderer.h"
+#include "rd/formats.h"
+#include <stdio.h>
+#include <math.h>
+#include <string.h>
+#include <vector>
+
+static int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
+#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+
+static const UINT W = 64, H = 64;
+
+static HWND MakeWindow() {
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.lpszClassName = "rd_test";
+    RegisterClassA(&wc);
+    return CreateWindowA("rd_test", "rd_test", WS_OVERLAPPEDWINDOW, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+}
+
+static uint32_t Pixel(UINT x, UINT y) {
+    std::vector<uint32_t> px;
+    RECT r = {(LONG)x, (LONG)y, (LONG)x + 1, (LONG)y + 1};
+    if (!rd::ReadRT(r, px) || px.empty()) return 0xDEADBEEF;
+    return px[0];
+}
+static std::vector<uint32_t> All() {
+    std::vector<uint32_t> px;
+    RECT r = {0, 0, (LONG)W, (LONG)H};
+    rd::ReadRT(r, px);
+    return px;
+}
+static bool Near(uint32_t a, uint32_t b, int tol) {
+    for (int s = 0; s < 32; s += 8) {
+        int d = (int)((a >> s) & 0xFF) - (int)((b >> s) & 0xFF);
+        if (d < -tol || d > tol) return false;
+    }
+    return true;
+}
+static void Clear(uint32_t argb) { rd::Clear(nullptr, 0, true, argb, true, 1.0f); }
+
+// state that outputs the diffuse colour, no depth, no culling
+static rd::DrawState Flat() {
+    rd::DrawState s;
+    s.zEnable = 0; s.zWrite = 0; s.cull = 1;
+    s.stage[0].colorOp = 2; s.stage[0].colorArg1 = 0;   // SELECTARG1(DIFFUSE)
+    s.stage[0].alphaOp = 2; s.stage[0].alphaArg1 = 0;
+    s.viewport = {0, 0, (float)W, (float)H, 0, 1};
+    return s;
+}
+static rd::Vtx Scr(float x, float y, uint32_t c, float u = 0, float v = 0) {
+    rd::Vtx o = {}; o.x = x; o.y = y; o.z = 0.5f; o.w = 1.0f; o.dif = c; o.u0 = u; o.v0 = v; return o;
+}
+
+static void test_clear_and_readback() {
+    Clear(0xFF336699);
+    CHECK(Pixel(5, 5) == 0xFF336699);
+    CHECK(Pixel(63, 63) == 0xFF336699);
+}
+
+static void test_pretransformed_triangle() {
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    rd::Vtx v[3] = {Scr(0, 0, 0xFFFF0000), Scr(40, 0, 0xFFFF0000), Scr(0, 40, 0xFFFF0000)};
+    rd::Draw(s, v, 3, nullptr, 0);
+    CHECK(Pixel(10, 10) == 0xFFFF0000);
+    CHECK(Pixel(50, 50) == 0xFF000000);
+}
+
+static void Identity(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
+
+// A D3D7 viewport maps clip x=-1..1 to pixels 0..W with pixel centres on integers, exactly like XYZRHW input.
+static void test_world_matches_pretransformed() {
+    rd::DrawState s = Flat();
+    const float sx[3] = {3, 50, 7}, sy[3] = {2, 20, 61};
+    Clear(0xFF000000);
+    rd::Vtx a[3];
+    for (int i = 0; i < 3; ++i) a[i] = Scr(sx[i], sy[i], 0xFF00FF00);
+    rd::Draw(s, a, 3, nullptr, 0);
+    std::vector<uint32_t> ref = All();
+    Clear(0xFF000000);
+    s.vmode = rd::VM_WORLD;
+    Identity(s.world); Identity(s.view); Identity(s.proj);
+    rd::Vtx b[3];
+    for (int i = 0; i < 3; ++i) {
+        b[i] = Scr(sx[i] / W * 2 - 1, 1 - sy[i] / H * 2, 0xFF00FF00);
+        b[i].z = 0.5f;
+    }
+    rd::Draw(s, b, 3, nullptr, 0);
+    std::vector<uint32_t> got = All();
+    CHECK(ref.size() == got.size() && !ref.empty());
+    int diff = 0, green = 0;
+    for (size_t i = 0; i < ref.size() && i < got.size(); ++i) { diff += ref[i] != got[i]; green += ref[i] == 0xFF00FF00; }
+    if (diff) printf("  %d of %d pixels differ\n", diff, (int)ref.size());
+    CHECK(diff == 0);
+    CHECK(green > 200);
+}
+
+static void FullQuad(rd::DrawState& s, uint32_t c, float z = 0.5f) {
+    rd::Vtx v[6] = {Scr(0, 0, c, 0, 0), Scr(W, 0, c, 1, 0), Scr(0, H, c, 0, 1), Scr(0, H, c, 0, 1), Scr(W, 0, c, 1, 0), Scr(W, H, c, 1, 1)};
+    for (auto& x : v) x.z = z;
+    rd::Draw(s, v, 6, nullptr, 0);
+}
+
+static void test_indexed_draw() {
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    rd::Vtx v[4] = {Scr(0, 0, 0xFF0000FF), Scr(W, 0, 0xFF0000FF), Scr(0, H, 0xFF0000FF), Scr(W, H, 0xFF0000FF)};
+    uint16_t idx[6] = {0, 1, 2, 2, 1, 3};
+    rd::Draw(s, v, 4, idx, 6);
+    CHECK(Pixel(60, 60) == 0xFF0000FF);
+    CHECK(Pixel(2, 2) == 0xFF0000FF);
+}
+
+static void test_bc_and_16bit_formats_upload() {
+    // BC1 block: colour0 = pure red (565 0xF800), colour1 = black, all indices 0
+    uint8_t bc1[8] = {0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0};
+    rd::Tex* t = rd::CreateTex(4, 4, 1, rd::TexFmt::BC1);
+    CHECK(t != nullptr);
+    rd::UploadTex(t, 0, bc1, 8);
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    s.tex[0] = t; s.stage[0].colorOp = 2; s.stage[0].colorArg1 = 2;   // SELECTARG1(TEXTURE)
+    FullQuad(s, 0xFFFFFFFF);
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    rd::DestroyTex(t);
+
+    // 16-bit 4444 texel with alpha 0 under alpha test GREATEREQUAL 1: the pixel is discarded
+    uint16_t texel = 0x0F00;   // A=0 R=F
+    std::vector<uint32_t> rgba(1);
+    CHECK(rd::Expand16(&texel, 2, 1, 1, rd::Fmt16::ARGB4444, rgba.data(), 4));
+    rd::Tex* t2 = rd::CreateTex(1, 1, 1, rd::TexFmt::RGBA8);
+    rd::UploadTex(t2, 0, rgba.data(), 4);
+    Clear(0xFF000000);
+    s.tex[0] = t2; s.alphaFunc = 7; s.alphaRef = 1;
+    s.stage[0].alphaOp = 2; s.stage[0].alphaArg1 = 2;
+    FullQuad(s, 0xFFFFFFFF);
+    CHECK(Pixel(30, 30) == 0xFF000000);
+    rd::DestroyTex(t2);
+}
+
+static void test_expand16_formats() {
+    uint32_t out[4];
+    uint16_t in565[1] = {0x07E0};
+    CHECK(rd::Expand16(in565, 2, 1, 1, rd::Fmt16::RGB565, out, 4) && out[0] == 0xFF00FF00);
+    uint16_t in1555[2] = {0x7C00, 0xFC00};
+    CHECK(rd::Expand16(in1555, 4, 2, 1, rd::Fmt16::ARGB1555, out, 8) && out[0] == 0x00FF0000 && out[1] == 0xFFFF0000);
+    uint16_t in4444[1] = {0x80F0};
+    CHECK(rd::Expand16(in4444, 2, 1, 1, rd::Fmt16::ARGB4444, out, 4));
+    CHECK(out[0] == 0x8800FF00);   // A=8 R=0 G=F B=0
+}
+
+// Fixed-function lighting: a directional light straight onto the surface, material diffuse 50% grey.
+static void test_directional_light() {
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    s.vmode = rd::VM_WORLD;
+    Identity(s.world); Identity(s.view); Identity(s.proj);
+    s.lighting = 1; s.hasNormal = 1; s.colorVertex = 0;
+    s.material.diffuse[0] = s.material.diffuse[1] = s.material.diffuse[2] = 0.5f; s.material.diffuse[3] = 1;
+    s.numLights = 1;
+    rd::Light& l = s.lights[0];
+    l.type = 3; l.dir[0] = 0; l.dir[1] = 0; l.dir[2] = 1;
+    l.diffuse[0] = l.diffuse[1] = l.diffuse[2] = 1; l.diffuse[3] = 1;
+    rd::Vtx v[3];
+    const float p[3][2] = {{-1, 1}, {1, 1}, {-1, -1}};
+    for (int i = 0; i < 3; ++i) { v[i] = Scr(p[i][0], p[i][1], 0); v[i].z = 0.5f; v[i].nx = 0; v[i].ny = 0; v[i].nz = -1; }
+    rd::Draw(s, v, 3, nullptr, 0);
+    uint32_t c = Pixel(5, 5);
+    if (!Near(c, 0xFF808080, 2)) printf("  got %08X\n", c);
+    CHECK(Near(c, 0xFF808080, 2));
+    // light from behind: no contribution, ambient 0 -> black
+    l.dir[2] = -1;
+    Clear(0xFF000000);
+    rd::Draw(s, v, 3, nullptr, 0);
+    CHECK(Near(Pixel(5, 5), 0xFF000000, 1));
+}
+
+// Linear table fog halfway between start and end mixes the surface 50/50 with the fog colour.
+static void test_linear_fog() {
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    s.vmode = rd::VM_WORLD;
+    Identity(s.world); Identity(s.view); Identity(s.proj);
+    s.fog = 1; s.fogTable = 3; s.fogStart = 0; s.fogEnd = 1; s.fogColor = 0xFF0000FF;
+    rd::Vtx v[3];
+    const float p[3][2] = {{-1, 1}, {1, 1}, {-1, -1}};
+    for (int i = 0; i < 3; ++i) { v[i] = Scr(p[i][0], p[i][1], 0xFFFFFFFF); v[i].z = 0.5f; }
+    rd::Draw(s, v, 3, nullptr, 0);
+    uint32_t c = Pixel(5, 5);
+    if (!Near(c, 0xFF8080FF, 3)) printf("  got %08X\n", c);
+    CHECK(Near(c, 0xFF8080FF, 3));
+}
+
+// D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR + texture transform: the env-mapping path the game uses.
+static void test_reflection_texcoords() {
+    uint32_t texels[4] = {0xFFFF0000, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00};   // 2x2, top-left red
+    rd::Tex* t = rd::CreateTex(2, 2, 1, rd::TexFmt::RGBA8);
+    rd::UploadTex(t, 0, texels, 8);
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    s.vmode = rd::VM_WORLD;
+    Identity(s.world); Identity(s.view); Identity(s.proj);
+    s.hasNormal = 1;
+    s.tex[0] = t; s.samp[0].mag = 1; s.samp[0].min = 1;
+    s.stage[0].colorOp = 2; s.stage[0].colorArg1 = 2;
+    s.stage[0].texCoordIndex = 0x30000; s.stage[0].ttf = 2;
+    // surface facing the camera: N = (0,0,-1), eye at origin, vertex at z>0 -> R = (0,0,-1)
+    // texture matrix: u = -0.25 * Rz, v = 0.25 (row-vector convention: uv = (Rx,Ry,Rz,1) * M)
+    memset(s.texm[0], 0, 64);
+    s.texm[0][8] = -0.25f;   // row 2 (z) -> u
+    s.texm[0][13] = 0.25f;   // row 3 (1) -> v
+    rd::Vtx v[3];
+    const float p[3][2] = {{-1, 1}, {1, 1}, {-1, -1}};
+    for (int i = 0; i < 3; ++i) { v[i] = Scr(p[i][0] * 0.001f, p[i][1] * 0.001f, 0xFFFFFFFF); v[i].z = 0.5f; v[i].nz = -1; }
+    // proj that keeps the tiny triangle full screen: scale x,y by 1000
+    s.proj[0] = 1000; s.proj[5] = 1000;
+    rd::Draw(s, v, 3, nullptr, 0);
+    uint32_t c = Pixel(5, 5);
+    if (c != 0xFFFF0000) printf("  got %08X\n", c);
+    CHECK(c == 0xFFFF0000);
+    rd::DestroyTex(t);
+}
+
+static void test_depth_test() {
+    Clear(0xFF000000);
+    rd::DrawState s = Flat();
+    s.zEnable = 1; s.zWrite = 1; s.zFunc = 4;   // LESSEQUAL
+    FullQuad(s, 0xFFFF0000, 0.3f);
+    FullQuad(s, 0xFF00FF00, 0.6f);   // behind: rejected
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    FullQuad(s, 0xFF0000FF, 0.1f);   // in front
+    CHECK(Pixel(30, 30) == 0xFF0000FF);
+}
+
+static void test_blend_modulate_and_add() {
+    Clear(0xFF808080);
+    rd::DrawState s = Flat();
+    s.blend = 1; s.srcBlend = 9; s.dstBlend = 1;   // DESTCOLOR, ZERO: multiply
+    FullQuad(s, 0xFF808080);
+    CHECK(Near(Pixel(30, 30), 0xFF404040, 1));
+    s.srcBlend = 2; s.dstBlend = 2;                // ONE, ONE: add
+    FullQuad(s, 0xFF101010);
+    CHECK(Near(Pixel(30, 30), 0xFF505050, 1));
+}
+
+int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    HWND hwnd = MakeWindow();
+    if (!rd::Init(hwnd, W, H)) { printf("rd::Init failed\n"); return 1; }
+    RUN(test_clear_and_readback);
+    RUN(test_pretransformed_triangle);
+    RUN(test_world_matches_pretransformed);
+    RUN(test_indexed_draw);
+    RUN(test_expand16_formats);
+    RUN(test_bc_and_16bit_formats_upload);
+    RUN(test_directional_light);
+    RUN(test_linear_fog);
+    RUN(test_reflection_texcoords);
+    RUN(test_depth_test);
+    RUN(test_blend_modulate_and_add);
+    rd::Shutdown();
+    DestroyWindow(hwnd);
+    printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
+    return g_failed ? 1 : 0;
+}

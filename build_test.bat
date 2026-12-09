@@ -12,4 +12,8 @@ cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WAR
    "%ROOT%tests\test_g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" "%ROOT%src\d3d7_trace.cpp" ^
    /Fe:test_g2hook.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib dxguid.lib
 if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
+   "%ROOT%tests\test_rd.cpp" "%ROOT%src\common.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   /Fe:test_rd.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib d3d12.lib dxgi.lib dxguid.lib
+if errorlevel 1 ( popd & exit /b 1 )
 popd
