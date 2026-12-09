@@ -12,7 +12,7 @@ bool AllowFocusGrab(bool gameWasInFront, bool gameInFront);
 int GuardedShowCmd(int cmd, bool allowed);
 // Patches Gothic2.exe's user32 imports. Returns how many were patched.
 int InstallFocusGuard(HMODULE exe);
-// Called every frame: remembers that the game has been in front; with [Window] PauseInBackground (default 1),
+// Called every frame: remembers that the game has been in front; with [Window] PauseInBackground=1 (default 0: the mouse stays frozen while paused),
 // waits while another program is in front (after the game has been in front once).
 void NoteForeground();
 // The pause rule: enabled, the game has been in front, and it is not now.

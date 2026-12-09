@@ -20,7 +20,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 |---|---|---|---|
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
-| `[Window]` | `PauseInBackground` | `1` (default), `0` | after alt-tab, the game waits (no updates, no mouse look) until it is in front again |
+| `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
 | `[Window]` | `FocusGuard` | `1` (default), `0` | after alt-tab, Gothic cannot pull focus back while another program is in front (both modes) |
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
@@ -34,8 +34,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 
 Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
 modes, those calls are refused while another program is in front (`focus: ... ignored` in the log); `[Window] FocusGuard=0` turns this off.
-While another program is in front the game also pauses and no longer re-centres the mouse cursor
-(`[Window] PauseInBackground=0` keeps it running).
+While another program is in front the game no longer re-centres the mouse cursor. Known issue: the mouse can still be
+held by the game in the background (open; `[Window] PauseInBackground=1` pauses the game but freezes the mouse).
 
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.

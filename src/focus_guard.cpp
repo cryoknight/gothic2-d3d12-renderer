@@ -72,7 +72,7 @@ int GuardedShowCmd(int cmd, bool allowed) {
 void NoteForeground() {
     bool inFront = ForegroundIsOurs();
     if (inFront) { if (!g_wasInFront) InterlockedExchange(&g_wasInFront, 1); return; }
-    if (g_pause < 0) g_pause = IniInt("Window", "PauseInBackground", 1);
+    if (g_pause < 0) g_pause = IniInt("Window", "PauseInBackground", 0);
     if (!ShouldPauseInBackground(g_pause != 0, g_wasInFront != 0, false)) return;
     Log("focus: game paused while another program is in front");
     if (WaitWhileInBackground(ForegroundIsOurs, 50)) Log("focus: game resumed");
