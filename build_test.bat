@@ -1,0 +1,15 @@
+@echo off
+rem Builds and prepares the unit tests: build\test_g2hook.exe, plus build\fwd\ (our ddraw.dll + GOG's as ddraw_gog.dll).
+setlocal
+set ROOT=%~dp0
+call "%ROOT%build.bat" || exit /b 1
+call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || exit /b 1
+pushd "%ROOT%build"
+if not exist fwd mkdir fwd
+copy /y ddraw.dll fwd\ddraw.dll >nul || ( popd & exit /b 1 )
+copy /y "%ROOT%..\system\ddraw.dll.gog-backup" fwd\ddraw_gog.dll >nul || ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
+   "%ROOT%tests\test_g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" ^
+   /Fe:test_g2hook.exe /link /MACHINE:X86 user32.lib
+if errorlevel 1 ( popd & exit /b 1 )
+popd
