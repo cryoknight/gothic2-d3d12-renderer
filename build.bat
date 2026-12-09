@@ -5,11 +5,12 @@ setlocal
 set ROOT=%~dp0
 set GAME=%ROOT%..\system\
 call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || exit /b 1
+python -I "%ROOT%tools\gen_stubs.py" "%WindowsSdkDir%Include\10.0.26100.0\um" "%ROOT%src\d3d7" >nul || exit /b 1
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 pushd "%ROOT%build"
 cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
-   "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" ^
-   /LD /Fe:ddraw.dll /link /DEF:"%ROOT%ddraw.def" /MACHINE:X86 /LARGEADDRESSAWARE /MAP:ddraw.map user32.lib
+   "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" "%ROOT%src\d3d7_trace.cpp" ^
+   /LD /Fe:ddraw.dll /link /DEF:"%ROOT%ddraw.def" /MACHINE:X86 /LARGEADDRESSAWARE /MAP:ddraw.map user32.lib dxguid.lib
 if errorlevel 1 ( popd & exit /b 1 )
 popd
 if not "%1"=="install" exit /b 0

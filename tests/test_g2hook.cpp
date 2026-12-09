@@ -14,6 +14,7 @@
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "d3d7_trace.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -103,6 +104,35 @@ static void test_crash_log_records_access_violation() {
     RaiseHandledAccessViolation();
     std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
     CHECK(log.find("exception C0000005") != std::string::npos);
+}
+
+// Phase 1A Task 1: counting thunks on a COM vtable (fake object; real vtables live in GOG's read-only .rdata).
+static int __stdcall FakeA(void*) { return 10; }
+static int __stdcall FakeB(void*, int x) { return 20 + x; }
+static int __stdcall FakeC(void*) { return 30; }
+static int __stdcall FakeD(void*, int x, int y) { return x * y; }
+struct FakeCom { void** vtbl; };
+
+static void test_trace_counts_vtable_calls() {
+    // own page, read-only like a real vtable in .rdata
+    void** vt = (void**)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    vt[0] = (void*)&FakeA; vt[1] = (void*)&FakeB; vt[2] = (void*)&FakeC; vt[3] = (void*)&FakeD;
+    DWORD old; VirtualProtect(vt, 4096, PAGE_READONLY, &old);
+    FakeCom obj{vt};
+    static const char* const names[] = {"a", "b", "c", "d"};
+    CHECK(TraceWrap(&obj, "IFake", names, 4));
+    CHECK(!TraceWrap(&obj, "IFake", names, 4));   // same vtable is wrapped once
+    auto b = (int(__stdcall*)(void*, int))obj.vtbl[1];
+    auto d = (int(__stdcall*)(void*, int, int))obj.vtbl[3];
+    CHECK(b(&obj, 5) == 25);
+    CHECK(b(&obj, 1) == 21);
+    CHECK(d(&obj, 6, 7) == 42);
+    CHECK(TraceCount("IFake", "b") == 2);
+    CHECK(TraceCount("IFake", "d") == 1);
+    CHECK(TraceCount("IFake", "a") == 0);
+    TraceDump("test");
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("trace IFake::b 2") != std::string::npos);
 }
 
 // Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
@@ -311,6 +341,7 @@ int main() {
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
     RUN(test_crash_log_records_access_violation);
+    RUN(test_trace_counts_vtable_calls);
     RUN(test_hook_local_function);
     RUN(test_hook_rejects_mismatched_prologue);
     RUN(test_hook_set_is_all_or_nothing);

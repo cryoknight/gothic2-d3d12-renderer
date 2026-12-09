@@ -5,6 +5,7 @@
 #include "g2hook_init.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "d3d7_trace.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -26,6 +27,7 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*) {
     wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
     HMODULE sys = LoadLibraryW(path);
     ResolveExports(target, sys, g_fn);   // never leaves an entry null
+    if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(LoadedExeChecksum());
     return TRUE;
 }
@@ -56,6 +58,9 @@ FWD(ReleaseDDThreadLock, 13)
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
-    if (reason == DLL_PROCESS_DETACH) LogProcessDetach(reserved);
+    if (reason == DLL_PROCESS_DETACH) {
+        if (IniInt("Debug", "TraceD3D7", 0)) TraceDump("exit");
+        LogProcessDetach(reserved);
+    }
     return TRUE;
 }
