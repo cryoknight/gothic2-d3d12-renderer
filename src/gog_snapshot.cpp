@@ -49,7 +49,6 @@ CreateSurface_t g_createSurface = nullptr;
 Flip_t g_flip = nullptr;
 
 HRESULT WINAPI G_Flip(IDirectDrawSurface7* self, IDirectDrawSurface7* target, DWORD flags) {
-    NoteForeground();
     if (SnapshotKeyPressed()) {
         DDSCAPS2 c = {};
         if (SUCCEEDED(self->GetCaps(&c)) && (c.dwCaps & DDSCAPS_PRIMARYSURFACE)) {
@@ -58,7 +57,9 @@ HRESULT WINAPI G_Flip(IDirectDrawSurface7* self, IDirectDrawSurface7* target, DW
             if (CaptureBackBuffer(self, px, w, h)) SaveSnapshot(px.data(), w, h);
         }
     }
-    return g_flip(self, target, flags);
+    HRESULT hr = g_flip(self, target, flags);
+    NoteForeground();   // after the frame is out (see ddraw7.cpp PresentFrame)
+    return hr;
 }
 
 HRESULT WINAPI G_CreateSurface(IDirectDraw7* self, DDSURFACEDESC2* d, IDirectDrawSurface7** out, IUnknown* u) {

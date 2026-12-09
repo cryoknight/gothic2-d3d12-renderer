@@ -13,7 +13,6 @@ DDraw* g_mainDD = nullptr;
 
 // Every present goes through here: Ctrl+Shift+F12 saves the frame.
 static void PresentFrame() {
-    NoteForeground();
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     if (SnapshotKeyPressed()) {
         UINT w = 0, h = 0;
@@ -22,6 +21,7 @@ static void PresentFrame() {
         if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
     }
     rd::Present();
+    NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages
 }
 
 // ================================================================= Clipper

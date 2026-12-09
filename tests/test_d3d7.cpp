@@ -875,6 +875,32 @@ static void test_focus_guard_switch() {
     CHECK(!WantFocusGuard(false, 1));   // unknown exe: nothing is patched
 }
 
+// Alt-tab, part 2: in the background Gothic keeps running, re-centres the cursor (SetCursorPos, mouse look) and reads
+// the mouse. Its frame waits while another program is in front; messages keep flowing; WM_QUIT ends the wait.
+static int g_frontCalls = 0;
+static bool FrontAfterThree() { return ++g_frontCalls > 3; }
+static bool NeverFront() { ++g_frontCalls; return false; }
+static void test_background_wait_returns_when_in_front() {
+    g_frontCalls = 0;
+    CHECK(WaitWhileInBackground(FrontAfterThree, 1));
+    CHECK(g_frontCalls == 4);
+}
+static void test_background_wait_ends_on_quit_and_keeps_it() {
+    g_frontCalls = 0;
+    PostQuitMessage(7);
+    CHECK(!WaitWhileInBackground(NeverFront, 1));   // false: ended by WM_QUIT, not by coming to the front
+    MSG m = {};
+    bool quit = false;   // WM_QUIT comes only once the queue is otherwise empty: read until it shows up
+    while (!quit && PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) quit = m.message == WM_QUIT && m.wParam == 7;
+    CHECK(quit);
+}
+static void test_pause_policy() {
+    CHECK(ShouldPauseInBackground(true, true, false));    // was in front, another program is now
+    CHECK(!ShouldPauseInBackground(true, false, false));  // startup: the launcher is in front
+    CHECK(!ShouldPauseInBackground(true, true, true));
+    CHECK(!ShouldPauseInBackground(false, true, false));  // [Window] PauseInBackground=0
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -918,6 +944,9 @@ int main() {
     RUN(test_primary_without_window_keeps_presenting);
     RUN(test_blits_do_not_use_up_the_log_budget);
     RUN(test_focus_guard_switch);
+    RUN(test_background_wait_returns_when_in_front);
+    RUN(test_background_wait_ends_on_quit_and_keeps_it);
+    RUN(test_pause_policy);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }
