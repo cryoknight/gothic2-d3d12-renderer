@@ -16,6 +16,8 @@
 #include "crash_log.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
+#include "draw_origin.h"
+#include "world_dump.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -422,6 +424,113 @@ static void test_mode_gog_forwards_create() {
     dd->Release();
 }
 
+// ---- Phase 1B Task 1: draw origins and the world mesh dump
+static bool AnyCall(uintptr_t) { return true; }
+static void test_draw_origin_finds_exe_callers() {
+    // stack: our own frames (outside the range), a data value in range that is not a call site, then two callers
+    uint32_t stack[] = {0x10001000, 0x00500000, 0x10002000, 0x00610000, 0x00620000, 0x00630000};
+    uintptr_t c[2] = {};
+    CHECK(ScanCallers(stack, 6, 0x00401000, 0x007D0000, AnyCall, c) == 2);
+    CHECK(c[0] == 0x00500000 && c[1] == 0x00610000);
+    uint32_t none[] = {0x10001000, 0x20000000};
+    CHECK(ScanCallers(none, 2, 0x00401000, 0x007D0000, AnyCall, c) == 0);
+    // call-site encodings: E8 rel32, FF 15 abs32, FF D0, FF 51 08; plain bytes are not
+    static uint8_t code[] = {0x90, 0xE8, 1, 2, 3, 4, /*ra 6*/ 0xFF, 0x15, 1, 2, 3, 4, /*ra 12*/ 0xFF, 0xD0, /*ra 14*/
+                             0xFF, 0x51, 0x08, /*ra 17*/ 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, /*ra 23*/ 0x90};
+    CHECK(IsCallSite((uintptr_t)code + 6));
+    CHECK(IsCallSite((uintptr_t)code + 12));
+    CHECK(IsCallSite((uintptr_t)code + 14));
+    CHECK(IsCallSite((uintptr_t)code + 17));
+    CHECK(!IsCallSite((uintptr_t)code + 23));
+    // counting by (fvf, first caller, inside zCBspTree::Render)
+    DrawOriginReset();
+    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
+    SetInBspRender(true);
+    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
+    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
+    SetInBspRender(false);
+    CHECK(DrawOriginCount(0x1C4, 0x00500000, false) == 1);
+    CHECK(DrawOriginCount(0x1C4, 0x00500000, true) == 2);
+    CHECK(DrawOriginCount(0x112, 0x00500000, true) == 0);
+}
+
+struct FakeVertex { float p[3]; int a, b; };
+struct FakeFeature { float n[3]; uint32_t lightStat, lightDyn; float u, v; };
+struct FakeString { void* vt; uint32_t alloc; const char* ptr; uint32_t len, res; };
+struct FakePolyWorld {
+    FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
+    FakeFeature f[4] = {{{0, 1, 0}, 0xFF808080, 0, 0, 0}, {{0, 1, 0}, 0xFF808080, 0, 1, 0},
+                        {{0, 1, 0}, 0xFF404040, 0, 1, 1}, {{0, 1, 0}, 0xFF404040, 0, 0, 1}};
+    void* vp[4]; void* fp[4];
+    alignas(4) uint8_t poly[2][0x40] = {};
+    alignas(4) uint8_t material[0x100] = {};
+    alignas(4) uint8_t texture[0x100] = {};
+    alignas(4) uint8_t lightmap[0x60] = {};
+    void* polyList[2];
+    alignas(4) uint8_t tree[0x60] = {};
+    template <class T> static void put(uint8_t* m, size_t off, T x) { memcpy(m + off, &x, sizeof(T)); }
+    FakePolyWorld() {
+        for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; }
+        FakeString tn = {nullptr, 0, "STONE_WALL.TGA", 14, 14}, mn = {nullptr, 0, "STONE", 5, 5};
+        memcpy(texture + 0x10, &tn, sizeof(tn));
+        memcpy(material + 0x10, &mn, sizeof(mn));
+        put<void*>(material, 0x34, texture);
+        put<uint32_t>(material, 0x38, 0xFFC0C0C0);
+        float lm[9] = {1, 2, 3, 0, 0, 0.01f, 0.01f, 0, 0};
+        memcpy(lightmap + 0x24, lm, sizeof(lm));
+        put<void*>(lightmap, 0x48, texture);
+        for (int k = 0; k < 2; ++k) {
+            put<void*>(poly[k], 0x00, vp);
+            put<void*>(poly[k], 0x18, material);
+            put<void*>(poly[k], 0x2C, fp);
+            put<uint8_t>(poly[k], 0x30, k == 0 ? 4 : 3);
+            polyList[k] = poly[k];
+        }
+        put<void*>(poly[1], 0x1C, lightmap);
+        put<void*>(tree, 0x10, polyList);
+        put<int>(tree, 0x24, 2);
+    }
+};
+
+static void test_world_poly_reads_fake_polygon() {
+    FakePolyWorld w;
+    WorldPoly p;
+    CHECK(ReadWorldPoly(w.poly[0], &p));
+    CHECK(p.n == 4);
+    CHECK(p.pos[1][0] == 100.0f && p.pos[2][2] == 100.0f);
+    CHECK(p.uv[2][0] == 1.0f && p.uv[2][1] == 1.0f);
+    CHECK(p.nrm[0][1] == 1.0f);
+    CHECK(p.lightStat[3] == 0xFF404040);
+    CHECK(p.material == (uintptr_t)w.material);
+    CHECK(p.lightmap == 0);
+    CHECK(ReadWorldPoly(w.poly[1], &p));
+    CHECK(p.n == 3 && p.lightmap == (uintptr_t)w.lightmap);
+    CHECK(p.lmOrigin[0] == 1.0f && p.lmUp[2] == 0.01f && p.lmRight[0] == 0.01f);
+    CHECK(p.lmTexture == (uintptr_t)w.texture);
+    char name[64];
+    CHECK(ReadZString(w.texture + 0x10, name, sizeof(name)) && !strcmp(name, "STONE_WALL.TGA"));
+    w.put<uint8_t>(w.poly[0], 0x30, 0);
+    CHECK(!ReadWorldPoly(w.poly[0], &p));
+    w.put<uint8_t>(w.poly[0], 0x30, kMaxPolyVerts + 1);
+    CHECK(!ReadWorldPoly(w.poly[0], &p));
+    auto bad = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    CHECK(!ReadWorldPoly(bad, &p));
+    VirtualFree(bad, 0, MEM_RELEASE);
+}
+
+static void test_world_dump_writes_file() {
+    FakePolyWorld w;
+    std::wstring path = std::wstring(ModuleDir()) + L"test_world.bin";
+    CHECK(DumpWorld(w.tree, path.c_str()) == 2);
+    std::string f = ReadFileStr(path);
+    CHECK(f.size() > 16 && !memcmp(f.data(), "G2WD", 4));
+    uint32_t hdr[4];
+    if (f.size() >= 16) memcpy(hdr, f.data(), 16);
+    CHECK(hdr[1] == 1 && hdr[2] == 2 && hdr[3] == 1);   // version, polys, materials
+    CHECK(f.find("STONE_WALL.TGA") != std::string::npos);
+    DeleteFileW(path.c_str());
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -449,6 +558,9 @@ int main() {
     RUN(test_reentrant_init_does_not_deadlock);
     RUN(test_unsupported_exe_forces_gog);
     RUN(test_mode_gog_forwards_create);
+    RUN(test_draw_origin_finds_exe_callers);
+    RUN(test_world_poly_reads_fake_polygon);
+    RUN(test_world_dump_writes_file);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

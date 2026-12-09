@@ -1,4 +1,5 @@
 #define NOMINMAX
+#include "draw_origin.h"
 #include "d3d7/ddraw7.h"
 #include "d3d7/pixfmt.h"
 #include "d3d7/window.h"
@@ -21,6 +22,7 @@ static void PresentFrame() {
         if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
     }
     rd::Present();
+    DrawOriginOnFrame();
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages
 }
 

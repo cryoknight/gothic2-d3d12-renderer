@@ -11,6 +11,7 @@ constexpr uintptr_t zCWorld_DisposeWorld = 0x00623D30;        // void zCWorld::D
 constexpr uintptr_t zCWorld_VobAddedToWorld = 0x00624830;     // void zCWorld::VobAddedToWorld(zCVob*)
 constexpr uintptr_t zCWorld_VobRemovedFromWorld = 0x00624970; // void zCWorld::VobRemovedFromWorld(zCVob*)
 constexpr uintptr_t zCModel_AdvanceAnis = 0x0057CA90;         // void zCModel::AdvanceAnis()
+constexpr uintptr_t zCBspTree_Render = 0x00530080;            // void zCBspTree::Render() (world polygons + vob collection)
 
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*

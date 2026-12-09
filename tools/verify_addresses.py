@@ -18,6 +18,7 @@ HOOKED_FUNCTIONS = [
     "zCWorld_VobAddedToWorld",
     "zCWorld_VobRemovedFromWorld",
     "zCModel_AdvanceAnis",
+    "zCBspTree_Render",
 ]
 
 _SINGLE = set(range(0x50, 0x60)) | {0x90}

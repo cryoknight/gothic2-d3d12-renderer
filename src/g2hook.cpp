@@ -8,6 +8,7 @@
 #include "crash_log.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
+#include "draw_origin.h"
 #include "d3d7/exports7.h"
 #include "gog_snapshot.h"
 #include "d3d7/video_scale.h"
@@ -46,6 +47,7 @@ static void InitOnce() {
     if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
         InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall();   // [Debug] DrawOrigins
     G2HookInitWithChecksum(checksum);
 }
 
