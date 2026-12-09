@@ -9,14 +9,16 @@
 
 DDraw* g_mainDD = nullptr;
 
-// Every present goes through here: Ctrl+Shift+F12 saves the presented frame (gamma applied).
+// Every present goes through here: Ctrl+Shift+F12 saves the frame.
 static void PresentFrame() {
-    bool snap = SnapshotKeyPressed();
-    if (snap) rd::CaptureNextPresent();
+    // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
+    if (SnapshotKeyPressed()) {
+        UINT w = 0, h = 0;
+        rd::GetRTSize(w, h);
+        std::vector<uint32_t> px;
+        if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
+    }
     rd::Present();
-    std::vector<uint32_t> px;
-    UINT w = 0, h = 0;
-    if (snap && rd::GetCapture(px, w, h)) SaveSnapshot(px.data(), w, h);
 }
 
 // ================================================================= Clipper

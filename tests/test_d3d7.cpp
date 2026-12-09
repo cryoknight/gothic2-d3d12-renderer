@@ -5,6 +5,7 @@
 #include "d3d7/fvf.h"
 #include "d3d7/exports7.h"
 #include "snapshot.h"
+#include "gog_snapshot.h"
 #include <string>
 #include "rd/renderer.h"
 #include <stdio.h>
@@ -692,6 +693,43 @@ static void test_snapshot_writes_bmp() {
     CHECK(at(0, 0) == 0x102030 && at(2, 0) == 0x708090 && at(0, 1) == 0xA0B0C0 && at(2, 1) == 0x000000);
 }
 
+// Mode=gog snapshots: the frame is read from the flip chain's back buffer at Flip (GDI sees black for D3D9).
+static void test_capture_back_buffer_through_d3d7() {
+    FillBack(0x00336699);
+    std::vector<uint32_t> px;
+    UINT w = 0, h = 0;
+    CHECK(CaptureBackBuffer(g_primary, px, w, h));
+    CHECK(w == W && h == H && px.size() == (size_t)W * H);
+    if (px.size() == (size_t)W * H) CHECK((px[(H / 2) * W + W / 2] & 0xFFFFFF) == 0x336699);
+}
+
+static int g_fakeCalls = 0;
+static HRESULT WINAPI FakeFlip(void*, void*, DWORD) { ++g_fakeCalls; return 7; }
+static HRESULT WINAPI HookFlip(void* self, void* t, DWORD f) {
+    extern void* g_testOrigFlip;
+    return ((HRESULT(WINAPI*)(void*, void*, DWORD))g_testOrigFlip)(self, t, f) + 1;
+}
+void* g_testOrigFlip = nullptr;
+// The vtable patch keeps the original callable and leaves the page protection as it was.
+static void test_patch_vtable_slot() {
+    void** vt = (void**)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!vt) { CHECK(false); return; }
+    vt[11] = (void*)&FakeFlip;
+    DWORD old;
+    VirtualProtect(vt, 4096, PAGE_READONLY, &old);
+    void* obj = &vt;
+    CHECK(PatchVtableSlot(obj, 11, (void*)&HookFlip, &g_testOrigFlip));
+    CHECK(g_testOrigFlip == (void*)&FakeFlip);
+    HRESULT r = ((HRESULT(WINAPI*)(void*, void*, DWORD))vt[11])(obj, nullptr, 0);
+    CHECK(r == 8 && g_fakeCalls == 1);
+    MEMORY_BASIC_INFORMATION mi = {};
+    VirtualQuery(vt, &mi, sizeof(mi));
+    CHECK(mi.Protect == PAGE_READONLY);
+    void* again = nullptr;
+    CHECK(!PatchVtableSlot(obj, 11, (void*)&HookFlip, &again));   // already patched: no double hook
+    VirtualFree(vt, 0, MEM_RELEASE);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -722,6 +760,8 @@ int main() {
     RUN(test_window_survives_focus_loss);
     RUN(test_gamma_ramp_applies);
     RUN(test_snapshot_writes_bmp);
+    RUN(test_capture_back_buffer_through_d3d7);
+    RUN(test_patch_vtable_slot);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

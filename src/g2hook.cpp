@@ -9,7 +9,7 @@
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
 #include "d3d7/exports7.h"
-#include "snapshot.h"
+#include "gog_snapshot.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -37,7 +37,7 @@ static void InitOnce() {
     RendererMode mode = ReadRendererMode(build);   // read once, before the first export runs
     Log("renderer: %s", ModeName(mode));
     if (mode == RendererMode::D3D12) InstallOwnExports(g_fn);       // snapshots are taken at Present
-    else if (build != ExeBuild::Unknown) StartGdiSnapshotThread();   // GOG's wrapper renders: copy the window
+    else if (build != ExeBuild::Unknown) InstallGogSnapshot(g_fn);   // GOG's wrapper renders: read its back buffer at Flip
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(checksum);
 }
