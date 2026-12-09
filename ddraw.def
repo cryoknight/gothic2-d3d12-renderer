@@ -1,0 +1,16 @@
+LIBRARY ddraw
+EXPORTS
+    AcquireDDThreadLock=Fwd_AcquireDDThreadLock
+    CompleteCreateSysmemSurface=Fwd_CompleteCreateSysmemSurface
+    D3DParseUnknownCommand=Fwd_D3DParseUnknownCommand
+    DDInternalLock=Fwd_DDInternalLock
+    DDInternalUnlock=Fwd_DDInternalUnlock
+    DirectDrawCreate=Fwd_DirectDrawCreate
+    DirectDrawCreateClipper=Fwd_DirectDrawCreateClipper
+    DirectDrawCreateEx=Fwd_DirectDrawCreateEx
+    DirectDrawEnumerateA=Fwd_DirectDrawEnumerateA
+    DirectDrawEnumerateExA=Fwd_DirectDrawEnumerateExA
+    DirectDrawEnumerateExW=Fwd_DirectDrawEnumerateExW
+    DirectDrawEnumerateW=Fwd_DirectDrawEnumerateW
+    DllGetClassObject=Fwd_DllGetClassObject PRIVATE
+    ReleaseDDThreadLock=Fwd_ReleaseDDThreadLock

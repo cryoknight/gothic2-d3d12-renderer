@@ -2,3 +2,5 @@ build/
 backups/
 *.obj
 *.pdb
+.superpowers/
+__pycache__/

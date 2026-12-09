@@ -1,0 +1,327 @@
+// Unit tests for g2hook. Build: build_test.bat; run: build\test_g2hook.exe (exit code = failures).
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <ddraw.h>
+#include <stdio.h>
+#include <string>
+#include <string.h>
+#include <stdint.h>
+#include "common.h"
+#include "build_id.h"
+#include "hook.h"
+#include "g2hook_init.h"
+#include "engine_probe.h"
+#include "g2_addresses.h"
+#include "exports_resolve.h"
+#include "crash_log.h"
+
+static int g_fail = 0;
+#define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
+#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+
+static std::string ReadFileStr(const std::wstring& path) {
+    std::string s; FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return s;
+    char buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    fclose(f); return s;
+}
+
+static std::wstring ExeDir() {
+    wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
+    std::wstring s(p); return s.substr(0, s.find_last_of(L"\\/") + 1);
+}
+
+static void test_identify_checksum() {
+    CHECK(IdentifyChecksum(0x008A3E89) == ExeBuild::G2_26Fix);
+    CHECK(IdentifyChecksum(0x008A3EA9) == ExeBuild::G2_26Fix4GB);
+    CHECK(IdentifyChecksum(0x008AE133) == ExeBuild::Unknown);
+}
+
+static void test_unsupported_checksum_passthrough() {
+    G2HookInitWithChecksum(0x008AE133);
+    CHECK(HookCount() == 0);
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("unsupported exe checksum 0x008AE133 - pass-through") != std::string::npos);
+}
+
+static void test_paths_from_module_dir() {
+    wchar_t old[MAX_PATH]; GetCurrentDirectoryW(MAX_PATH, old);
+    SetCurrentDirectoryW(L"C:\\Windows");
+    CHECK(ExeDir() == ModuleDir());
+    Log("path test line");
+    std::string log = ReadFileStr(ExeDir() + L"gothic_d3d12.log");
+    CHECK(log.find("path test line") != std::string::npos);
+    SetCurrentDirectoryW(old);
+}
+
+static int g_devices = 0;
+static BOOL WINAPI CountDev(GUID*, LPSTR, LPSTR, LPVOID, HMONITOR) { ++g_devices; return TRUE; }
+
+static void test_forwarding_resolves_all_exports() {
+    // build\fwd\ddraw.dll (ours) + build\fwd\ddraw_gog.dll (copy of GOG's), prepared by build_test.bat
+    HMODULE m = LoadLibraryW((ExeDir() + L"fwd\\ddraw.dll").c_str());
+    CHECK(m != nullptr);
+    if (!m) return;
+    const char* names[] = {"AcquireDDThreadLock", "CompleteCreateSysmemSurface", "D3DParseUnknownCommand",
+        "DDInternalLock", "DDInternalUnlock", "DirectDrawCreate", "DirectDrawCreateClipper", "DirectDrawCreateEx",
+        "DirectDrawEnumerateA", "DirectDrawEnumerateExA", "DirectDrawEnumerateExW", "DirectDrawEnumerateW",
+        "DllGetClassObject", "ReleaseDDThreadLock"};
+    for (const char* n : names) {
+        bool ok = GetProcAddress(m, n) != nullptr;
+        if (!ok) printf("  missing export %s\n", n);
+        CHECK(ok);
+    }
+    auto en = (HRESULT(WINAPI*)(LPDDENUMCALLBACKEXA, LPVOID, DWORD))GetProcAddress(m, "DirectDrawEnumerateExA");
+    CHECK(en && en(CountDev, nullptr, 0) == DD_OK);
+    CHECK(g_devices >= 1);
+    std::string log = ReadFileStr(ExeDir() + L"fwd\\gothic_d3d12.log");
+    CHECK(log.find("exe checksum 0x") != std::string::npos);
+}
+
+// Review Important 2: with neither GOG's nor the system ddraw providing an export, the stub jumped to 0.
+static void test_missing_exports_fail_cleanly() {
+    void* fn[kExportCount];
+    ResolveExports(nullptr, nullptr, fn);
+    for (int i = 0; i < kExportCount; ++i) CHECK(fn[i] != nullptr);
+    auto create = (HRESULT(WINAPI*)(GUID*, void**, IUnknown*))fn[5];        // DirectDrawCreate, 12 bytes
+    void* dd = (void*)1;
+    CHECK(create(nullptr, &dd, nullptr) == (HRESULT)0x80004005);
+    auto createEx = (HRESULT(WINAPI*)(GUID*, void**, REFIID, IUnknown*))fn[7];   // DirectDrawCreateEx, 16 bytes
+    CHECK(createEx(nullptr, &dd, IID_IUnknown, nullptr) == (HRESULT)0x80004005);
+    auto lock = (void(WINAPI*)())fn[0];                                     // AcquireDDThreadLock, 0 bytes
+    lock();
+    CHECK(true);   // reaching here with /RTCs-free code and a balanced stack: ret N matched
+}
+
+// Session 2 left an unexplained exit with no WER record: serious exceptions must reach our log.
+static void RaiseHandledAccessViolation() {
+    __try { *(volatile int*)8 = 1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void test_crash_log_records_access_violation() {
+    InstallCrashLog();
+    RaiseHandledAccessViolation();
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("exception C0000005") != std::string::npos);
+}
+
+// Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
+extern "C" __declspec(naked) int __cdecl HookTarget(int) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov eax, [ebp + 8]
+        lea eax, [eax + eax * 2 + 1]
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+static const uint8_t kTargetPrologue[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08};
+static int (__cdecl* g_tramp)(int) = nullptr;
+static int g_detourCalls = 0;
+static int __cdecl HookDetour(int a) { ++g_detourCalls; return g_tramp(a); }
+
+static void test_hook_local_function() {
+    uint8_t before[6]; memcpy(before, (void*)&HookTarget, 6);
+    CHECK(memcmp(before, kTargetPrologue, 6) == 0);
+    int n0 = HookCount();
+    CHECK(InstallJmpHook((uintptr_t)&HookTarget, (void*)&HookDetour, kTargetPrologue, 6, (void**)&g_tramp));
+    CHECK(HookCount() == n0 + 1);
+    CHECK(HookTarget(5) == 16);
+    CHECK(g_detourCalls == 1);
+    RemoveAllHooks();
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);
+    CHECK(HookTarget(2) == 7);
+    CHECK(g_detourCalls == 1);
+}
+
+extern "C" __declspec(naked) int __cdecl HookTarget2(int) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov eax, [ebp + 8]
+        add eax, 100
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+// Review Important 3: one hook of a set failing while the others install leaves the vob sets leaking.
+static void test_hook_set_is_all_or_nothing() {
+    const uint8_t wrong[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10};
+    void* t1 = nullptr; void* t2 = nullptr;
+    HookSpec set[] = {{(uintptr_t)&HookTarget, (void*)&HookDetour, kTargetPrologue, 6, &t1, "first"},
+                      {(uintptr_t)&HookTarget2, (void*)&HookDetour, wrong, 6, &t2, "second"}};
+    int n0 = HookCount();
+    CHECK(!InstallHookSet(set, 2));
+    CHECK(HookCount() == n0);
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);   // first one was not patched either
+    CHECK(t1 == nullptr && t2 == nullptr);
+    set[1].prologue = kTargetPrologue;
+    CHECK(InstallHookSet(set, 2));
+    CHECK(HookCount() == n0 + 2);
+    RemoveAllHooks();
+    CHECK(HookTarget2(1) == 101);
+}
+
+static void test_hook_rejects_mismatched_prologue() {
+    const uint8_t wrong[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10};
+    void* tramp = nullptr;
+    CHECK(!InstallJmpHook((uintptr_t)&HookTarget, (void*)&HookDetour, wrong, 6, &tramp));
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);
+    CHECK(tramp == nullptr);
+}
+
+// ---------------------------------------------------------------- engine probe (simulated engine objects)
+// A fake engine object: vtable slot 0 points at "mov eax, classdef; ret" bytes (never executed, only read).
+struct FakeObj {
+    uint8_t code[8];
+    void* vtable[4];
+    alignas(4) uint8_t mem[0x200];
+    explicit FakeObj(uintptr_t classDef) {
+        memset(mem, 0, sizeof(mem));
+        code[0] = 0xB8; memcpy(code + 1, &classDef, 4); code[5] = 0xC3;
+        vtable[0] = code;
+        *(void**)mem = vtable;
+    }
+    void* ptr() { return mem; }
+    template <class T> void set(size_t off, T v) { memcpy(mem + off, &v, sizeof(T)); }
+};
+
+// Review Important 4: the vob containers are not thread-safe; only the game's main thread may change them.
+static DWORD WINAPI AddFromOtherThread(LPVOID vob) { ProbeOnVobAdded((void*)0x1000, vob); return 0; }
+
+static void test_vob_bookkeeping_only_on_main_thread() {
+    ProbeSetMainThread(GetCurrentThreadId());
+    FakeObj a(1);
+    uint32_t foreign0 = ProbeForeignThreadCalls();
+    HANDLE t = CreateThread(nullptr, 0, AddFromOtherThread, a.ptr(), 0, nullptr);
+    WaitForSingleObject(t, INFINITE); CloseHandle(t);
+    CHECK(VobCount((void*)0x1000) == 0);
+    CHECK(ProbeForeignThreadCalls() == foreign0 + 1);
+    ProbeOnVobAdded((void*)0x1000, a.ptr());
+    CHECK(VobCount((void*)0x1000) == 1);
+    ProbeOnDispose((void*)0x1000);
+}
+
+static void test_classdef_read_without_calling() {
+    FakeObj v(g2::ClassDef_oCNpc);
+    CHECK(ProbeClassDefOf(v.ptr()) == g2::ClassDef_oCNpc);
+}
+
+static void* const kW1 = (void*)0x1000;
+static void* const kW2 = (void*)0x2000;
+
+static void test_vob_set_tracks_add_remove() {
+    ProbeOnDispose(kW1);
+    FakeObj a(1), b(2), c(3);
+    ProbeOnVobAdded(kW1, a.ptr()); ProbeOnVobAdded(kW1, b.ptr()); ProbeOnVobAdded(kW1, c.ptr());
+    ProbeOnVobRemoved(kW1, b.ptr());
+    CHECK(VobCount(kW1) == 2);
+    ProbeOnDispose(kW1);
+}
+
+// Session 1: disposing a small extra world (inventory view) wiped the main level's vob set.
+static void test_vob_sets_are_per_world() {
+    FakeObj a(1), b(2), c(3);
+    ProbeOnVobAdded(kW1, a.ptr()); ProbeOnVobAdded(kW1, b.ptr());
+    ProbeOnVobAdded(kW2, c.ptr());
+    CHECK(VobCount(kW1) == 2 && VobCount(kW2) == 1);
+    CHECK(ProbeSampledWorld() == kW1);          // the largest world is the level
+    ProbeOnDispose(kW2);
+    CHECK(VobCount(kW1) == 2 && VobCount(kW2) == 0);
+    ProbeOnVobRemoved(kW2, a.ptr());             // removal from another world leaves kW1 alone
+    CHECK(VobCount(kW1) == 2);
+    ProbeOnDispose(kW1);
+    CHECK(ProbeSampledWorld() == nullptr);
+}
+
+// Session 1: a VirtualQuery per field read over 23k vobs stalled the game 0.4-0.9 s per sample.
+static void test_sampling_queries_memory_map_rarely() {
+    const int n = 20000, stride = 0x200;
+    FakeObj proto(3);   // supplies the vtable and code bytes every fake vob points at
+    auto block = (uint8_t*)VirtualAlloc(nullptr, (size_t)n * stride, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    for (int i = 0; i < n; ++i) {
+        memcpy(block + (size_t)i * stride, proto.ptr(), sizeof(void*));
+        ProbeOnVobAdded(kW1, block + (size_t)i * stride);
+    }
+    uint32_t q0 = ProbeMemQueries();
+    DWORD t0 = GetTickCount();
+    ProbeSampleNow();
+    DWORD ms = GetTickCount() - t0;
+    uint32_t q = ProbeMemQueries() - q0;
+    printf("  %d vobs: %u memory queries, %lu ms\n", n, q, ms);
+    CHECK(q < 200);
+    CHECK(!ProbeItemDisabled("vobs"));
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("cd00000003=20000") != std::string::npos);
+    ProbeOnDispose(kW1);
+    VirtualFree(block, 0, MEM_RELEASE);
+}
+
+static void test_world_cleared_on_dispose() {
+    auto world = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    auto vob = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ProbeOnFrame(world);
+    ProbeOnVobAdded(world, vob);
+    ProbeOnDispose(world);
+    VirtualFree(world, 0, MEM_RELEASE);
+    VirtualFree(vob, 0, MEM_RELEASE);
+    CHECK(VobCount(world) == 0);
+    ProbeSampleNow();   // must not touch the freed world or vob
+    CHECK(true);
+}
+
+static void test_probe_survives_bad_pointer() {
+    ProbeOnDispose(kW1);
+    auto page = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    ProbeOnVobAdded(kW1, page);
+    for (int i = 0; i < 3; ++i) ProbeSampleNow();
+    CHECK(ProbeItemDisabled("vobs"));
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("probe: vobs faults=3 (disabled)") != std::string::npos);
+    ProbeOnDispose(kW1);
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
+static void test_light_fields_decode() {
+    FakeObj l(g2::ClassDef_zCVobLight);
+    l.set<float>(g2::Vob_WorldPosX, 100.0f); l.set<float>(g2::Vob_WorldPosY, 200.0f); l.set<float>(g2::Vob_WorldPosZ, -300.0f);
+    l.set<uint32_t>(g2::Light_Color, 0xFF8040C0u);
+    l.set<float>(g2::Light_Range, 1500.0f);
+    l.set<uint32_t>(g2::Light_Info, 0x20u);
+    ProbeLight li;
+    CHECK(ProbeDecodeLight(l.ptr(), &li));
+    CHECK(li.info == 0x20u);
+    CHECK(li.range == 1500.0f);
+    CHECK(li.r == 0x80 && li.g == 0x40 && li.b == 0xC0);
+    CHECK(li.pos[0] == 100.0f && li.pos[1] == 200.0f && li.pos[2] == -300.0f);
+    FakeObj notLight(g2::ClassDef_oCItem);
+    CHECK(!ProbeDecodeLight(notLight.ptr(), &li));
+}
+
+int main() {
+    RUN(test_identify_checksum);
+    RUN(test_paths_from_module_dir);
+    RUN(test_unsupported_checksum_passthrough);
+    RUN(test_forwarding_resolves_all_exports);
+    RUN(test_missing_exports_fail_cleanly);
+    RUN(test_crash_log_records_access_violation);
+    RUN(test_hook_local_function);
+    RUN(test_hook_rejects_mismatched_prologue);
+    RUN(test_hook_set_is_all_or_nothing);
+    RUN(test_vob_bookkeeping_only_on_main_thread);
+    RUN(test_classdef_read_without_calling);
+    RUN(test_vob_set_tracks_add_remove);
+    RUN(test_vob_sets_are_per_world);
+    RUN(test_sampling_queries_memory_map_rarely);   // before the bad-pointer test disables "vobs"
+    RUN(test_world_cleared_on_dispose);
+    RUN(test_probe_survives_bad_pointer);
+    RUN(test_light_fields_decode);
+    printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
+    return g_fail;
+}

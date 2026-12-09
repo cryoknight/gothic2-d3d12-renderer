@@ -1,0 +1,55 @@
+// Gothic II NotR 2.6 fix engine addresses and offsets. Values (facts only) taken from
+// reference/GothicMemoryLocations2_6_fix.h; hooked functions are verified by tools/verify_addresses.py.
+#pragma once
+#include <stdint.h>
+
+namespace g2 {
+// ---- hooked functions (thiscall)
+constexpr uintptr_t zCWorld_Render = 0x00621700;              // void zCWorld::Render(zCCamera&)
+constexpr uintptr_t zCWorld_LoadWorld = 0x006270D0;           // int zCWorld::LoadWorld(const zSTRING&, int mode)
+constexpr uintptr_t zCWorld_DisposeWorld = 0x00623D30;        // void zCWorld::DisposeWorld()
+constexpr uintptr_t zCWorld_VobAddedToWorld = 0x00624830;     // void zCWorld::VobAddedToWorld(zCVob*)
+constexpr uintptr_t zCWorld_VobRemovedFromWorld = 0x00624970; // void zCWorld::VobRemovedFromWorld(zCVob*)
+constexpr uintptr_t zCModel_AdvanceAnis = 0x0057CA90;         // void zCModel::AdvanceAnis()
+
+// ---- globals
+constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
+constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
+constexpr uintptr_t OBJ_ActiveSkyController = 0x0099AC8C;  // zCSkyControler*
+constexpr uintptr_t ClassDef_zCVobLight = 0x009A3810;
+constexpr uintptr_t ClassDef_oCNpc = 0x00AB1E20;
+constexpr uintptr_t ClassDef_oCItem = 0x00AB1168;
+
+// ---- zCWorld
+constexpr uintptr_t World_GlobalVobTree = 0x24;
+constexpr uintptr_t World_SkyControllerOutdoor = 0xE4;
+constexpr uintptr_t World_BspTree = 0x1AC;
+// ---- zCBspTree
+constexpr uintptr_t BspTree_SectorList = 0x40;
+// ---- zCVob
+constexpr uintptr_t Vob_TrafoObjToWorld = 0x3C;  // zMAT4 embedded (row-major; pos = column 3), not a pointer
+constexpr uintptr_t Vob_WorldPosX = 0x48;
+constexpr uintptr_t Vob_WorldPosY = 0x58;
+constexpr uintptr_t Vob_WorldPosZ = 0x68;
+constexpr uintptr_t Vob_Type = 0xB0;
+constexpr uintptr_t Vob_HomeWorld = 0xB8;
+constexpr uintptr_t Vob_Flags = 0x104;
+// ---- zCVobLight
+constexpr uintptr_t Light_Color = 0x140;   // zCOLOR, bytes B,G,R,A
+constexpr uintptr_t Light_Range = 0x144;   // float
+constexpr uintptr_t Light_Info = 0x164;    // flags; 0x20 = enabled
+// (Light_MaskEnabled 0x20 removed: probe session 1 found it set on every light.)
+// ---- zCCamera
+constexpr uintptr_t Cam_FarPlane = 0x8FC;
+constexpr uintptr_t Cam_NearPlane = 0x900;
+constexpr uintptr_t Cam_FovH = 0x918;
+constexpr uintptr_t Cam_FovV = 0x91C;
+constexpr uintptr_t Cam_ConnectedVob = 0x920;
+// ---- zCSkyControler_Outdoor
+constexpr uintptr_t Sky_WeatherType = 0x30;
+constexpr uintptr_t Sky_MasterTime = 0x80;
+// (Sky_DayCounter 0x534 removed: probe session 1 read 0.00 across midnight.)
+// ---- zCModel
+constexpr uintptr_t Model_HomeVob = 0x60;
+constexpr uintptr_t Model_NodeList = 0x70;
+}  // namespace g2
