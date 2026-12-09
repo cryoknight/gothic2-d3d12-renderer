@@ -1,0 +1,544 @@
+#define NOMINMAX
+#include "d3d7/d3d7.h"
+#include "d3d7/pixfmt.h"
+#include <algorithm>
+#include <string.h>
+
+// ================================================================= caps
+static void FillPrimCaps(D3DPRIMCAPS& p) {
+    memset(&p, 0, sizeof(p));
+    p.dwSize = sizeof(p);
+    p.dwMiscCaps = D3DPMISCCAPS_MASKZ | D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW;
+    p.dwRasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST | D3DPRASTERCAPS_SUBPIXEL | D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGTABLE |
+                     D3DPRASTERCAPS_MIPMAPLODBIAS | D3DPRASTERCAPS_ZBIAS | D3DPRASTERCAPS_ANISOTROPY | D3DPRASTERCAPS_WFOG | D3DPRASTERCAPS_FOGRANGE |
+                     D3DPRASTERCAPS_ZFOG;
+    p.dwZCmpCaps = p.dwAlphaCmpCaps = D3DPCMPCAPS_NEVER | D3DPCMPCAPS_LESS | D3DPCMPCAPS_EQUAL | D3DPCMPCAPS_LESSEQUAL | D3DPCMPCAPS_GREATER |
+                                      D3DPCMPCAPS_NOTEQUAL | D3DPCMPCAPS_GREATEREQUAL | D3DPCMPCAPS_ALWAYS;
+    p.dwSrcBlendCaps = p.dwDestBlendCaps = D3DPBLENDCAPS_ZERO | D3DPBLENDCAPS_ONE | D3DPBLENDCAPS_SRCCOLOR | D3DPBLENDCAPS_INVSRCCOLOR |
+        D3DPBLENDCAPS_SRCALPHA | D3DPBLENDCAPS_INVSRCALPHA | D3DPBLENDCAPS_DESTALPHA | D3DPBLENDCAPS_INVDESTALPHA | D3DPBLENDCAPS_DESTCOLOR |
+        D3DPBLENDCAPS_INVDESTCOLOR | D3DPBLENDCAPS_SRCALPHASAT | D3DPBLENDCAPS_BOTHSRCALPHA | D3DPBLENDCAPS_BOTHINVSRCALPHA;
+    p.dwShadeCaps = D3DPSHADECAPS_COLORGOURAUDRGB | D3DPSHADECAPS_SPECULARGOURAUDRGB | D3DPSHADECAPS_ALPHAGOURAUDBLEND | D3DPSHADECAPS_FOGGOURAUD |
+                    D3DPSHADECAPS_COLORFLATRGB | D3DPSHADECAPS_SPECULARFLATRGB | D3DPSHADECAPS_ALPHAFLATBLEND | D3DPSHADECAPS_FOGFLAT;
+    p.dwTextureCaps = D3DPTEXTURECAPS_PERSPECTIVE | D3DPTEXTURECAPS_ALPHA | D3DPTEXTURECAPS_TRANSPARENCY | D3DPTEXTURECAPS_PROJECTED;
+    p.dwTextureFilterCaps = D3DPTFILTERCAPS_NEAREST | D3DPTFILTERCAPS_LINEAR | D3DPTFILTERCAPS_MIPNEAREST | D3DPTFILTERCAPS_MIPLINEAR |
+                            D3DPTFILTERCAPS_LINEARMIPNEAREST | D3DPTFILTERCAPS_LINEARMIPLINEAR | D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MINFLINEAR |
+                            D3DPTFILTERCAPS_MINFANISOTROPIC | D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR | D3DPTFILTERCAPS_MAGFPOINT |
+                            D3DPTFILTERCAPS_MAGFLINEAR | D3DPTFILTERCAPS_MAGFANISOTROPIC;
+    p.dwTextureBlendCaps = D3DPTBLENDCAPS_DECAL | D3DPTBLENDCAPS_MODULATE | D3DPTBLENDCAPS_DECALALPHA | D3DPTBLENDCAPS_MODULATEALPHA |
+                           D3DPTBLENDCAPS_COPY | D3DPTBLENDCAPS_ADD;
+    p.dwTextureAddressCaps = D3DPTADDRESSCAPS_WRAP | D3DPTADDRESSCAPS_MIRROR | D3DPTADDRESSCAPS_CLAMP | D3DPTADDRESSCAPS_INDEPENDENTUV;
+}
+
+static void FillDeviceDesc(D3DDEVICEDESC7* x, REFCLSID guid) {
+    memset(x, 0, sizeof(*x));
+    x->dwDevCaps = D3DDEVCAPS_FLOATTLVERTEX | D3DDEVCAPS_EXECUTESYSTEMMEMORY | D3DDEVCAPS_TLVERTEXSYSTEMMEMORY | D3DDEVCAPS_TEXTUREVIDEOMEMORY |
+                   D3DDEVCAPS_DRAWPRIMTLVERTEX | D3DDEVCAPS_CANRENDERAFTERFLIP | D3DDEVCAPS_TEXTURENONLOCALVIDMEM | D3DDEVCAPS_DRAWPRIMITIVES2 |
+                   D3DDEVCAPS_DRAWPRIMITIVES2EX | D3DDEVCAPS_HWRASTERIZATION | D3DDEVCAPS_TEXTURESYSTEMMEMORY | D3DDEVCAPS_CANBLTSYSTONONLOCAL;
+    if (guid == IID_IDirect3DTnLHalDevice) x->dwDevCaps |= D3DDEVCAPS_HWTRANSFORMANDLIGHT;
+    FillPrimCaps(x->dpcLineCaps);
+    FillPrimCaps(x->dpcTriCaps);
+    x->dwDeviceRenderBitDepth = DDBD_16 | DDBD_32;
+    x->dwDeviceZBufferBitDepth = DDBD_16 | DDBD_24 | DDBD_32;
+    x->dwMinTextureWidth = x->dwMinTextureHeight = 1;
+    x->dwMaxTextureWidth = x->dwMaxTextureHeight = 4096;
+    x->dwMaxTextureRepeat = 8192; x->dwMaxTextureAspectRatio = 4096; x->dwMaxAnisotropy = 16;
+    x->dvGuardBandLeft = -16384; x->dvGuardBandTop = -16384; x->dvGuardBandRight = 16383; x->dvGuardBandBottom = 16383;
+    x->dwFVFCaps = D3DFVFCAPS_DONOTSTRIPELEMENTS | 8;
+    x->dwTextureOpCaps = D3DTEXOPCAPS_DISABLE | D3DTEXOPCAPS_SELECTARG1 | D3DTEXOPCAPS_SELECTARG2 | D3DTEXOPCAPS_MODULATE | D3DTEXOPCAPS_MODULATE2X |
+        D3DTEXOPCAPS_MODULATE4X | D3DTEXOPCAPS_ADD | D3DTEXOPCAPS_ADDSIGNED | D3DTEXOPCAPS_ADDSIGNED2X | D3DTEXOPCAPS_SUBTRACT | D3DTEXOPCAPS_ADDSMOOTH |
+        D3DTEXOPCAPS_BLENDDIFFUSEALPHA | D3DTEXOPCAPS_BLENDTEXTUREALPHA | D3DTEXOPCAPS_BLENDFACTORALPHA | D3DTEXOPCAPS_BLENDTEXTUREALPHAPM |
+        D3DTEXOPCAPS_BLENDCURRENTALPHA | D3DTEXOPCAPS_MODULATEALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATECOLOR_ADDALPHA |
+        D3DTEXOPCAPS_MODULATEINVALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATEINVCOLOR_ADDALPHA | D3DTEXOPCAPS_DOTPRODUCT3;
+    x->wMaxTextureBlendStages = 2;
+    x->wMaxSimultaneousTextures = 2;
+    x->dwMaxActiveLights = rd::kMaxLights;
+    x->dvMaxVertexW = 1e10f;
+    x->deviceGUID = guid;
+    x->wMaxUserClipPlanes = 0;
+    x->wMaxVertexBlendMatrices = 0;
+    x->dwVertexProcessingCaps = D3DVTXPCAPS_TEXGEN | D3DVTXPCAPS_MATERIALSOURCE7 | D3DVTXPCAPS_DIRECTIONALLIGHTS |
+                                D3DVTXPCAPS_POSITIONALLIGHTS | D3DVTXPCAPS_LOCALVIEWER;
+}
+
+// ================================================================= Direct3D7
+IUnknown* CreateD3D7(DDraw* dd) {
+    D3D7* d = new D3D7();
+    d->dd = dd;
+    return static_cast<IDirect3D7*>(d);
+}
+
+HRESULT D3D7::EnumDevices(LPD3DENUMDEVICESCALLBACK7 cb, LPVOID ctx) {
+    if (!cb) return DDERR_INVALIDPARAMS;
+    struct Dev { const GUID* g; char desc[48], name[32]; } devs[] = {
+        {&IID_IDirect3DHALDevice, "Direct3D 12 HAL", "Direct3D HAL"},
+        {&IID_IDirect3DTnLHalDevice, "Direct3D 12 T&L HAL", "Direct3D T&L HAL"},
+    };
+    for (auto& d : devs) {
+        D3DDEVICEDESC7 desc;
+        FillDeviceDesc(&desc, *d.g);
+        if (cb(d.desc, d.name, &desc, ctx) == D3DENUMRET_CANCEL) break;
+    }
+    return D3D_OK;
+}
+
+HRESULT D3D7::EnumZBufferFormats(REFCLSID, LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx) {
+    if (!cb) return DDERR_INVALIDPARAMS;
+    struct Z { DWORD bits, zmask, stencilBits, smask; } zs[] = {
+        {16, 0xFFFF, 0, 0}, {32, 0xFFFFFF, 0, 0}, {32, 0xFFFFFF, 8, 0xFF000000}, {32, 0xFFFFFFFF, 0, 0}};
+    for (auto& z : zs) {
+        DDPIXELFORMAT pf = {};
+        pf.dwSize = sizeof(pf);
+        pf.dwFlags = DDPF_ZBUFFER | (z.stencilBits ? DDPF_STENCILBUFFER : 0);
+        pf.dwZBufferBitDepth = z.bits; pf.dwStencilBitDepth = z.stencilBits; pf.dwZBitMask = z.zmask; pf.dwStencilBitMask = z.smask;
+        if (cb(&pf, ctx) == D3DENUMRET_CANCEL) break;
+    }
+    return D3D_OK;
+}
+
+HRESULT D3D7::CreateDevice(REFCLSID c, LPDIRECTDRAWSURFACE7 s, LPDIRECT3DDEVICE7* out) {
+    if (!out) return DDERR_INVALIDPARAMS;
+    Surface* rt = Surface::From(s);
+    Log("CreateDevice %08lX rt=%p %lux%lu", c.Data1, rt, rt ? rt->w : 0, rt ? rt->h : 0);
+    Device7* d = new Device7();
+    d->d3d = this;
+    d->rt = rt;
+    if (rt) rt->AddRef();
+    d->rs[D3DRENDERSTATE_ZENABLE] = rt && rt->zbuffer ? D3DZB_TRUE : D3DZB_FALSE;
+    dd->AddRef();
+    *out = d;
+    return D3D_OK;
+}
+
+HRESULT D3D7::CreateVertexBuffer(LPD3DVERTEXBUFFERDESC d, LPDIRECT3DVERTEXBUFFER7* out, DWORD) {
+    if (!d || !out) return DDERR_INVALIDPARAMS;
+    *out = nullptr;
+    VertexBuffer7* vb = new VertexBuffer7();
+    vb->desc = *d;
+    vb->desc.dwSize = sizeof(vb->desc);
+    if (!DecodeFvf(d->dwFVF, vb->layout)) { Log("CreateVertexBuffer: FVF 0x%lX has no position", d->dwFVF); delete vb; return DDERR_INVALIDPARAMS; }
+    vb->mem.assign((size_t)vb->layout.stride * d->dwNumVertices, 0);
+    *out = vb;
+    return D3D_OK;
+}
+
+// ================================================================= VertexBuffer7
+HRESULT VertexBuffer7::QueryInterface(REFIID riid, LPVOID* ppv) {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_IDirect3DVertexBuffer7) { *ppv = this; AddRef(); return D3D_OK; }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+}
+ULONG VertexBuffer7::Release() { LONG r = InterlockedDecrement(&ref); if (r == 0) { delete this; return 0; } return r; }
+HRESULT VertexBuffer7::Lock(DWORD, LPVOID* p, LPDWORD size) {
+    if (!p) return DDERR_INVALIDPARAMS;
+    *p = mem.data();
+    if (size) *size = (DWORD)mem.size();
+    locked = true;
+    return D3D_OK;
+}
+HRESULT VertexBuffer7::Unlock() {
+    if (!locked) return D3DERR_VERTEXBUFFERUNLOCKFAILED;
+    locked = false;
+    return D3D_OK;
+}
+HRESULT VertexBuffer7::GetVertexBufferDesc(LPD3DVERTEXBUFFERDESC d) {
+    if (!d) return DDERR_INVALIDPARAMS;
+    *d = desc;
+    return D3D_OK;
+}
+
+// ================================================================= Device7
+static void IdentityM(D3DMATRIX& m) { memset(&m, 0, sizeof(m)); m._11 = m._22 = m._33 = m._44 = 1; }
+static inline float F(DWORD v) { float f; memcpy(&f, &v, 4); return f; }
+static inline DWORD FB(float f) { DWORD d; memcpy(&d, &f, 4); return d; }
+static void Col(const D3DCOLORVALUE& c, float* o) { o[0] = c.r; o[1] = c.g; o[2] = c.b; o[3] = c.a; }
+
+Device7::Device7() {
+    IdentityM(world); IdentityM(view); IdentityM(proj);
+    for (auto& m : texm) IdentityM(m);
+    // D3D7 defaults
+    rs[D3DRENDERSTATE_TEXTUREPERSPECTIVE] = TRUE;
+    rs[D3DRENDERSTATE_FILLMODE] = D3DFILL_SOLID; rs[D3DRENDERSTATE_SHADEMODE] = D3DSHADE_GOURAUD;
+    rs[D3DRENDERSTATE_ZWRITEENABLE] = TRUE; rs[D3DRENDERSTATE_LASTPIXEL] = TRUE;
+    rs[D3DRENDERSTATE_SRCBLEND] = D3DBLEND_ONE; rs[D3DRENDERSTATE_DESTBLEND] = D3DBLEND_ZERO;
+    rs[D3DRENDERSTATE_CULLMODE] = D3DCULL_CCW; rs[D3DRENDERSTATE_ZFUNC] = D3DCMP_LESSEQUAL; rs[D3DRENDERSTATE_ALPHAFUNC] = D3DCMP_ALWAYS;
+    rs[D3DRENDERSTATE_FOGEND] = FB(1.0f); rs[D3DRENDERSTATE_FOGDENSITY] = FB(1.0f);
+    rs[D3DRENDERSTATE_TEXTUREFACTOR] = 0xFFFFFFFF; rs[D3DRENDERSTATE_CLIPPING] = TRUE; rs[D3DRENDERSTATE_LIGHTING] = TRUE;
+    rs[D3DRENDERSTATE_COLORVERTEX] = TRUE; rs[D3DRENDERSTATE_LOCALVIEWER] = TRUE;
+    rs[D3DRENDERSTATE_DIFFUSEMATERIALSOURCE] = D3DMCS_COLOR1; rs[D3DRENDERSTATE_SPECULARMATERIALSOURCE] = D3DMCS_COLOR2;
+    rs[D3DRENDERSTATE_AMBIENTMATERIALSOURCE] = D3DMCS_MATERIAL; rs[D3DRENDERSTATE_EMISSIVEMATERIALSOURCE] = D3DMCS_MATERIAL;
+    for (int s = 0; s < 8; s++) {
+        tss[s][D3DTSS_COLOROP] = s == 0 ? D3DTOP_MODULATE : D3DTOP_DISABLE;
+        tss[s][D3DTSS_COLORARG1] = D3DTA_TEXTURE; tss[s][D3DTSS_COLORARG2] = D3DTA_CURRENT;
+        tss[s][D3DTSS_ALPHAOP] = s == 0 ? D3DTOP_SELECTARG1 : D3DTOP_DISABLE;
+        tss[s][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE; tss[s][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+        tss[s][D3DTSS_TEXCOORDINDEX] = s;
+        tss[s][D3DTSS_ADDRESS] = tss[s][D3DTSS_ADDRESSU] = tss[s][D3DTSS_ADDRESSV] = D3DTADDRESS_WRAP;
+        tss[s][D3DTSS_MAGFILTER] = D3DTFG_POINT; tss[s][D3DTSS_MINFILTER] = D3DTFN_POINT; tss[s][D3DTSS_MIPFILTER] = D3DTFP_NONE;
+        tss[s][D3DTSS_MAXANISOTROPY] = 1;
+    }
+    material.diffuse.r = material.diffuse.g = material.diffuse.b = material.diffuse.a = 1;
+}
+
+Device7::~Device7() {
+    for (Surface*& t : tex) if (t) { t->Release(); t = nullptr; }
+    if (rt) rt->Release();
+    if (d3d) d3d->dd->Release();
+}
+
+HRESULT Device7::QueryInterface(REFIID riid, LPVOID* ppv) {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_IDirect3DDevice7) { *ppv = this; AddRef(); return D3D_OK; }
+    Log("Device7::QueryInterface %08lX-%04X not supported", riid.Data1, riid.Data2);
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+}
+ULONG Device7::Release() { LONG r = InterlockedDecrement(&ref); if (r == 0) { delete this; return 0; } return r; }
+
+HRESULT Device7::GetCaps(LPD3DDEVICEDESC7 d) {
+    if (!d) return DDERR_INVALIDPARAMS;
+    FillDeviceDesc(d, IID_IDirect3DTnLHalDevice);
+    return D3D_OK;
+}
+
+HRESULT Device7::EnumTextureFormats(LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx) {
+    if (!cb) return DDERR_INVALIDPARAMS;
+    std::vector<DDPIXELFORMAT> list;
+    DDPIXELFORMAT pf;
+    MakePixelFormat(pf, 16, 0xF800, 0x07E0, 0x001F, 0); list.push_back(pf);
+    MakePixelFormat(pf, 16, 0x7C00, 0x03E0, 0x001F, 0x8000); list.push_back(pf);
+    MakePixelFormat(pf, 16, 0x0F00, 0x00F0, 0x000F, 0xF000); list.push_back(pf);
+    MakePixelFormat(pf, 16, 0x7C00, 0x03E0, 0x001F, 0); list.push_back(pf);
+    MakePixelFormat(pf, 32, 0xFF0000, 0xFF00, 0xFF, 0xFF000000); list.push_back(pf);
+    MakePixelFormat(pf, 32, 0xFF0000, 0xFF00, 0xFF, 0); list.push_back(pf);
+    for (char c : {'1', '2', '3', '4', '5'}) {
+        memset(&pf, 0, sizeof(pf));
+        pf.dwSize = sizeof(pf); pf.dwFlags = DDPF_FOURCC; pf.dwFourCC = MAKEFOURCC('D', 'X', 'T', c);
+        list.push_back(pf);
+    }
+    for (auto& f : list) if (cb(&f, ctx) == D3DENUMRET_CANCEL) break;
+    return D3D_OK;
+}
+
+HRESULT Device7::GetDirect3D(LPDIRECT3D7* p) {
+    if (!p) return DDERR_INVALIDPARAMS;
+    *p = d3d;
+    d3d->AddRef();
+    return D3D_OK;
+}
+
+HRESULT Device7::SetRenderTarget(LPDIRECTDRAWSURFACE7 s, DWORD) {
+    Surface* n = Surface::From(s);
+    if (!n || !n->IsRT()) { Unimpl("Device7::SetRenderTarget(not the back buffer)"); return DDERR_INVALIDPARAMS; }
+    n->AddRef();
+    if (rt) rt->Release();
+    rt = n;
+    return D3D_OK;
+}
+HRESULT Device7::GetRenderTarget(LPDIRECTDRAWSURFACE7* s) {
+    if (!s) return DDERR_INVALIDPARAMS;
+    *s = rt ? rt->S7() : nullptr;
+    if (rt) rt->AddRef();
+    return D3D_OK;
+}
+
+HRESULT Device7::Clear(DWORD n, LPD3DRECT r, DWORD f, D3DCOLOR c, D3DVALUE z, DWORD) {
+    RECT local[16];
+    std::vector<RECT> many;
+    RECT* rects = local;
+    UINT count = 0;
+    if (n && r) {
+        if (n > 16) { many.resize(n); rects = many.data(); }
+        for (DWORD i = 0; i < n; i++) rects[i] = RECT{r[i].x1, r[i].y1, r[i].x2, r[i].y2};
+        count = n;
+    } else if (vp.dwWidth && vp.dwHeight) {
+        local[0] = RECT{(LONG)vp.dwX, (LONG)vp.dwY, (LONG)(vp.dwX + vp.dwWidth), (LONG)(vp.dwY + vp.dwHeight)};
+        count = 1;
+    }
+    rd::Clear(count ? rects : nullptr, count, (f & D3DCLEAR_TARGET) != 0, c, (f & D3DCLEAR_ZBUFFER) != 0, z);
+    return D3D_OK;
+}
+
+static D3DMATRIX* XfSlot(Device7* d, D3DTRANSFORMSTATETYPE t) {
+    switch ((DWORD)t) {
+    case D3DTRANSFORMSTATE_WORLD: return &d->world;
+    case D3DTRANSFORMSTATE_VIEW: return &d->view;
+    case D3DTRANSFORMSTATE_PROJECTION: return &d->proj;
+    default:
+        if ((DWORD)t >= D3DTRANSFORMSTATE_TEXTURE0 && (DWORD)t <= D3DTRANSFORMSTATE_TEXTURE7) return &d->texm[(DWORD)t - D3DTRANSFORMSTATE_TEXTURE0];
+        return nullptr;
+    }
+}
+HRESULT Device7::SetTransform(D3DTRANSFORMSTATETYPE t, LPD3DMATRIX m) {
+    D3DMATRIX* s = XfSlot(this, t);
+    if (!m || !s) return DDERR_INVALIDPARAMS;
+    *s = *m;
+    return D3D_OK;
+}
+HRESULT Device7::GetTransform(D3DTRANSFORMSTATETYPE t, LPD3DMATRIX m) {
+    D3DMATRIX* s = XfSlot(this, t);
+    if (!m || !s) return DDERR_INVALIDPARAMS;
+    *m = *s;
+    return D3D_OK;
+}
+HRESULT Device7::MultiplyTransform(D3DTRANSFORMSTATETYPE t, LPD3DMATRIX m) {
+    D3DMATRIX* s = XfSlot(this, t);
+    if (!m || !s) return DDERR_INVALIDPARAMS;
+    D3DMATRIX r;   // D3D: new = m * current (row vectors)
+    const float* a = &m->_11; const float* b = &s->_11; float* o = &r._11;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) o[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+    *s = r;
+    return D3D_OK;
+}
+
+HRESULT Device7::SetViewport(LPD3DVIEWPORT7 v) { if (!v) return DDERR_INVALIDPARAMS; vp = *v; return D3D_OK; }
+HRESULT Device7::GetViewport(LPD3DVIEWPORT7 v) {
+    if (!v) return DDERR_INVALIDPARAMS;
+    *v = vp;
+    if (!v->dwWidth) { UINT w, h; rd::GetRTSize(w, h); v->dwWidth = w; v->dwHeight = h; v->dvMaxZ = 1; }
+    return D3D_OK;
+}
+HRESULT Device7::SetMaterial(LPD3DMATERIAL7 m) { if (!m) return DDERR_INVALIDPARAMS; material = *m; return D3D_OK; }
+HRESULT Device7::GetMaterial(LPD3DMATERIAL7 m) { if (!m) return DDERR_INVALIDPARAMS; *m = material; return D3D_OK; }
+
+HRESULT Device7::SetLight(DWORD i, LPD3DLIGHT7 l) {
+    if (!l || i > 4096) return DDERR_INVALIDPARAMS;
+    if (i >= lights.size()) lights.resize(i + 1);
+    lights[i].l = *l;
+    lights[i].set = true;
+    return D3D_OK;
+}
+HRESULT Device7::GetLight(DWORD i, LPD3DLIGHT7 l) {
+    if (!l || i >= lights.size() || !lights[i].set) return DDERR_INVALIDPARAMS;
+    *l = lights[i].l;
+    return D3D_OK;
+}
+HRESULT Device7::LightEnable(DWORD i, BOOL on) {
+    if (i > 4096) return DDERR_INVALIDPARAMS;
+    if (i >= lights.size()) lights.resize(i + 1);
+    LightSlot& s = lights[i];
+    if (!s.set) {   // D3D7: enabling a light never set gives the default (white directional down +z)
+        memset(&s.l, 0, sizeof(s.l));
+        s.l.dltType = D3DLIGHT_DIRECTIONAL;
+        s.l.dcvDiffuse.r = s.l.dcvDiffuse.g = s.l.dcvDiffuse.b = 1;
+        s.l.dvDirection.z = 1;
+        s.set = true;
+    }
+    s.on = on != FALSE;
+    return D3D_OK;
+}
+HRESULT Device7::GetLightEnable(DWORD i, BOOL* on) {
+    if (!on || i >= lights.size() || !lights[i].set) return DDERR_INVALIDPARAMS;
+    *on = lights[i].on;
+    return D3D_OK;
+}
+
+HRESULT Device7::SetRenderState(D3DRENDERSTATETYPE s, DWORD v) {
+    if ((DWORD)s >= 256) return DDERR_INVALIDPARAMS;
+    rs[s] = v;
+    switch (s) {
+    case D3DRENDERSTATE_STENCILENABLE: if (v) Unimpl("SetRenderState(STENCILENABLE=1)"); break;
+    case D3DRENDERSTATE_COLORKEYENABLE: if (v) Unimpl("SetRenderState(COLORKEYENABLE=1)"); break;
+    case D3DRENDERSTATE_VERTEXBLEND: if (v) Unimpl("SetRenderState(VERTEXBLEND)"); break;
+    default: break;
+    }
+    return D3D_OK;
+}
+HRESULT Device7::GetRenderState(D3DRENDERSTATETYPE s, LPDWORD v) {
+    if (!v || (DWORD)s >= 256) return DDERR_INVALIDPARAMS;
+    *v = rs[s];
+    return D3D_OK;
+}
+
+HRESULT Device7::PreLoad(LPDIRECTDRAWSURFACE7 s) {
+    if (Surface* t = Surface::From(s)) t->GpuTexture();
+    return D3D_OK;
+}
+
+HRESULT Device7::GetClipStatus(LPD3DCLIPSTATUS c) {
+    if (!c) return DDERR_INVALIDPARAMS;
+    memset(c, 0, sizeof(*c));
+    return D3D_OK;
+}
+
+HRESULT Device7::GetTexture(DWORD st, LPDIRECTDRAWSURFACE7* t) {
+    if (!t || st >= 8) return DDERR_INVALIDPARAMS;
+    *t = tex[st] ? tex[st]->S7() : nullptr;
+    if (tex[st]) tex[st]->AddRef();
+    return D3D_OK;
+}
+HRESULT Device7::SetTexture(DWORD st, LPDIRECTDRAWSURFACE7 t) {
+    if (st >= 8) return DDERR_INVALIDPARAMS;
+    Surface* s = Surface::From(t);
+    if (s == tex[st]) return D3D_OK;
+    if (s) s->AddRef();
+    if (tex[st]) tex[st]->Release();
+    tex[st] = s;
+    return D3D_OK;
+}
+HRESULT Device7::GetTextureStageState(DWORD st, D3DTEXTURESTAGESTATETYPE s, LPDWORD v) {
+    if (!v || st >= 8 || (DWORD)s >= 32) return DDERR_INVALIDPARAMS;
+    *v = tss[st][s];
+    return D3D_OK;
+}
+HRESULT Device7::SetTextureStageState(DWORD st, D3DTEXTURESTAGESTATETYPE s, DWORD v) {
+    if (st >= 8 || (DWORD)s >= 32) return DDERR_INVALIDPARAMS;
+    tss[st][s] = v;
+    if (s == D3DTSS_ADDRESS) { tss[st][D3DTSS_ADDRESSU] = v; tss[st][D3DTSS_ADDRESSV] = v; }
+    return D3D_OK;
+}
+
+// ---------------------------------------------------------------- state -> rd::DrawState
+void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
+    s.blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? 1 : 0;
+    s.srcBlend = s.blend ? (uint8_t)rs[D3DRENDERSTATE_SRCBLEND] : D3DBLEND_ONE;
+    s.dstBlend = s.blend ? (uint8_t)rs[D3DRENDERSTATE_DESTBLEND] : D3DBLEND_ZERO;
+    Surface* z = rt ? (rt->zbuffer ? rt->zbuffer : (rt->owner ? rt->owner->zbuffer : nullptr)) : nullptr;
+    s.zEnable = (rs[D3DRENDERSTATE_ZENABLE] && z) ? 1 : 0;
+    s.zWrite = s.zEnable && rs[D3DRENDERSTATE_ZWRITEENABLE] ? 1 : 0;
+    s.zFunc = s.zEnable ? (uint8_t)rs[D3DRENDERSTATE_ZFUNC] : (uint8_t)D3DCMP_ALWAYS;
+    s.cull = (uint8_t)rs[D3DRENDERSTATE_CULLMODE];
+    s.zbias = (int32_t)std::min<DWORD>(rs[D3DRENDERSTATE_ZBIAS], 16);
+
+    s.vmode = l.rhw ? rd::VM_SCREEN : rd::VM_WORLD;
+    s.hasNormal = l.oNormal >= 0; s.hasDiffuse = l.oDiffuse >= 0; s.hasSpecular = l.oSpecular >= 0;
+    s.lighting = !l.rhw && rs[D3DRENDERSTATE_LIGHTING] ? 1 : 0;
+    s.colorVertex = rs[D3DRENDERSTATE_COLORVERTEX] ? 1 : 0;
+    s.specularEnable = rs[D3DRENDERSTATE_SPECULARENABLE] ? 1 : 0;
+    s.rangeFog = rs[D3DRENDERSTATE_RANGEFOGENABLE] ? 1 : 0;
+    s.diffuseSrc = (uint8_t)rs[D3DRENDERSTATE_DIFFUSEMATERIALSOURCE];
+    s.ambientSrc = (uint8_t)rs[D3DRENDERSTATE_AMBIENTMATERIALSOURCE];
+    s.specularSrc = (uint8_t)rs[D3DRENDERSTATE_SPECULARMATERIALSOURCE];
+    s.emissiveSrc = (uint8_t)rs[D3DRENDERSTATE_EMISSIVEMATERIALSOURCE];
+    memcpy(s.world, &world, 64); memcpy(s.view, &view, 64); memcpy(s.proj, &proj, 64);
+    memcpy(s.texm[0], &texm[0], 64); memcpy(s.texm[1], &texm[1], 64);
+    s.viewport = rd::Viewport{(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight, vp.dvMinZ, vp.dvMaxZ};
+    if (!vp.dwWidth || !vp.dwHeight) s.viewport = rd::Viewport{};
+    s.ambient = rs[D3DRENDERSTATE_AMBIENT];
+    Col(material.diffuse, s.material.diffuse); Col(material.ambient, s.material.ambient);
+    Col(material.specular, s.material.specular); Col(material.emissive, s.material.emissive);
+    s.material.power = material.power;
+    s.numLights = 0;
+    if (s.lighting) {
+        for (size_t i = 0; i < lights.size() && s.numLights < rd::kMaxLights; i++) {
+            const LightSlot& ls = lights[i];
+            if (!ls.on) continue;
+            const D3DLIGHT7& d = ls.l;
+            rd::Light& o = s.lights[s.numLights++];
+            o.type = d.dltType;
+            Col(d.dcvDiffuse, o.diffuse); Col(d.dcvSpecular, o.specular); Col(d.dcvAmbient, o.ambient);
+            o.pos[0] = d.dvPosition.x; o.pos[1] = d.dvPosition.y; o.pos[2] = d.dvPosition.z;
+            o.dir[0] = d.dvDirection.x; o.dir[1] = d.dvDirection.y; o.dir[2] = d.dvDirection.z;
+            o.range = d.dvRange; o.falloff = d.dvFalloff;
+            o.att0 = d.dvAttenuation0; o.att1 = d.dvAttenuation1; o.att2 = d.dvAttenuation2;
+            o.theta = d.dvTheta; o.phi = d.dvPhi;
+        }
+        size_t on = 0;
+        for (auto& ls : lights) on += ls.on;
+        if (on > (size_t)rd::kMaxLights) LOG_ONCE("more than %d lights enabled (%u); extra lights ignored", rd::kMaxLights, (unsigned)on);
+    }
+    s.fog = rs[D3DRENDERSTATE_FOGENABLE] ? 1 : 0;
+    s.fogTable = (uint8_t)rs[D3DRENDERSTATE_FOGTABLEMODE];
+    s.fogVertex = (uint8_t)rs[D3DRENDERSTATE_FOGVERTEXMODE];
+    s.fogStart = F(rs[D3DRENDERSTATE_FOGSTART]); s.fogEnd = F(rs[D3DRENDERSTATE_FOGEND]); s.fogDensity = F(rs[D3DRENDERSTATE_FOGDENSITY]);
+    s.fogColor = rs[D3DRENDERSTATE_FOGCOLOR];
+
+    bool enabled = true;
+    for (int i = 0; i < 2; i++) {
+        rd::Stage& st = s.stage[i];
+        enabled = enabled && tss[i][D3DTSS_COLOROP] != D3DTOP_DISABLE;
+        st.colorOp = enabled ? (uint8_t)tss[i][D3DTSS_COLOROP] : (uint8_t)D3DTOP_DISABLE;
+        st.colorArg1 = (uint8_t)tss[i][D3DTSS_COLORARG1]; st.colorArg2 = (uint8_t)tss[i][D3DTSS_COLORARG2];
+        st.alphaOp = enabled ? (uint8_t)tss[i][D3DTSS_ALPHAOP] : (uint8_t)D3DTOP_DISABLE;
+        st.alphaArg1 = (uint8_t)tss[i][D3DTSS_ALPHAARG1]; st.alphaArg2 = (uint8_t)tss[i][D3DTSS_ALPHAARG2];
+        DWORD tci = tss[i][D3DTSS_TEXCOORDINDEX];
+        if ((tci & 0xFFFF) > 1) { LOG_ONCE("texture coordinate set %lu used (only sets 0-1 supported)", tci & 0xFFFF); tci &= ~0xFFFFu; }
+        st.texCoordIndex = tci;
+        st.ttf = tss[i][D3DTSS_TEXTURETRANSFORMFLAGS];
+        Surface* t = enabled ? tex[i] : nullptr;
+        s.tex[i] = t ? t->GpuTexture() : nullptr;
+        rd::Sampler& sm = s.samp[i];
+        sm.addrU = (uint8_t)tss[i][D3DTSS_ADDRESSU]; sm.addrV = (uint8_t)tss[i][D3DTSS_ADDRESSV];
+        sm.mag = (uint8_t)tss[i][D3DTSS_MAGFILTER]; sm.min = (uint8_t)tss[i][D3DTSS_MINFILTER]; sm.mip = (uint8_t)tss[i][D3DTSS_MIPFILTER];
+        sm.maxAniso = (uint8_t)std::min<DWORD>(16, std::max<DWORD>(1, tss[i][D3DTSS_MAXANISOTROPY]));
+        if (t && t->root->chain.empty()) sm.mip = D3DTFP_NONE;
+    }
+    s.alphaFunc = rs[D3DRENDERSTATE_ALPHATESTENABLE] ? (uint8_t)rs[D3DRENDERSTATE_ALPHAFUNC] : 0;
+    s.alphaRef = (uint8_t)rs[D3DRENDERSTATE_ALPHAREF];
+    s.tfactor = rs[D3DRENDERSTATE_TEXTUREFACTOR];
+}
+
+// ---------------------------------------------------------------- draws
+HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
+    if (!v || !nv) return D3D_OK;
+    FvfLayout l;
+    if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }
+    DWORD count = index ? ni : nv;
+    bool list = pt == D3DPT_TRIANGLELIST || pt == D3DPT_LINELIST || pt == D3DPT_POINTLIST;
+    if (!list && !index && nv > 65536) { LOG_ONCE("non-list draw with %lu vertices skipped", nv); return D3D_OK; }
+
+    verts.resize(nv);
+    for (DWORD i = 0; i < nv; i++) FetchVertex(l, v + (size_t)i * l.stride, verts[i]);
+
+    idx.clear();
+    auto at = [&](DWORD k) -> uint16_t { DWORD i = index ? index[k] : k; return (uint16_t)(i < nv ? i : 0); };
+    uint8_t topo = rd::TOPO_TRI;
+    switch (pt) {
+    case D3DPT_TRIANGLELIST:
+        if (index) for (DWORD k = 0; k + 2 < count; k += 3) { idx.push_back(at(k)); idx.push_back(at(k + 1)); idx.push_back(at(k + 2)); }
+        break;
+    case D3DPT_TRIANGLEFAN:
+        for (DWORD k = 2; k < count; k++) { idx.push_back(at(0)); idx.push_back(at(k - 1)); idx.push_back(at(k)); }
+        break;
+    case D3DPT_TRIANGLESTRIP:
+        for (DWORD k = 2; k < count; k++) {
+            if (k & 1) { idx.push_back(at(k - 1)); idx.push_back(at(k - 2)); idx.push_back(at(k)); }
+            else { idx.push_back(at(k - 2)); idx.push_back(at(k - 1)); idx.push_back(at(k)); }
+        }
+        break;
+    case D3DPT_LINELIST:
+        topo = rd::TOPO_LINE;
+        if (index) for (DWORD k = 0; k + 1 < count; k += 2) { idx.push_back(at(k)); idx.push_back(at(k + 1)); }
+        break;
+    case D3DPT_LINESTRIP:
+        topo = rd::TOPO_LINE;
+        for (DWORD k = 1; k < count; k++) { idx.push_back(at(k - 1)); idx.push_back(at(k)); }
+        break;
+    case D3DPT_POINTLIST:
+        topo = rd::TOPO_POINT;
+        if (index) for (DWORD k = 0; k < count; k++) idx.push_back(at(k));
+        break;
+    default:
+        return DDERR_INVALIDPARAMS;
+    }
+    BuildState(state, l);
+    state.topo = topo;
+    if (idx.empty()) {
+        if (!list || index) return D3D_OK;   // fewer vertices than one primitive
+        DWORD per = pt == D3DPT_TRIANGLELIST ? 3 : pt == D3DPT_LINELIST ? 2 : 1;
+        UINT n = (UINT)(nv - nv % per);
+        if (n) rd::Draw(state, verts.data(), n, nullptr, 0);
+    } else {
+        rd::Draw(state, verts.data(), nv, idx.data(), (UINT)idx.size());
+    }
+    return D3D_OK;
+}
+
+HRESULT Device7::DrawPrimitive(D3DPRIMITIVETYPE pt, DWORD fvf, LPVOID v, DWORD nv, DWORD) {
+    return DrawImpl(pt, fvf, (const uint8_t*)v, nv, nullptr, 0);
+}
+HRESULT Device7::DrawIndexedPrimitive(D3DPRIMITIVETYPE pt, DWORD fvf, LPVOID v, DWORD nv, LPWORD i, DWORD ni, DWORD) {
+    if (!i) return DDERR_INVALIDPARAMS;
+    return DrawImpl(pt, fvf, (const uint8_t*)v, nv, i, ni);
+}
+HRESULT Device7::DrawPrimitiveVB(D3DPRIMITIVETYPE pt, LPDIRECT3DVERTEXBUFFER7 vbp, DWORD start, DWORD nv, DWORD) {
+    VertexBuffer7* vb = VertexBuffer7::From(vbp);
+    if (!vb || (size_t)start + nv > vb->desc.dwNumVertices) return DDERR_INVALIDPARAMS;
+    return DrawImpl(pt, vb->desc.dwFVF, vb->mem.data() + (size_t)start * vb->layout.stride, nv, nullptr, 0);
+}
+HRESULT Device7::DrawIndexedPrimitiveVB(D3DPRIMITIVETYPE pt, LPDIRECT3DVERTEXBUFFER7 vbp, DWORD start, DWORD nv, LPWORD i, DWORD ni, DWORD) {
+    VertexBuffer7* vb = VertexBuffer7::From(vbp);
+    if (!vb || !i || (size_t)start + nv > vb->desc.dwNumVertices) return DDERR_INVALIDPARAMS;
+    return DrawImpl(pt, vb->desc.dwFVF, vb->mem.data() + (size_t)start * vb->layout.stride, nv, i, ni);
+}

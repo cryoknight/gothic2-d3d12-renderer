@@ -1,6 +1,8 @@
 // Tests for our DirectDraw 7 / Direct3D 7 objects on the rd backend (hidden window, nothing is shown or focused).
 #include "common.h"
 #include "d3d7/ddraw7.h"
+#include "d3d7/d3d7.h"
+#include "d3d7/fvf.h"
 #include "rd/renderer.h"
 #include <stdio.h>
 #include <string.h>
@@ -247,6 +249,321 @@ static void test_device_identifier() {
     CHECK(g_dd->GetCaps(&caps, nullptr) == DD_OK && (caps.dwCaps & DDCAPS_3D));
 }
 
+// ================================================================= Direct3D 7 (Task 4)
+static IDirect3D7* g_d3d;
+static IDirect3DDevice7* g_dev;
+
+static bool NearC(uint32_t a, uint32_t b, int tol) {
+    for (int s = 0; s < 24; s += 8) {
+        int d = (int)((a >> s) & 0xFF) - (int)((b >> s) & 0xFF);
+        if (d < -tol || d > tol) return false;
+    }
+    return true;
+}
+#define CHECKNEAR(x, y, v, tol) do { uint32_t _p = Pixel(x, y); if (!NearC(_p, v, tol)) { printf("  FAIL %s:%d: Pixel(%d,%d) = %08X, want ~%08X\n", __FILE__, __LINE__, x, y, _p, (uint32_t)(v)); ++g_failed; } } while (0)
+
+static DWORD FBits(float f) { DWORD d; memcpy(&d, &f, 4); return d; }
+static void Identity(D3DMATRIX& m) { memset(&m, 0, sizeof(m)); m._11 = m._22 = m._33 = m._44 = 1; }
+
+// Known state: no lighting, no z, no culling, stage 0 = diffuse, full-target viewport, identity transforms.
+static void ResetState() {
+    g_dev->SetRenderState(D3DRENDERSTATE_LIGHTING, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ZENABLE, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHATESTENABLE, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_FOGENABLE, FALSE);
+    g_dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    g_dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    g_dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    g_dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+    g_dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    g_dev->SetTexture(0, nullptr);
+    D3DVIEWPORT7 vp = {0, 0, W, H, 0, 1};
+    g_dev->SetViewport(&vp);
+    D3DMATRIX m; Identity(m);
+    g_dev->SetTransform(D3DTRANSFORMSTATE_WORLD, &m);
+    g_dev->SetTransform(D3DTRANSFORMSTATE_VIEW, &m);
+    g_dev->SetTransform(D3DTRANSFORMSTATE_PROJECTION, &m);
+    g_dev->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1.0f, 0);
+}
+
+struct TLV { float x, y, z, rhw; DWORD dif, spec; float u, v; };   // FVF 0x1C4
+struct LV { float x, y, z; DWORD dif; float u, v; };                // FVF 0x142
+
+static HRESULT WINAPI FindTnl(LPSTR, LPSTR, LPD3DDEVICEDESC7 d, LPVOID ctx) {
+    if (d->deviceGUID == IID_IDirect3DTnLHalDevice && (d->dwDevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT)) *(bool*)ctx = true;
+    return D3DENUMRET_OK;
+}
+static void test_enum_devices_offers_tnl_hal() {
+    CHECK(g_dd->QueryInterface(IID_IDirect3D7, (void**)&g_d3d) == DD_OK && g_d3d);
+    if (!g_d3d) return;
+    bool tnl = false;
+    CHECK(g_d3d->EnumDevices(FindTnl, &tnl) == D3D_OK);
+    CHECK(tnl);
+    CHECK(g_d3d->CreateDevice(IID_IDirect3DTnLHalDevice, g_back, &g_dev) == D3D_OK && g_dev);
+    if (!g_dev) return;
+    D3DDEVICEDESC7 caps = {};
+    CHECK(g_dev->GetCaps(&caps) == D3D_OK && caps.dwMaxActiveLights >= 8 && caps.wMaxSimultaneousTextures >= 2);
+}
+
+static HRESULT WINAPI CollectFormats(LPDDPIXELFORMAT pf, LPVOID ctx) { ((std::vector<DDPIXELFORMAT>*)ctx)->push_back(*pf); return D3DENUMRET_OK; }
+static void test_enum_texture_formats_includes_dxt() {
+    if (!g_dev) { CHECK(false); return; }
+    std::vector<DDPIXELFORMAT> f;
+    CHECK(g_dev->EnumTextureFormats(CollectFormats, &f) == D3D_OK);
+    bool dxt1 = false, dxt3 = false, r565 = false, a4444 = false;
+    for (auto& p : f) {
+        dxt1 |= (p.dwFlags & DDPF_FOURCC) && p.dwFourCC == MAKEFOURCC('D', 'X', 'T', '1');
+        dxt3 |= (p.dwFlags & DDPF_FOURCC) && p.dwFourCC == MAKEFOURCC('D', 'X', 'T', '3');
+        r565 |= (p.dwFlags & DDPF_RGB) && p.dwRGBBitCount == 16 && p.dwRBitMask == 0xF800;
+        a4444 |= (p.dwFlags & DDPF_RGB) && p.dwRGBBitCount == 16 && p.dwRGBAlphaBitMask == 0xF000;
+    }
+    CHECK(dxt1 && dxt3 && r565 && a4444);
+}
+
+// Every FVF the trace saw (docs/logs/d3d7-trace-summary.md).
+static void test_fvf_decode() {
+    struct Case { DWORD fvf, stride; bool rhw; int nrm, dif, spec; DWORD ntex, t0, t1; } cases[] = {
+        {0x1C4, 32, true, -1, 16, 20, 1, 24, 0},
+        {0x112, 32, false, 12, -1, -1, 1, 24, 0},
+        {0x242, 32, false, -1, 12, -1, 2, 16, 24},
+        {0x144, 28, true, -1, 16, -1, 1, 20, 0},
+        {0x252, 44, false, 12, 24, -1, 2, 28, 36},
+        {0x142, 24, false, -1, 12, -1, 1, 16, 0},
+    };
+    for (auto& c : cases) {
+        FvfLayout l;
+        bool ok = DecodeFvf(c.fvf, l);
+        bool good = ok && l.stride == c.stride && l.rhw == c.rhw && l.oNormal == c.nrm && l.oDiffuse == c.dif && l.oSpecular == c.spec &&
+                    l.nTex == c.ntex && l.oTex[0] == c.t0 && (c.ntex < 2 || l.oTex[1] == c.t1);
+        if (!good) printf("  FVF 0x%lX decoded wrong (stride %lu)\n", c.fvf, l.stride);
+        CHECK(good);
+    }
+    FvfLayout l;
+    DecodeFvf(0x252, l);
+    float raw[11] = {1, 2, 3, 0, 0, -1, 0, 0.25f, 0.5f, 0.75f, 1.0f};
+    DWORD c = 0xFF112233; memcpy(&raw[6], &c, 4);
+    rd::Vtx v;
+    FetchVertex(l, (const uint8_t*)raw, v);
+    CHECK(v.x == 1 && v.y == 2 && v.z == 3 && v.nz == -1 && v.dif == 0xFF112233 && v.u0 == 0.25f && v.v0 == 0.5f && v.u1 == 0.75f && v.v1 == 1.0f);
+    CHECK(!DecodeFvf(0x40, l));   // no position
+}
+
+static void test_draw_indexed_xyzrhw() {
+    if (!g_dev) { CHECK(false); return; }
+    ResetState();
+    CHECK(g_dev->BeginScene() == D3D_OK);
+    TLV q[4] = {{0, 0, 0.5f, 1, 0xFF0000FF}, {W, 0, 0.5f, 1, 0xFF0000FF}, {0, H, 0.5f, 1, 0xFF0000FF}, {W, H, 0.5f, 1, 0xFF0000FF}};
+    WORD idx[6] = {0, 1, 2, 2, 1, 3};
+    CHECK(g_dev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0x1C4, q, 4, idx, 6, 0) == D3D_OK);
+    CHECKPX(60, 60, 0xFF0000FF);
+    // a fan over the left half (Gothic's most common draw)
+    TLV f[4] = {{0, 0, 0.5f, 1, 0xFFFF0000}, {W / 2, 0, 0.5f, 1, 0xFFFF0000}, {W / 2, H, 0.5f, 1, 0xFFFF0000}, {0, H, 0.5f, 1, 0xFFFF0000}};
+    CHECK(g_dev->DrawPrimitive(D3DPT_TRIANGLEFAN, 0x1C4, f, 4, 0) == D3D_OK);
+    CHECKPX(10, 50, 0xFFFF0000);
+    CHECKPX(50, 50, 0xFF0000FF);
+    // a strip: both triangles drawn whatever their winding when culling is off
+    TLV s[4] = {{0, 0, 0.5f, 1, 0xFF00FF00}, {W, 0, 0.5f, 1, 0xFF00FF00}, {0, 8, 0.5f, 1, 0xFF00FF00}, {W, 8, 0.5f, 1, 0xFF00FF00}};
+    CHECK(g_dev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0x1C4, s, 4, 0) == D3D_OK);
+    CHECKPX(2, 6, 0xFF00FF00);
+    CHECKPX(60, 2, 0xFF00FF00);
+    CHECK(g_dev->EndScene() == D3D_OK);
+}
+
+static void test_draw_xyz_with_transforms() {
+    if (!g_dev) { CHECK(false); return; }
+    ResetState();
+    // a quad over the left half in clip space, moved right by the WORLD matrix
+    LV v[6] = {{-1, 1, 0.5f, 0xFF00FF00}, {0, 1, 0.5f, 0xFF00FF00}, {-1, -1, 0.5f, 0xFF00FF00},
+               {-1, -1, 0.5f, 0xFF00FF00}, {0, 1, 0.5f, 0xFF00FF00}, {0, -1, 0.5f, 0xFF00FF00}};
+    D3DMATRIX m; Identity(m); m._41 = 1;
+    g_dev->SetTransform(D3DTRANSFORMSTATE_WORLD, &m);
+    CHECK(g_dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0x142, v, 6, 0) == D3D_OK);
+    CHECKPX(48, 32, 0xFF00FF00);
+    CHECKPX(16, 32, 0xFF000000);
+    // GetTransform returns what was set; a viewport over the top-left quarter scales the draw
+    D3DMATRIX g;
+    CHECK(g_dev->GetTransform(D3DTRANSFORMSTATE_WORLD, &g) == D3D_OK && g._41 == 1);
+    g_dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF000000, 1, 0);
+    D3DVIEWPORT7 vp = {0, 0, W / 2, H / 2, 0, 1};
+    g_dev->SetViewport(&vp);
+    g_dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0x142, v, 6, 0);
+    CHECKPX(24, 16, 0xFF00FF00);
+    CHECKPX(8, 16, 0xFF000000);
+    CHECKPX(48, 48, 0xFF000000);
+}
+
+static void test_vertex_buffer_lock_draw() {
+    if (!g_d3d || !g_dev) { CHECK(false); return; }
+    ResetState();
+    D3DVERTEXBUFFERDESC d = {sizeof(d), D3DVBCAPS_WRITEONLY, 0x142, 9};
+    IDirect3DVertexBuffer7* vb = nullptr;
+    CHECK(g_d3d->CreateVertexBuffer(&d, &vb, 0) == D3D_OK && vb);
+    if (!vb) return;
+    LV* p = nullptr; DWORD size = 0;
+    CHECK(vb->Lock(DDLOCK_WAIT | DDLOCK_WRITEONLY | DDLOCK_DISCARDCONTENTS, (void**)&p, &size) == D3D_OK && p && size == 9 * sizeof(LV));
+    if (!p) return;
+    // vertices 0-1 are junk; the quad starts at vertex 2
+    LV q[6] = {{99, 99, 0, 0}, {99, 99, 0, 0}, {-1, 1, 0.5f, 0xFFFFFF00}, {1, 1, 0.5f, 0xFFFFFF00}, {-1, -1, 0.5f, 0xFFFFFF00}, {1, -1, 0.5f, 0xFFFFFF00}};
+    memcpy(p, q, sizeof(q));
+    CHECK(vb->Unlock() == D3D_OK);
+    WORD idx[6] = {0, 1, 2, 2, 1, 3};
+    CHECK(g_dev->DrawIndexedPrimitiveVB(D3DPT_TRIANGLELIST, vb, 2, 4, idx, 6, 0) == D3D_OK);
+    CHECKPX(32, 32, 0xFFFFFF00);
+    D3DVERTEXBUFFERDESC back = {sizeof(back)};
+    CHECK(vb->GetVertexBufferDesc(&back) == D3D_OK && back.dwFVF == 0x142 && back.dwNumVertices == 9);
+    CHECK(vb->Optimize(g_dev, 0) == D3D_OK);
+    // NOOVERWRITE: append a red triangle after the quad and draw only it
+    CHECK(vb->Lock(DDLOCK_WAIT | DDLOCK_NOOVERWRITE, (void**)&p, &size) == D3D_OK);
+    LV t[3] = {{-1, 1, 0.5f, 0xFFFF0000}, {1, 1, 0.5f, 0xFFFF0000}, {1, -1, 0.5f, 0xFFFF0000}};   // upper-right half
+    memcpy(p + 6, t, sizeof(t));
+    vb->Unlock();
+    g_dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF000000, 1, 0);
+    CHECK(g_dev->DrawPrimitiveVB(D3DPT_TRIANGLELIST, vb, 6, 3, 0) == D3D_OK);   // vertices 6-8
+    CHECKPX(60, 4, 0xFFFF0000);
+    CHECKPX(2, 62, 0xFF000000);
+    vb->Release();
+}
+
+static void Quad(DWORD color, float z = 0.5f) {
+    TLV q[4] = {{0, 0, z, 1, color}, {W, 0, z, 1, color}, {W, H, z, 1, color}, {0, H, z, 1, color}};
+    g_dev->DrawPrimitive(D3DPT_TRIANGLEFAN, 0x1C4, q, 4, 0);
+}
+
+static void test_alpha_test_and_blend_states() {
+    if (!g_dev) { CHECK(false); return; }
+    ResetState();
+    Quad(0xFFFFFFFF);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_SRCBLEND, D3DBLEND_SRCALPHA);
+    g_dev->SetRenderState(D3DRENDERSTATE_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    Quad(0x80FF0000);
+    CHECKNEAR(10, 10, 0xFFFF7F7F, 2);
+    // alpha test GREATER 0x90 rejects alpha 0x80
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHATESTENABLE, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHAREF, 0x90);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHAFUNC, D3DCMP_GREATER);
+    Quad(0x800000FF);
+    CHECKNEAR(10, 10, 0xFFFF7F7F, 2);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHAREF, 0x70);
+    Quad(0x800000FF);
+    CHECKPX(10, 10, 0xFF0000FF);
+    // additive (ONE, ONE)
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHATESTENABLE, FALSE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ALPHABLENDENABLE, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_SRCBLEND, D3DBLEND_ONE);
+    g_dev->SetRenderState(D3DRENDERSTATE_DESTBLEND, D3DBLEND_ONE);
+    Quad(0xFF00FF00);
+    CHECKPX(10, 10, 0xFF00FFFF);
+    // depth: a farther quad behind a nearer one is rejected (Z buffer attached to the back buffer)
+    ResetState();
+    g_dev->SetRenderState(D3DRENDERSTATE_ZENABLE, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ZWRITEENABLE, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_ZFUNC, D3DCMP_LESSEQUAL);
+    Quad(0xFF00FF00, 0.3f);
+    Quad(0xFFFF0000, 0.6f);
+    CHECKPX(10, 10, 0xFF00FF00);
+}
+
+static void test_fog_table_and_vertex() {
+    if (!g_dev) { CHECK(false); return; }
+    LV v[3] = {{-1, 1, 0.5f, 0xFFFFFFFF}, {1, 1, 0.5f, 0xFFFFFFFF}, {-1, -1, 0.5f, 0xFFFFFFFF}};
+    for (int mode = 0; mode < 2; ++mode) {
+        ResetState();
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGENABLE, TRUE);
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGCOLOR, 0xFF0000FF);
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGTABLEMODE, mode == 0 ? D3DFOG_LINEAR : D3DFOG_NONE);
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGVERTEXMODE, mode == 1 ? D3DFOG_LINEAR : D3DFOG_NONE);
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGSTART, FBits(0.0f));
+        g_dev->SetRenderState(D3DRENDERSTATE_FOGEND, FBits(1.0f));
+        g_dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0x142, v, 3, 0);
+        printf("  fog mode %s\n", mode == 0 ? "table" : "vertex");
+        CHECKNEAR(5, 5, 0xFF8080FF, 3);
+    }
+}
+
+// SetLight / LightEnable / SetMaterial reach the vertex shader (FVF 0x112: position, normal, texcoord).
+static void test_fixed_function_light() {
+    if (!g_dev) { CHECK(false); return; }
+    ResetState();
+    g_dev->SetRenderState(D3DRENDERSTATE_LIGHTING, TRUE);
+    g_dev->SetRenderState(D3DRENDERSTATE_AMBIENT, 0);
+    D3DMATERIAL7 mat = {};
+    mat.diffuse.r = mat.diffuse.g = mat.diffuse.b = 0.5f; mat.diffuse.a = 1;
+    CHECK(g_dev->SetMaterial(&mat) == D3D_OK);
+    D3DLIGHT7 l = {};
+    l.dltType = D3DLIGHT_DIRECTIONAL;
+    l.dcvDiffuse.r = l.dcvDiffuse.g = l.dcvDiffuse.b = 1; l.dcvDiffuse.a = 1;
+    l.dvDirection.z = 1;
+    CHECK(g_dev->SetLight(3, &l) == D3D_OK);
+    CHECK(g_dev->LightEnable(3, TRUE) == D3D_OK);
+    BOOL on = FALSE;
+    CHECK(g_dev->GetLightEnable(3, &on) == D3D_OK && on);
+    struct NV { float x, y, z, nx, ny, nz, u, v; } v[3] = {{-1, 1, 0.5f, 0, 0, -1}, {1, 1, 0.5f, 0, 0, -1}, {-1, -1, 0.5f, 0, 0, -1}};
+    g_dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0x112, v, 3, 0);
+    CHECKNEAR(5, 5, 0xFF808080, 2);
+    g_dev->LightEnable(3, FALSE);
+    g_dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFF000000, 1, 0);
+    g_dev->SetRenderState(D3DRENDERSTATE_AMBIENT, 0xFF404040);
+    mat.ambient.r = mat.ambient.g = mat.ambient.b = 1;
+    g_dev->SetMaterial(&mat);
+    g_dev->DrawPrimitive(D3DPT_TRIANGLELIST, 0x112, v, 3, 0);
+    CHECKNEAR(5, 5, 0xFF404040, 2);
+}
+
+// Stage 0 MODULATE(texture, diffuse) with a 16-bit texture and its sampler states.
+static void test_textured_draw_uses_stage_state() {
+    if (!g_dev) { CHECK(false); return; }
+    ResetState();
+    IDirectDrawSurface7* t = MakeSurface(DDSCAPS_TEXTURE, 2, 2, 16, 0xF800, 0x07E0, 0x001F, 0);
+    if (!t) { CHECK(false); return; }
+    DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
+    t->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr);
+    uint16_t* row0 = (uint16_t*)d.lpSurface; uint16_t* row1 = (uint16_t*)((uint8_t*)d.lpSurface + d.lPitch);
+    row0[0] = 0xF800; row0[1] = 0x07E0; row1[0] = 0x001F; row1[1] = 0xFFFF;
+    t->Unlock(nullptr);
+    CHECK(g_dev->SetTexture(0, t) == D3D_OK);
+    g_dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    g_dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    g_dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    g_dev->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTFG_POINT);
+    g_dev->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTFN_POINT);
+    TLV q[4] = {{0, 0, 0.5f, 1, 0xFF808080, 0, 0, 0}, {W, 0, 0.5f, 1, 0xFF808080, 0, 1, 0},
+                {W, H, 0.5f, 1, 0xFF808080, 0, 1, 1}, {0, H, 0.5f, 1, 0xFF808080, 0, 0, 1}};
+    g_dev->DrawPrimitive(D3DPT_TRIANGLEFAN, 0x1C4, q, 4, 0);
+    CHECKNEAR(10, 10, 0xFF800000, 2);
+    CHECKNEAR(50, 10, 0xFF008000, 2);
+    CHECKNEAR(10, 50, 0xFF000080, 2);
+    CHECKNEAR(50, 50, 0xFF808080, 2);
+    // re-filling the texture through Lock is visible on the next draw (Gothic reuses surfaces)
+    t->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr);
+    ((uint16_t*)d.lpSurface)[0] = 0xFFFF;
+    t->Unlock(nullptr);
+    g_dev->DrawPrimitive(D3DPT_TRIANGLEFAN, 0x1C4, q, 4, 0);
+    CHECKNEAR(10, 10, 0xFF808080, 2);
+    IDirectDrawSurface7* got = nullptr;
+    CHECK(g_dev->GetTexture(0, &got) == D3D_OK && got == t);
+    if (got) got->Release();
+    g_dev->SetTexture(0, nullptr);
+    t->Release();
+}
+
+// Review Focus 5: methods we do not implement return an error and log once, without crashing.
+static void test_unimplemented_methods_return_safely() {
+    if (!g_dev || !g_d3d) { CHECK(false); return; }
+    uint32_t before = UnimplCount();
+    DWORD h = 0;
+    CHECK(FAILED(g_dev->CreateStateBlock(D3DSBT_ALL, &h)));
+    CHECK(FAILED(g_dev->ComputeSphereVisibility(nullptr, nullptr, 0, 0, nullptr)));
+    CHECK(FAILED(g_dev->DrawPrimitiveStrided(D3DPT_TRIANGLELIST, 0x142, nullptr, 0, 0)));
+    uint32_t after = UnimplCount();
+    CHECK(after >= before + 3);
+    CHECK(FAILED(g_dev->CreateStateBlock(D3DSBT_ALL, &h)));
+    CHECK(UnimplCount() == after);   // logged once per method
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -261,6 +578,17 @@ int main() {
     RUN(test_enum_display_modes_includes_desktop);
     RUN(test_gamma_control_face);
     RUN(test_device_identifier);
+    RUN(test_enum_devices_offers_tnl_hal);
+    RUN(test_enum_texture_formats_includes_dxt);
+    RUN(test_fvf_decode);
+    RUN(test_draw_indexed_xyzrhw);
+    RUN(test_draw_xyz_with_transforms);
+    RUN(test_vertex_buffer_lock_draw);
+    RUN(test_alpha_test_and_blend_states);
+    RUN(test_fog_table_and_vertex);
+    RUN(test_fixed_function_light);
+    RUN(test_textured_draw_uses_stage_state);
+    RUN(test_unimplemented_methods_return_safely);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

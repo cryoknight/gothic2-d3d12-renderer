@@ -121,7 +121,7 @@ public:
     DWORD coop = 0;
     DWORD modeW = 0, modeH = 0, modeBpp = 32;
     Surface* primary = nullptr;
-    IUnknown* d3d = nullptr;               // IDirect3D7 face (Task 4)
+    IUnknown* d3d = nullptr;               // IDirect3D7 face, created on first QueryInterface
     void ModeFormat(DDPIXELFORMAT& pf) const;
     HRESULT CreateSurfaceImpl(const DDSURFACEDESC2* d, Surface** out);
     IDirectDraw7* DD7() { return static_cast<IDirectDraw7*>(this); }
@@ -155,5 +155,5 @@ public:
 
 HRESULT CreateDDraw7(IDirectDraw7** out);
 extern DDraw* g_mainDD;
-// Set by the Direct3D 7 implementation: creates the IDirect3D7 face for a DirectDraw object.
-extern IUnknown* (*g_createD3D7)(DDraw* dd);
+// d3d7.cpp: creates the IDirect3D7 face for a DirectDraw object.
+IUnknown* CreateD3D7(DDraw* dd);

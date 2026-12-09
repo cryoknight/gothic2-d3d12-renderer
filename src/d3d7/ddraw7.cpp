@@ -6,7 +6,6 @@
 #include <string.h>
 
 DDraw* g_mainDD = nullptr;
-IUnknown* (*g_createD3D7)(DDraw* dd) = nullptr;
 
 // ================================================================= Clipper
 HRESULT Clipper::QueryInterface(REFIID riid, LPVOID* ppv) {
@@ -390,9 +389,9 @@ HRESULT Surface::SetGammaRamp(DWORD, LPDDGAMMARAMP r) {
 HRESULT DDraw::QueryInterface(REFIID riid, LPVOID* ppv) {
     if (!ppv) return E_POINTER;
     if (riid == IID_IUnknown || riid == IID_IDirectDraw7) { *ppv = DD7(); AddRef(); return DD_OK; }
-    if (riid == IID_IDirect3D7 && g_createD3D7) {
-        if (!d3d) d3d = g_createD3D7(this);
-        if (d3d) { *ppv = d3d; AddRef(); return DD_OK; }
+    if (riid == IID_IDirect3D7) {
+        if (!d3d) d3d = CreateD3D7(this);
+        *ppv = d3d; AddRef(); return DD_OK;
     }
     Log("DDraw::QueryInterface %08lX-%04X not supported", riid.Data1, riid.Data2);
     *ppv = nullptr;
