@@ -19,7 +19,7 @@ uint32_t LoadedWorldSeq();
 void ConsumeTextures(uint8_t* ringRegion);
 bool HasTexture(uint32_t id);
 // Waits for p.fenceWait (if a fence is open and it is non-zero), clears (colour = p.clearColor, depth 1), draws
-// the world, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
+// the world if it is p.worldSeq, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
 bool RenderFrame(const FramePacket& p);
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);

@@ -417,7 +417,7 @@ bool RenderFrame(const FramePacket& p) {
         cl->ClearRenderTargetView(rtv[0], clear, 0, nullptr);
         cl->ClearRenderTargetView(rtv[1], one, 0, nullptr);
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-        if (g_worldSeq && !g_groups.empty()) {
+        if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
             cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
             D3D12_VIEWPORT vp = {p.viewport[0], p.viewport[1], p.viewport[2], p.viewport[3], 0, 1};
             if (vp.Width <= 0 || vp.Height <= 0) vp = {0, 0, (float)g_w, (float)g_h, 0, 1};

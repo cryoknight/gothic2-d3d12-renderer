@@ -7,6 +7,9 @@
 #include <string.h>
 #include <vector>
 #include "render_link.h"
+#include "world_frame.h"
+#include <string>
+#include <wchar.h>
 
 static int g_failed = 0;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
@@ -333,6 +336,150 @@ static void test_shared_world_targets_open_in_x64() {
     LinkStop();
 }
 
+// ---- Task 5: composite and the per-frame world driver
+static void test_composite_writes_depth() {
+    CHECK(rd::CreateWorldTargets(W, H, 3));
+    Clear(0xFF000000);
+    rd::DebugFillWorld(0xFFFF0000, 0.5f);
+    CHECK(rd::CompositeWorld());
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    rd::DrawState s = Flat();
+    s.zEnable = 1; s.zWrite = 1; s.zFunc = 4;   // LESSEQUAL
+    FullQuad(s, 0xFF00FF00, 0.7f);                // behind the world: hidden
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    FullQuad(s, 0xFF0000FF, 0.3f);                // in front: visible
+    CHECK(Pixel(30, 30) == 0xFF0000FF);
+}
+
+static void test_composite_keeps_sky_where_no_world() {
+    Clear(0xFF00FF00);                         // the sky, drawn before the world
+    rd::DebugFillWorld(0x00000000, 1.0f);      // no world pixels
+    CHECK(rd::CompositeWorld());
+    CHECK(Pixel(30, 30) == 0xFF00FF00);
+    rd::DrawState s = Flat();
+    s.zEnable = 1; s.zWrite = 1; s.zFunc = 4;
+    FullQuad(s, 0xFF0000FF, 0.99f);            // depth stayed 1: anything is in front
+    CHECK(Pixel(30, 30) == 0xFF0000FF);
+}
+
+// Fake link: g2render's part is played by FakeRender (fills the world targets, signals the fence, reports).
+static ControlBlock g_fc;
+static FramePacket g_fp[3];
+static int g_sent = 0;
+static bool g_ackNow = true;
+static uint32_t g_reportWorld = 0;
+static bool FAlive() { return true; }
+static ControlBlock* FControl() { return &g_fc; }
+static FramePacket* FNext() { uint32_t n = g_fc.frameSeq + 1; FramePacket* p = &g_fp[n % 3]; p->frameSeq = n; return p; }
+static void FSend() { ++g_fc.frameSeq; ++g_sent; }
+static void FakeRender() {
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    rd::DebugFillWorld(0xFFFF0000, 0.5f);
+    rd::DebugSignalWorldFence(p.fenceSignal);
+    g_fc.rendererWorldSeq = g_reportWorld;
+    g_fc.rendererFrameDone = g_fc.frameSeq;
+}
+static bool FWaitAck(DWORD) { if (!g_ackNow) return false; FakeRender(); return true; }
+static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
+
+static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
+    WorldDrawInfo d = {};
+    d.fvf = fvf; d.blend = blend; d.inBsp = true;
+    Identity(d.worldView); Identity(d.proj);
+    d.viewport[2] = W; d.viewport[3] = H; d.viewport[5] = 1;
+    return d;
+}
+static void ResetFake(uint32_t worldSeq, uint32_t report) {
+    memset(&g_fc, 0, sizeof(g_fc));
+    memset(g_fp, 0, sizeof(g_fp));
+    g_fc.worldSeq = worldSeq;
+    g_reportWorld = report;
+    g_sent = 0;
+    g_ackNow = true;
+    WorldFrameInstall(&kFakeOps, 20);
+}
+static int LogCount(const char* needle) {
+    wchar_t path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"%sgothic_d3d12.log", ModuleDir());
+    FILE* f = _wfsopen(path, L"rb", 0x40);
+    if (!f) return -1;
+    std::string all;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
+    fclose(f);
+    int c = 0;
+    for (size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1)) ++c;
+    return c;
+}
+
+static void test_world_frame_composites_and_drops() {
+    ResetFake(7, 7);
+    Clear(0xFF000000);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                 // first world draw: packet, ack, composite; dropped
+    CHECK(g_sent == 1);
+    CHECK(g_fc.gen != 0 && g_fc.rtW == W && g_fc.rtH == H && g_fc.adapterLuidLo == (uint32_t)rd::AdapterLuid());
+    const FramePacket& p = g_fp[1];
+    CHECK(p.worldSeq == 7 && p.fenceWait > 0 && p.fenceSignal == p.fenceWait + 1);
+    CHECK(p.viewport[2] == W && p.view[0] == 1.0f && p.proj[15] == 1.0f);
+    CHECK(WorldFrameOnDraw(WorldDraw(0x242)));            // lightmapped world: dropped, no new packet
+    CHECK(g_sent == 1);
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));     // blended (water): the stream draws it
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x112)));           // vob
+    WorldDrawInfo outside = WorldDraw();
+    outside.inBsp = false;
+    CHECK(!WorldFrameOnDraw(outside));
+    WorldFrameBspEnd();
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    CHECK(WorldFrameComposites() == 1);
+    WorldFrameOnPresent();
+}
+
+static void test_no_composite_without_current_world() {
+    ResetFake(8, 7);   // the renderer still has world 7
+    Clear(0xFF000000);
+    const uint32_t before = WorldFrameComposites();
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameOnDraw(WorldDraw()));                // the stream keeps drawing the world all frame
+    WorldFrameBspEnd();
+    CHECK(WorldFrameComposites() == before);
+    CHECK(Pixel(30, 30) == 0xFF000000);
+    ResetFake(0, 0);   // no world published at all: nothing is sent
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    CHECK(g_sent == 0);
+    WorldFrameOnPresent();
+}
+
+static void test_deadline_miss_uses_stream() {
+    ResetFake(9, 9);
+    g_ackNow = false;
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));                // missed: stream world this frame
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    CHECK(g_sent == 1);
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));                // still busy with the last packet: nothing new is sent
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    CHECK(g_sent == 1);
+    CHECK(LogCount("missed the 20 ms deadline") == 1);
+    FakeRender();                                         // the late frame arrives
+    g_ackNow = true;
+    Clear(0xFF000000);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    CHECK(g_sent == 2);
+    CHECK(Pixel(30, 30) == 0xFFFF0000);
+    WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);   // off
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -350,6 +497,11 @@ int main() {
     RUN(test_blend_modulate_and_add);
     RUN(test_draw_survives_mid_draw_ring_flush);
     RUN(test_shared_world_targets_open_in_x64);
+    RUN(test_composite_writes_depth);
+    RUN(test_composite_keeps_sky_where_no_world);
+    RUN(test_world_frame_composites_and_drops);
+    RUN(test_no_composite_without_current_world);
+    RUN(test_deadline_miss_uses_stream);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

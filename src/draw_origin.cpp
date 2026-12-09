@@ -11,6 +11,7 @@
 #include "g2_prologues.h"
 #include "world_dump.h"
 #include "world_extract.h"
+#include "world_frame.h"
 
 namespace {
 struct Key {
@@ -39,7 +40,7 @@ void __fastcall D_WorldRender(void* self, void*, void* cam) {
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
 void __fastcall D_BspRender(void* self, void*) {
-    if (g_engineWorld) WorldOnBspRender(self);
+    if (g_engineWorld) { WorldOnBspRender(self); WorldFrameBspBegin(); }
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
         g_dumpedTree = self;
@@ -50,6 +51,7 @@ void __fastcall D_BspRender(void* self, void*) {
     g_flag[(int)DrawPhase::Bsp] = true;
     ((void(__fastcall*)(void*, void*))t_bsp)(self, nullptr);
     g_flag[(int)DrawPhase::Bsp] = false;
+    if (g_engineWorld) WorldFrameBspEnd();
 }
 // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190; thiscall, no arguments): the batched polygons.
 void __fastcall D_Flush(void* self, void*) {

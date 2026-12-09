@@ -48,6 +48,7 @@ static void Perspective(float* m) {   // D3D left-handed, fov 90 degrees, square
 static FramePacket Packet(UINT w, UINT h, uint32_t seq) {
     FramePacket p = {};
     p.frameSeq = seq;
+    p.worldSeq = seq;   // each test loads world <seq>
     Identity(p.view);
     Perspective(p.proj);
     p.viewport[2] = (float)w; p.viewport[3] = (float)h;
@@ -141,6 +142,10 @@ static void test_generation_reopen() {
     CHECK(g2r::ReadBack(16, 8, &c, &d));
     CHECK(Ch(c, 1) == 255 && Ch(c, 3) == 255);
     CHECK(!g2r::ReadBack(40, 8, &c, &d));   // outside the new size
+    p.worldSeq = 99;                         // a packet for a world not loaded: cleared only
+    CHECK(g2r::RenderFrame(p));
+    CHECK(g2r::ReadBack(16, 8, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
 }
 
 static void test_torn_world_is_not_loaded() {

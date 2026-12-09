@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "draw_origin.h"
+#include "world_frame.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -473,6 +474,28 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
 // ---------------------------------------------------------------- draws
 HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
     if (DrawOriginsOn() && NoteDrawOrigin(fvf, (int)pt)) return D3D_OK;   // [Debug] DrawOrigins drop mode
+    if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
+        // [World] Source=engine: the static world comes from g2render (composited at the first such draw)
+        WorldDrawInfo wd = {};
+        wd.fvf = fvf;
+        wd.blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;
+        wd.inBsp = true;
+        const float* a = &world._11; const float* b = &view._11;
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                wd.worldView[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+        memcpy(wd.proj, &proj, 64);
+        if (vp.dwWidth && vp.dwHeight) {
+            const float v6[6] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight, vp.dvMinZ, vp.dvMaxZ};
+            memcpy(wd.viewport, v6, sizeof(v6));
+        }
+        wd.fog.enabled = rs[D3DRENDERSTATE_FOGENABLE] &&
+                         (rs[D3DRENDERSTATE_FOGTABLEMODE] == D3DFOG_LINEAR || rs[D3DRENDERSTATE_FOGVERTEXMODE] == D3DFOG_LINEAR);
+        wd.fog.color = rs[D3DRENDERSTATE_FOGCOLOR];
+        wd.fog.start = F(rs[D3DRENDERSTATE_FOGSTART]);
+        wd.fog.end = F(rs[D3DRENDERSTATE_FOGEND]);
+        if (WorldFrameOnDraw(wd)) return D3D_OK;
+    }
     if (!v || !nv) return D3D_OK;
     FvfLayout l;
     if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }

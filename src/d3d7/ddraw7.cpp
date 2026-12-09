@@ -7,6 +7,7 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "texture_feed.h"
+#include "world_frame.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -24,6 +25,7 @@ static void PresentFrame() {
         if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
     }
     rd::Present();
+    WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
     DrawOriginOnFrame();
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages

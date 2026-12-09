@@ -23,6 +23,7 @@ struct ControlBlock {
     uint32_t frameSeq;            // last frame sent by ddraw.dll
     int32_t rendererState;        // 0 starting, 1 running, -1 refused/failed (see message)
     uint32_t rendererFrameDone;   // last frameSeq g2render finished
+    uint32_t rendererWorldSeq;    // the world drawn in that frame (0: none - targets cleared only)
     uint64_t blobSize;            // bytes of the blob region
     char message[256];            // renderer's last error, NUL-terminated
 };
@@ -125,7 +126,7 @@ static const size_t kG2BlobOffset = 65536;
 static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
-static_assert(sizeof(ControlBlock) == 312, "layout differs between builds");
+static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
 static_assert(sizeof(FramePacket) == 192, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

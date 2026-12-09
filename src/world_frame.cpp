@@ -1,0 +1,133 @@
+#include "world_frame.h"
+#include "render_link.h"
+#include "rd/renderer.h"
+#include "common.h"
+#include "g2_addresses.h"
+#include <math.h>
+#include <string.h>
+
+namespace {
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck};
+
+enum class Frame { Idle, Composited, Stream };
+const WorldLinkOps* g_ops = nullptr;
+int g_deadline = 0;
+Frame g_frame = Frame::Idle;
+uint32_t g_gen = 0;
+UINT g_tw = 0, g_th = 0;           // size of the world targets of g_gen
+uint64_t g_released = 0;           // rd signalled this after its last use of the targets; 0 = not yet
+bool g_outstanding = false;        // a packet whose ack has not arrived
+uint32_t g_outSeq = 0;
+uint64_t g_outSignal = 0;
+uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
+float g_frameView[16];
+bool g_viewLogged = false;
+
+bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
+
+bool EnsureTargets(ControlBlock* c) {
+    UINT w = 0, h = 0;
+    rd::GetRTSize(w, h);
+    if (rd::WorldColor() && w == g_tw && h == g_th) return true;
+    if (!rd::CreateWorldTargets(w, h, g_gen + 1)) return false;
+    ++g_gen;
+    g_tw = w; g_th = h;
+    const uint64_t luid = rd::AdapterLuid();
+    c->adapterLuidLo = (uint32_t)luid;
+    c->adapterLuidHi = (int32_t)(luid >> 32);
+    c->rtW = w; c->rtH = h;
+    MemoryBarrier();
+    c->gen = g_gen;
+    g_released = 0;
+    return true;
+}
+
+// Once per 600 frames: how far the camera vob's view is from the draw's WORLD*VIEW (diagnostic for Task 7).
+void CompareCameraView(const float* drawView) {
+    if (g_viewLogged && g_frames % 600) return;
+    g_viewLogged = true;
+    const void* cam = nullptr;
+    __try { cam = *(const void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    float v[16];
+    if (!cam || !WorldViewFromCamera(cam, v)) return;
+    float worst = 0;
+    for (int i = 0; i < 16; ++i) worst = fmaxf(worst, fabsf(v[i] - drawView[i]));
+    Log("world: camera-vob view vs the draw's WORLD*VIEW: max difference %.4f", worst);
+}
+
+bool StartFrame(const WorldDrawInfo& d) {
+    ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
+    if (!c || !c->worldSeq) return false;
+    if (g_outstanding) {
+        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
+        rd::AcquireWorldTargets(g_outSignal);   // a late ack: keep rd's later signals after g2render's
+        g_outstanding = false;
+    }
+    if (!EnsureTargets(c)) return false;
+    if (!g_released) g_released = rd::ReleaseWorldTargets();
+    if (!g_released) return false;
+    FramePacket* p = g_ops->nextPacket();
+    if (!p) return false;
+    const uint32_t seq = p->frameSeq;
+    memset(p, 0, sizeof(*p));
+    p->frameSeq = seq;
+    p->worldSeq = c->worldSeq;
+    memcpy(p->view, d.worldView, sizeof(p->view));
+    memcpy(p->proj, d.proj, sizeof(p->proj));
+    p->viewport[0] = d.viewport[0]; p->viewport[1] = d.viewport[1];
+    p->viewport[2] = d.viewport[2] > 0 ? d.viewport[2] : (float)g_tw;
+    p->viewport[3] = d.viewport[3] > 0 ? d.viewport[3] : (float)g_th;
+    p->fog = d.fog;
+    p->fenceWait = g_released;
+    p->fenceSignal = g_released + 1;
+    g_ops->send();
+    g_outstanding = true;
+    g_outSeq = seq;
+    g_outSignal = g_released + 1;
+    g_released = 0;
+    if (!g_ops->waitAck((DWORD)g_deadline)) {
+        ++g_misses;
+        LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", g_deadline);
+        return false;
+    }
+    g_outstanding = false;
+    rd::AcquireWorldTargets(g_outSignal);
+    if (c->rendererWorldSeq != p->worldSeq) {
+        LOG_ONCE("world: g2render has not loaded world %u yet - the stream draws the world meanwhile", p->worldSeq);
+        return false;
+    }
+    if (!rd::CompositeWorld()) return false;
+    ++g_composites;
+    memcpy(g_frameView, d.worldView, sizeof(g_frameView));
+    CompareCameraView(d.worldView);
+    return true;
+}
+}  // namespace
+
+void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
+    g_ops = ops ? ops : &kRealOps;
+    g_deadline = deadlineMs;
+    g_frame = Frame::Idle;
+    g_outstanding = false;
+    g_released = 0;
+    g_tw = g_th = 0;
+}
+bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
+
+void WorldFrameBspBegin() { g_frame = Frame::Idle; ++g_frames; }
+void WorldFrameBspEnd() { g_frame = Frame::Idle; }
+
+bool WorldFrameOnDraw(const WorldDrawInfo& d) {
+    if (!WorldFrameEnabled() || !d.inBsp || d.blend || !IsWorldFvf(d.fvf)) return false;
+    if (g_frame == Frame::Composited) return true;
+    if (g_frame == Frame::Stream) return false;
+    g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
+    return g_frame == Frame::Composited;
+}
+
+void WorldFrameOnPresent() {
+    if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_released) return;
+    g_released = rd::ReleaseWorldTargets();
+}
+
+uint32_t WorldFrameComposites() { return g_composites; }

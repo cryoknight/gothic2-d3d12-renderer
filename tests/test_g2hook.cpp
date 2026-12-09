@@ -20,6 +20,7 @@
 #include "world_dump.h"
 #include "world_extract.h"
 #include "texture_feed.h"
+#include "world_frame.h"
 #include <vector>
 
 static int g_fail = 0;
@@ -730,6 +731,34 @@ static void test_texture_ring_full_defers() {
     CHECK(ReadRing(region.data()).size() == 1);
 }
 
+static void test_view_from_camera_vob() {
+    alignas(4) uint8_t vob[0x120] = {};
+    alignas(4) uint8_t cam[0x930] = {};
+    float trafo[16] = {1, 0, 0, 1,
+                       0, 1, 0, 2,
+                       0, 0, 1, 3,
+                       0, 0, 0, 1};   // zMAT4: row-major, position in column 3
+    memcpy(vob + 0x3C, trafo, sizeof(trafo));
+    FakePolyWorld::put<void*>(cam, 0x920, vob);
+    float view[16];
+    CHECK(WorldViewFromCamera(cam, view));
+    CHECK(view[12] == -1.0f && view[13] == -2.0f && view[14] == -3.0f && view[15] == 1.0f);   // D3D: translation in row 3
+    CHECK(view[0] == 1.0f && view[5] == 1.0f && view[10] == 1.0f && view[3] == 0.0f);
+    // rotated 90 degrees about y (right = -z, at = +x): a point straight ahead maps to view z > 0
+    float rot[16] = {0, 0, 1, 0,
+                     0, 1, 0, 0,
+                     -1, 0, 0, 0,
+                     0, 0, 0, 1};
+    memcpy(vob + 0x3C, rot, sizeof(rot));
+    CHECK(WorldViewFromCamera(cam, view));
+    const float ahead[4] = {5, 0, 0, 1};   // world +x = the camera's at
+    float vz = 0;
+    for (int k = 0; k < 4; ++k) vz += ahead[k] * view[k * 4 + 2];
+    CHECK(vz == 5.0f);
+    FakePolyWorld::put<void*>(cam, 0x920, nullptr);
+    CHECK(!WorldViewFromCamera(cam, view));
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -768,6 +797,7 @@ int main() {
     RUN(test_world_change_replaces_blob);
     RUN(test_texture_refill_resends);
     RUN(test_texture_ring_full_defers);
+    RUN(test_view_from_camera_vob);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

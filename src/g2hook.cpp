@@ -14,6 +14,7 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "render_link.h"
+#include "world_frame.h"
 #include <string.h>
 #include <wchar.h>
 
@@ -56,6 +57,7 @@ static void InitOnce() {
         Log("world: g2render link down - the world stays on the stream");
         engineWorld = false;
     }
+    if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
     G2HookInitWithChecksum(checksum);
 }

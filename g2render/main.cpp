@@ -77,6 +77,7 @@ int wmain(int argc, wchar_t** argv) {
             device = g2r::InitDevice(luid);
             if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
         }
+        uint32_t drawnWorld = 0;
         if (device && !failed) {
             if (gen && gen != openedGen) {
                 openedGen = gen;
@@ -85,8 +86,15 @@ int wmain(int argc, wchar_t** argv) {
             const uint32_t ws = *(volatile uint32_t*)&c->worldSeq;
             if (ws && ws != g2r::LoadedWorldSeq()) g2r::LoadWorld(worldRegion, worldCap);
             g2r::ConsumeTextures(blob);
-            if (p.frameSeq == seq) g2r::RenderFrame(p);
+            if (p.frameSeq == seq) {
+                // draw only the world the packet asks for; an older one would composite the wrong level
+                const bool current = p.worldSeq && p.worldSeq == g2r::LoadedWorldSeq();
+                if (!current) { p.worldSeq = 0; }
+                if (g2r::RenderFrame(p) && current) drawnWorld = p.worldSeq;
+            }
         }
+        c->rendererWorldSeq = drawnWorld;
+        MemoryBarrier();
         c->rendererFrameDone = seq;
         SetEvent(ack);
     }

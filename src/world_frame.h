@@ -1,0 +1,40 @@
+// Per-frame driver of the engine world ([World] Source=engine). At the frame's first static-world draw inside
+// zCBspTree::Render (fvf 0x142/0x242, blending off; Task 1 ruling) it sends g2render a packet with that draw's own
+// WORLD*VIEW, PROJECTION, viewport and fog, waits for the ack ([World] DeadlineMs), makes rd's queue wait for
+// g2render's fence and composites the world (colour + depth) into the scene. That draw and the frame's later
+// static-world draws are then dropped. Anything that goes wrong leaves the frame to the stream.
+#pragma once
+#include <stdint.h>
+#include "ipc/g2ipc.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+struct WorldLinkOps {   // the link (render_link.h) or a test fake
+    bool (*alive)();
+    ControlBlock* (*control)();
+    FramePacket* (*nextPacket)();
+    void (*send)();
+    bool (*waitAck)(DWORD ms);
+};
+
+struct WorldDrawInfo {
+    uint32_t fvf;
+    bool blend;          // D3DRENDERSTATE_ALPHABLENDENABLE
+    bool inBsp;          // inside zCBspTree::Render
+    float worldView[16]; // WORLD * VIEW of the draw (row vectors)
+    float proj[16];
+    float viewport[6];   // x, y, w, h, minZ, maxZ (w = 0: whole target)
+    FogParams fog;
+};
+
+// ops null: the real link. deadlineMs <= 0 turns the driver off.
+void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
+bool WorldFrameEnabled();
+void WorldFrameBspBegin();   // zCBspTree::Render entry: the frame may composite once
+void WorldFrameBspEnd();
+bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
+void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
+uint32_t WorldFrameComposites();
+
+// zCCamera -> connected vob's trafo -> D3D view matrix (row vectors). False if unreadable (diagnostics, tests).
+bool WorldViewFromCamera(const void* camera, float view[16]);
