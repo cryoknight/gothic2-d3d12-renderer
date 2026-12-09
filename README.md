@@ -1,6 +1,6 @@
 # Gothic II D3D12 renderer (in progress)
 
-Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 1A (our Direct3D 12 renderer behind `[Renderer] Mode`; the default is still GOG's wrapper).
+Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 1A done (our Direct3D 12 renderer, `[Renderer] Mode=d3d12`, is the default for new installs).
 
 ## Install (game closed)
 1. Install the community patch **Gothic2_fix-2.6.0.0-rev2** into the game folder.
@@ -18,7 +18,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 
 | Section | Key | Values | Meaning |
 |---|---|---|---|
-| `[Renderer]` | `Mode` | `gog` (default), `d3d12` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
+| `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
@@ -29,6 +29,9 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 - `[INTERNAL] extendedMenu=1`: the video menu lists every resolution. With `0`, Gothic hides modes above
   1600x1200 or with an aspect ratio outside 1.2-1.6 (so no 16:9 such as 1920x1080).
 - `[GAME] scaleVideos=1`: in the d3d12 renderer, videos are stretched to fill the screen (aspect kept).
+
+Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
+modes, those calls are refused while another program is in front (`focus: ... ignored` in the log).
 
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.

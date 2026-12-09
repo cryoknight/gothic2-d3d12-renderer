@@ -1,4 +1,5 @@
 #include "d3d7/video_scale.h"
+#include "iat.h"
 #include <string.h>
 #include <wchar.h>
 
@@ -67,28 +68,9 @@ bool ScaleVideos() {
 }
 
 bool InstallBinkCopyHook(HMODULE exe) {
-    auto base = (uint8_t*)exe;
-    if (!base) return false;
-    auto dos = (IMAGE_DOS_HEADER*)base;
-    auto nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return false;
-    for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
-        if (_stricmp((const char*)(base + imp->Name), "binkw32.dll") || !imp->OriginalFirstThunk) continue;
-        auto names = (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk);
-        auto iat = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
-        for (; names->u1.AddressOfData; ++names, ++iat) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            auto byName = (IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData);
-            if (strcmp((const char*)byName->Name, "_BinkCopyToBuffer@28")) continue;
-            DWORD old;
-            if (!VirtualProtect(&iat->u1.Function, sizeof(iat->u1.Function), PAGE_READWRITE, &old)) return false;
-            g_origCopy = (BinkCopy_t)iat->u1.Function;
-            iat->u1.Function = (decltype(iat->u1.Function))&HookedBinkCopy;
-            VirtualProtect(&iat->u1.Function, sizeof(iat->u1.Function), old, &old);
-            Log("video: BinkCopyToBuffer hooked (scaleVideos=%d)", ScaleVideos() ? 1 : 0);
-            return true;
-        }
-    }
-    return false;
+    void* orig = nullptr;
+    if (!PatchImport(exe, "binkw32.dll", "_BinkCopyToBuffer@28", (void*)&HookedBinkCopy, &orig)) return false;
+    g_origCopy = (BinkCopy_t)orig;
+    Log("video: BinkCopyToBuffer hooked (scaleVideos=%d)", ScaleVideos() ? 1 : 0);
+    return true;
 }

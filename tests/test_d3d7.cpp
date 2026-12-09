@@ -7,6 +7,8 @@
 #include "snapshot.h"
 #include "gog_snapshot.h"
 #include "d3d7/video_scale.h"
+#include "iat.h"
+#include "focus_guard.h"
 #include <string>
 #include "rd/renderer.h"
 #include <stdio.h>
@@ -803,6 +805,35 @@ static void test_video_frame_is_stretched_on_unlock() {
     CHECK(!TakeVideoRect(d.lpSurface, (size_t)d.lPitch * H, 4, r));
 }
 
+static UINT WINAPI FakeDoubleClickTime() { return 4242; }
+// Import patching (used for Bink and the focus guard): calls through the module's import table reach the replacement.
+static void test_patch_import_redirects_calls() {
+    HMODULE self = GetModuleHandleA(nullptr);
+    void* orig = nullptr;
+    CHECK(PatchImport(self, "USER32.dll", "GetDoubleClickTime", (void*)&FakeDoubleClickTime, &orig));
+    CHECK(GetDoubleClickTime() == 4242);
+    void* again = nullptr;
+    CHECK(orig && PatchImport(self, "user32.dll", "GetDoubleClickTime", orig, &again));
+    CHECK(GetDoubleClickTime() != 4242);
+    CHECK(!PatchImport(self, "user32.dll", "NoSuchFunction", (void*)&FakeDoubleClickTime, &again));
+}
+
+// Alt-tab: Gothic pulls focus back with SetForegroundWindow/AttachThreadInput. Allowed at startup (the launcher is in
+// front) and while the game is in front; refused once the user has switched to another program.
+static void test_focus_grab_policy() {
+    CHECK(AllowFocusGrab(false, false));
+    CHECK(AllowFocusGrab(true, true));
+    CHECK(AllowFocusGrab(false, true));
+    CHECK(!AllowFocusGrab(true, false));
+}
+static void test_focus_guard_show_window_does_not_activate_when_refused() {
+    CHECK(GuardedShowCmd(SW_RESTORE, false) == SW_SHOWNOACTIVATE);
+    CHECK(GuardedShowCmd(SW_SHOW, false) == SW_SHOWNA);
+    CHECK(GuardedShowCmd(SW_SHOWNORMAL, false) == SW_SHOWNOACTIVATE);
+    CHECK(GuardedShowCmd(SW_RESTORE, true) == SW_RESTORE);
+    CHECK(GuardedShowCmd(SW_HIDE, false) == SW_HIDE);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -840,6 +871,9 @@ int main() {
     RUN(test_fullscreen_without_mode_change_is_borderless);
     RUN(test_fit_rect_keeps_aspect);
     RUN(test_video_frame_is_stretched_on_unlock);
+    RUN(test_patch_import_redirects_calls);
+    RUN(test_focus_grab_policy);
+    RUN(test_focus_guard_show_window_does_not_activate_when_refused);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

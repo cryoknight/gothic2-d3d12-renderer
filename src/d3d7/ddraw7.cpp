@@ -4,6 +4,7 @@
 #include "d3d7/window.h"
 #include "snapshot.h"
 #include "d3d7/video_scale.h"
+#include "focus_guard.h"
 #include <algorithm>
 #include <set>
 #include <string.h>
@@ -12,6 +13,7 @@ DDraw* g_mainDD = nullptr;
 
 // Every present goes through here: Ctrl+Shift+F12 saves the frame.
 static void PresentFrame() {
+    NoteForeground();
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     if (SnapshotKeyPressed()) {
         UINT w = 0, h = 0;

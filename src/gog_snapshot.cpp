@@ -1,5 +1,6 @@
 #include "gog_snapshot.h"
 #include "snapshot.h"
+#include "focus_guard.h"
 #include "d3d7/pixfmt.h"
 
 bool PatchVtableSlot(void* obj, int slot, void* fn, void** orig) {
@@ -48,6 +49,7 @@ CreateSurface_t g_createSurface = nullptr;
 Flip_t g_flip = nullptr;
 
 HRESULT WINAPI G_Flip(IDirectDrawSurface7* self, IDirectDrawSurface7* target, DWORD flags) {
+    NoteForeground();
     if (SnapshotKeyPressed()) {
         DDSCAPS2 c = {};
         if (SUCCEEDED(self->GetCaps(&c)) && (c.dwCaps & DDSCAPS_PRIMARYSURFACE)) {

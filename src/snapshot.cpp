@@ -37,13 +37,6 @@ std::wstring SaveSnapshot(const uint32_t* px, UINT w, UINT h) {
     return path;
 }
 
-static bool ForegroundIsOurs() {
-    HWND fg = GetForegroundWindow();
-    DWORD pid = 0;
-    if (fg) GetWindowThreadProcessId(fg, &pid);
-    return fg && pid == GetCurrentProcessId();
-}
-
 bool SnapshotKeyPressed() {
     static bool wasDown = false;
     bool down = (GetAsyncKeyState(VK_F12) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);

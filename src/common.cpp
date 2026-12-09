@@ -94,3 +94,10 @@ bool LogDistinct(const char* fmt, ...) {
     if (fresh) Log("%s", buf);
     return fresh;
 }
+
+bool ForegroundIsOurs() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return fg && pid == GetCurrentProcessId();
+}
