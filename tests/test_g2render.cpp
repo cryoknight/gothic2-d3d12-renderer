@@ -1,0 +1,169 @@
+// Tests for g2render's world renderer (x64): renders into shared targets this test creates by name, reads pixels back.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d12.h>
+#include <wrl/client.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+#include "../g2render/device.h"
+#include "../g2render/world.h"
+
+using Microsoft::WRL::ComPtr;
+static int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
+#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+
+struct Shared { ComPtr<ID3D12Resource> res; HANDLE h = nullptr; };
+static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
+    Shared s;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (FAILED(g2r::Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&s.res))))
+        return s;
+    g2r::Device()->CreateSharedHandle(s.res.Get(), nullptr, GENERIC_ALL, name, &s.h);
+    return s;
+}
+struct Targets { Shared color, depth; };
+static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
+    wchar_t n[96];
+    Targets t;
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", GetCurrentProcessId(), gen);
+    t.color = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", GetCurrentProcessId(), gen);
+    t.depth = MakeShared(n, DXGI_FORMAT_R32_FLOAT, w, h);
+    return t;
+}
+
+static const float kNear = 1, kFar = 100;
+static void Identity(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
+static void Perspective(float* m) {   // D3D left-handed, fov 90 degrees, square
+    memset(m, 0, 64);
+    m[0] = 1; m[5] = 1; m[10] = kFar / (kFar - kNear); m[11] = 1; m[14] = -kNear * kFar / (kFar - kNear);
+}
+static FramePacket Packet(UINT w, UINT h, uint32_t seq) {
+    FramePacket p = {};
+    p.frameSeq = seq;
+    Identity(p.view);
+    Perspective(p.proj);
+    p.viewport[2] = (float)w; p.viewport[3] = (float)h;
+    p.farPlane = kFar;
+    return p;
+}
+
+// A world region (header + data) with one triangle at view depth z, one material, one group.
+static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uint32_t texId) {
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
+    h.vtxCount = 3; h.idxCount = 3; h.matCount = 1; h.groupCount = 1;
+    h.vtxOffset = 128; h.idxOffset = h.vtxOffset + 3 * sizeof(WorldVertex);
+    h.matOffset = h.idxOffset + 16; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
+    std::vector<uint8_t> b(h.groupOffset + sizeof(WorldGroup), 0);
+    memcpy(b.data(), &h, sizeof(h));
+    WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset);
+    const float p[3][3] = {{-z / 2, -z / 2, z}, {0, z / 2, z}, {z / 2, -z / 2, z}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, p[i], 12); v[i].nrm[2] = -1; v[i].color = color; }
+    uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
+    ix[0] = 0; ix[1] = 1; ix[2] = 2;
+    WorldMaterial m = {texId, WORLD_OPAQUE, 0, 0xFFFFFFFF};
+    memcpy(b.data() + h.matOffset, &m, sizeof(m));
+    WorldGroup g = {0, 0, 0, 3};
+    memcpy(b.data() + h.groupOffset, &g, sizeof(g));
+    return b;
+}
+static int Ch(uint32_t rgba, int i) { return (rgba >> (8 * i)) & 255; }   // R8G8B8A8: byte 0 = R
+static bool Near(int a, int b, int tol) { return a - b <= tol && b - a <= tol; }
+
+static void test_triangle_world_renders() {
+    Targets t = MakeTargets(1, 64, 64);
+    CHECK(t.color.h && t.depth.h);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 1, 64, 64));
+    auto w = MakeWorld(1, 10, 0xFFFF0000, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 1);
+    CHECK(g2r::RenderFrame(Packet(64, 64, 1)));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 1) == 0 && Ch(c, 2) == 0 && Ch(c, 3) == 255);
+    const float want = (10 * kFar / (kFar - kNear) - kNear * kFar / (kFar - kNear)) / 10;
+    CHECK(d > 0 && d < 1 && fabsf(d - want) < 1e-5f);
+    printf("  centre %08X depth %.6f (want %.6f)\n", c, d, want);
+    CHECK(g2r::ReadBack(0, 0, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+static void test_vertex_colour_modulates() {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {0x1234, 1, 1, 1, G2TEX_BGRA8, 4};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    const uint32_t white = 0xFFFFFFFF;
+    memcpy(data + sizeof(r), &white, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
+    g2r::ConsumeTextures(ring.data());
+    CHECK(((TexRingHeader*)ring.data())->readPos == G2TexRecordSize(4));
+    CHECK(g2r::HasTexture(0x1234));
+    auto w = MakeWorld(2, 10, 0x80404040, 0x1234);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::RenderFrame(Packet(64, 64, 2)));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x40, 2) && Near(Ch(c, 1), 0x40, 2) && Near(Ch(c, 2), 0x40, 2) && Ch(c, 3) == 255);
+    printf("  centre %08X\n", c);
+}
+
+static void test_fog_linear() {
+    auto w = MakeWorld(3, 10, 0xFFFF0000, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 3);
+    p.fog = {1, 0xFF0000FF, 0.0f, 20.0f};   // blue fog, the triangle halfway
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 3) && Near(Ch(c, 1), 0, 1) && Near(Ch(c, 2), 0x80, 3));
+    printf("  centre %08X\n", c);
+}
+
+static void test_generation_reopen() {
+    Targets t = MakeTargets(2, 32, 16);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 2, 32, 16));
+    CHECK(g2r::TargetWidth() == 32 && g2r::TargetHeight() == 16);
+    auto w = MakeWorld(4, 10, 0xFF00FF00, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(32, 16, 4);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(16, 8, &c, &d));
+    CHECK(Ch(c, 1) == 255 && Ch(c, 3) == 255);
+    CHECK(!g2r::ReadBack(40, 8, &c, &d));   // outside the new size
+}
+
+static void test_torn_world_is_not_loaded() {
+    auto w = MakeWorld(5, 10, 0xFFFF0000, 0);
+    ((WorldHeader*)w.data())->worldSeq = 0;   // being written
+    CHECK(!g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 4);        // the last good world stays
+    ((WorldHeader*)w.data())->worldSeq = 5;
+    ((WorldHeader*)w.data())->groupOffset = 1u << 30;   // offsets past the region: refused
+    CHECK(!g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 4);
+}
+
+int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
+    RUN(test_triangle_world_renders);
+    RUN(test_vertex_colour_modulates);
+    RUN(test_fog_linear);
+    RUN(test_generation_reopen);
+    RUN(test_torn_world_is_not_loaded);
+    g2r::ShutdownWorld();
+    g2r::ShutdownDevice();
+    printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
+    return g_failed ? 1 : 0;
+}

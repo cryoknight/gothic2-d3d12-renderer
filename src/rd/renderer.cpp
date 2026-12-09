@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -415,6 +416,38 @@ void CreateTargets(UINT w, UINT h) {
     g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_DEPTH_WRITE, &dv, IID_PPV_ARGS(&g_depth));
     g_dev->CreateDepthStencilView(g_depth.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
     Log("rd: scene target %ux%u", g_rtW, g_rtH);
+}
+
+// shared world targets
+Tex* g_worldColor = nullptr;
+Tex* g_worldDepth = nullptr;
+HANDLE g_worldHandle[2] = {};
+ComPtr<ID3D12Fence> g_worldFence;
+HANDLE g_worldFenceHandle = nullptr;
+uint64_t g_worldFenceValue = 0;
+
+void DropWorldTargets() {
+    for (Tex** t : {&g_worldColor, &g_worldDepth})
+        if (*t) { g_freeSrv.push_back((*t)->srv); delete *t; *t = nullptr; }
+    for (HANDLE& h : g_worldHandle)
+        if (h) { CloseHandle(h); h = nullptr; }
+}
+
+Tex* SharedTarget(DXGI_FORMAT fmt, UINT w, UINT h, const wchar_t* name, HANDLE* handle) {
+    Tex* t = new Tex();
+    t->w = w; t->h = h; t->fmt = fmt; t->state = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&t->res))) ||
+        FAILED(g_dev->CreateSharedHandle(t->res.Get(), nullptr, GENERIC_ALL, name, handle))) {
+        delete t;
+        return nullptr;
+    }
+    t->srv = AllocStagingSrv();
+    g_dev->CreateShaderResourceView(t->res.Get(), nullptr, StagingCpu(t->srv));
+    return t;
 }
 
 void ColorF(uint32_t c, float* f) {
@@ -936,10 +969,108 @@ bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h) {
 
 uint32_t FrameIndex() { return g_frameIndex; }
 
+bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
+    if (!g_ready || !w || !h) return false;
+    SubmitAndWait();
+    WaitIdle();
+    DropWorldTargets();
+    const DWORD pid = GetCurrentProcessId();
+    wchar_t name[96];
+    if (!g_worldFence) {
+        swprintf(name, 96, L"Local\\g2r_%lu_fence", pid);
+        if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&g_worldFence))) ||
+            FAILED(g_dev->CreateSharedHandle(g_worldFence.Get(), nullptr, GENERIC_ALL, name, &g_worldFenceHandle))) {
+            Log("rd: shared fence failed");
+            g_worldFence.Reset();
+            return false;
+        }
+        g_worldFenceValue = 0;
+    }
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_color", pid, gen);
+    g_worldColor = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, name, &g_worldHandle[0]);
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_depth", pid, gen);
+    g_worldDepth = SharedTarget(DXGI_FORMAT_R32_FLOAT, w, h, name, &g_worldHandle[1]);
+    if (!g_worldColor || !g_worldDepth) {
+        Log("rd: shared world targets %ux%u (generation %u) failed", w, h, gen);
+        DropWorldTargets();
+        return false;
+    }
+    Log("rd: shared world targets %ux%u, generation %u", w, h, gen);
+    return true;
+}
+Tex* WorldColor() { return g_worldColor; }
+Tex* WorldDepth() { return g_worldDepth; }
+uint64_t AdapterLuid() {
+    if (!g_dev) return 0;
+    LUID l = g_dev->GetAdapterLuid();
+    return ((uint64_t)(uint32_t)l.HighPart << 32) | l.LowPart;
+}
+uint64_t ReleaseWorldTargets() {
+    if (!g_worldFence) return 0;
+    SubmitAndWait();
+    g_queue->Signal(g_worldFence.Get(), ++g_worldFenceValue);
+    return g_worldFenceValue;
+}
+void AcquireWorldTargets(uint64_t v) {
+    if (!g_worldFence || !v) return;
+    if (g_listOpen) {   // work recorded so far must not wait; the wait applies to what is recorded next
+        g_cl->Close();
+        ID3D12CommandList* l[] = {g_cl.Get()};
+        g_queue->ExecuteCommandLists(1, l);
+        g_listOpen = false;
+        g_queue->Signal(g_fence.Get(), ++g_fenceValue);
+        WaitFence(g_fenceValue);
+        Frame& f = g_frame[g_fi];
+        f.alloc->Reset();
+        f.ringOff = 0;
+        ++g_flushes;
+    }
+    g_queue->Wait(g_worldFence.Get(), v);
+    if (v > g_worldFenceValue) g_worldFenceValue = v;
+}
+bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
+    if (!g_ready || !g_worldColor) return false;
+    const UINT tw = g_worldColor->w, th = g_worldColor->h;
+    RECT r = {std::max<LONG>(0, rIn.left), std::max<LONG>(0, rIn.top), std::min<LONG>((LONG)tw, rIn.right), std::min<LONG>((LONG)th, rIn.bottom)};
+    if (r.right <= r.left || r.bottom <= r.top) return false;
+    UINT w = r.right - r.left, h = r.bottom - r.top, pitch = (w * 4 + 255) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC bd = {};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = (UINT64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> rb;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb)))) return false;
+    EnsureList();
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = g_worldColor->res.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = rb.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch};
+    D3D12_BOX box = {(UINT)r.left, (UINT)r.top, 0, (UINT)r.right, (UINT)r.bottom, 1};
+    g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
+    SubmitAndWait();
+    uint8_t* p = nullptr;
+    D3D12_RANGE rr = {0, (SIZE_T)pitch * h};
+    if (FAILED(rb->Map(0, &rr, (void**)&p))) return false;
+    out.resize((size_t)w * h);
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x) {
+            const uint8_t* q = p + (size_t)y * pitch + x * 4;   // R, G, B, A
+            out[(size_t)y * w + x] = ((uint32_t)q[3] << 24) | ((uint32_t)q[0] << 16) | ((uint32_t)q[1] << 8) | q[2];
+        }
+    D3D12_RANGE none = {0, 0};
+    rb->Unmap(0, &none);
+    return true;
+}
+
 void Shutdown() {
     if (!g_ready) return;
     SubmitAndWait();
     WaitIdle();
+    DropWorldTargets();
+    g_worldFence.Reset();
+    if (g_worldFenceHandle) { CloseHandle(g_worldFenceHandle); g_worldFenceHandle = nullptr; }
     for (auto& f : g_frame) { RetireFrame(f); f.ring.Reset(); f.alloc.Reset(); }
     delete g_white; g_white = nullptr;
     delete g_gammaLut; g_gammaLut = nullptr;

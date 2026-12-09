@@ -100,4 +100,19 @@ bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h);   // D3DCOLOR row
 uint32_t FrameIndex();
 void Shutdown();
 
+// ---- shared world targets (g2render.exe draws the static world into them; see src/ipc/g2ipc.h)
+// Colour R8G8B8A8 and depth R32F render targets of w x h, shared as Local\g2r_<pid>_g<gen>_color / _depth, plus the
+// shared fence Local\g2r_<pid>_fence (created once). Replaces the previous generation. Both stay in COMMON state
+// between uses.
+bool CreateWorldTargets(UINT w, UINT h, uint32_t gen);
+Tex* WorldColor();   // null before CreateWorldTargets
+Tex* WorldDepth();
+uint64_t AdapterLuid();
+// Signals the shared fence once rd's submitted work no longer uses the world targets; returns the value (the
+// frame packet's fenceWait). Submits (and waits for) an open command list first.
+uint64_t ReleaseWorldTargets();
+// Later work on rd's queue waits until g2render signalled `value` (the packet's fenceSignal).
+void AcquireWorldTargets(uint64_t value);
+bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels (tests, diagnostics)
+
 }  // namespace rd

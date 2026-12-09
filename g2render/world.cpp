@@ -1,0 +1,503 @@
+#include "world.h"
+#include "device.h"
+#include "log.h"
+#include <wrl/client.h>
+#include <string.h>
+#include <wchar.h>
+#include <unordered_map>
+#include <vector>
+#include "world_vs.h"
+#include "world_ps.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace g2r {
+namespace {
+constexpr UINT kFrames = 3;
+constexpr UINT kSrvSlots = 8192;     // slot 0: white
+constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
+constexpr size_t kTexBytesPerCall = 64u << 20;
+
+struct Constants {
+    float viewProj[16];
+    float viewZ[4];
+    float fogColor[4];
+    float fogRange[2];
+    uint32_t alphaTest, hasLightmap;
+};
+static_assert(sizeof(Constants) == kConstants * 4, "constants");
+
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; };
+
+ComPtr<ID3D12RootSignature> g_root;
+ComPtr<ID3D12PipelineState> g_pso;
+ComPtr<ID3D12DescriptorHeap> g_srvHeap, g_rtvHeap, g_dsvHeap;
+UINT g_srvInc = 0, g_rtvInc = 0;
+ComPtr<ID3D12CommandAllocator> g_alloc[kFrames];
+uint64_t g_allocFence[kFrames] = {};
+UINT g_fi = 0;
+ComPtr<ID3D12GraphicsCommandList> g_cl;
+bool g_ready = false;
+
+ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
+uint32_t g_w = 0, g_h = 0;
+ComPtr<ID3D12Fence> g_shared;
+
+ComPtr<ID3D12Resource> g_vb, g_ib;
+D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
+D3D12_INDEX_BUFFER_VIEW g_ibv = {};
+std::vector<WorldMaterial> g_mats;
+std::vector<WorldGroup> g_groups;
+uint32_t g_worldSeq = 0;
+
+std::unordered_map<uint32_t, Tex> g_tex;
+UINT g_nextSlot = 1;
+ComPtr<ID3D12Resource> g_white;
+
+D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(UINT i) { auto h = g_srvHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * g_srvInc; return h; }
+D3D12_GPU_DESCRIPTOR_HANDLE SrvGpu(UINT i) { auto h = g_srvHeap->GetGPUDescriptorHandleForHeapStart(); h.ptr += (UINT64)i * g_srvInc; return h; }
+D3D12_CPU_DESCRIPTOR_HANDLE Rtv(UINT i) { auto h = g_rtvHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * g_rtvInc; return h; }
+
+void Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+    D3D12_RESOURCE_BARRIER br = {};
+    br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    br.Transition.pResource = r; br.Transition.StateBefore = a; br.Transition.StateAfter = b;
+    br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    g_cl->ResourceBarrier(1, &br);
+}
+
+ID3D12GraphicsCommandList* Begin() {
+    g_fi = (g_fi + 1) % kFrames;
+    WaitFor(g_allocFence[g_fi]);
+    g_alloc[g_fi]->Reset();
+    g_cl->Reset(g_alloc[g_fi].Get(), nullptr);
+    return g_cl.Get();
+}
+void Submit() {
+    g_cl->Close();
+    ID3D12CommandList* l[] = {g_cl.Get()};
+    Queue()->ExecuteCommandLists(1, l);
+    g_allocFence[g_fi] = Signal();
+}
+
+ComPtr<ID3D12Resource> Buffer(D3D12_HEAP_TYPE type, uint64_t size, D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES hp = {type};
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; d.Width = size ? size : 1; d.Height = 1; d.DepthOrArraySize = 1; d.MipLevels = 1;
+    d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> r;
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r)))) return nullptr;
+    return r;
+}
+
+bool Setup() {
+    if (g_ready) return true;
+    ID3D12Device* dev = Device();
+    if (!dev) return false;
+    D3D12_DESCRIPTOR_RANGE ranges[2] = {};
+    for (UINT i = 0; i < 2; ++i) {
+        ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
+    }
+    D3D12_ROOT_PARAMETER params[3] = {};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.Num32BitValues = kConstants;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    for (UINT i = 0; i < 2; ++i) {
+        params[1 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1 + i].DescriptorTable.NumDescriptorRanges = 1;
+        params[1 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
+        params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
+    D3D12_STATIC_SAMPLER_DESC samp[2] = {};
+    samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
+    samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samp[0].MaxLOD = D3D12_FLOAT32_MAX; samp[0].ShaderRegister = 0; samp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    samp[1] = samp[0];
+    samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samp[1].ShaderRegister = 1;
+    D3D12_ROOT_SIGNATURE_DESC rs = {3, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob, err;
+    if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+        FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
+        RLog("root signature failed");
+        return false;
+    }
+    D3D12_INPUT_ELEMENT_DESC il[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 40, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
+    pd.pRootSignature = g_root.Get();
+    pd.VS = {g_worldVS, sizeof(g_worldVS)};
+    pd.PS = {g_worldPS, sizeof(g_worldPS)};
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.BlendState.IndependentBlendEnable = FALSE;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.DepthStencilState.DepthEnable = TRUE;
+    pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    pd.InputLayout = {il, (UINT)(sizeof(il) / sizeof(il[0]))};
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 2;
+    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    pd.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+    pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    pd.SampleDesc.Count = 1;
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
+
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2};
+    D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
+    if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
+        FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
+    g_srvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    g_rtvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    for (UINT i = 0; i < kFrames; ++i)
+        if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_alloc[i])))) return false;
+    if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_alloc[0].Get(), nullptr, IID_PPV_ARGS(&g_cl)))) return false;
+    g_cl->Close();
+
+    // slot 0: a white 1x1 texture (untextured materials, missing textures)
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td = {};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = 1; td.Height = 1; td.DepthOrArraySize = 1; td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_white)))) return false;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256, D3D12_RESOURCE_STATE_GENERIC_READ);
+    uint32_t* p = nullptr;
+    up->Map(0, nullptr, (void**)&p);
+    *p = 0xFFFFFFFF;
+    up->Unmap(0, nullptr);
+    Begin();
+    D3D12_TEXTURE_COPY_LOCATION src = {up.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, dst = {g_white.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    src.PlacedFootprint.Footprint = {DXGI_FORMAT_B8G8R8A8_UNORM, 1, 1, 1, 256};
+    g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    Barrier(g_white.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Submit();
+    WaitIdle();
+    dev->CreateShaderResourceView(g_white.Get(), nullptr, SrvCpu(0));
+    g_ready = true;
+    return true;
+}
+
+ComPtr<ID3D12Resource> OpenByName(const wchar_t* name) {
+    HANDLE h = nullptr;
+    if (FAILED(Device()->OpenSharedHandleByName(name, GENERIC_ALL, &h))) return nullptr;
+    ComPtr<ID3D12Resource> r;
+    HRESULT hr = Device()->OpenSharedHandle(h, IID_PPV_ARGS(&r));
+    CloseHandle(h);
+    return SUCCEEDED(hr) ? r : nullptr;
+}
+
+UINT SlotOf(uint32_t id) {
+    if (!id) return 0;
+    auto it = g_tex.find(id);
+    return it == g_tex.end() ? 0 : it->second.slot;
+}
+
+DXGI_FORMAT DxgiOf(uint32_t fmt, UINT* blockBytes) {
+    switch (fmt) {
+        case G2TEX_BC1: *blockBytes = 8; return DXGI_FORMAT_BC1_UNORM;
+        case G2TEX_BC2: *blockBytes = 16; return DXGI_FORMAT_BC2_UNORM;
+        case G2TEX_BC3: *blockBytes = 16; return DXGI_FORMAT_BC3_UNORM;
+        case G2TEX_BGRA8: *blockBytes = 0; return DXGI_FORMAT_B8G8R8A8_UNORM;
+        default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+// Creates the texture of one record, recording its upload into g_cl. The upload buffer goes to `keep`.
+bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<ID3D12Resource>>& keep) {
+    UINT bb = 0;
+    const DXGI_FORMAT f = DxgiOf(r.fmt, &bb);
+    if (f == DXGI_FORMAT_UNKNOWN || !r.w || !r.h || !r.levels || r.levels > 16 || r.w > 16384 || r.h > 16384) return false;
+    if (bb && ((r.w & 3) || (r.h & 3))) { RLog("texture %08X: %ux%u block-compressed, not a multiple of 4 - skipped", r.id, r.w, r.h); return false; }
+    uint64_t expect = 0;
+    for (uint32_t l = 0; l < r.levels; ++l) {
+        const uint32_t lw = r.w >> l ? r.w >> l : 1, lh = r.h >> l ? r.h >> l : 1;
+        expect += bb ? (uint64_t)((lw + 3) / 4) * bb * ((lh + 3) / 4) : (uint64_t)lw * lh * 4;
+    }
+    if (expect != r.bytes) { RLog("texture %08X: %u bytes, expected %llu - skipped", r.id, r.bytes, (unsigned long long)expect); return false; }
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = r.w; d.Height = r.h; d.DepthOrArraySize = 1; d.MipLevels = (UINT16)r.levels;
+    d.Format = f; d.SampleDesc.Count = 1;
+    ComPtr<ID3D12Resource> res;
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&res)))) return false;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[16];
+    UINT rows[16];
+    UINT64 rowBytes[16], total = 0;
+    Device()->GetCopyableFootprints(&d, 0, r.levels, 0, fp, rows, rowBytes, &total);
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, total, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!up) return false;
+    uint8_t* dst = nullptr;
+    up->Map(0, nullptr, (void**)&dst);
+    const uint8_t* src = payload;
+    for (uint32_t l = 0; l < r.levels; ++l) {
+        for (UINT y = 0; y < rows[l]; ++y) memcpy(dst + fp[l].Offset + (size_t)y * fp[l].Footprint.RowPitch, src + (size_t)y * rowBytes[l], (size_t)rowBytes[l]);
+        src += (size_t)rows[l] * rowBytes[l];
+    }
+    up->Unmap(0, nullptr);
+    for (uint32_t l = 0; l < r.levels; ++l) {
+        D3D12_TEXTURE_COPY_LOCATION s = {up.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, t = {res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        s.PlacedFootprint = fp[l];
+        t.SubresourceIndex = l;
+        g_cl->CopyTextureRegion(&t, 0, 0, 0, &s, nullptr);
+    }
+    Barrier(res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    keep.push_back(up);
+    auto it = g_tex.find(r.id);
+    UINT slot;
+    if (it != g_tex.end()) slot = it->second.slot;
+    else {
+        if (g_nextSlot >= kSrvSlots) { RLog("texture slots exhausted"); return false; }
+        slot = g_nextSlot++;
+    }
+    keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
+    Device()->CreateShaderResourceView(res.Get(), nullptr, SrvCpu(slot));
+    g_tex[r.id] = {res, slot};
+    return true;
+}
+}  // namespace
+
+bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
+    if (!Setup()) return false;
+    WaitIdle();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset();
+    g_w = g_h = 0;
+    wchar_t n[96];
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
+    g_color = OpenByName(n);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", (unsigned long)pid, gen);
+    g_depthRT = OpenByName(n);
+    if (!g_color || !g_depthRT) { RLog("cannot open targets of generation %u", gen); g_color.Reset(); g_depthRT.Reset(); return false; }
+    D3D12_RESOURCE_DESC cd = g_color->GetDesc(), dd = g_depthRT->GetDesc();
+    if (cd.Width != w || cd.Height != h || dd.Width != w || dd.Height != h) {
+        RLog("targets of generation %u are %llux%u, expected %ux%u", gen, (unsigned long long)cd.Width, cd.Height, w, h);
+        g_color.Reset(); g_depthRT.Reset();
+        return false;
+    }
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
+    d.Format = DXGI_FORMAT_D32_FLOAT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE cv = {DXGI_FORMAT_D32_FLOAT};
+    cv.DepthStencil.Depth = 1.0f;
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&g_dsv)))) {
+        g_color.Reset(); g_depthRT.Reset();
+        return false;
+    }
+    Device()->CreateRenderTargetView(g_color.Get(), nullptr, Rtv(0));
+    Device()->CreateRenderTargetView(g_depthRT.Get(), nullptr, Rtv(1));
+    Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+    g_w = w; g_h = h;
+    RLog("targets: generation %u, %ux%u", gen, w, h);
+    return true;
+}
+
+bool OpenFence(uint32_t pid) {
+    if (!Device()) return false;
+    wchar_t n[64];
+    swprintf(n, 64, L"Local\\g2r_%lu_fence", (unsigned long)pid);
+    HANDLE h = nullptr;
+    if (FAILED(Device()->OpenSharedHandleByName(n, GENERIC_ALL, &h))) { RLog("cannot open the shared fence"); return false; }
+    HRESULT hr = Device()->OpenSharedHandle(h, IID_PPV_ARGS(&g_shared));
+    CloseHandle(h);
+    return SUCCEEDED(hr);
+}
+bool HasFence() { return g_shared != nullptr; }
+uint32_t TargetWidth() { return g_w; }
+uint32_t TargetHeight() { return g_h; }
+uint32_t LoadedWorldSeq() { return g_worldSeq; }
+bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
+
+bool LoadWorld(const uint8_t* region, size_t cap) {
+    if (!Setup() || cap < sizeof(WorldHeader)) return false;
+    WorldHeader h;
+    memcpy(&h, region, sizeof(h));
+    if (h.magic != G2WORLD_MAGIC || h.worldSeq == 0) return false;
+    if (h.worldSeq == g_worldSeq) return true;
+    auto fits = [&](uint64_t off, uint64_t count, uint64_t size) { return off <= cap && count <= (cap - off) / size; };
+    if (!fits(h.vtxOffset, h.vtxCount, sizeof(WorldVertex)) || !fits(h.idxOffset, h.idxCount, 4) ||
+        !fits(h.matOffset, h.matCount, sizeof(WorldMaterial)) || !fits(h.groupOffset, h.groupCount, sizeof(WorldGroup))) {
+        RLog("world %u: offsets outside the region - not loaded", h.worldSeq);
+        return false;
+    }
+    std::vector<WorldMaterial> mats(h.matCount);
+    std::vector<WorldGroup> groups(h.groupCount);
+    memcpy(mats.data(), region + h.matOffset, mats.size() * sizeof(WorldMaterial));
+    memcpy(groups.data(), region + h.groupOffset, groups.size() * sizeof(WorldGroup));
+    for (auto& g : groups)
+        if (g.matIndex >= h.matCount || g.firstIndex > h.idxCount || g.indexCount > h.idxCount - g.firstIndex) {
+            RLog("world %u: bad group - not loaded", h.worldSeq);
+            return false;
+        }
+    const uint64_t vbBytes = (uint64_t)h.vtxCount * sizeof(WorldVertex), ibBytes = (uint64_t)h.idxCount * 4;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, vbBytes + ibBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto vb = Buffer(D3D12_HEAP_TYPE_DEFAULT, vbBytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto ib = Buffer(D3D12_HEAP_TYPE_DEFAULT, ibBytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!up || !vb || !ib) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
+    uint8_t* p = nullptr;
+    up->Map(0, nullptr, (void**)&p);
+    memcpy(p, region + h.vtxOffset, (size_t)vbBytes);
+    memcpy(p + vbBytes, region + h.idxOffset, (size_t)ibBytes);
+    up->Unmap(0, nullptr);
+    MemoryBarrier();
+    if (((const volatile WorldHeader*)region)->worldSeq != h.worldSeq) { RLog("world %u changed while copying - retry", h.worldSeq); return false; }
+    Begin();
+    if (vbBytes) g_cl->CopyBufferRegion(vb.Get(), 0, up.Get(), 0, vbBytes);
+    if (ibBytes) g_cl->CopyBufferRegion(ib.Get(), 0, up.Get(), vbBytes, ibBytes);
+    Barrier(vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    Submit();
+    WaitIdle();
+    g_vb = vb; g_ib = ib;
+    g_vbv = {vb->GetGPUVirtualAddress(), (UINT)vbBytes, sizeof(WorldVertex)};
+    g_ibv = {ib->GetGPUVirtualAddress(), (UINT)ibBytes, DXGI_FORMAT_R32_UINT};
+    g_mats.swap(mats);
+    g_groups.swap(groups);
+    g_worldSeq = h.worldSeq;
+    RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount);
+    return true;
+}
+
+void ConsumeTextures(uint8_t* region) {
+    if (!Setup()) return;
+    TexRingHeader* rh = (TexRingHeader*)region;
+    const uint8_t* data = region + sizeof(TexRingHeader);
+    const uint64_t cap = rh->cap;
+    if (!cap) return;
+    std::vector<ComPtr<ID3D12Resource>> keep;
+    size_t done = 0;
+    uint32_t added = 0;
+    bool open = false;
+    for (;;) {
+        const uint64_t writePos = *(volatile uint64_t*)&rh->writePos;
+        MemoryBarrier();
+        uint64_t readPos = rh->readPos;
+        if (readPos >= writePos || done >= kTexBytesPerCall) break;
+        const uint64_t off = readPos % cap;
+        if (cap - off < sizeof(TexRecord)) { rh->readPos = readPos + (cap - off); continue; }
+        TexRecord r;
+        memcpy(&r, data + off, sizeof(r));
+        if (r.id == 0) { rh->readPos = readPos + (cap - off); continue; }
+        const uint64_t size = G2TexRecordSize(r.bytes);
+        if (size > cap - off) { RLog("texture ring: bad record - ring reset"); rh->readPos = writePos; break; }
+        if (!open) { Begin(); open = true; }
+        if (AddTexture(r, data + off + sizeof(r), keep)) ++added;
+        done += (size_t)size;
+        MemoryBarrier();
+        rh->readPos = readPos + size;
+    }
+    if (open) {
+        Submit();
+        WaitIdle();   // descriptors of replaced textures may be in use by earlier frames; upload buffers die here
+    }
+    if (added) RLog("textures: %u added (%zu KB), %zu total", added, done >> 10, g_tex.size());
+}
+
+bool RenderFrame(const FramePacket& p) {
+    if (!Setup()) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    const bool targets = g_color && g_depthRT && g_dsv;
+    if (targets) {
+        Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
+                                (p.clearColor >> 24) / 255.0f};
+        const float one[4] = {1, 1, 1, 1};
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {Rtv(0), Rtv(1)}, dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+        cl->ClearRenderTargetView(rtv[0], clear, 0, nullptr);
+        cl->ClearRenderTargetView(rtv[1], one, 0, nullptr);
+        cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        if (g_worldSeq && !g_groups.empty()) {
+            cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
+            D3D12_VIEWPORT vp = {p.viewport[0], p.viewport[1], p.viewport[2], p.viewport[3], 0, 1};
+            if (vp.Width <= 0 || vp.Height <= 0) vp = {0, 0, (float)g_w, (float)g_h, 0, 1};
+            D3D12_RECT sc = {0, 0, (LONG)g_w, (LONG)g_h};
+            cl->RSSetViewports(1, &vp);
+            cl->RSSetScissorRects(1, &sc);
+            ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
+            cl->SetDescriptorHeaps(1, heaps);
+            cl->SetGraphicsRootSignature(g_root.Get());
+            cl->SetPipelineState(g_pso.Get());
+            cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cl->IASetVertexBuffers(0, 1, &g_vbv);
+            cl->IASetIndexBuffer(&g_ibv);
+            Constants c = {};
+            for (int r = 0; r < 4; ++r)
+                for (int col = 0; col < 4; ++col) {
+                    float s = 0;
+                    for (int k = 0; k < 4; ++k) s += p.view[r * 4 + k] * p.proj[k * 4 + col];
+                    c.viewProj[r * 4 + col] = s;
+                }
+            for (int r = 0; r < 4; ++r) c.viewZ[r] = p.view[r * 4 + 2];
+            c.fogColor[0] = ((p.fog.color >> 16) & 255) / 255.0f;
+            c.fogColor[1] = ((p.fog.color >> 8) & 255) / 255.0f;
+            c.fogColor[2] = (p.fog.color & 255) / 255.0f;
+            c.fogColor[3] = p.fog.enabled ? 1.0f : 0.0f;
+            c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
+            for (const WorldGroup& g : g_groups) {
+                const WorldMaterial& m = g_mats[g.matIndex];
+                c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST ? 1 : 0;
+                c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
+                cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+                cl->SetGraphicsRootDescriptorTable(1, SrvGpu(SlotOf(m.texId)));
+                cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
+                cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
+            }
+        }
+        Barrier(g_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    }
+    if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
+    Submit();
+    if (g_shared && p.fenceSignal) Queue()->Signal(g_shared.Get(), p.fenceSignal);
+    return targets;
+}
+
+bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth) {
+    if (!g_color || x >= g_w || y >= g_h) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 512, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    ID3D12Resource* src[2] = {g_color.Get(), g_depthRT.Get()};
+    const DXGI_FORMAT fmt[2] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT};
+    for (int i = 0; i < 2; ++i) {
+        Barrier(src[i], D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION s = {src[i], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        d.PlacedFootprint.Offset = (UINT64)i * 256;
+        d.PlacedFootprint.Footprint = {fmt[i], 1, 1, 1, 256};
+        D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+        cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+        Barrier(src[i], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    }
+    Submit();
+    WaitIdle();
+    uint8_t* p = nullptr;
+    rb->Map(0, nullptr, (void**)&p);
+    memcpy(rgba, p, 4);
+    memcpy(depth, p + 256, 4);
+    rb->Unmap(0, nullptr);
+    return true;
+}
+
+void ShutdownWorld() {
+    if (Device()) WaitIdle();
+    g_tex.clear();
+    g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset();
+    g_white.Reset(); g_cl.Reset();
+    for (auto& a : g_alloc) a.Reset();
+    g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
+    g_ready = false;
+    g_nextSlot = 1;
+}
+}  // namespace g2r

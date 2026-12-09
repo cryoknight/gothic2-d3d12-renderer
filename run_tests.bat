@@ -8,3 +8,4 @@ call "%ROOT%build_test.bat" >nul || ( echo BUILD FAILED & exit /b 1 )
 "%ROOT%build\test_rd.exe" || exit /b 1
 "%ROOT%build\test_d3d7.exe" || exit /b 1
 "%ROOT%build\test_ipc.exe" || exit /b 1
+"%ROOT%build\test_g2render.exe" || exit /b 1

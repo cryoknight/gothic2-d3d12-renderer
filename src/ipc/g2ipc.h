@@ -41,7 +41,7 @@ struct FramePacket {
     float viewport[4];            // x, y, w, h in render-target pixels
     FogParams fog;
     float farPlane;
-    uint32_t pad;
+    uint32_t clearColor;          // ARGB the colour target is cleared to (alpha 0 = no world there)
     uint64_t fenceWait;           // g2render waits for this value before drawing
     uint64_t fenceSignal;         // and signals this when done
 };

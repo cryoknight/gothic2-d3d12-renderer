@@ -1,5 +1,8 @@
 // g2render.exe (x64): renders Gothic II's static world for ddraw.dll. Started as "g2render.exe <parent pid>" inside
 // the parent's kill-on-close job; also exits when the parent process ends. Log: g2render.log next to the exe.
+// Per frame request: (re)open the shared targets when ControlBlock::gen changes, load a new world when worldSeq
+// changes, take new textures from the ring, render the packet, then ack. An ack means the packet's fenceSignal
+// has been submitted.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -8,25 +11,9 @@
 #include <string.h>
 #include <wchar.h>
 #include "ipc/g2ipc.h"
-
-static FILE* g_log = nullptr;
-
-static void RLog(const char* fmt, ...) {
-    if (!g_log) {
-        wchar_t path[MAX_PATH];
-        DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        while (n > 0 && path[n - 1] != L'\\') --n;
-        wcscpy(path + n, L"g2render.log");
-        g_log = _wfsopen(path, L"w", 0x40 /* _SH_DENYNO */);
-        if (!g_log) return;
-    }
-    char line[1024];
-    va_list ap; va_start(ap, fmt);
-    vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    fprintf(g_log, "[%8lu] %s\n", GetTickCount(), line);
-    fflush(g_log);
-}
+#include "device.h"
+#include "world.h"
+#include "log.h"
 
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -45,14 +32,24 @@ int wmain(int argc, wchar_t** argv) {
     swprintf(name, 64, L"Local\\g2r_%lu_map", pid);
     HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
     if (!map) { RLog("no section for pid %lu (error %lu)", pid, GetLastError()); return 3; }
-    uint8_t* view = (uint8_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, kG2BlobOffset);
-    if (!view) { RLog("MapViewOfFile failed (error %lu)", GetLastError()); return 3; }
-    ControlBlock* c = (ControlBlock*)view;
+    uint8_t* head = (uint8_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, kG2BlobOffset);
+    if (!head) { RLog("MapViewOfFile failed (error %lu)", GetLastError()); return 3; }
+    ControlBlock* c = (ControlBlock*)head;
     if (c->magic != G2IPC_MAGIC) { Refuse(c, "bad magic %08X", c->magic); return 4; }
     if (c->version != G2IPC_VERSION) {
         Refuse(c, "protocol version %u, g2render.exe speaks %u - reinstall both files", c->version, G2IPC_VERSION);
         return 4;
     }
+    const uint64_t blobSize = c->blobSize;
+    uint8_t* view = (uint8_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, (SIZE_T)(kG2BlobOffset + blobSize));
+    if (!view) { Refuse(c, "cannot map the %llu MB blob (error %lu)", (unsigned long long)(blobSize >> 20), GetLastError()); return 3; }
+    UnmapViewOfFile(head);
+    c = (ControlBlock*)view;
+    uint8_t* blob = view + kG2BlobOffset;
+    const uint64_t ringBytes = G2TexRingRegion(blobSize);
+    uint8_t* worldRegion = blob + ringBytes;
+    const size_t worldCap = (size_t)(blobSize - ringBytes);
+
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
     swprintf(name, 64, L"Local\\g2r_%lu_req", pid);
     HANDLE req = OpenEventW(SYNCHRONIZE, FALSE, name);
@@ -60,9 +57,11 @@ int wmain(int argc, wchar_t** argv) {
     HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
     if (!parent || !req || !ack) { Refuse(c, "cannot open parent/events (error %lu)", GetLastError()); return 5; }
 
-    RLog("running for pid %lu, blob %llu MB", pid, (unsigned long long)(c->blobSize >> 20));
+    RLog("running for pid %lu, blob %llu MB", pid, (unsigned long long)(blobSize >> 20));
     MemoryBarrier();
     c->rendererState = 1;
+    bool device = false, failed = false;
+    uint32_t openedGen = 0;
     HANDLE hs[2] = {parent, req};
     for (;;) {
         DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1000);
@@ -70,7 +69,24 @@ int wmain(int argc, wchar_t** argv) {
         if (w != WAIT_OBJECT_0 + 1) continue;
         const uint32_t seq = *(volatile uint32_t*)&c->frameSeq;
         MemoryBarrier();
-        // Task 4 draws the frame described by the packet at G2PacketOffset(seq) here.
+        FramePacket p;
+        memcpy(&p, view + G2PacketOffset(seq), sizeof(p));
+        const uint32_t gen = c->gen;
+        if (!failed && gen && !device) {
+            const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
+            device = g2r::InitDevice(luid);
+            if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
+        }
+        if (device && !failed) {
+            if (gen && gen != openedGen) {
+                openedGen = gen;
+                if (!g2r::OpenTargets(pid, gen, c->rtW, c->rtH)) RLog("frame %u: targets of generation %u not opened", seq, gen);
+            }
+            const uint32_t ws = *(volatile uint32_t*)&c->worldSeq;
+            if (ws && ws != g2r::LoadedWorldSeq()) g2r::LoadWorld(worldRegion, worldCap);
+            g2r::ConsumeTextures(blob);
+            if (p.frameSeq == seq) g2r::RenderFrame(p);
+        }
         c->rendererFrameDone = seq;
         SetEvent(ack);
     }

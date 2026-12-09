@@ -1,0 +1,69 @@
+#include "device.h"
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include "log.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace g2r {
+namespace {
+ComPtr<ID3D12Device> g_dev;
+ComPtr<ID3D12CommandQueue> g_queue;
+ComPtr<ID3D12Fence> g_fence;
+HANDLE g_event = nullptr;
+uint64_t g_value = 0;
+}  // namespace
+
+bool InitDevice(uint64_t luid) {
+    if (g_dev) return true;
+    ComPtr<IDXGIFactory4> f;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&f)))) { RLog("CreateDXGIFactory2 failed"); return false; }
+    ComPtr<IDXGIAdapter1> adapter;
+    if (luid) {
+        LUID l = {(DWORD)(luid & 0xFFFFFFFFu), (LONG)(luid >> 32)};
+        if (FAILED(f->EnumAdapterByLuid(l, IID_PPV_ARGS(&adapter)))) RLog("adapter LUID %016llX not found - using the default", (unsigned long long)luid);
+    }
+    if (!adapter) {
+        ComPtr<IDXGIFactory6> f6;
+        if (SUCCEEDED(f.As(&f6))) f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
+    }
+    HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_dev));
+    if (FAILED(hr)) { RLog("D3D12CreateDevice failed %08lX", hr); return false; }
+    if (adapter) {
+        DXGI_ADAPTER_DESC1 ad;
+        adapter->GetDesc1(&ad);
+        RLog("adapter %ls", ad.Description);
+    }
+    D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT};
+    if (FAILED(g_dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_queue))) ||
+        FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence)))) {
+        RLog("queue/fence creation failed");
+        g_dev.Reset();
+        return false;
+    }
+    g_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    return true;
+}
+
+void ShutdownDevice() {
+    if (g_queue) WaitIdle();
+    g_fence.Reset();
+    g_queue.Reset();
+    g_dev.Reset();
+    if (g_event) { CloseHandle(g_event); g_event = nullptr; }
+}
+
+ID3D12Device* Device() { return g_dev.Get(); }
+ID3D12CommandQueue* Queue() { return g_queue.Get(); }
+
+uint64_t Signal() {
+    g_queue->Signal(g_fence.Get(), ++g_value);
+    return g_value;
+}
+void WaitFor(uint64_t v) {
+    if (g_fence->GetCompletedValue() >= v) return;
+    g_fence->SetEventOnCompletion(v, g_event);
+    WaitForSingleObject(g_event, INFINITE);
+}
+void WaitIdle() { WaitFor(Signal()); }
+}  // namespace g2r

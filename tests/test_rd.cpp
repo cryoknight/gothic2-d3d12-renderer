@@ -6,6 +6,7 @@
 #include <math.h>
 #include <string.h>
 #include <vector>
+#include "render_link.h"
 
 static int g_failed = 0;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
@@ -283,6 +284,55 @@ static void test_draw_survives_mid_draw_ring_flush() {
     rd::DestroyTex(big); rd::DestroyTex(small); rd::DestroyTex(red); rd::DestroyTex(green);
 }
 
+// rd creates the shared world targets and fence; the real x64 g2render.exe opens them through the link, clears the
+// colour target to green and signals the fence; rd waits for it and reads green.
+static void test_shared_world_targets_open_in_x64() {
+    CHECK(rd::CreateWorldTargets(64, 32, 1));
+    CHECK(rd::WorldColor() != nullptr && rd::WorldDepth() != nullptr);
+    CHECK(LinkStart(ModuleDir()));
+    ControlBlock* c = LinkControl();
+    if (!c) return;
+    for (int i = 0; i < 400 && c->rendererState == 0; ++i) Sleep(5);
+    CHECK(c->rendererState == 1);
+    const uint64_t luid = rd::AdapterLuid();
+    c->adapterLuidLo = (uint32_t)luid;
+    c->adapterLuidHi = (int32_t)(luid >> 32);
+    c->rtW = 64; c->rtH = 32;
+    c->gen = 1;
+    FramePacket* p = LinkNextPacket();
+    p->clearColor = 0xFF00FF00;
+    p->viewport[2] = 64; p->viewport[3] = 32;
+    const uint64_t release = rd::ReleaseWorldTargets();
+    p->fenceWait = release;
+    p->fenceSignal = release + 1;
+    LinkSendFrame();
+    CHECK(LinkWaitAck(5000));
+    CHECK(c->rendererState == 1);
+    if (c->rendererState != 1) printf("  renderer said: %s\n", c->message);
+    rd::AcquireWorldTargets(release + 1);
+    std::vector<uint32_t> px;
+    CHECK(rd::ReadWorldColor(RECT{0, 0, 64, 32}, px));
+    CHECK(px.size() == 64 * 32 && px[0] == 0xFF00FF00 && px[64 * 32 - 1] == 0xFF00FF00);
+    if (!px.empty()) printf("  world colour %08X\n", px[0]);
+    // a second generation of another size: the renderer reopens
+    CHECK(rd::CreateWorldTargets(32, 16, 2));
+    c->rtW = 32; c->rtH = 16;
+    c->gen = 2;
+    p = LinkNextPacket();
+    p->clearColor = 0xFFFF0000;
+    p->viewport[2] = 32; p->viewport[3] = 16;
+    const uint64_t release2 = rd::ReleaseWorldTargets();
+    CHECK(release2 > release + 1);
+    p->fenceWait = release2;
+    p->fenceSignal = release2 + 1;
+    LinkSendFrame();
+    CHECK(LinkWaitAck(5000));
+    rd::AcquireWorldTargets(release2 + 1);
+    CHECK(rd::ReadWorldColor(RECT{0, 0, 32, 16}, px));
+    CHECK(px.size() == 32 * 16 && px[0] == 0xFFFF0000);
+    LinkStop();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -299,6 +349,7 @@ int main() {
     RUN(test_depth_test);
     RUN(test_blend_modulate_and_add);
     RUN(test_draw_survives_mid_draw_ring_flush);
+    RUN(test_shared_world_targets_open_in_x64);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
