@@ -4,6 +4,8 @@
 #include <ddraw.h>
 #include <stdio.h>
 #include <string>
+#include <string.h>
+#include <stdint.h>
 #include "common.h"
 #include "build_id.h"
 #include "hook.h"
@@ -73,11 +75,53 @@ static void test_forwarding_resolves_all_exports() {
     CHECK(log.find("exe checksum 0x") != std::string::npos);
 }
 
+// Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
+extern "C" __declspec(naked) int __cdecl HookTarget(int) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov eax, [ebp + 8]
+        lea eax, [eax + eax * 2 + 1]
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+static const uint8_t kTargetPrologue[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08};
+static int (__cdecl* g_tramp)(int) = nullptr;
+static int g_detourCalls = 0;
+static int __cdecl HookDetour(int a) { ++g_detourCalls; return g_tramp(a); }
+
+static void test_hook_local_function() {
+    uint8_t before[6]; memcpy(before, (void*)&HookTarget, 6);
+    CHECK(memcmp(before, kTargetPrologue, 6) == 0);
+    int n0 = HookCount();
+    CHECK(InstallJmpHook((uintptr_t)&HookTarget, (void*)&HookDetour, kTargetPrologue, 6, (void**)&g_tramp));
+    CHECK(HookCount() == n0 + 1);
+    CHECK(HookTarget(5) == 16);
+    CHECK(g_detourCalls == 1);
+    RemoveAllHooks();
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);
+    CHECK(HookTarget(2) == 7);
+    CHECK(g_detourCalls == 1);
+}
+
+static void test_hook_rejects_mismatched_prologue() {
+    const uint8_t wrong[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10};
+    void* tramp = nullptr;
+    CHECK(!InstallJmpHook((uintptr_t)&HookTarget, (void*)&HookDetour, wrong, 6, &tramp));
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);
+    CHECK(tramp == nullptr);
+}
+
 int main() {
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
+    RUN(test_hook_local_function);
+    RUN(test_hook_rejects_mismatched_prologue);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

@@ -15,6 +15,7 @@ GAME_EXE = os.path.join(SYSTEM, "Gothic2.exe")
 import exeinfo  # noqa: E402
 import backup  # noqa: E402
 import laa  # noqa: E402
+import verify_addresses  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -142,6 +143,70 @@ class LaaTests(unittest.TestCase):
         finally:
             os.remove(path)
 
+
+def make_image(code_at):
+    """PE32 with one .text section at RVA 0x1000 (file offset 0x400). code_at: {va: bytes}."""
+    d = bytearray(make_pe(size=0x400 + 0x1000))
+    struct.pack_into("<H", d, E_LFANEW + 6, 1)                    # NumberOfSections
+    struct.pack_into("<I", d, E_LFANEW + 24 + 28, 0x400000)       # ImageBase
+    sec = E_LFANEW + 24 + 0xE0
+    d[sec:sec + 8] = b".text\0\0\0"
+    struct.pack_into("<IIII", d, sec + 8, 0x1000, 0x1000, 0x1000, 0x400)
+    for i in range(0x400, 0x1400):
+        d[i] = 0xCC
+    for va, code in code_at.items():
+        off = va - 0x401000 + 0x400
+        d[off:off + len(code)] = code
+    return bytes(d)
+
+
+class VerifyAddressesTests(unittest.TestCase):
+    def test_prologue_lengths(self):
+        cases = [
+            (bytes.fromhex("6AFF681122334464A100000000"), 7),   # push -1; push imm32
+            (bytes.fromhex("83EC08535556"), 5),                 # sub esp,8; push; push
+            (bytes.fromhex("81EC0001000053"), 6),               # sub esp,imm32
+            (bytes.fromhex("8B4424045657"), 5),                 # mov eax,[esp+4]; push
+            (bytes.fromhex("A1112233448BC8"), 5),               # mov eax,[moffs]
+            (bytes.fromhex("5156578BF1"), 5),                   # push x3; mov esi,ecx
+        ]
+        for code, n in cases:
+            self.assertEqual(verify_addresses.prologue_length(code), n, code.hex())
+
+    def test_prologue_rejects_branches_and_unknown(self):
+        for code in (bytes.fromhex("E8000000009090"), bytes.fromhex("55EB0590909090"),
+                     bytes.fromhex("0F0B90909090")):
+            with self.assertRaises(ValueError):
+                verify_addresses.prologue_length(code)
+
+    def test_verify_synthetic_image(self):
+        image = make_image({0x401010: bytes.fromhex("83EC0853555657"),
+                            0x401020: bytes.fromhex("8B44240456")})
+        hdr = ("constexpr uintptr_t zA = 0x00401010;\n"
+               "constexpr uintptr_t zB = 0x00401020;\n"
+               "constexpr uintptr_t Var_X = 0x00401100;\n"
+               "constexpr uintptr_t Off_Y = 0x24;\n")
+        out = verify_addresses.verify(image, hdr, functions=["zA", "zB"])
+        self.assertIn("constexpr uint8_t zA_prologue[5] = {0x83, 0xEC, 0x08, 0x53, 0x55};", out)
+        self.assertIn("constexpr uint8_t zB_prologue[5] = {0x8B, 0x44, 0x24, 0x04, 0x56};", out)
+
+    def test_verify_rejects_mid_function_address(self):
+        image = make_image({0x401010: bytes.fromhex("83EC0853555657")})
+        hdr = "constexpr uintptr_t zA = 0x00401012;\n"  # inside the function, not after padding
+        with self.assertRaises(ValueError):
+            verify_addresses.verify(image, hdr, functions=["zA"])
+
+    def test_verify_addresses_on_26fix(self):
+        if not os.path.exists(GAME_EXE) or not exeinfo.identify(GAME_EXE)["build"].startswith("g2_26fix"):
+            self.skipTest("installed exe is not 2.6 fix")
+        with open(GAME_EXE, "rb") as f:
+            image = f.read()
+        with open(os.path.join(ROOT, "src", "g2_addresses.h")) as f:
+            hdr = f.read()
+        out = verify_addresses.verify(image, hdr, functions=verify_addresses.HOOKED_FUNCTIONS)
+        for name in verify_addresses.HOOKED_FUNCTIONS:
+            self.assertIn(name + "_prologue[", out)
+        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 6)
 
 if __name__ == "__main__":
     unittest.main()
