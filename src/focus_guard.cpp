@@ -51,7 +51,9 @@ bool WaitWhileInBackground(bool (*inFront)(), DWORD sleepMs) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        Sleep(sleepMs);
+        // wake at once for any message, sent ones included: DirectInput passes mouse input through this thread,
+        // so a plain Sleep here would stall the mouse for the whole desktop
+        MsgWaitForMultipleObjectsEx(0, nullptr, sleepMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
     return true;
 }

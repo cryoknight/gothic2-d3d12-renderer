@@ -424,6 +424,9 @@ static void test_mode_gog_forwards_create() {
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
+    // and may fault the camera item 3 times (disabled) depending on memory layout
+    RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);
     RUN(test_unsupported_checksum_passthrough);
@@ -442,7 +445,6 @@ int main() {
     RUN(test_world_cleared_on_dispose);
     RUN(test_probe_survives_bad_pointer);
     RUN(test_light_fields_decode);
-    RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);
     RUN(test_unsupported_exe_forces_gog);

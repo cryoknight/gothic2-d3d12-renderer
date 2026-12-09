@@ -17,6 +17,6 @@ int InstallFocusGuard(HMODULE exe);
 void NoteForeground();
 // The pause rule: enabled, the game has been in front, and it is not now.
 bool ShouldPauseInBackground(bool enabled, bool gameWasInFront, bool gameInFront);
-// Sleeps in steps of sleepMs, dispatching this thread's messages, until inFront() is true (returns true) or WM_QUIT
+// Waits (at most sleepMs at a time, waking for any message), dispatching this thread's messages, until inFront() is true (returns true) or WM_QUIT
 // arrives (re-posted for the game's own loop; returns false).
 bool WaitWhileInBackground(bool (*inFront)(), DWORD sleepMs);

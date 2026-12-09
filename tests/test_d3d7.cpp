@@ -901,6 +901,37 @@ static void test_pause_policy() {
     CHECK(!ShouldPauseInBackground(false, true, false));  // [Window] PauseInBackground=0
 }
 
+// Session 6: paused, the mouse froze. DirectInput routes mouse input through the game thread (sent messages / hook
+// calls); the wait must handle them as they arrive, not once per sleep step.
+static volatile LONG g_sentAt = 0, g_handledAt = 0;
+static LRESULT CALLBACK SentProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_APP + 7) { InterlockedExchange(&g_handledAt, (LONG)GetTickCount()); return 1; }
+    return DefWindowProcA(h, m, w, l);
+}
+static HWND g_sentWnd = nullptr;
+static DWORD WINAPI SendLater(LPVOID) {
+    Sleep(30);
+    InterlockedExchange(&g_sentAt, (LONG)GetTickCount());
+    SendMessageA(g_sentWnd, WM_APP + 7, 0, 0);
+    return 0;
+}
+static bool HandledYet() { return g_handledAt != 0; }
+static void test_background_wait_handles_sent_messages_promptly() {
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = SentProc; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "sent_test";
+    RegisterClassA(&wc);
+    g_sentWnd = CreateWindowA("sent_test", "", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    g_sentAt = g_handledAt = 0;
+    HANDLE th = CreateThread(nullptr, 0, SendLater, nullptr, 0, nullptr);
+    CHECK(WaitWhileInBackground(HandledYet, 250));   // a long step: only a prompt wake-up handles it in time
+    WaitForSingleObject(th, 2000);
+    CloseHandle(th);
+    LONG lag = g_handledAt - g_sentAt;
+    printf("  sent-message lag %ld ms\n", lag);
+    CHECK(g_handledAt != 0 && lag < 100);
+    DestroyWindow(g_sentWnd);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -947,6 +978,7 @@ int main() {
     RUN(test_background_wait_returns_when_in_front);
     RUN(test_background_wait_ends_on_quit_and_keeps_it);
     RUN(test_pause_policy);
+    RUN(test_background_wait_handles_sent_messages_promptly);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

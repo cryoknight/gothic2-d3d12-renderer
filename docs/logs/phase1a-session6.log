@@ -1,0 +1,45 @@
+[      31] renderer: d3d12
+[      31] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      31] focus: guard installed on 5 of 5 imports
+[      31] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      31] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     109] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     141] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     141] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     172] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     172] SetCooperativeLevel hwnd=0020218A flags=0x13
+[     172] window: borderless 1920x1080 at 0,0
+[     437] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     797] rd: swap chain 1920x1080
+[     797] rd: scene target 1920x1080
+[     812] rd: ready (tearing supported, vsync 1)
+[     812] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     812] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     812] CreateDevice F5049E78 rt=015F4908 1920x1080
+[     812] gamma ramp set (mid entry 30072)
+[     812] gamma ramp set (mid entry 34401)
+[    1328] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1375] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[   16375] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[   17672] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   18375] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   18437] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[   18437] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[   18437] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[   18437] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[   18453] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[   19984] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   20000] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   20047] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[   20047] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   20750] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[   20766] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[   20797] CreateSurface 256x32 caps=0x10405008 mips=1 DXT3
+[   20828] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   20828] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   20828] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   20828] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   23281] gamma ramp set (mid entry 34401)
+[   26437] focus: game paused while another program is in front
+[   36562] focus: game resumed
+[   41062] gamma ramp set (mid entry 34401)
