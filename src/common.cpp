@@ -1,5 +1,6 @@
 #include "common.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdarg.h>
 #include <wchar.h>
 
@@ -50,3 +51,22 @@ int IniInt(const char* section, const char* key, int def) {
     MultiByteToWideChar(CP_ACP, 0, key, -1, k, 64);
     return (int)GetPrivateProfileIntW(sec, k, def, path);
 }
+
+static CRITICAL_SECTION* UnimplLock() {
+    static CRITICAL_SECTION cs;
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, [](PINIT_ONCE, PVOID p, PVOID*) -> BOOL { InitializeCriticalSection((CRITICAL_SECTION*)p); return TRUE; }, &cs, nullptr);
+    return &cs;
+}
+static const char* g_unimplSeen[256];
+static uint32_t g_unimplCount = 0;
+
+void Unimpl(const char* what) {
+    EnterCriticalSection(UnimplLock());
+    bool seen = false;
+    for (uint32_t i = 0; i < g_unimplCount && !seen; ++i) seen = g_unimplSeen[i] == what || strcmp(g_unimplSeen[i], what) == 0;
+    if (!seen && g_unimplCount < 256) g_unimplSeen[g_unimplCount++] = what;
+    LeaveCriticalSection(UnimplLock());
+    if (!seen) Log("unimplemented %s", what);
+}
+uint32_t UnimplCount() { return g_unimplCount; }

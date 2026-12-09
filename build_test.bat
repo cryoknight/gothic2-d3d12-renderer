@@ -16,4 +16,8 @@ cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WAR
    "%ROOT%tests\test_rd.cpp" "%ROOT%src\common.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
    /Fe:test_rd.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib d3d12.lib dxgi.lib dxguid.lib
 if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
+   "%ROOT%tests\test_d3d7.cpp" "%ROOT%src\common.cpp" "%ROOT%src\d3d7\ddraw7.cpp" "%ROOT%src\d3d7\pixfmt.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   /Fe:test_d3d7.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib d3d12.lib dxgi.lib dxguid.lib
+if errorlevel 1 ( popd & exit /b 1 )
 popd
