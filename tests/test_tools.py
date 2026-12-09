@@ -89,6 +89,20 @@ class BackupTests(unittest.TestCase):
             with open(dst, "rb") as f:
                 self.assertEqual(f.read(), b"first")
 
+    # Review Important 1: on a fresh install the 2.6 fix is already in place when install.bat runs, so a
+    # blind "backup once" saved the 2.6 exe as Gothic2.exe.v27-backup.
+    def test_v27_backup_only_from_the_27_exe(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe, dst = os.path.join(t, "Gothic2.exe"), os.path.join(t, "Gothic2.exe.v27-backup")
+            with open(exe, "wb") as f:
+                f.write(make_pe(checksum=0x008A3E89))
+            self.assertEqual(backup.backup_v27(exe, dst), "not-2.7")
+            self.assertFalse(os.path.exists(dst))
+            with open(exe, "wb") as f:
+                f.write(make_pe(checksum=0x008AE133))
+            self.assertEqual(backup.backup_v27(exe, dst), "copied")
+            self.assertEqual(backup.backup_v27(exe, dst), "exists")
+
     def test_zip_saves_contains_all_files(self):
         with tempfile.TemporaryDirectory() as t:
             saves = os.path.join(t, "saves")
