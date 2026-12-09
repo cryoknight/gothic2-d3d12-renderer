@@ -235,13 +235,32 @@ void* ProbeSampledWorld() { void* w; SampledSet(&w); return w; }
 uint32_t ProbeMemQueries() { return g_memQueries; }
 bool ProbeItemDisabled(const char* item) { Item* i = FindItem(item); return i && i->disabled; }
 
-void ProbeOnVobAdded(void* world, void* vob) { ++g_stats.vobAdds; g_worlds[world].insert(vob); }
+// The containers are not thread-safe: only the game's main thread (the one that installed the probe) may
+// change them. Calls from any other thread are counted and logged once, never applied.
+static DWORD g_mainThread = 0;
+static uint32_t g_foreign = 0;
+static bool OnMainThread() {
+    DWORD t = GetCurrentThreadId();
+    if (!g_mainThread || t == g_mainThread) return true;
+    if (g_foreign++ == 0) Log("probe: vob bookkeeping called on thread %lu (main %lu) - ignored", t, g_mainThread);
+    return false;
+}
+void ProbeSetMainThread(unsigned long tid) { g_mainThread = tid; }
+uint32_t ProbeForeignThreadCalls() { return g_foreign; }
+
+void ProbeOnVobAdded(void* world, void* vob) {
+    if (!OnMainThread()) return;
+    ++g_stats.vobAdds;
+    g_worlds[world].insert(vob);
+}
 void ProbeOnVobRemoved(void* world, void* vob) {
+    if (!OnMainThread()) return;
     ++g_stats.vobRemoves;
     auto i = g_worlds.find(world);
     if (i != g_worlds.end()) i->second.erase(vob);
 }
 void ProbeOnDispose(void* world) {
+    if (!OnMainThread()) return;
     if (g_world == world) g_world = nullptr;
     g_worlds.erase(world);
 }
@@ -275,8 +294,8 @@ void EngineProbeInstall() {
 #ifdef G2_PROLOGUES_PLACEHOLDER
     Log("probe: g2_prologues.h is a placeholder - no hooks installed (run tools/verify_addresses.py on 2.6 fix)");
 #else
-    struct H { uintptr_t at; void* detour; const uint8_t* pro; size_t len; void** tramp; const char* name; };
-    const H hooks[] = {
+    ProbeSetMainThread(GetCurrentThreadId());   // EngineProbeInstall runs on the game's first ddraw call
+    const HookSpec hooks[] = {
         {g2::zCWorld_Render, (void*)&D_Render, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_render, "zCWorld::Render"},
         {g2::zCWorld_LoadWorld, (void*)&D_LoadWorld, g2::zCWorld_LoadWorld_prologue, sizeof(g2::zCWorld_LoadWorld_prologue), &t_load, "zCWorld::LoadWorld"},
         {g2::zCWorld_DisposeWorld, (void*)&D_Dispose, g2::zCWorld_DisposeWorld_prologue, sizeof(g2::zCWorld_DisposeWorld_prologue), &t_dispose, "zCWorld::DisposeWorld"},
@@ -284,12 +303,9 @@ void EngineProbeInstall() {
         {g2::zCWorld_VobRemovedFromWorld, (void*)&D_VobRemoved, g2::zCWorld_VobRemovedFromWorld_prologue, sizeof(g2::zCWorld_VobRemovedFromWorld_prologue), &t_removed, "zCWorld::VobRemovedFromWorld"},
         {g2::zCModel_AdvanceAnis, (void*)&D_AdvanceAnis, g2::zCModel_AdvanceAnis_prologue, sizeof(g2::zCModel_AdvanceAnis_prologue), &t_anis, "zCModel::AdvanceAnis"},
     };
-    int ok = 0;
-    for (const H& h : hooks) {
-        bool r = InstallJmpHook(h.at, h.detour, h.pro, h.len, h.tramp);
-        Log("probe hook %s %08X: %s", h.name, (unsigned)h.at, r ? "installed" : "FAILED");
-        ok += r;
-    }
-    Log("probe: %d of %d hooks installed, sampling every %d frames", ok, (int)(sizeof(hooks) / sizeof(hooks[0])), g_every);
+    const int n = (int)(sizeof(hooks) / sizeof(hooks[0]));
+    bool ok = InstallHookSet(hooks, n);   // all or none: a partial set would leak vobs across loads
+    for (const HookSpec& h : hooks) Log("probe hook %s %08X: %s", h.name, (unsigned)h.target, ok ? "installed" : "not installed");
+    Log("probe: %d of %d hooks installed, sampling every %d frames", ok ? n : 0, n, g_every);
 #endif
 }

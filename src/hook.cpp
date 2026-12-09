@@ -52,3 +52,26 @@ void RemoveAllHooks() {
     for (int i = g_count - 1; i >= 0; --i) WriteCode(g_hooks[i].target, g_hooks[i].original, g_hooks[i].len);
     g_count = 0;   // trampolines are leaked on purpose: a thread may still be executing one
 }
+
+bool InstallHookSet(const HookSpec* s, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (s[i].len < 5 || s[i].len > sizeof(g_hooks[0].original) || memcmp((const void*)s[i].target, s[i].prologue, s[i].len)) {
+            const uint8_t* p = (const uint8_t*)s[i].target;
+            Log("hook set: %s %08X prologue mismatch (found %02X %02X %02X %02X %02X %02X) - none of the %u hooks installed",
+                s[i].name, (unsigned)s[i].target, p[0], p[1], p[2], p[3], p[4], p[5], (unsigned)n);
+            return false;
+        }
+    }
+    if (g_count + n > sizeof(g_hooks) / sizeof(g_hooks[0])) return false;
+    int start = g_count;
+    for (size_t i = 0; i < n; ++i) {
+        if (!InstallJmpHook(s[i].target, s[i].detour, s[i].prologue, s[i].len, s[i].trampoline)) {
+            for (int k = g_count - 1; k >= start; --k) WriteCode(g_hooks[k].target, g_hooks[k].original, g_hooks[k].len);
+            g_count = start;
+            for (size_t k = 0; k < n; ++k) *s[k].trampoline = nullptr;
+            Log("hook set: %s failed to install - rolled back", s[i].name);
+            return false;
+        }
+    }
+    return true;
+}

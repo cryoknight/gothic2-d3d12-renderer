@@ -4,6 +4,7 @@
 #include "build_id.h"
 #include "g2hook_init.h"
 #include "exports_resolve.h"
+#include "crash_log.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -53,7 +54,8 @@ FWD(DirectDrawEnumerateW, 11)
 FWD(DllGetClassObject, 12)
 FWD(ReleaseDDThreadLock, 13)
 
-BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
+    if (reason == DLL_PROCESS_DETACH) LogProcessDetach(reserved);
     return TRUE;
 }

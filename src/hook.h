@@ -11,3 +11,7 @@ bool InstallJmpHook(uintptr_t target, void* detour, const uint8_t* expectedProlo
 int HookCount();
 // Restores every hooked prologue.
 void RemoveAllHooks();
+
+// A set of hooks installed together: all of them or none (prologues are all checked before any is written).
+struct HookSpec { uintptr_t target; void* detour; const uint8_t* prologue; size_t len; void** trampoline; const char* name; };
+bool InstallHookSet(const HookSpec* specs, size_t n);

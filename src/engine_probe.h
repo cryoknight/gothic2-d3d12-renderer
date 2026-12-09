@@ -26,7 +26,9 @@ void ProbeOnDispose(void* world);    // forget this world and its vobs
 void ProbeSampleNow();               // log one sample block immediately (samples ProbeSampledWorld())
 size_t VobCount(void* world);
 void* ProbeSampledWorld();           // the world with the most vobs (the loaded level); nullptr if none
-uint32_t ProbeMemQueries();          // VirtualQuery calls made so far (sampling cost)
+uint32_t ProbeMemQueries();
+void ProbeSetMainThread(unsigned long tid);   // only this thread may change the vob sets
+uint32_t ProbeForeignThreadCalls();          // bookkeeping calls ignored because they came from another thread          // VirtualQuery calls made so far (sampling cost)
 bool ProbeItemDisabled(const char* item);   // items: vobs, camera, sky, player
 
 // Decoding helpers (read-only, fault-safe).

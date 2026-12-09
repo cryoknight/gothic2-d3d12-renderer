@@ -13,6 +13,7 @@
 #include "engine_probe.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
+#include "crash_log.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -93,6 +94,17 @@ static void test_missing_exports_fail_cleanly() {
     CHECK(true);   // reaching here with /RTCs-free code and a balanced stack: ret N matched
 }
 
+// Session 2 left an unexplained exit with no WER record: serious exceptions must reach our log.
+static void RaiseHandledAccessViolation() {
+    __try { *(volatile int*)8 = 1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void test_crash_log_records_access_violation() {
+    InstallCrashLog();
+    RaiseHandledAccessViolation();
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("exception C0000005") != std::string::npos);
+}
+
 // Hook target with a known 6-byte prologue (push ebp; mov ebp,esp; sub esp,8): returns a*3+1.
 extern "C" __declspec(naked) int __cdecl HookTarget(int) {
     __asm {
@@ -125,6 +137,37 @@ static void test_hook_local_function() {
     CHECK(g_detourCalls == 1);
 }
 
+extern "C" __declspec(naked) int __cdecl HookTarget2(int) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        sub esp, 8
+        mov eax, [ebp + 8]
+        add eax, 100
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+// Review Important 3: one hook of a set failing while the others install leaves the vob sets leaking.
+static void test_hook_set_is_all_or_nothing() {
+    const uint8_t wrong[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10};
+    void* t1 = nullptr; void* t2 = nullptr;
+    HookSpec set[] = {{(uintptr_t)&HookTarget, (void*)&HookDetour, kTargetPrologue, 6, &t1, "first"},
+                      {(uintptr_t)&HookTarget2, (void*)&HookDetour, wrong, 6, &t2, "second"}};
+    int n0 = HookCount();
+    CHECK(!InstallHookSet(set, 2));
+    CHECK(HookCount() == n0);
+    CHECK(memcmp((void*)&HookTarget, kTargetPrologue, 6) == 0);   // first one was not patched either
+    CHECK(t1 == nullptr && t2 == nullptr);
+    set[1].prologue = kTargetPrologue;
+    CHECK(InstallHookSet(set, 2));
+    CHECK(HookCount() == n0 + 2);
+    RemoveAllHooks();
+    CHECK(HookTarget2(1) == 101);
+}
+
 static void test_hook_rejects_mismatched_prologue() {
     const uint8_t wrong[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10};
     void* tramp = nullptr;
@@ -148,6 +191,22 @@ struct FakeObj {
     void* ptr() { return mem; }
     template <class T> void set(size_t off, T v) { memcpy(mem + off, &v, sizeof(T)); }
 };
+
+// Review Important 4: the vob containers are not thread-safe; only the game's main thread may change them.
+static DWORD WINAPI AddFromOtherThread(LPVOID vob) { ProbeOnVobAdded((void*)0x1000, vob); return 0; }
+
+static void test_vob_bookkeeping_only_on_main_thread() {
+    ProbeSetMainThread(GetCurrentThreadId());
+    FakeObj a(1);
+    uint32_t foreign0 = ProbeForeignThreadCalls();
+    HANDLE t = CreateThread(nullptr, 0, AddFromOtherThread, a.ptr(), 0, nullptr);
+    WaitForSingleObject(t, INFINITE); CloseHandle(t);
+    CHECK(VobCount((void*)0x1000) == 0);
+    CHECK(ProbeForeignThreadCalls() == foreign0 + 1);
+    ProbeOnVobAdded((void*)0x1000, a.ptr());
+    CHECK(VobCount((void*)0x1000) == 1);
+    ProbeOnDispose((void*)0x1000);
+}
 
 static void test_classdef_read_without_calling() {
     FakeObj v(g2::ClassDef_oCNpc);
@@ -251,8 +310,11 @@ int main() {
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
+    RUN(test_crash_log_records_access_violation);
     RUN(test_hook_local_function);
     RUN(test_hook_rejects_mismatched_prologue);
+    RUN(test_hook_set_is_all_or_nothing);
+    RUN(test_vob_bookkeeping_only_on_main_thread);
     RUN(test_classdef_read_without_calling);
     RUN(test_vob_set_tracks_add_remove);
     RUN(test_vob_sets_are_per_world);
