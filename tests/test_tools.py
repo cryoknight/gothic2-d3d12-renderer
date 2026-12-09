@@ -14,6 +14,7 @@ GAME_EXE = os.path.join(SYSTEM, "Gothic2.exe")
 
 import exeinfo  # noqa: E402
 import backup  # noqa: E402
+import laa  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -95,6 +96,51 @@ class BackupTests(unittest.TestCase):
             self.assertRegex(os.path.basename(path), r"^saves-\d{8}-\d{6}\.zip$")
             with zipfile.ZipFile(path) as z:
                 self.assertIn("savegame1/SAVEDAT.SAV", z.namelist())
+
+
+class LaaTests(unittest.TestCase):
+    @unittest.skipUnless(os.path.exists(V27_BACKUP), "2.7 backup not made yet")
+    def test_pe_checksum_matches_header(self):
+        with open(V27_BACKUP, "rb") as f:
+            data = f.read()
+        _, off = exeinfo.pe_header_offsets(data)
+        # GOG's header value (0x008AE133) is stale; compare with what Windows computes.
+        import ctypes
+        header, computed = ctypes.c_uint32(), ctypes.c_uint32()
+        ctypes.windll.imagehlp.MapFileAndCheckSumW(V27_BACKUP, ctypes.byref(header), ctypes.byref(computed))
+        self.assertEqual(header.value, 0x008AE133)
+        self.assertEqual(laa.pe_checksum(data, off), computed.value)
+
+    def test_laa_roundtrip_synthetic(self):
+        original = make_pe(0x11111111, 0x010E, size=0x1001)  # odd length on purpose
+        path = write_temp(original)
+        try:
+            new_sum = laa.set_laa(path, True)
+            info = exeinfo.identify(path)
+            self.assertTrue(info["laa"])
+            with open(path, "rb") as f:
+                data = f.read()
+            self.assertEqual(info["checksum"], new_sum)
+            self.assertEqual(laa.pe_checksum(data, CHECKSUM_OFF), new_sum)
+            laa.set_laa(path, False)
+            with open(path, "rb") as f:
+                restored = f.read()
+            self.assertFalse(exeinfo.identify(path)["laa"])
+            self.assertEqual(restored[:CHECKSUM_OFF], original[:CHECKSUM_OFF])
+            self.assertEqual(restored[CHECKSUM_OFF + 4:], original[CHECKSUM_OFF + 4:])
+        finally:
+            os.remove(path)
+
+    def test_laa_on_26fix_gives_known_checksum(self):
+        if not os.path.exists(GAME_EXE) or exeinfo.identify(GAME_EXE)["build"] != "g2_26fix":
+            self.skipTest("installed exe is not plain 2.6 fix")
+        with open(GAME_EXE, "rb") as f:
+            path = write_temp(f.read())
+        try:
+            self.assertEqual(laa.set_laa(path, True), 0x008A3EA9)
+            self.assertEqual(exeinfo.identify(path)["build"], "g2_26fix_4gb")
+        finally:
+            os.remove(path)
 
 
 if __name__ == "__main__":
