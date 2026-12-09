@@ -22,7 +22,8 @@ uint32_t g_outSeq = 0;
 uint64_t g_outSignal = 0;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
-uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
+uint32_t g_texOp[2][2];
+bool g_forceStream = false, g_lastComposited = false;            // last colour ops seen on vertex-lit / lightmapped world draws
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -119,8 +120,18 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
-void WorldFrameBspBegin() { g_frame = Frame::Idle; ++g_frames; }
-void WorldFrameBspEnd() { g_frame = Frame::Idle; LightFrameEnd(); }
+void WorldFrameBspBegin() {
+    g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
+    g_forceStream = false;
+    ++g_frames;
+}
+void WorldFrameBspEnd() {
+    g_lastComposited = g_frame == Frame::Composited;
+    g_frame = Frame::Idle;
+    LightFrameEnd();
+}
+bool WorldFrameLastComposited() { return g_lastComposited; }
+void WorldFrameForceStreamOnce() { g_forceStream = true; }
 
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     if (!WorldFrameEnabled() || !d.inBsp || d.blend || !IsWorldFvf(d.fvf)) return false;

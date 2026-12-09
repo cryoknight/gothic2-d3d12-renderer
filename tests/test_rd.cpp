@@ -436,6 +436,28 @@ static void test_world_frame_composites_and_drops() {
     WorldFrameOnPresent();
 }
 
+// Ctrl+Shift+F12 pairs: the snapshot frame is the engine's, the next one is forced to the stream (same camera).
+static void test_force_stream_frame_for_paired_snapshot() {
+    ResetFake(7, 7);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    CHECK(WorldFrameLastComposited());
+    WorldFrameOnPresent();
+    WorldFrameForceStreamOnce();
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));                // forced: the stream draws, no packet
+    CHECK(g_sent == 1);
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameLastComposited());
+    WorldFrameOnPresent();
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                 // once only: back to the engine world
+    CHECK(g_sent == 2);
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+}
+
 static void test_no_composite_without_current_world() {
     ResetFake(8, 7);   // the renderer still has world 7
     Clear(0xFF000000);
@@ -500,6 +522,7 @@ int main() {
     RUN(test_composite_writes_depth);
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_world_frame_composites_and_drops);
+    RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
     rd::Shutdown();

@@ -36,6 +36,8 @@ void WorldFrameBspEnd();
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
 uint32_t WorldFrameComposites();
+bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
+void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 
 // zCCamera -> connected vob's trafo -> D3D view matrix (row vectors). False if unreadable (diagnostics, tests).
 bool WorldViewFromCamera(const void* camera, float view[16]);

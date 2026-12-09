@@ -15,14 +15,27 @@
 
 DDraw* g_mainDD = nullptr;
 
-// Every present goes through here: Ctrl+Shift+F12 saves the frame.
+// Every present goes through here: Ctrl+Shift+F12 saves the frame. With [World] Source=engine a frame whose world
+// came from g2render is saved as <time>-engine.bmp and the next frame, forced to the stream's world, as
+// <time>-stream.bmp: the same camera within a frame, for tools/imgdiff.py.
 static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
-    if (SnapshotKeyPressed()) {
+    static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
+    const bool pairHalf = !s_pairStem.empty();
+    if (pairHalf || SnapshotKeyPressed()) {
         UINT w = 0, h = 0;
         rd::GetRTSize(w, h);
         std::vector<uint32_t> px;
-        if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
+        const bool engine = !pairHalf && WorldFrameEnabled() && WorldFrameLastComposited();
+        if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) {
+            if (pairHalf) SaveSnapshot(px.data(), w, h, s_pairStem + L"-stream");
+            else if (engine) {
+                s_pairStem = SnapshotStem();
+                SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
+                WorldFrameForceStreamOnce();
+            } else SaveSnapshot(px.data(), w, h);
+        }
+        if (pairHalf) s_pairStem.clear();
     }
     rd::Present();
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
