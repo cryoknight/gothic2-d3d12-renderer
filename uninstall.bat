@@ -1,0 +1,10 @@
+@echo off
+rem Restores GOG's ddraw.dll. The exe (2.6 fix + 4GB) is left as is.
+setlocal
+set GAME=%~dp0..\system\
+tasklist /FI "IMAGENAME eq Gothic2.exe" | %SystemRoot%\System32\find.exe /I "Gothic2.exe" >nul && ( echo Gothic2.exe is running - close it first. & exit /b 1 )
+if not exist "%GAME%ddraw.dll.gog-backup" ( echo No ddraw.dll.gog-backup found - nothing to restore. & exit /b 1 )
+copy /y "%GAME%ddraw.dll.gog-backup" "%GAME%ddraw.dll" >nul || exit /b 1
+if exist "%GAME%ddraw_gog.dll" del "%GAME%ddraw_gog.dll"
+echo Restored GOG's ddraw.dll.
+echo To go back to the original GOG 2.7 exe: copy "%GAME%Gothic2.exe.v27-backup" "%GAME%Gothic2.exe"
