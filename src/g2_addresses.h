@@ -27,7 +27,7 @@ constexpr uintptr_t World_BspTree = 0x1AC;
 // ---- zCBspTree
 constexpr uintptr_t BspTree_SectorList = 0x40;
 // ---- zCVob
-constexpr uintptr_t Vob_WorldMatrixPtr = 0x3C;
+constexpr uintptr_t Vob_TrafoObjToWorld = 0x3C;  // zMAT4 embedded (row-major; pos = column 3), not a pointer
 constexpr uintptr_t Vob_WorldPosX = 0x48;
 constexpr uintptr_t Vob_WorldPosY = 0x58;
 constexpr uintptr_t Vob_WorldPosZ = 0x68;

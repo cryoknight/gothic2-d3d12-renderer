@@ -10,6 +10,8 @@
 #include "build_id.h"
 #include "hook.h"
 #include "g2hook_init.h"
+#include "engine_probe.h"
+#include "g2_addresses.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -115,6 +117,77 @@ static void test_hook_rejects_mismatched_prologue() {
     CHECK(tramp == nullptr);
 }
 
+// ---------------------------------------------------------------- engine probe (simulated engine objects)
+// A fake engine object: vtable slot 0 points at "mov eax, classdef; ret" bytes (never executed, only read).
+struct FakeObj {
+    uint8_t code[8];
+    void* vtable[4];
+    alignas(4) uint8_t mem[0x200];
+    explicit FakeObj(uintptr_t classDef) {
+        memset(mem, 0, sizeof(mem));
+        code[0] = 0xB8; memcpy(code + 1, &classDef, 4); code[5] = 0xC3;
+        vtable[0] = code;
+        *(void**)mem = vtable;
+    }
+    void* ptr() { return mem; }
+    template <class T> void set(size_t off, T v) { memcpy(mem + off, &v, sizeof(T)); }
+};
+
+static void test_classdef_read_without_calling() {
+    FakeObj v(g2::ClassDef_oCNpc);
+    CHECK(ProbeClassDefOf(v.ptr()) == g2::ClassDef_oCNpc);
+}
+
+static void test_vob_set_tracks_add_remove() {
+    ProbeOnDispose();
+    FakeObj a(1), b(2), c(3);
+    ProbeOnVobAdded(a.ptr()); ProbeOnVobAdded(b.ptr()); ProbeOnVobAdded(c.ptr());
+    ProbeOnVobRemoved(b.ptr());
+    CHECK(VobCount() == 2);
+    ProbeOnDispose();
+}
+
+static void test_world_cleared_on_dispose() {
+    auto world = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    auto vob = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ProbeOnFrame(world);
+    ProbeOnVobAdded(vob);
+    ProbeOnDispose();
+    VirtualFree(world, 0, MEM_RELEASE);
+    VirtualFree(vob, 0, MEM_RELEASE);
+    CHECK(VobCount() == 0);
+    ProbeSampleNow();   // must not touch the freed world or vob
+    CHECK(true);
+}
+
+static void test_probe_survives_bad_pointer() {
+    ProbeOnDispose();
+    auto page = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    ProbeOnVobAdded(page);
+    for (int i = 0; i < 3; ++i) ProbeSampleNow();
+    CHECK(ProbeItemDisabled("vobs"));
+    std::string log = ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log");
+    CHECK(log.find("probe: vobs faults=3 (disabled)") != std::string::npos);
+    ProbeOnDispose();
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
+static void test_light_fields_decode() {
+    FakeObj l(g2::ClassDef_zCVobLight);
+    l.set<float>(g2::Vob_WorldPosX, 100.0f); l.set<float>(g2::Vob_WorldPosY, 200.0f); l.set<float>(g2::Vob_WorldPosZ, -300.0f);
+    l.set<uint32_t>(g2::Light_Color, 0xFF8040C0u);
+    l.set<float>(g2::Light_Range, 1500.0f);
+    l.set<uint32_t>(g2::Light_Info, 0x20u);
+    ProbeLight li;
+    CHECK(ProbeDecodeLight(l.ptr(), &li));
+    CHECK(li.enabled);
+    CHECK(li.range == 1500.0f);
+    CHECK(li.r == 0x80 && li.g == 0x40 && li.b == 0xC0);
+    CHECK(li.pos[0] == 100.0f && li.pos[1] == 200.0f && li.pos[2] == -300.0f);
+    FakeObj notLight(g2::ClassDef_oCItem);
+    CHECK(!ProbeDecodeLight(notLight.ptr(), &li));
+}
+
 int main() {
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);
@@ -122,6 +195,11 @@ int main() {
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_hook_local_function);
     RUN(test_hook_rejects_mismatched_prologue);
+    RUN(test_classdef_read_without_calling);
+    RUN(test_vob_set_tracks_add_remove);
+    RUN(test_world_cleared_on_dispose);
+    RUN(test_probe_survives_bad_pointer);
+    RUN(test_light_fields_decode);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }
