@@ -4,6 +4,8 @@
 #include "d3d7/d3d7.h"
 #include "d3d7/fvf.h"
 #include "d3d7/exports7.h"
+#include "snapshot.h"
+#include <string>
 #include "rd/renderer.h"
 #include <stdio.h>
 #include <string.h>
@@ -590,6 +592,106 @@ static void test_mode_d3d12_creates_ours() {
     CHECK(en(CountEnumEx, nullptr, 0) == DD_OK && g_enumCount == 1);
 }
 
+// ================================================================= window, gamma, snapshot (Task 6)
+static void FillBack(DWORD c) {
+    DDBLTFX fx = {}; fx.dwSize = sizeof(fx); fx.dwFillColor = c;
+    g_back->Blt(nullptr, nullptr, nullptr, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+}
+
+// Exclusive fullscreen is emulated: a borderless window at the mode size; SetDisplayMode resizes the back buffer only.
+static void test_set_display_mode_resizes_backbuffer() {
+    CHECK(g_dd->SetCooperativeLevel(g_hwnd, DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_ALLOWREBOOT) == DD_OK);
+    CHECK(g_dd->SetDisplayMode(96, 80, 32, 0, 0) == DD_OK);
+    UINT w = 0, h = 0;
+    rd::GetRTSize(w, h);
+    CHECK(w == 96 && h == 80);
+    DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
+    CHECK(g_back->GetSurfaceDesc(&d) == DD_OK && d.dwWidth == 96 && d.dwHeight == 80);
+    DDSURFACEDESC2 m = {}; m.dwSize = sizeof(m);
+    CHECK(g_dd->GetDisplayMode(&m) == DD_OK && m.dwWidth == 96 && m.dwHeight == 80);
+    RECT wr = {};
+    GetWindowRect(g_hwnd, &wr);
+    CHECK(wr.right - wr.left == 96 && wr.bottom - wr.top == 80);
+    LONG style = GetWindowLongA(g_hwnd, GWL_STYLE);
+    CHECK((style & WS_POPUP) && !(style & WS_CAPTION) && !(style & WS_THICKFRAME));
+    CHECK(!IsWindowVisible(g_hwnd));   // we never show or activate the game's window
+    FillBack(0x00204060);
+    CHECKPX(94, 78, 0xFF204060);
+    CHECK(g_dd->SetDisplayMode(W, H, 32, 0, 0) == DD_OK);
+    rd::GetRTSize(w, h);
+    CHECK(w == W && h == H);
+}
+
+// Review Focus 1: alt-tab. Deactivation must not lose surfaces or stop rendering.
+static void test_window_survives_focus_loss() {
+    SendMessageA(g_hwnd, WM_ACTIVATEAPP, FALSE, 0);
+    SendMessageA(g_hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
+    CHECK(g_primary->IsLost() == DD_OK && g_back->IsLost() == DD_OK);
+    CHECK(g_dd->TestCooperativeLevel() == DD_OK);
+    CHECK(g_primary->Flip(nullptr, DDFLIP_WAIT) == DD_OK);
+    SendMessageA(g_hwnd, WM_ACTIVATEAPP, TRUE, 0);
+    SendMessageA(g_hwnd, WM_ACTIVATE, WA_ACTIVE, 0);
+    FillBack(0x00112233);
+    CHECK(g_primary->Flip(nullptr, DDFLIP_WAIT) == DD_OK);
+    CHECKPX(10, 10, 0xFF112233);
+}
+
+static uint32_t PresentedCentre() {
+    rd::CaptureNextPresent();
+    g_primary->Flip(nullptr, DDFLIP_WAIT);
+    std::vector<uint32_t> px;
+    UINT w = 0, h = 0;
+    if (!rd::GetCapture(px, w, h) || px.empty() || !w || !h) return 0xDEADBEEF;
+    return px[(size_t)(h / 2) * w + w / 2];
+}
+
+// Review Focus 4: the game's gamma ramp reaches the presented image.
+static void test_gamma_ramp_applies() {
+    IDirectDrawGammaControl* g = nullptr;
+    g_primary->QueryInterface(IID_IDirectDrawGammaControl, (void**)&g);
+    if (!g) { CHECK(false); return; }
+    DDGAMMARAMP r;
+    for (int i = 0; i < 256; ++i) r.red[i] = r.green[i] = r.blue[i] = (WORD)(i * 257);
+    g->SetGammaRamp(0, &r);
+    FillBack(0x00808080);
+    uint32_t a = PresentedCentre();
+    if (!NearC(a, 0x808080, 1)) printf("  identity: %08X\n", a);
+    CHECK(NearC(a, 0x808080, 1));
+    for (int i = 0; i < 256; ++i) r.red[i] = r.green[i] = r.blue[i] = (WORD)(i * 257 / 2);
+    g->SetGammaRamp(0, &r);
+    FillBack(0x00808080);
+    uint32_t b = PresentedCentre();
+    if (!NearC(b, 0x404040, 1)) printf("  halved: %08X\n", b);
+    CHECK(NearC(b, 0x404040, 1));
+    CHECKPX(10, 10, 0xFF808080);   // the scene itself is unchanged; gamma applies at present
+    g->SetGammaRamp(0, nullptr);
+    g->Release();
+}
+
+static void test_snapshot_writes_bmp() {
+    const uint32_t px[6] = {0xFF102030, 0xFF405060, 0xFF708090, 0xFFA0B0C0, 0xFFD0E0F0, 0xFF000000};   // 3x2, top row first
+    std::wstring path = SaveSnapshot(px, 3, 2);
+    CHECK(!path.empty() && path.find(L"gothic_d3d12_snapshots\\") != std::wstring::npos && path.size() > 4 &&
+          path.compare(path.size() - 4, 4, L".bmp") == 0);
+    FILE* f = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    std::vector<uint8_t> b(4096);
+    b.resize(fread(b.data(), 1, b.size(), f));
+    fclose(f);
+    DeleteFileW(path.c_str());
+    CHECK(b.size() >= 54 && b[0] == 'B' && b[1] == 'M');
+    if (b.size() < 54) return;
+    int32_t bw, bh; uint16_t bpp; uint32_t off;
+    memcpy(&off, &b[10], 4); memcpy(&bw, &b[18], 4); memcpy(&bh, &b[22], 4); memcpy(&bpp, &b[28], 2);
+    CHECK(bw == 3 && bh == 2 && bpp == 24);
+    size_t row = (3 * 3 + 3) & ~3u;
+    CHECK(b.size() >= off + row * 2);
+    if (b.size() < off + row * 2) return;
+    auto at = [&](int x, int y) { const uint8_t* q = &b[off + (size_t)(1 - y) * row + x * 3]; return (uint32_t)(q[2] << 16 | q[1] << 8 | q[0]); };
+    CHECK(at(0, 0) == 0x102030 && at(2, 0) == 0x708090 && at(0, 1) == 0xA0B0C0 && at(2, 1) == 0x000000);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -616,6 +718,10 @@ int main() {
     RUN(test_textured_draw_uses_stage_state);
     RUN(test_unimplemented_methods_return_safely);
     RUN(test_mode_d3d12_creates_ours);
+    RUN(test_set_display_mode_resizes_backbuffer);
+    RUN(test_window_survives_focus_loss);
+    RUN(test_gamma_ramp_applies);
+    RUN(test_snapshot_writes_bmp);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

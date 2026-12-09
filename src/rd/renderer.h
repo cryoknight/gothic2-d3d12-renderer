@@ -90,6 +90,9 @@ void Blit(Tex* src, const RECT& srcRect, const RECT& dstRect, bool keyed, bool l
 bool ReadRT(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels, row by row
 void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b);   // 256 entries each; null = identity
 void Present();
+// The next Present also copies the presented image (gamma applied, window size) for GetCapture.
+void CaptureNextPresent();
+bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h);   // D3DCOLOR rows, top first; false if none
 uint32_t FrameIndex();
 void Shutdown();
 

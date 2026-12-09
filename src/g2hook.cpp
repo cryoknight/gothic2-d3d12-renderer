@@ -9,6 +9,7 @@
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
 #include "d3d7/exports7.h"
+#include "snapshot.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -32,9 +33,11 @@ static void InitOnce() {
     HMODULE sys = LoadLibraryW(path);
     ResolveExports(target, sys, g_fn);   // never leaves an entry null
     uint32_t checksum = LoadedExeChecksum();
-    RendererMode mode = ReadRendererMode(IdentifyChecksum(checksum));   // read once, before the first export runs
+    ExeBuild build = IdentifyChecksum(checksum);
+    RendererMode mode = ReadRendererMode(build);   // read once, before the first export runs
     Log("renderer: %s", ModeName(mode));
-    if (mode == RendererMode::D3D12) InstallOwnExports(g_fn);
+    if (mode == RendererMode::D3D12) InstallOwnExports(g_fn);       // snapshots are taken at Present
+    else if (build != ExeBuild::Unknown) StartGdiSnapshotThread();   // GOG's wrapper renders: copy the window
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(checksum);
 }

@@ -1,11 +1,23 @@
 #define NOMINMAX
 #include "d3d7/ddraw7.h"
 #include "d3d7/pixfmt.h"
+#include "d3d7/window.h"
+#include "snapshot.h"
 #include <algorithm>
 #include <set>
 #include <string.h>
 
 DDraw* g_mainDD = nullptr;
+
+// Every present goes through here: Ctrl+Shift+F12 saves the presented frame (gamma applied).
+static void PresentFrame() {
+    bool snap = SnapshotKeyPressed();
+    if (snap) rd::CaptureNextPresent();
+    rd::Present();
+    std::vector<uint32_t> px;
+    UINT w = 0, h = 0;
+    if (snap && rd::GetCapture(px, w, h)) SaveSnapshot(px.data(), w, h);
+}
 
 // ================================================================= Clipper
 HRESULT Clipper::QueryInterface(REFIID riid, LPVOID* ppv) {
@@ -237,7 +249,7 @@ HRESULT Surface::Unlock(LPRECT) {
                 rd::DestroyTex(t);
             }
         }
-        if (IsPrimary()) rd::Present();
+        if (IsPrimary()) PresentFrame();
         return DD_OK;
     }
     MarkDirty();
@@ -300,7 +312,7 @@ HRESULT Surface::DoBlt(const RECT* drp, Surface* src, const RECT* srp, DWORD fla
         if (!fx) return DDERR_INVALIDPARAMS;
         if (dstRT) {
             rd::Clear(&dr, 1, true, FillToArgb(pf, fx->dwFillColor), false, 0);
-            if (IsPrimary()) rd::Present();
+            if (IsPrimary()) PresentFrame();
         } else {
             AllocMem();
             DWORD bpp = BytesPerPixel(pf);
@@ -322,7 +334,7 @@ HRESULT Surface::DoBlt(const RECT* drp, Surface* src, const RECT* srp, DWORD fla
     bool keyed = (flags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)) != 0;
     if ((flags & DDBLT_KEYSRCOVERRIDE) && fx) { src->hasCK = true; src->ck = fx->ddckSrcColorkey; }
     if (src->IsRT() && dstRT) {
-        if (IsPrimary()) rd::Present();   // windowed-style present: back buffer -> primary
+        if (IsPrimary()) PresentFrame();   // windowed-style present: back buffer -> primary
         else Unimpl("Surface::Blt(RT -> RT)");
         return DD_OK;
     }
@@ -334,7 +346,7 @@ HRESULT Surface::DoBlt(const RECT* drp, Surface* src, const RECT* srp, DWORD fla
         bool stretch = (sr.right - sr.left) != (dr.right - dr.left) || (sr.bottom - sr.top) != (dr.bottom - dr.top);
         // GpuTexture of a mip level is its root: sample the root's full extent for level 0 blits only
         rd::Blit(t, sr, dr, keyed && src->hasCK, stretch);
-        if (IsPrimary()) rd::Present();
+        if (IsPrimary()) PresentFrame();
         return DD_OK;
     }
     if (src->IsRT()) {
@@ -367,7 +379,7 @@ HRESULT Surface::BltFast(DWORD x, DWORD y, LPDIRECTDRAWSURFACE7 srcp, LPRECT srp
 }
 
 HRESULT Surface::Flip(LPDIRECTDRAWSURFACE7, DWORD) {
-    rd::Present();
+    PresentFrame();
     return DD_OK;
 }
 
@@ -408,6 +420,7 @@ HRESULT DDraw::SetCooperativeLevel(HWND h, DWORD f) {
     Log("SetCooperativeLevel hwnd=%p flags=0x%lX", h, f);
     if (h) hwnd = h;
     coop = f;
+    if ((f & DDSCL_FULLSCREEN) && hwnd && modeW) MakeBorderless(hwnd, modeW, modeH);   // exclusive mode is emulated
     if (rd::Ready() && hwnd) rd::SetWindow(hwnd);
     return DD_OK;
 }
@@ -415,7 +428,13 @@ HRESULT DDraw::SetCooperativeLevel(HWND h, DWORD f) {
 HRESULT DDraw::SetDisplayMode(DWORD w, DWORD h, DWORD bpp, DWORD, DWORD) {
     Log("SetDisplayMode %lux%lux%lu (the desktop mode is not changed)", w, h, bpp);
     modeW = w; modeH = h; modeBpp = bpp == 16 ? 16 : 32;
+    if ((coop & DDSCL_FULLSCREEN) && hwnd) MakeBorderless(hwnd, w, h);
     if (rd::Ready()) rd::ResizeRT(w, h);
+    // the flip chain follows the mode (its CPU copies are only used while locked)
+    for (Surface* s : {primary, primary ? primary->backBuffer : nullptr}) {
+        if (!s || (s->w == w && s->h == h)) continue;
+        s->w = w; s->h = h; s->mem.clear(); s->pitch = 0;
+    }
     return DD_OK;
 }
 

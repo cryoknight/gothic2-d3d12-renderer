@@ -92,6 +92,11 @@ UINT g_rtW = 0, g_rtH = 0, g_rtSrv = 0;
 Tex* g_white = nullptr;
 Tex* g_gammaLut = nullptr;
 bool g_gammaOn = false;
+int g_vsync = 1;                 // [Renderer] VSync, read once at Init
+bool g_captureReq = false;
+ComPtr<ID3D12Resource> g_capBuf;
+UINT g_capW = 0, g_capH = 0, g_capPitch = 0;
+bool g_capReady = false;
 const UINT kRtvScene = kSwapBuffers;
 
 ComPtr<ID3D12RootSignature> g_rootSig;
@@ -553,7 +558,8 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
         g_dev->CreateShaderResourceView(t->res.Get(), nullptr, StagingCpu(t->srv));
         g_gammaLut = t;
     }
-    Log("rd: ready (tearing %s)", g_tearing ? "supported" : "unsupported");
+    g_vsync = IniInt("Renderer", "VSync", 1);
+    Log("rd: ready (tearing %s, vsync %d)", g_tearing ? "supported" : "unsupported", g_vsync);
     return true;
 }
 
@@ -838,16 +844,38 @@ void Present() {
         g_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         g_cl->DrawInstanced(6, 1, 0, 0);
     }
-    Barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    bool capture = g_captureReq && g_swapW && g_swapH;
+    g_captureReq = false;
+    if (capture) {
+        // copy the composed image (letterbox + gamma) to a readback buffer
+        g_capW = g_swapW; g_capH = g_swapH; g_capPitch = (g_capW * 4 + 255) & ~255u;
+        D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = (UINT64)g_capPitch * g_capH; bd.Height = 1; bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        g_capBuf.Reset();
+        capture = SUCCEEDED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_capBuf)));
+    }
+    if (capture) {
+        Barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+        src.pResource = bb; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.pResource = g_capBuf.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint = {kRtFormat, g_capW, g_capH, 1, g_capPitch};
+        g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        Barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    } else {
+        Barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    }
     RTState(D3D12_RESOURCE_STATE_RENDER_TARGET);
     g_cl->Close();
     ID3D12CommandList* l[] = {g_cl.Get()};
     g_queue->ExecuteCommandLists(1, l);
     g_listOpen = false;
-    int vsync = IniInt("Renderer", "VSync", 1);
-    HRESULT hr = g_swap->Present(vsync ? 1 : 0, (!vsync && g_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, (!g_vsync && g_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
     if (FAILED(hr)) LOG_ONCE("rd: Present failed %08lX", hr);
     g_queue->Signal(g_fence.Get(), ++g_fenceValue);
+    if (capture) { WaitIdle(); g_capReady = true; }
     g_frame[g_fi].fence = g_fenceValue;
     g_fi = (g_fi + 1) % kFrames;
     RetireFrame(g_frame[g_fi]);
@@ -855,6 +883,23 @@ void Present() {
     g_frame[g_fi].ringOff = 0;
     g_frame[g_fi].srvNext = 0;
     ++g_frameIndex;
+}
+
+void CaptureNextPresent() { g_captureReq = true; g_capReady = false; }
+
+bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h) {
+    if (!g_capReady || !g_capBuf) return false;
+    g_capReady = false;
+    uint8_t* p = nullptr;
+    D3D12_RANGE rr = {0, (SIZE_T)g_capPitch * g_capH};
+    if (FAILED(g_capBuf->Map(0, &rr, (void**)&p))) return false;
+    w = g_capW; h = g_capH;
+    out.resize((size_t)w * h);
+    for (UINT y = 0; y < h; ++y) memcpy(&out[(size_t)y * w], p + (size_t)y * g_capPitch, w * 4);
+    D3D12_RANGE none = {0, 0};
+    g_capBuf->Unmap(0, &none);
+    g_capBuf.Reset();
+    return true;
 }
 
 uint32_t FrameIndex() { return g_frameIndex; }
@@ -868,6 +913,7 @@ void Shutdown() {
     delete g_gammaLut; g_gammaLut = nullptr;
     g_psoCache.clear(); g_samplerCache.clear(); g_samplerNext = 0;
     for (auto& b : g_swapBuf) b.Reset();
+    g_capBuf.Reset(); g_capReady = false; g_captureReq = false;
     g_swap.Reset(); g_rt.Reset(); g_depth.Reset(); g_cl.Reset(); g_fence.Reset(); g_queue.Reset();
     g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_stagingHeap.Reset(); g_gpuSrvHeap.Reset(); g_samplerHeap.Reset();
     g_rootSig.Reset(); g_vs3d.Reset(); g_ps3d.Reset(); g_vsBlit.Reset(); g_psBlit.Reset(); g_psPresent.Reset();
