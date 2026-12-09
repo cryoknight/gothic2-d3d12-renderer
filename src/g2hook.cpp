@@ -13,6 +13,8 @@
 #include "gog_snapshot.h"
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
+#include "render_link.h"
+#include <string.h>
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -48,6 +50,11 @@ static void InitOnce() {
         InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall();   // [Debug] DrawOrigins
+    char worldSource[16];
+    IniStr("World", "Source", "stream", worldSource, sizeof(worldSource));
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && _stricmp(worldSource, "engine") == 0) {
+        if (!LinkStart(ModuleDir())) Log("world: g2render link down - the world stays on the stream");
+    }
     G2HookInitWithChecksum(checksum);
 }
 

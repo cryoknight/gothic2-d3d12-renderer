@@ -20,6 +20,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 |---|---|---|---|
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
+| `[World]` | `Source` | `stream` (default), `engine` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh; `stream` keeps the game's draws (d3d12 mode, work in progress) |
+| `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
 | `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
 | `[Window]` | `FocusGuard` | `1` (default), `0` | after alt-tab, Gothic cannot pull focus back while another program is in front (both modes) |
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |

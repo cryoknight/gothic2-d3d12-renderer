@@ -1,0 +1,114 @@
+// Tests for the link to g2render.exe (x64): launches the real build\g2render.exe next to this test.
+#include "common.h"
+#include "render_link.h"
+#include "ipc/g2ipc.h"
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+#include <string>
+
+static int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
+#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+
+static bool WaitFor(bool (*cond)(), DWORD ms) {
+    DWORD t0 = GetTickCount();
+    while (!cond()) {
+        if (GetTickCount() - t0 > ms) return false;
+        Sleep(5);
+    }
+    return true;
+}
+static bool StateIsUp() { ControlBlock* c = LinkControl(); return c && c->rendererState == 1; }
+
+static void test_link_handshake() {
+    CHECK(LinkStart(ModuleDir()));
+    CHECK(WaitFor(StateIsUp, 2000));
+    ControlBlock* c = LinkControl();
+    CHECK(c && c->magic == G2IPC_MAGIC);
+    CHECK(c && c->version == G2IPC_VERSION);
+    CHECK(c && c->parentPid == GetCurrentProcessId());
+    CHECK(LinkAlive());
+    size_t blobSize = 0;
+    uint8_t* blob = LinkBlob(&blobSize);
+    CHECK(blob != nullptr);
+    CHECK(blobSize == 256u << 20);   // [World] BlobMB default
+    if (blob) { blob[0] = 1; blob[blobSize - 1] = 2; }   // the whole region is writable
+}
+
+static void test_frame_ack_roundtrip() {
+    ControlBlock* c = LinkControl();
+    CHECK(c != nullptr);
+    if (!c) return;
+    int late = 0;
+    for (int i = 0; i < 100; ++i) {
+        FramePacket* p = LinkNextPacket();
+        CHECK(p != nullptr);
+        if (!p) return;
+        p->view[0] = (float)i;
+        LinkSendFrame();
+        CHECK(p->frameSeq == c->frameSeq);
+        if (!LinkWaitAck(100)) ++late;
+        if (c->rendererFrameDone != c->frameSeq) ++late;
+    }
+    CHECK(late == 0);
+    CHECK(c->frameSeq >= 100);
+}
+
+static void test_renderer_dies_with_parent_job() {
+    HANDLE child = nullptr;
+    CHECK(DuplicateHandle(GetCurrentProcess(), LinkProcess(), GetCurrentProcess(), &child, SYNCHRONIZE, FALSE, 0));
+    LinkStop();
+    CHECK(!LinkAlive());
+    CHECK(LinkControl() == nullptr);
+    CHECK(child && WaitForSingleObject(child, 2000) == WAIT_OBJECT_0);
+    if (child) CloseHandle(child);
+}
+
+static int CountInLog(const char* needle) {
+    wchar_t path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"%sgothic_d3d12.log", ModuleDir());
+    FILE* f = _wfsopen(path, L"rb", 0x40 /* _SH_DENYNO */);
+    if (!f) return -1;
+    std::string all;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
+    fclose(f);
+    int count = 0;
+    for (size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1)) ++count;
+    return count;
+}
+
+static void test_missing_renderer_falls_back() {
+    std::wstring dir = std::wstring(ModuleDir()) + L"noexe\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CHECK(!LinkStart(dir.c_str()));
+    CHECK(!LinkStart(dir.c_str()));
+    CHECK(!LinkAlive());
+    CHECK(CountInLog("g2render.exe not found") == 1);
+}
+
+static void test_version_mismatch_refused() {
+    CHECK(LinkStartVersion(ModuleDir(), 0));
+    HANDLE child = LinkProcess();
+    CHECK(child && WaitForSingleObject(child, 2000) == WAIT_OBJECT_0);
+    ControlBlock* c = LinkControl();
+    CHECK(c && c->rendererState == -1);
+    CHECK(c && c->message[0] != 0);
+    if (c) printf("  renderer said: %s\n", c->message);
+    CHECK(!LinkAlive());
+    LinkStop();
+}
+
+int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    Log("test_ipc start");
+    RUN(test_link_handshake);
+    RUN(test_frame_ack_roundtrip);
+    RUN(test_renderer_dies_with_parent_job);
+    RUN(test_missing_renderer_falls_back);
+    RUN(test_version_mismatch_refused);
+    printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
+    return g_failed ? 1 : 0;
+}

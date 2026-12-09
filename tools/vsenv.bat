@@ -5,5 +5,7 @@ if not exist "%VSWHERE%" ( echo vswhere.exe not found - install Visual Studio wi
 set VSDIR=
 for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
 if not defined VSDIR ( echo No Visual Studio with C++ tools found. & exit /b 1 )
-call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || ( echo vcvarsall failed in %VSDIR% & exit /b 1 )
+set VSARCH=%1
+if "%VSARCH%"=="" set VSARCH=x86
+call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" %VSARCH% 10.0.26100.0 >nul 2>nul || ( echo vcvarsall failed in %VSDIR% & exit /b 1 )
 exit /b 0
