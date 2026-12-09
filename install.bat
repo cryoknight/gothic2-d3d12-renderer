@@ -13,5 +13,10 @@ if "%BUILD%"=="build=g2_26fix" (
   echo Gothic2.exe is not the 2.6 fix build ^(%BUILD%^). Install Gothic2_fix-2.6.0.0-rev2 first, then run install.bat again.
   exit /b 1
 )
+rem GOG 2.7 renamed the dialogue library to Ou.dat/Ou.lsc; the 2.6 exe only reads OU.BIN/OU.CSL (same format).
+rem Without these copies NPC dialogue has no subtitles and no speech.
+set OU=%ROOT%..\_work\Data\Scripts\CONTENT\CUTSCENE\
+if exist "%OU%Ou.dat" if not exist "%OU%OU.BIN" copy /y "%OU%Ou.dat" "%OU%OU.BIN" >nul
+if exist "%OU%Ou.lsc" if not exist "%OU%OU.CSL" copy /y "%OU%Ou.lsc" "%OU%OU.CSL" >nul
 python -I "%ROOT%tools\verify_addresses.py" "%GAME%Gothic2.exe" "%ROOT%src\g2_addresses.h" "%ROOT%src\g2_prologues.h" || exit /b 1
 call "%ROOT%build.bat" install || exit /b 1
