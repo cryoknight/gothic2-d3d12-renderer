@@ -1,0 +1,101 @@
+import os
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+SYSTEM = os.path.join(ROOT, "..", "system")
+V27_BACKUP = os.path.join(SYSTEM, "Gothic2.exe.v27-backup")
+GAME_EXE = os.path.join(SYSTEM, "Gothic2.exe")
+
+import exeinfo  # noqa: E402
+import backup  # noqa: E402
+
+E_LFANEW = 0x80
+CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
+CHECKSUM_OFF = E_LFANEW + 24 + 64          # IMAGE_OPTIONAL_HEADER32.CheckSum
+
+
+def make_pe(checksum=0, characteristics=0x010E, size=0x400):
+    """Minimal PE32 image header, enough for identification and checksumming."""
+    d = bytearray(size)
+    d[0:2] = b"MZ"
+    struct.pack_into("<I", d, 0x3C, E_LFANEW)
+    d[E_LFANEW:E_LFANEW + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", d, E_LFANEW + 4, 0x14C, 0, 0x3FB4F445, 0, 0, 0xE0, characteristics)
+    struct.pack_into("<H", d, E_LFANEW + 24, 0x10B)  # PE32 magic
+    struct.pack_into("<I", d, CHECKSUM_OFF, checksum)
+    for i in range(0x200, size, 7):  # some non-zero payload
+        d[i] = (i * 31) & 0xFF
+    return bytes(d)
+
+
+def write_temp(data):
+    fd, path = tempfile.mkstemp(suffix=".exe")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return path
+
+
+class ExeInfoTests(unittest.TestCase):
+    def test_identify_known_checksums(self):
+        cases = {0x008A3E89: "g2_26fix", 0x008A3EA9: "g2_26fix_4gb",
+                 0x008AE133: "g2_27_gog", 0x12345678: "unknown"}
+        for checksum, build in cases.items():
+            path = write_temp(make_pe(checksum))
+            try:
+                self.assertEqual(exeinfo.identify(path)["build"], build)
+                self.assertEqual(exeinfo.identify(path)["checksum"], checksum)
+            finally:
+                os.remove(path)
+
+    def test_identify_laa_flag(self):
+        for chars, laa in ((0x010E, False), (0x012E, True)):
+            path = write_temp(make_pe(0, chars))
+            try:
+                self.assertIs(exeinfo.identify(path)["laa"], laa)
+            finally:
+                os.remove(path)
+
+    def test_pe_header_offsets(self):
+        self.assertEqual(exeinfo.pe_header_offsets(make_pe()), (CHARACTERISTICS_OFF, CHECKSUM_OFF))
+
+    @unittest.skipUnless(os.path.exists(V27_BACKUP), "2.7 backup not made yet")
+    def test_identify_real_exe(self):
+        info = exeinfo.identify(V27_BACKUP)
+        self.assertEqual(info["build"], "g2_27_gog")
+        self.assertEqual(info["timestamp"], 0x3FB4F445)
+
+
+class BackupTests(unittest.TestCase):
+    def test_backup_once_does_not_overwrite(self):
+        with tempfile.TemporaryDirectory() as t:
+            src, dst = os.path.join(t, "a"), os.path.join(t, "b")
+            with open(src, "wb") as f:
+                f.write(b"first")
+            self.assertTrue(backup.backup_once(src, dst))
+            with open(src, "wb") as f:
+                f.write(b"second")
+            self.assertFalse(backup.backup_once(src, dst))
+            with open(dst, "rb") as f:
+                self.assertEqual(f.read(), b"first")
+
+    def test_zip_saves_contains_all_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            saves = os.path.join(t, "saves")
+            os.makedirs(os.path.join(saves, "savegame1"))
+            with open(os.path.join(saves, "savegame1", "SAVEDAT.SAV"), "wb") as f:
+                f.write(b"x" * 10)
+            out = os.path.join(t, "out")
+            path = backup.zip_saves(saves, out)
+            self.assertRegex(os.path.basename(path), r"^saves-\d{8}-\d{6}\.zip$")
+            with zipfile.ZipFile(path) as z:
+                self.assertIn("savegame1/SAVEDAT.SAV", z.namelist())
+
+
+if __name__ == "__main__":
+    unittest.main()
