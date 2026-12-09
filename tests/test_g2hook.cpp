@@ -425,33 +425,43 @@ static void test_mode_gog_forwards_create() {
 }
 
 // ---- Phase 1B Task 1: draw origins and the world mesh dump
-static bool AnyCall(uintptr_t) { return true; }
-static void test_draw_origin_finds_exe_callers() {
-    // stack: our own frames (outside the range), a data value in range that is not a call site, then two callers
-    uint32_t stack[] = {0x10001000, 0x00500000, 0x10002000, 0x00610000, 0x00620000, 0x00630000};
-    uintptr_t c[2] = {};
-    CHECK(ScanCallers(stack, 6, 0x00401000, 0x007D0000, AnyCall, c) == 2);
-    CHECK(c[0] == 0x00500000 && c[1] == 0x00610000);
-    uint32_t none[] = {0x10001000, 0x20000000};
-    CHECK(ScanCallers(none, 2, 0x00401000, 0x007D0000, AnyCall, c) == 0);
-    // call-site encodings: E8 rel32, FF 15 abs32, FF D0, FF 51 08; plain bytes are not
-    static uint8_t code[] = {0x90, 0xE8, 1, 2, 3, 4, /*ra 6*/ 0xFF, 0x15, 1, 2, 3, 4, /*ra 12*/ 0xFF, 0xD0, /*ra 14*/
-                             0xFF, 0x51, 0x08, /*ra 17*/ 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, /*ra 23*/ 0x90};
-    CHECK(IsCallSite((uintptr_t)code + 6));
-    CHECK(IsCallSite((uintptr_t)code + 12));
-    CHECK(IsCallSite((uintptr_t)code + 14));
-    CHECK(IsCallSite((uintptr_t)code + 17));
-    CHECK(!IsCallSite((uintptr_t)code + 23));
-    // counting by (fvf, first caller, inside zCBspTree::Render)
+// Session 1 showed the stack scan returns stale addresses; draws are classified by engine phase instead:
+// inside zCWorld::Render, inside zCBspTree::Render (vobs), inside the renderer's poly flush (world batches).
+static void test_draw_phase_counts() {
     DrawOriginReset();
-    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
-    SetInBspRender(true);
-    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
-    NoteDrawOriginFor(0x1C4, 6, 0x00500000, 0x00610000);
-    SetInBspRender(false);
-    CHECK(DrawOriginCount(0x1C4, 0x00500000, false) == 1);
-    CHECK(DrawOriginCount(0x1C4, 0x00500000, true) == 2);
-    CHECK(DrawOriginCount(0x112, 0x00500000, true) == 0);
+    CHECK(CurrentDrawPhase() == DrawPhase::Outside);
+    NoteDrawOriginFor(0x1C4, 6);
+    SetDrawPhaseFlag(DrawPhase::World, true);
+    SetDrawPhaseFlag(DrawPhase::Bsp, true);
+    CHECK(CurrentDrawPhase() == DrawPhase::Bsp);
+    NoteDrawOriginFor(0x112, 4);
+    SetDrawPhaseFlag(DrawPhase::Bsp, false);
+    SetDrawPhaseFlag(DrawPhase::Flush, true);
+    CHECK(CurrentDrawPhase() == DrawPhase::Flush);
+    NoteDrawOriginFor(0x252, 4);
+    NoteDrawOriginFor(0x252, 4);
+    SetDrawPhaseFlag(DrawPhase::Flush, false);
+    CHECK(CurrentDrawPhase() == DrawPhase::World);
+    SetDrawPhaseFlag(DrawPhase::World, false);
+    CHECK(DrawOriginCount(0x1C4, DrawPhase::Outside) == 1);
+    CHECK(DrawOriginCount(0x112, DrawPhase::Bsp) == 1);
+    CHECK(DrawOriginCount(0x252, DrawPhase::Flush) == 2);
+    CHECK(DrawOriginCount(0x252, DrawPhase::Bsp) == 0);
+}
+
+static void test_drop_modes() {
+    CHECK(!ShouldDropDraw(0, 0x252, DrawPhase::Flush));                  // 0: nothing dropped
+    CHECK(ShouldDropDraw(1, 0x112, DrawPhase::Flush));                   // 1: everything in the flush
+    CHECK(!ShouldDropDraw(1, 0x112, DrawPhase::Bsp));
+    CHECK(ShouldDropDraw(2, 0x252, DrawPhase::Outside));                 // 2: fvf 0x252 anywhere
+    CHECK(!ShouldDropDraw(2, 0x142, DrawPhase::Flush));
+    CHECK(ShouldDropDraw(3, 0x1C4, DrawPhase::World));                   // 3: fans inside the world render
+    CHECK(!ShouldDropDraw(3, 0x1C4, DrawPhase::Outside));                //    (UI fans stay)
+    CHECK(ShouldDropDraw(4, 0x142, DrawPhase::Bsp));                     // 4: everything inside zCBspTree::Render
+    CHECK(ShouldDropDraw(5, 0x142, DrawPhase::Flush));                   // 5: fvf 0x142 inside the world render
+    CHECK(!ShouldDropDraw(5, 0x142, DrawPhase::Outside));
+    CHECK(ShouldDropDraw(6, 0x112, DrawPhase::Bsp));                     // 6: fvf 0x112 anywhere
+    CHECK(kDropModes == 7);
 }
 
 struct FakeVertex { float p[3]; int a, b; };
@@ -558,7 +568,8 @@ int main() {
     RUN(test_reentrant_init_does_not_deadlock);
     RUN(test_unsupported_exe_forces_gog);
     RUN(test_mode_gog_forwards_create);
-    RUN(test_draw_origin_finds_exe_callers);
+    RUN(test_draw_phase_counts);
+    RUN(test_drop_modes);
     RUN(test_world_poly_reads_fake_polygon);
     RUN(test_world_dump_writes_file);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);

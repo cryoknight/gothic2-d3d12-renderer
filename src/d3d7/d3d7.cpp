@@ -472,7 +472,7 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
 
 // ---------------------------------------------------------------- draws
 HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
-    if (DrawOriginsOn()) NoteDrawOrigin(fvf, (int)pt);
+    if (DrawOriginsOn() && NoteDrawOrigin(fvf, (int)pt)) return D3D_OK;   // [Debug] DrawOrigins drop mode
     if (!v || !nv) return D3D_OK;
     FvfLayout l;
     if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }

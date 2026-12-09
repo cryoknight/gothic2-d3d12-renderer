@@ -1,0 +1,116 @@
+[      31] renderer: d3d12
+[      31] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      31] focus: guard installed on 5 of 5 imports
+[      31] origins: on, exe code 00401000-0082D1DA, zCBspTree::Render hook installed
+[      31] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      31] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[      94] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     156] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     156] SetCooperativeLevel hwnd=05F918F6 flags=0x13
+[     156] window: borderless 1920x1080 at 0,0
+[     438] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     735] rd: swap chain 1920x1080
+[     735] rd: scene target 1920x1080
+[     735] rd: ready (tearing supported, vsync 1)
+[     735] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     735] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     735] CreateDevice F5049E78 rt=01597868 1920x1080
+[     735] gamma ramp set (mid entry 30072)
+[     735] gamma ramp set (mid entry 34401)
+[    1188] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1235] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[   29672] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[   42844] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   43422] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   43485] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[   43485] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[   43485] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[   43485] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[   43485] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[   83860] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   83860] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   83906] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[   83922] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   85641] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[   85641] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[   85656] CreateSurface 256x32 caps=0x10405008 mips=1 DXT3
+[   85703] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   85703] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   85703] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   85703] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   87969] gamma ramp set (mid entry 34401)
+[   90406] origins: before world dump (10 distinct)
+[   90406] origin fvf=1C4 prim=6 c1=0065050A c2=006562EF bsp=0 n=70483
+[   90406] origin fvf=1C4 prim=6 c1=0065053B c2=006562EF bsp=0 n=5921
+[   90406] origin fvf=1C4 prim=6 c1=0053278C c2=0065053B bsp=0 n=9
+[   90406] origin fvf=1C4 prim=6 c1=00621C35 c2=0065053B bsp=0 n=9
+[   90406] origin fvf=1C4 prim=6 c1=007D0BEE c2=0065053B bsp=0 n=3
+[   90406] origin fvf=1C4 prim=6 c1=00531F2E c2=0065053B bsp=0 n=1
+[   90406] origin fvf=1C4 prim=6 c1=005A39A0 c2=00621C35 bsp=0 n=1
+[   90406] origin fvf=1C4 prim=6 c1=0046C99D c2=0065050A bsp=0 n=1
+[   90406] origin fvf=1C4 prim=6 c1=00403331 c2=0065053B bsp=0 n=1
+[   90406] origin fvf=1C4 prim=6 c1=00531DF4 c2=0065053B bsp=0 n=1
+[   90406] world dump: poly 0 raw 38 82 2C 15 FF FF FF FF 2F 15 26 47 17 59 EE BD 53 49 06 BF FF E7 57 3F 40 21 46 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 82 2C 15 03 90 FF FF 50 82 2C 15 FF FF FF FF 81 81 AA 47 
+[   90406] world dump: poly 1 raw 50 82 2C 15 FF FF FF FF 81 81 AA 47 F2 32 7F 3F 5A 76 5B BD 40 08 6E 3D 40 21 46 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5C 82 2C 15 03 90 FF FF 68 82 2C 15 FF FF FF FF 4C 61 AC 47 
+[   90406] world dump: poly 2 raw 68 82 2C 15 FF FF FF FF 4C 61 AC 47 A0 74 7F 3F 11 85 16 3C AA 29 84 3D 40 21 46 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 74 82 2C 15 03 94 FF FF 80 82 2C 15 FF FF FF FF CF EA 26 47 
+[   90406] world dump: poly 3 raw 80 82 2C 15 FF FF FF FF CF EA 26 47 72 3A 16 3F E7 2C 4F BF 14 99 D8 BC 40 21 46 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 8C 82 2C 15 03 90 FF FF 98 82 2C 15 FF FF FF FF CD 61 7D 47 
+[   90688] world dump: 739684 polygons (12 unreadable), 1399 materials
+[   96016] origins: every 3000 frames (39 distinct)
+[   96016] origin fvf=1C4 prim=6 c1=0065050A c2=006562EF bsp=0 n=127544
+[   96016] origin fvf=112 prim=4 c1=0065053B c2=00656517 bsp=1 n=86580
+[   96016] origin fvf=112 prim=4 c1=0065050A c2=00656517 bsp=1 n=85087
+[   96016] origin fvf=1C4 prim=6 c1=0065053B c2=006562EF bsp=0 n=37518
+[   96016] origin fvf=252 prim=4 c1=0065053B c2=00650696 bsp=0 n=29770
+[   96016] origin fvf=252 prim=4 c1=00650696 c2=00651C3B bsp=0 n=26062
+[   96016] origin fvf=142 prim=4 c1=0065053B c2=00656517 bsp=1 n=23681
+[   96016] origin fvf=142 prim=4 c1=0065050A c2=00656517 bsp=1 n=23321
+[   96016] origin fvf=252 prim=4 c1=0065053B c2=00656517 bsp=0 n=22354
+[   96016] origin fvf=112 prim=4 c1=0065053B c2=00656517 bsp=0 n=20054
+[   96016] origin fvf=1C4 prim=6 c1=0065053B c2=006562EF bsp=1 n=16875
+[   96016] origin fvf=142 prim=4 c1=0065053B c2=00650696 bsp=0 n=13756
+[   96016] origin fvf=144 prim=4 c1=00651C3B c2=0065160C bsp=0 n=6727
+[   96016] origin fvf=112 prim=4 c1=0065053B c2=00650696 bsp=0 n=5934
+[   96016] origin fvf=112 prim=4 c1=0065053B c2=00650696 bsp=1 n=5659
+[   96016] origin fvf=142 prim=4 c1=0065053B c2=00656517 bsp=0 n=3727
+[   96016] origin fvf=144 prim=4 c1=00651C3B c2=0065160C bsp=1 n=3007
+[   96016] origin fvf=144 prim=4 c1=0065160C c2=006516C8 bsp=1 n=2253
+[   96016] origin fvf=252 prim=4 c1=0065053B c2=00650696 bsp=1 n=2184
+[   96016] origin fvf=252 prim=4 c1=0065053B c2=00656517 bsp=1 n=1432
+[   96016] origin fvf=142 prim=4 c1=00651C3B c2=005D95A6 bsp=1 n=1258
+[   96016] origin fvf=1C4 prim=6 c1=007A63AA c2=0065053B bsp=0 n=1182
+[   96016] origin fvf=142 prim=4 c1=0065053B c2=00650696 bsp=1 n=752
+[   96016] origin fvf=142 prim=4 c1=0052F523 c2=0065053B bsp=1 n=751
+[   96016] origin fvf=252 prim=4 c1=0065053B c2=007D406E bsp=1 n=680
+[   96016] origin fvf=142 prim=4 c1=0065050A c2=00656517 bsp=0 n=638
+[   96016] origin fvf=1C4 prim=6 c1=00683CD9 c2=0065053B bsp=0 n=13
+[   96016] origin fvf=1C4 prim=6 c1=0053278C c2=0065053B bsp=0 n=9
+[   96016] origin fvf=1C4 prim=6 c1=00621C35 c2=0065053B bsp=0 n=9
+[   96016] origin fvf=1C4 prim=6 c1=0077734D c2=0077734D bsp=0 n=5
+[   96016] origin fvf=142 prim=4 c1=005F948A c2=005DD8AF bsp=1 n=4
+[   96016] origin fvf=1C4 prim=6 c1=007D0BEE c2=0065053B bsp=0 n=3
+[   96016] origin fvf=112 prim=4 c1=00600979 c2=0065053B bsp=0 n=2
+[   96016] origin fvf=1C4 prim=6 c1=005A39A0 c2=00621C35 bsp=0 n=1
+[   96016] origin fvf=1C4 prim=6 c1=00531F2E c2=0065053B bsp=0 n=1
+[   96016] origin fvf=1C4 prim=6 c1=00531DF4 c2=0065053B bsp=0 n=1
+[   96016] origin fvf=1C4 prim=6 c1=00403331 c2=0065053B bsp=0 n=1
+[   96016] origin fvf=112 prim=4 c1=00600979 c2=00608499 bsp=1 n=1
+[   96016] origin fvf=1C4 prim=6 c1=0046C99D c2=0065050A bsp=0 n=1
+[   98844] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  102125] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  102125] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  102125] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer no
+[  102125] CreateSurface 1920x1080 caps=0x10006040 mips=1 RGB32 FF0000/FF00/FF/0
+[  102125] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[  102125] CreateDevice F5049E78 rt=2C984BD8 1920x1080
+[  102125] gamma ramp set (mid entry 35149)
+[  102141] focus: SetWindowPos ignored while another program is in front (alt-tab)
+[  102172] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  105406] SetCooperativeLevel hwnd=05F918F6 flags=0x13
+[  105406] window: borderless 1920x1080 at 0,0
+[  105406] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[  105406] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[  105406] CreateDevice F5049E78 rt=2C2F9098 1920x1080
+[  105406] gamma ramp set (mid entry 35149)
+[  109438] gamma ramp set (mid entry 34401)

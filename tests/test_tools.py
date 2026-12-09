@@ -259,7 +259,7 @@ class VerifyAddressesTests(unittest.TestCase):
         out = verify_addresses.verify(image, hdr, functions=verify_addresses.HOOKED_FUNCTIONS)
         for name in verify_addresses.HOOKED_FUNCTIONS:
             self.assertIn(name + "_prologue[", out)
-        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 7)   # + zCBspTree_Render (phase 1B)
+        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 8)   # + zCBspTree_Render, zCRnd_D3D_FlushPolys (phase 1B)
 
 GOTHIC_DAT = os.path.join(ROOT, "..", "_work", "Data", "Scripts", "_compiled", "GOTHIC.DAT")
 

@@ -1,10 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <intrin.h>
 #include <algorithm>
+#include <string>
 #include <unordered_map>
 #include <vector>
-#include <string>
 #include "draw_origin.h"
 #include "common.h"
 #include "hook.h"
@@ -12,44 +11,29 @@
 #include "g2_prologues.h"
 #include "world_dump.h"
 
-int ScanCallers(const uint32_t* stack, size_t n, uintptr_t lo, uintptr_t hi, bool (*isCallSite)(uintptr_t), uintptr_t out[2]) {
-    int found = 0;
-    for (size_t i = 0; i < n && found < 2; ++i) {
-        uintptr_t v = stack[i];
-        if (v >= lo && v < hi && isCallSite(v)) out[found++] = v;
-    }
-    return found;
-}
-
-bool IsCallSite(uintptr_t ra) {
-    const uint8_t* p = (const uint8_t*)ra;
-    if (p[-5] == 0xE8) return true;                                   // call rel32
-    auto isCallModrm = [](uint8_t m) { return ((m >> 3) & 7) == 2; };   // FF /2
-    if (p[-2] == 0xFF && isCallModrm(p[-1]) && ((p[-1] >> 6) == 3 || ((p[-1] >> 6) == 0 && (p[-1] & 7) != 4 && (p[-1] & 7) != 5))) return true;
-    if (p[-3] == 0xFF && isCallModrm(p[-2]) && (p[-2] >> 6) == 1 && (p[-2] & 7) != 4) return true;   // [reg+disp8]
-    if (p[-4] == 0xFF && isCallModrm(p[-3]) && (p[-3] >> 6) == 1 && (p[-3] & 7) == 4) return true;   // [sib+disp8]
-    if (p[-6] == 0xFF && isCallModrm(p[-5]) && (((p[-5] >> 6) == 0 && (p[-5] & 7) == 5) || ((p[-5] >> 6) == 2 && (p[-5] & 7) != 4))) return true;
-    if (p[-7] == 0xFF && isCallModrm(p[-6]) && (p[-6] >> 6) == 2 && (p[-6] & 7) == 4) return true;   // [sib+disp32]
-    return false;
-}
-
 namespace {
 struct Key {
-    uint32_t fvf; int prim; uintptr_t c1, c2; bool bsp;
-    bool operator==(const Key& o) const { return fvf == o.fvf && prim == o.prim && c1 == o.c1 && c2 == o.c2 && bsp == o.bsp; }
+    uint32_t fvf; int prim; DrawPhase phase;
+    bool operator==(const Key& o) const { return fvf == o.fvf && prim == o.prim && phase == o.phase; }
 };
 struct KeyHash {
-    size_t operator()(const Key& k) const { return (k.c1 * 2654435761u) ^ (k.c2 * 40503u) ^ k.fvf ^ ((size_t)k.prim << 20) ^ (k.bsp ? 0x5bd1e995 : 0); }
+    size_t operator()(const Key& k) const { return k.fvf ^ ((size_t)k.prim << 12) ^ ((size_t)k.phase << 20); }
 };
 std::unordered_map<Key, uint32_t, KeyHash> g_counts;
-bool g_on = false, g_inBsp = false;
-uintptr_t g_lo = 0, g_hi = 0;
+bool g_on = false;
+bool g_flag[4] = {};
+int g_dropMode = 0;
 uint32_t g_frames = 0;
 const void* g_dumpedTree = nullptr;
-void* t_bsp = nullptr;
+void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr;
 
 bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void __fastcall D_WorldRender(void* self, void*, void* cam) {
+    g_flag[(int)DrawPhase::World] = true;
+    ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
+    g_flag[(int)DrawPhase::World] = false;
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
 void __fastcall D_BspRender(void* self, void*) {
@@ -60,56 +44,85 @@ void __fastcall D_BspRender(void* self, void*) {
         std::wstring path = std::wstring(ModuleDir()) + L"gothic_d3d12_world.bin";
         DumpWorld(self, path.c_str());
     }
-    g_inBsp = true;
+    g_flag[(int)DrawPhase::Bsp] = true;
     ((void(__fastcall*)(void*, void*))t_bsp)(self, nullptr);
-    g_inBsp = false;
+    g_flag[(int)DrawPhase::Bsp] = false;
 }
+// zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190; thiscall, no arguments): the batched polygons.
+void __fastcall D_Flush(void* self, void*) {
+    g_flag[(int)DrawPhase::Flush] = true;
+    ((void(__fastcall*)(void*, void*))t_flush)(self, nullptr);
+    g_flag[(int)DrawPhase::Flush] = false;
+}
+const char* kDropNames[kDropModes] = {"none", "all draws in the poly flush", "fvf 252 anywhere", "fans (1C4) in the world render",
+                                      "all draws in zCBspTree::Render", "fvf 142 in the world render", "fvf 112 anywhere"};
 }  // namespace
 
 void DrawOriginInstall() {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     if (!g_on) return;
-    auto base = (uint8_t*)GetModuleHandleW(nullptr);
-    auto nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
-    auto sec = IMAGE_FIRST_SECTION(nt);
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec)
-        if (sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
-            g_lo = (uintptr_t)base + sec->VirtualAddress;
-            g_hi = g_lo + sec->Misc.VirtualSize;
-            break;
-        }
-    const HookSpec hooks[] = {{g2::zCBspTree_Render, (void*)&D_BspRender, g2::zCBspTree_Render_prologue,
-                               sizeof(g2::zCBspTree_Render_prologue), &t_bsp, "zCBspTree::Render"}};
-    bool ok = InstallHookSet(hooks, 1);
-    Log("origins: on, exe code %08X-%08X, zCBspTree::Render hook %s", (unsigned)g_lo, (unsigned)g_hi, ok ? "installed" : "NOT installed");
+    bool probe = IniInt("Debug", "EngineProbe", 1) != 0;   // the probe owns the zCWorld::Render hook
+    HookSpec hooks[] = {
+        {g2::zCBspTree_Render, (void*)&D_BspRender, g2::zCBspTree_Render_prologue, sizeof(g2::zCBspTree_Render_prologue), &t_bsp, "zCBspTree::Render"},
+        {g2::zCRnd_D3D_FlushPolys, (void*)&D_Flush, g2::zCRnd_D3D_FlushPolys_prologue, sizeof(g2::zCRnd_D3D_FlushPolys_prologue), &t_flush, "poly flush"},
+        {g2::zCWorld_Render, (void*)&D_WorldRender, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_world, "zCWorld::Render"},
+    };
+    bool ok = InstallHookSet(hooks, probe ? 2 : 3);
+    Log("origins: on, hooks %s%s; Ctrl+Shift+F11 cycles drop modes", ok ? "installed" : "NOT installed",
+        probe ? " (zCWorld::Render left to the engine probe)" : "");
 }
 bool DrawOriginsOn() { return g_on; }
 
-void NoteDrawOrigin(uint32_t fvf, int prim) {
-    if (!g_on || !g_lo) return;
-    const uint32_t* sp = (const uint32_t*)_AddressOfReturnAddress();
-    auto top = (const uint32_t*)((NT_TIB*)NtCurrentTeb())->StackBase;
-    size_t n = std::min<size_t>(top - sp, 2048);
-    uintptr_t c[2] = {0, 0};
-    ScanCallers(sp, n, g_lo, g_hi, IsCallSite, c);
-    NoteDrawOriginFor(fvf, prim, c[0], c[1]);
+DrawPhase CurrentDrawPhase() {
+    if (g_flag[(int)DrawPhase::Flush]) return DrawPhase::Flush;
+    if (g_flag[(int)DrawPhase::Bsp]) return DrawPhase::Bsp;
+    if (g_flag[(int)DrawPhase::World]) return DrawPhase::World;
+    return DrawPhase::Outside;
 }
-void NoteDrawOriginFor(uint32_t fvf, int prim, uintptr_t c1, uintptr_t c2) { ++g_counts[Key{fvf, prim, c1, c2, g_inBsp}]; }
-void SetInBspRender(bool on) { g_inBsp = on; }
-uint32_t DrawOriginCount(uint32_t fvf, uintptr_t c1, bool inBsp) {
+void SetDrawPhaseFlag(DrawPhase p, bool on) { g_flag[(int)p] = on; }
+
+bool ShouldDropDraw(int mode, uint32_t fvf, DrawPhase ph) {
+    bool inWorld = ph != DrawPhase::Outside;
+    switch (mode) {
+        case 1: return ph == DrawPhase::Flush;
+        case 2: return fvf == 0x252;
+        case 3: return fvf == 0x1C4 && inWorld;
+        case 4: return ph == DrawPhase::Bsp;
+        case 5: return fvf == 0x142 && inWorld;
+        case 6: return fvf == 0x112;
+        default: return false;
+    }
+}
+
+bool NoteDrawOrigin(uint32_t fvf, int prim) {
+    if (!g_on) return false;
+    NoteDrawOriginFor(fvf, prim);
+    return ShouldDropDraw(g_dropMode, fvf, CurrentDrawPhase());
+}
+void NoteDrawOriginFor(uint32_t fvf, int prim) { ++g_counts[Key{fvf, prim, CurrentDrawPhase()}]; }
+uint32_t DrawOriginCount(uint32_t fvf, DrawPhase phase) {
     uint32_t n = 0;
-    for (auto& kv : g_counts) if (kv.first.fvf == fvf && kv.first.c1 == c1 && kv.first.bsp == inBsp) n += kv.second;
+    for (auto& kv : g_counts) if (kv.first.fvf == fvf && kv.first.phase == phase) n += kv.second;
     return n;
 }
-void DrawOriginReset() { g_counts.clear(); g_inBsp = false; }
+void DrawOriginReset() { g_counts.clear(); for (bool& f : g_flag) f = false; }
 void DrawOriginDump(const char* why) {
+    static const char* phaseName[] = {"outside", "world", "bsp", "flush"};
     std::vector<std::pair<Key, uint32_t>> v(g_counts.begin(), g_counts.end());
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
-    Log("origins: %s (%u distinct)", why, (unsigned)v.size());
+    Log("origins: %s (%u distinct, %u frames)", why, (unsigned)v.size(), g_frames);
     for (size_t i = 0; i < v.size() && i < 40; ++i)
-        Log("origin fvf=%03X prim=%d c1=%08X c2=%08X bsp=%d n=%u", v[i].first.fvf, v[i].first.prim, (unsigned)v[i].first.c1,
-            (unsigned)v[i].first.c2, v[i].first.bsp ? 1 : 0, v[i].second);
+        Log("origin fvf=%03X prim=%d phase=%s n=%u", v[i].first.fvf, v[i].first.prim, phaseName[(int)v[i].first.phase], v[i].second);
 }
 void DrawOriginOnFrame() {
-    if (g_on && ++g_frames % 3000 == 0) DrawOriginDump("every 3000 frames");
+    if (!g_on) return;
+    static bool wasDown = false;
+    bool down = (GetAsyncKeyState(VK_F11) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    if (down && !wasDown && ForegroundIsOurs()) {
+        g_dropMode = (g_dropMode + 1) % kDropModes;
+        Log("origins: drop mode %d = %s", g_dropMode, kDropNames[g_dropMode]);
+        MessageBeep(MB_OK);
+    }
+    wasDown = down;
+    if (++g_frames % 3000 == 0) DrawOriginDump("every 3000 frames");
 }

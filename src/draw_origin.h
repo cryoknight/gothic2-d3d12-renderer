@@ -1,21 +1,20 @@
-// Draw-origin trace ([Debug] DrawOrigins=1): for each D3D7 draw, which Gothic2.exe code issued it.
+// Draw-origin trace ([Debug] DrawOrigins=1): counts D3D7 draws by FVF and engine phase, and (Ctrl+Shift+F11)
+// cycles drop modes that hide one class of draws, so snapshots show which class is the static world.
 // Phase 1B Task 1 uses it to rule which stream draws are static-world polygons.
 #pragma once
 #include <stdint.h>
-#include <stddef.h>
 
-// Scans stack dwords from the lowest address up and returns in out[0..1] the first two values that lie in
-// [lo, hi) and pass isCallSite (a return address right after a call). Returns how many were found (0..2).
-int ScanCallers(const uint32_t* stack, size_t n, uintptr_t lo, uintptr_t hi, bool (*isCallSite)(uintptr_t), uintptr_t out[2]);
-// True if the bytes before ra encode a call (E8 rel32, FF /2 with any addressing form).
-bool IsCallSite(uintptr_t ra);
+enum class DrawPhase { Outside = 0, World = 1, Bsp = 2, Flush = 3 };   // innermost active phase wins (Flush > Bsp > World)
+constexpr int kDropModes = 7;
 
-void DrawOriginInstall();                       // reads [Debug] DrawOrigins; finds the exe's code section
+void DrawOriginInstall();                        // reads [Debug] DrawOrigins; hooks zCWorld::Render, zCBspTree::Render, the poly flush
 bool DrawOriginsOn();
-void NoteDrawOrigin(uint32_t fvf, int prim);    // called from every D3D7 draw
-void NoteDrawOriginFor(uint32_t fvf, int prim, uintptr_t c1, uintptr_t c2);   // the counting part (tests)
-void SetInBspRender(bool on);
-uint32_t DrawOriginCount(uint32_t fvf, uintptr_t c1, bool inBsp);   // tests
+bool NoteDrawOrigin(uint32_t fvf, int prim);     // counts the draw; true = drop it (current drop mode)
+void NoteDrawOriginFor(uint32_t fvf, int prim);  // the counting part (tests)
+void SetDrawPhaseFlag(DrawPhase p, bool on);
+DrawPhase CurrentDrawPhase();
+bool ShouldDropDraw(int mode, uint32_t fvf, DrawPhase phase);
+uint32_t DrawOriginCount(uint32_t fvf, DrawPhase phase);
 void DrawOriginReset();
-void DrawOriginDump(const char* why);           // logs the 40 most frequent origins
-void DrawOriginOnFrame();                       // dumps every 3000 frames
+void DrawOriginDump(const char* why);            // logs the 40 most frequent (fvf, prim, phase)
+void DrawOriginOnFrame();                        // hotkey, and a dump every 3000 frames
