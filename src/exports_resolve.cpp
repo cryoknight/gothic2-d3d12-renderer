@@ -40,3 +40,20 @@ void ResolveExports(HMODULE target, HMODULE sys, void** out) {
         }
     }
 }
+
+BOOL CALLBACK ReentrantOnce::Cb(PINIT_ONCE, PVOID ctx, PVOID*) {
+    auto self = (ReentrantOnce*)ctx;
+    self->initThread_ = GetCurrentThreadId();
+    self->fn_();
+    self->initThread_ = 0;
+    return TRUE;
+}
+void ReentrantOnce::Run(void (*fn)()) {
+    if (initThread_ == GetCurrentThreadId()) return;   // re-entry from inside fn: callers get the fail stubs
+    fn_ = fn;
+    InitOnceExecuteOnce(&once_, Cb, this, nullptr);
+}
+
+void FailExports(void** out) {
+    for (int i = 0; i < kExportCount; ++i) out[i] = FailStubFor(kExportArgBytes[i]);
+}

@@ -3,13 +3,21 @@ rem Builds and prepares the unit tests: build\test_g2hook.exe, plus build\fwd\ (
 setlocal
 set ROOT=%~dp0
 call "%ROOT%build.bat" || exit /b 1
-call "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvarsall.bat" x86 10.0.26100.0 >nul 2>nul || exit /b 1
+call "%~dp0tools\vsenv.bat" || exit /b 1
 pushd "%ROOT%build"
 if not exist fwd mkdir fwd
 copy /y ddraw.dll fwd\ddraw.dll >nul || ( popd & exit /b 1 )
 copy /y "%ROOT%..\system\ddraw.dll.gog-backup" fwd\ddraw_gog.dll >nul || ( popd & exit /b 1 )
 cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
-   "%ROOT%tests\test_g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" ^
-   /Fe:test_g2hook.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib
+   "%ROOT%tests\test_g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" "%ROOT%src\d3d7_trace.cpp" "%ROOT%src\renderer_mode.cpp" ^
+   /Fe:test_g2hook.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib dxguid.lib
+if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
+   "%ROOT%tests\test_rd.cpp" "%ROOT%src\common.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   /Fe:test_rd.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib gdi32.lib d3d12.lib dxgi.lib dxguid.lib
+if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
+   "%ROOT%tests\test_d3d7.cpp" "%ROOT%src\common.cpp" "%ROOT%src\d3d7\ddraw7.cpp" "%ROOT%src\d3d7\pixfmt.cpp" "%ROOT%src\d3d7\d3d7.cpp" "%ROOT%src\d3d7\fvf.cpp" "%ROOT%src\d3d7\exports7.cpp" "%ROOT%src\d3d7\window.cpp" "%ROOT%src\snapshot.cpp" "%ROOT%src\gog_snapshot.cpp" "%ROOT%src\d3d7\video_scale.cpp" "%ROOT%src\iat.cpp" "%ROOT%src\focus_guard.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   /Fe:test_d3d7.exe /link /MACHINE:X86 /INCREMENTAL:NO user32.lib gdi32.lib d3d12.lib dxgi.lib dxguid.lib
 if errorlevel 1 ( popd & exit /b 1 )
 popd

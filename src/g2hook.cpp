@@ -1,14 +1,21 @@
 // g2hook ddraw.dll: forwards every DirectDraw export to GOG's wrapper (ddraw_gog.dll next to us; the system
 // ddraw.dll if that is missing) and runs G2HookInit on the first call (never inside DllMain/loader lock).
+// With [Renderer] Mode=d3d12 on the supported exe, DirectDrawCreateEx and DirectDrawEnumerate* are ours instead.
 #include "common.h"
 #include "build_id.h"
 #include "g2hook_init.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "d3d7_trace.h"
+#include "renderer_mode.h"
+#include "d3d7/exports7.h"
+#include "gog_snapshot.h"
+#include "d3d7/video_scale.h"
+#include "focus_guard.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
-static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
+static ReentrantOnce g_once;
 
 static HMODULE LoadTarget() {
     wchar_t path[MAX_PATH];
@@ -21,16 +28,28 @@ static HMODULE LoadTarget() {
     return LoadLibraryW(path);
 }
 
-static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*) {
+static void InitOnce() {
+    FailExports(g_fn);   // a re-entrant call while GOG's wrapper loads gets DDERR_GENERIC, not address 0
     HMODULE target = LoadTarget();
     wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
     HMODULE sys = LoadLibraryW(path);
     ResolveExports(target, sys, g_fn);   // never leaves an entry null
-    G2HookInitWithChecksum(LoadedExeChecksum());
-    return TRUE;
+    uint32_t checksum = LoadedExeChecksum();
+    ExeBuild build = IdentifyChecksum(checksum);
+    RendererMode mode = ReadRendererMode(build);   // read once, before the first export runs
+    Log("renderer: %s", ModeName(mode));
+    if (mode == RendererMode::D3D12) {   // snapshots are taken at Present
+        InstallOwnExports(g_fn);
+        if (!InstallBinkCopyHook(GetModuleHandleW(nullptr))) Log("video: BinkCopyToBuffer import not found - videos stay unscaled");
+    }
+    else if (build != ExeBuild::Unknown) InstallGogSnapshot(g_fn);   // GOG's wrapper renders: read its back buffer at Flip
+    if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
+        InstallFocusGuard(GetModuleHandleW(nullptr));
+    if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
+    G2HookInitWithChecksum(checksum);
 }
 
-extern "C" void __stdcall EnsureInit() { InitOnceExecuteOnce(&g_once, InitOnce, nullptr, nullptr); }
+extern "C" void __stdcall EnsureInit() { g_once.Run(InitOnce); }
 
 #define FWD(name, idx) \
     extern "C" __declspec(naked) void Fwd_##name() { \
@@ -56,6 +75,9 @@ FWD(ReleaseDDThreadLock, 13)
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
-    if (reason == DLL_PROCESS_DETACH) LogProcessDetach(reserved);
+    if (reason == DLL_PROCESS_DETACH) {
+        if (IniInt("Debug", "TraceD3D7", 0)) TraceDump("exit");
+        LogProcessDetach(reserved);
+    }
     return TRUE;
 }

@@ -1,15 +1,41 @@
 # Gothic II D3D12 renderer (in progress)
 
-Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 0 (engine probe; the game still renders through GOG's wrapper).
+Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 1A done (our Direct3D 12 renderer, `[Renderer] Mode=d3d12`, is the default for new installs).
 
 ## Install (game closed)
 1. Install the community patch **Gothic2_fix-2.6.0.0-rev2** into the game folder.
-2. Run `install.bat`. It backs up the GOG 2.7 exe (`system\Gothic2.exe.v27-backup`), applies the 4GB flag,
-   verifies the engine addresses, and installs `system\ddraw.dll` (GOG's is kept as `ddraw.dll.gog-backup`
-   and loaded as `ddraw_gog.dll`).
+2. Run `install.bat`. It backs up the GOG 2.7 exe (`system\Gothic2.exe.v27-backup`), verifies the engine
+   addresses (nothing is changed if that fails), zips your saves to `backups\saves-<date>-<time>.zip`,
+   applies the 4GB flag, and installs `system\ddraw.dll` (GOG's is kept as `ddraw.dll.gog-backup` and
+   loaded as `ddraw_gog.dll`). Building needs Visual Studio with C++ tools (found automatically)
+   and Windows SDK 10.0.26100.0.
 
 Installed files: `system\ddraw.dll`, `system\ddraw_gog.dll`, `system\gothic_d3d12.ini`; log: `system\gothic_d3d12.log`
-(overwritten each launch). Save-game backups: `backups\saves-*.zip`.
+(overwritten each launch). Save-game backups: `backups\saves-*.zip` (one per install).
+
+## Settings (`system\gothic_d3d12.ini`)
+Until the in-game F10 menu exists (Phase 2), these are set by editing the ini with the game closed.
+
+| Section | Key | Values | Meaning |
+|---|---|---|---|
+| `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
+| `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
+| `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
+| `[Window]` | `FocusGuard` | `1` (default), `0` | after alt-tab, Gothic cannot pull focus back while another program is in front (both modes) |
+| `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
+| `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
+| `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
+| `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
+
+### Gothic's own settings that matter (`system\Gothic.ini`)
+- `[INTERNAL] extendedMenu=1`: the video menu lists every resolution. With `0`, Gothic hides modes above
+  1600x1200 or with an aspect ratio outside 1.2-1.6 (so no 16:9 such as 1920x1080).
+- `[GAME] scaleVideos=1`: in the d3d12 renderer, videos are stretched to fill the screen (aspect kept).
+
+Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
+modes, those calls are refused while another program is in front (`focus: ... ignored` in the log); `[Window] FocusGuard=0` turns this off.
+While another program is in front the game no longer re-centres the mouse cursor. Known issue: the mouse can still be
+held by the game in the background (open; `[Window] PauseInBackground=1` pauses the game but freezes the mouse).
 
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.

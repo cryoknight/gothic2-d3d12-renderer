@@ -29,7 +29,11 @@ void* ProbeSampledWorld();           // the world with the most vobs (the loaded
 uint32_t ProbeMemQueries();
 void ProbeSetMainThread(unsigned long tid);   // only this thread may change the vob sets
 uint32_t ProbeForeignThreadCalls();          // bookkeeping calls ignored because they came from another thread          // VirtualQuery calls made so far (sampling cost)
-bool ProbeItemDisabled(const char* item);   // items: vobs, camera, sky, player
+bool ProbeItemDisabled(const char* item);
+int ProbeItemFaults(const char* item);
+bool ProbeReadable(const void* p, size_t n);      // committed, readable, not a guard page
+// Reads pose from a zCCamera (menus/cutscenes: no connected vob -> false, not a fault).
+bool ProbeCameraFrom(void* cam, float pos[3], float fwd[3], float fov[2], float clip[2]);   // items: vobs, camera, sky, player
 
 // Decoding helpers (read-only, fault-safe).
 uintptr_t ProbeClassDefOf(const void* obj);  // parses vtable[0] = "mov eax, imm32; ret"; 0 if not that shape

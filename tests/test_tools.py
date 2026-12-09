@@ -19,6 +19,7 @@ import verify_addresses  # noqa: E402
 import xp_patch  # noqa: E402
 import daedalus  # noqa: E402
 import weapon_patch  # noqa: E402
+import imgdiff  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -149,6 +150,26 @@ class LaaTests(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_laa_failed_write_leaves_exe_intact(self):
+        original = make_pe(0x11111111, 0x010E, size=0x1001)
+        path = write_temp(original)
+        real_replace = os.replace
+
+        def boom(src, dst):
+            raise OSError("disk full")
+        try:
+            os.replace = boom
+            with self.assertRaises(OSError):
+                laa.set_laa(path, True)
+        finally:
+            os.replace = real_replace
+        try:
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertFalse(os.path.exists(path + ".tmp"))
+        finally:
+            os.remove(path)
+
     def test_laa_on_26fix_gives_known_checksum(self):
         if not os.path.exists(GAME_EXE) or exeinfo.identify(GAME_EXE)["build"] != "g2_26fix":
             self.skipTest("installed exe is not plain 2.6 fix")
@@ -161,14 +182,15 @@ class LaaTests(unittest.TestCase):
             os.remove(path)
 
 
-def make_image(code_at):
-    """PE32 with one .text section at RVA 0x1000 (file offset 0x400). code_at: {va: bytes}."""
+def make_image(code_at, characteristics=0x60000020, vsize=0x1000):
+    """PE32 with one .text section at RVA 0x1000 (file offset 0x400, 0x1000 bytes in the file). code_at: {va: bytes}."""
     d = bytearray(make_pe(size=0x400 + 0x1000))
     struct.pack_into("<H", d, E_LFANEW + 6, 1)                    # NumberOfSections
     struct.pack_into("<I", d, E_LFANEW + 24 + 28, 0x400000)       # ImageBase
     sec = E_LFANEW + 24 + 0xE0
     d[sec:sec + 8] = b".text\0\0\0"
-    struct.pack_into("<IIII", d, sec + 8, 0x1000, 0x1000, 0x1000, 0x400)
+    struct.pack_into("<IIII", d, sec + 8, vsize, 0x1000, 0x1000, 0x400)
+    struct.pack_into("<I", d, sec + 36, characteristics)           # code | execute | read
     for i in range(0x400, 0x1400):
         d[i] = 0xCC
     for va, code in code_at.items():
@@ -206,6 +228,19 @@ class VerifyAddressesTests(unittest.TestCase):
         out = verify_addresses.verify(image, hdr, functions=["zA", "zB"])
         self.assertIn("constexpr uint8_t zA_prologue[5] = {0x83, 0xEC, 0x08, 0x53, 0x55};", out)
         self.assertIn("constexpr uint8_t zB_prologue[5] = {0x8B, 0x44, 0x24, 0x04, 0x56};", out)
+
+    def test_va_past_file_data_rejected(self):
+        # section is 0x2000 bytes in memory but only 0x1000 in the file: the tail is zero-fill, not code
+        image = make_image({}, vsize=0x2000)
+        self.assertEqual(verify_addresses.va_to_offset(image, 0x401800), 0x400 + 0x800)
+        with self.assertRaises(ValueError):
+            verify_addresses.va_to_offset(image, 0x402100)
+
+    def test_verify_requires_executable_section(self):
+        image = make_image({0x401010: bytes.fromhex("83EC0853555657")}, characteristics=0x40000040)  # data
+        with self.assertRaises(ValueError) as e:
+            verify_addresses.verify(image, "constexpr uintptr_t zA = 0x00401010;\n", functions=["zA"])
+        self.assertIn("not executable", str(e.exception))
 
     def test_verify_rejects_mid_function_address(self):
         image = make_image({0x401010: bytes.fromhex("83EC0853555657")})
@@ -389,11 +424,67 @@ class WeaponPatchTests(unittest.TestCase):
         self.assertEqual(xp_patch.multiplier(both), 5)
 
 
+class ImgDiffTests(unittest.TestCase):
+    """tools/imgdiff.py compares a GOG-wrapper snapshot with a d3d12 one (24/32-bit BMP, either row order)."""
+
+    def write(self, d, name, w, h, px, bpp=24, top_down=False):
+        path = os.path.join(d, name)
+        row = (w * (bpp // 8) + 3) & ~3
+        data = bytearray()
+        rows = range(h) if top_down else range(h - 1, -1, -1)
+        for y in rows:
+            line = bytearray()
+            for x in range(w):
+                r, g, b = px[y * w + x]
+                line += bytes([b, g, r]) + (b"\xff" if bpp == 32 else b"")
+            data += line + bytes(row - len(line))
+        hdr = struct.pack("<2sIHHI", b"BM", 54 + len(data), 0, 0, 54)
+        info = struct.pack("<IiiHHIIiiII", 40, w, -h if top_down else h, 1, bpp, 0, len(data), 0, 0, 0, 0)
+        with open(path, "wb") as f:
+            f.write(hdr + info + data)
+        return path
+
+    def test_identical_images_have_zero_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            px = [(x * 10, y * 20, 7) for y in range(4) for x in range(6)]
+            a = self.write(d, "a.bmp", 6, 4, px)
+            b = self.write(d, "b.bmp", 6, 4, px, bpp=32, top_down=True)
+            r = imgdiff.compare(a, b, grid=2)
+            self.assertEqual(r["mean"], 0.0)
+            self.assertEqual(r["regions"], [[0.0, 0.0], [0.0, 0.0]])
+
+    def test_difference_is_located_by_region(self):
+        with tempfile.TemporaryDirectory() as d:
+            pa = [(100, 100, 100)] * 16
+            pb = list(pa)
+            pb[3] = (130, 100, 100)   # top-right pixel, red +30
+            a = self.write(d, "a.bmp", 4, 4, pa)
+            b = self.write(d, "b.bmp", 4, 4, pb)
+            out = os.path.join(d, "diff.bmp")
+            r = imgdiff.compare(a, b, grid=2, out=out)
+            self.assertAlmostEqual(r["regions"][0][1], 30 / 3 / 4)   # per-channel mean over the top-right quarter
+            self.assertEqual(r["regions"][0][0], 0.0)
+            self.assertEqual(r["regions"][1][1], 0.0)
+            self.assertAlmostEqual(r["mean"], 30 / 3 / 16)
+            w, h, px = imgdiff.read_bmp(out)
+            self.assertEqual((w, h), (4, 4))
+            self.assertGreater(px[3][0], 0)
+            self.assertEqual(px[0], (0, 0, 0))
+
+    def test_size_mismatch_is_scaled_to_the_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(d, "a.bmp", 4, 4, [(50, 60, 70)] * 16)
+            b = self.write(d, "b.bmp", 8, 8, [(50, 60, 70)] * 64)
+            r = imgdiff.compare(a, b, grid=1)
+            self.assertEqual(r["mean"], 0.0)
+            self.assertTrue(r["scaled"])
+
+
 class CliTests(unittest.TestCase):
     """install.bat runs every tool as `python -I tools/<x>.py`; -I drops the script dir from sys.path."""
     def test_tools_run_isolated(self):
         import subprocess
-        for tool in ("exeinfo", "laa", "backup", "verify_addresses", "xp_patch", "weapon_patch", "script_patch", "gen_classic_weapons"):
+        for tool in ("exeinfo", "laa", "backup", "verify_addresses", "xp_patch", "weapon_patch", "script_patch", "gen_classic_weapons", "imgdiff"):
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
                                capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
             self.assertNotIn("ModuleNotFoundError", r.stderr, tool)

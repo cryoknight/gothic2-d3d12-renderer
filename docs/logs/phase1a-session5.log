@@ -1,0 +1,78 @@
+[      31] renderer: d3d12
+[      31] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      31] focus: guard installed on 4 of 4 imports
+[      31] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      31] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     109] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     156] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     156] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     187] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     187] SetCooperativeLevel hwnd=00532060 flags=0x13
+[     203] window: borderless 1920x1080 at 0,0
+[     469] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     844] rd: swap chain 1920x1080
+[     859] rd: scene target 1920x1080
+[     859] rd: ready (tearing supported, vsync 1)
+[     859] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     859] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     859] CreateDevice F5049E78 rt=01566E70 1920x1080
+[     859] gamma ramp set (mid entry 30072)
+[     859] gamma ramp set (mid entry 34401)
+[    1359] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1422] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[    4422] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[    5812] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    6469] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    6516] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    6516] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[    6516] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[    6531] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    6531] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    7609] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    7609] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    7656] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    7656] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    9344] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[    9344] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[    9375] CreateSurface 256x32 caps=0x10405008 mips=1 DXT3
+[    9422] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    9422] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    9422] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    9422] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   11766] gamma ramp set (mid entry 34401)
+[   15125] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[   18562] SetCooperativeLevel hwnd=00000000 flags=0x8
+[   18562] SetCooperativeLevel hwnd=00000000 flags=0x8
+[   18562] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer no
+[   18562] CreateSurface 1920x1080 caps=0x10006040 mips=1 RGB32 FF0000/FF00/FF/0
+[   18562] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[   18562] CreateDevice F5049E78 rt=28FD6B10 1920x1080
+[   18562] gamma ramp set (mid entry 35149)
+[   18578] focus: SetWindowPos ignored while another program is in front (alt-tab)
+[   18703] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[   22047] SetCooperativeLevel hwnd=00532060 flags=0x13
+[   22047] window: borderless 1920x1080 at 0,0
+[   22047] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[   22047] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[   22047] CreateDevice F5049E78 rt=16ACFEC0 1920x1080
+[   22047] gamma ramp set (mid entry 35149)
+[   22062] focus: AttachThreadInput ignored while another program is in front (alt-tab)
+[   22062] focus: SetForegroundWindow ignored while another program is in front (alt-tab)
+[   22062] focus: ShowWindow ignored while another program is in front (alt-tab)
+[   22187] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[   25578] SetCooperativeLevel hwnd=00000000 flags=0x8
+[   25578] SetCooperativeLevel hwnd=00000000 flags=0x8
+[   25578] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer no
+[   25578] CreateSurface 1920x1080 caps=0x10006040 mips=1 RGB32 FF0000/FF00/FF/0
+[   25578] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[   25578] CreateDevice F5049E78 rt=16AD0588 1920x1080
+[   25578] gamma ramp set (mid entry 35149)
+[   25750] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[   28969] SetCooperativeLevel hwnd=00532060 flags=0x13
+[   28969] window: borderless 1920x1080 at 0,0
+[   28969] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[   28969] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[   28969] CreateDevice F5049E78 rt=16ACFEC0 1920x1080
+[   28969] gamma ramp set (mid entry 35149)
+[   52844] gamma ramp set (mid entry 34401)
+[   52875] exception C0000005 at 0A93EDDC (SHW32.DLL+0xEDDC) thread 30416 info 0 2e59001c (first chance; may be handled)

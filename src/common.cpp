@@ -1,7 +1,10 @@
 #include "common.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdarg.h>
 #include <wchar.h>
+#include <set>
+#include <string>
 
 static wchar_t g_dir[MAX_PATH];
 static CRITICAL_SECTION g_logLock;
@@ -49,4 +52,52 @@ int IniInt(const char* section, const char* key, int def) {
     MultiByteToWideChar(CP_ACP, 0, section, -1, sec, 64);
     MultiByteToWideChar(CP_ACP, 0, key, -1, k, 64);
     return (int)GetPrivateProfileIntW(sec, k, def, path);
+}
+
+void IniStr(const char* section, const char* key, const char* def, char* out, unsigned outSize) {
+    wchar_t path[MAX_PATH], sec[64], k[64], d[128], v[256];
+    swprintf(path, MAX_PATH, L"%sgothic_d3d12.ini", ModuleDir());
+    MultiByteToWideChar(CP_ACP, 0, section, -1, sec, 64);
+    MultiByteToWideChar(CP_ACP, 0, key, -1, k, 64);
+    MultiByteToWideChar(CP_ACP, 0, def, -1, d, 128);
+    GetPrivateProfileStringW(sec, k, d, v, 256, path);
+    WideCharToMultiByte(CP_ACP, 0, v, -1, out, (int)outSize, nullptr, nullptr);
+    if (outSize) out[outSize - 1] = 0;
+}
+
+static CRITICAL_SECTION* UnimplLock() {
+    static CRITICAL_SECTION cs;
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, [](PINIT_ONCE, PVOID p, PVOID*) -> BOOL { InitializeCriticalSection((CRITICAL_SECTION*)p); return TRUE; }, &cs, nullptr);
+    return &cs;
+}
+static const char* g_unimplSeen[256];
+static uint32_t g_unimplCount = 0;
+
+void Unimpl(const char* what) {
+    EnterCriticalSection(UnimplLock());
+    bool seen = false;
+    for (uint32_t i = 0; i < g_unimplCount && !seen; ++i) seen = g_unimplSeen[i] == what || strcmp(g_unimplSeen[i], what) == 0;
+    if (!seen && g_unimplCount < 256) g_unimplSeen[g_unimplCount++] = what;
+    LeaveCriticalSection(UnimplLock());
+    if (!seen) Log("unimplemented %s", what);
+}
+uint32_t UnimplCount() { return g_unimplCount; }
+
+bool LogDistinct(const char* fmt, ...) {
+    char buf[512];
+    va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+    static std::set<std::string>* seen = new std::set<std::string>();   // never freed: usable during shutdown
+    EnterCriticalSection(UnimplLock());
+    bool fresh = seen->size() < 512 && seen->insert(buf).second;
+    LeaveCriticalSection(UnimplLock());
+    if (fresh) Log("%s", buf);
+    return fresh;
+}
+
+bool ForegroundIsOurs() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return fg && pid == GetCurrentProcessId();
 }
