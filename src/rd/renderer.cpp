@@ -158,9 +158,12 @@ void EnsureList() {
     BindTargets();
 }
 
+UINT64 g_flushes = 0;   // mid-frame submits so far: a draw whose allocations saw one redoes them (see Draw)
+
 void SubmitAndWait() {
     // Mid-frame flush (ring or descriptor space exhausted, readback). Keeps the same frame slot.
     if (!g_listOpen) return;
+    ++g_flushes;
     g_cl->Close();
     ID3D12CommandList* l[] = {g_cl.Get()};
     g_queue->ExecuteCommandLists(1, l);
@@ -565,8 +568,17 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
 
 bool Ready() { return g_ready; }
 
+HWND Window() { return g_hwnd; }
+
+UINT64 RingSpaceLeft() { return kRingSize - g_frame[g_fi].ringOff; }
+
 void SetWindow(HWND hwnd) {
     if (!g_ready || hwnd == g_hwnd) return;
+    DWORD pid = 0;
+    if (!hwnd || !IsWindow(hwnd) || (GetWindowThreadProcessId(hwnd, &pid), pid != GetCurrentProcessId())) {
+        LogDistinct("rd: present window %p ignored (null, gone or another program's)", hwnd);
+        return;
+    }
     SubmitAndWait();
     WaitIdle();
     for (auto& b : g_swapBuf) b.Reset();
@@ -656,24 +668,30 @@ void UploadTex(Tex* t, UINT level, const void* data, UINT rowPitch) {
 void Draw(const DrawState& s, const Vtx* v, UINT nv, const uint16_t* idx, UINT ni) {
     if (!g_ready || !v || !nv) return;
     EnsureList();
-    for (int i = 0; i < 2; i++) if (s.tex[i]) TexState(s.tex[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    D3D12_GPU_DESCRIPTOR_HANDLE srv = SrvTable((s.tex[0] ? s.tex[0] : g_white)->srv, (s.tex[1] ? s.tex[1] : g_white)->srv);
-    D3D12_GPU_DESCRIPTOR_HANDLE smp = SamplerTable(s.samp[0], s.samp[1]);
     ID3D12PipelineState* pso = GetPso(PSO_3D, &s);
     if (!pso) return;
     CB cb;
     FillCB(cb, s);
-    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = PushCB(cb);
-    D3D12_GPU_VIRTUAL_ADDRESS vbGpu = 0, ibGpu = 0;
-    uint8_t* vp = RingAlloc((UINT64)nv * sizeof(Vtx), 16, &vbGpu, nullptr);
-    if (!vp) return;
-    memcpy(vp, v, (size_t)nv * sizeof(Vtx));
-    if (idx && ni) {
-        uint8_t* ip = RingAlloc((UINT64)ni * 2, 16, &ibGpu, nullptr);
-        if (!ip) return;
-        memcpy(ip, idx, (size_t)ni * 2);
+    // Every per-draw allocation first. One of them may flush the frame (SubmitAndWait resets the ring and the
+    // descriptor slots): then the ones taken before it belong to the submitted list, so all are taken again.
+    D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
+    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0, vbGpu = 0, ibGpu = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        UINT64 flushes = g_flushes;
+        srv = SrvTable((s.tex[0] ? s.tex[0] : g_white)->srv, (s.tex[1] ? s.tex[1] : g_white)->srv);
+        smp = SamplerTable(s.samp[0], s.samp[1]);
+        cbGpu = PushCB(cb);
+        uint8_t* vp = RingAlloc((UINT64)nv * sizeof(Vtx), 16, &vbGpu, nullptr);
+        if (!vp) return;
+        memcpy(vp, v, (size_t)nv * sizeof(Vtx));
+        if (idx && ni) {
+            uint8_t* ip = RingAlloc((UINT64)ni * 2, 16, &ibGpu, nullptr);
+            if (!ip) return;
+            memcpy(ip, idx, (size_t)ni * 2);
+        }
+        if (g_flushes == flushes) break;
     }
-    // the allocations above may have flushed the list: bind everything now
+    for (int i = 0; i < 2; i++) if (s.tex[i]) TexState(s.tex[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (pso != g_curPso) { g_cl->SetPipelineState(pso); g_curPso = pso; }
     g_cl->SetGraphicsRootConstantBufferView(0, cbGpu);
     g_cl->SetGraphicsRootDescriptorTable(1, srv);
@@ -713,10 +731,7 @@ void Clear(const RECT* rects, UINT n, bool color, uint32_t argb, bool depth, flo
 void Blit(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear) {
     if (!g_ready || !src) return;
     EnsureList();
-    TexState(src, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    D3D12_GPU_DESCRIPTOR_HANDLE srv = SrvTable(src->srv, g_white->srv);
     Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = linear ? 2 : 1; sa.mip = 1;
-    D3D12_GPU_DESCRIPTOR_HANDLE smp = SamplerTable(sa, sa);
     ID3D12PipelineState* pso = GetPso(PSO_BLIT, nullptr);
     if (!pso) return;
     CB cb = {};
@@ -725,7 +740,16 @@ void Blit(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear) {
     cb.blitDst[0] = (float)dr.left / g_rtW * 2 - 1; cb.blitDst[1] = 1 - (float)dr.top / g_rtH * 2;
     cb.blitDst[2] = (float)dr.right / g_rtW * 2 - 1; cb.blitDst[3] = 1 - (float)dr.bottom / g_rtH * 2;
     cb.misc[0] = keyed ? 1 : 0;
-    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = PushCB(cb);
+    D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
+    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {   // as in Draw: redo the allocations if one of them flushed
+        UINT64 flushes = g_flushes;
+        srv = SrvTable(src->srv, g_white->srv);
+        smp = SamplerTable(sa, sa);
+        cbGpu = PushCB(cb);
+        if (g_flushes == flushes) break;
+    }
+    TexState(src, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (pso != g_curPso) { g_cl->SetPipelineState(pso); g_curPso = pso; }
     g_cl->SetGraphicsRootConstantBufferView(0, cbGpu);
     g_cl->SetGraphicsRootDescriptorTable(1, srv);
@@ -798,7 +822,7 @@ void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b) {
 }
 
 void Present() {
-    if (!g_ready) return;
+    if (!g_ready || !g_swap) return;
     UINT cw, ch;
     ClientSize(cw, ch);
     if (cw != g_swapW || ch != g_swapH) {
@@ -812,12 +836,7 @@ void Present() {
     EnsureList();
     UINT bi = g_swap->GetCurrentBackBufferIndex();
     ID3D12Resource* bb = g_swapBuf[bi].Get();
-    RTState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    TexState(g_gammaLut, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    Barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_GPU_DESCRIPTOR_HANDLE srv = SrvTable(g_rtSrv, g_gammaLut->srv);
     Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 2; sa.mip = 1;
-    D3D12_GPU_DESCRIPTOR_HANDLE smp = SamplerTable(sa, sa);
     ID3D12PipelineState* pso = GetPso(PSO_PRESENT, nullptr);
     // letterbox: keep the scene's aspect ratio inside the window
     float sa_ = (float)g_rtW / g_rtH, wa = (float)g_swapW / g_swapH;
@@ -827,7 +846,20 @@ void Present() {
     cb.blitSrc[0] = 0; cb.blitSrc[1] = 0; cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
     cb.blitDst[0] = -sx; cb.blitDst[1] = sy; cb.blitDst[2] = sx; cb.blitDst[3] = -sy;
     cb.misc[0] = g_gammaOn ? 1 : 0;
-    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = PushCB(cb);
+    // allocations before the barriers: a flush inside them would submit the barriers and reopen the list with
+    // the scene target back in RENDER_TARGET state (see Draw)
+    D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
+    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        UINT64 flushes = g_flushes;
+        srv = SrvTable(g_rtSrv, g_gammaLut->srv);
+        smp = SamplerTable(sa, sa);
+        cbGpu = PushCB(cb);
+        if (g_flushes == flushes) break;
+    }
+    RTState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    TexState(g_gammaLut, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvCpu(bi);
     g_cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     float black[4] = {0, 0, 0, 1};

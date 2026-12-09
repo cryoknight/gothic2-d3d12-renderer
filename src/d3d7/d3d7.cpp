@@ -512,16 +512,6 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     default:
         return DDERR_INVALIDPARAMS;
     }
-    if (l.rhw && nv <= 6 && tex[0]) {   // large screen-space textured quads (videos, loading screens): log each layout once
-        float x0 = verts[0].x, y0 = verts[0].y, x1 = x0, y1 = y0, u0 = verts[0].u0, v0 = verts[0].v0, u1 = u0, v1 = v0;
-        for (DWORD i = 1; i < nv; i++) {
-            x0 = std::min(x0, verts[i].x); x1 = std::max(x1, verts[i].x); y0 = std::min(y0, verts[i].y); y1 = std::max(y1, verts[i].y);
-            u0 = std::min(u0, verts[i].u0); u1 = std::max(u1, verts[i].u0); v0 = std::min(v0, verts[i].v0); v1 = std::max(v1, verts[i].v0);
-        }
-        if (x1 - x0 >= 256 || y1 - y0 >= 256)
-            LogDistinct("diag: screen quad tex %lux%lu xy %.0f,%.0f-%.0f,%.0f uv %.3f,%.3f-%.3f,%.3f vp %lu,%lu %lux%lu",
-                        tex[0]->w, tex[0]->h, x0, y0, x1, y1, u0, v0, u1, v1, vp.dwX, vp.dwY, vp.dwWidth, vp.dwHeight);
-    }
     BuildState(state, l);
     state.topo = topo;
     if (idx.empty()) {

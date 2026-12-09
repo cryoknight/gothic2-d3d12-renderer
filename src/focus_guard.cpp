@@ -33,6 +33,8 @@ BOOL WINAPI G_SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UIN
 }
 }  // namespace
 
+bool WantFocusGuard(bool knownExe, int iniValue) { return knownExe && iniValue != 0; }
+
 bool AllowFocusGrab(bool gameWasInFront, bool gameInFront) { return gameInFront || !gameWasInFront; }
 
 int GuardedShowCmd(int cmd, bool allowed) {

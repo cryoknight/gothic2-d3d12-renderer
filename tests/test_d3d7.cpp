@@ -834,6 +834,47 @@ static void test_focus_guard_show_window_does_not_activate_when_refused() {
     CHECK(GuardedShowCmd(SW_HIDE, false) == SW_HIDE);
 }
 
+// Final review: on alt-tab Gothic creates another DirectDraw with SetCooperativeLevel(NULL, NORMAL) and a primary on
+// it. With the game kept in the background GetActiveWindow() is NULL: the swap chain must stay on the game window.
+static void test_primary_without_window_keeps_presenting() {
+    IDirectDraw7* dd = nullptr;
+    CHECK(CreateDDraw7(&dd) == DD_OK && dd);
+    if (!dd) return;
+    CHECK(dd->SetCooperativeLevel(nullptr, DDSCL_NORMAL) == DD_OK);
+    DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
+    d.dwFlags = DDSD_CAPS; d.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
+    IDirectDrawSurface7* p = nullptr;
+    CHECK(dd->CreateSurface(&d, &p, nullptr) == DD_OK && p);
+    CHECK(rd::Window() == g_hwnd);   // whatever window is active, presents stay on the game's window
+    rd::SetWindow(nullptr);          // what GetActiveWindow() gives while the game is behind another program
+    CHECK(rd::Window() == g_hwnd);
+    CHECK(g_dd->SetDisplayMode(W, H, 32, 0, 0) == DD_OK);
+    FillBack(0x00445566);
+    CHECK(PresentedCentre() != 0xDEADBEEF);   // presenting still works (no swap chain torn down)
+    if (p) p->Release();
+    dd->Release();
+}
+
+// Final review: per-draw diagnostics filled LogDistinct's budget in half a minute, hiding later "focus:" and
+// "video:" lines. Ordinary blits and draws must not use it up.
+static void test_blits_do_not_use_up_the_log_budget() {
+    IDirectDrawSurface7* src = MakeSurface(DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 2, 2, 32, 0xFF0000, 0xFF00, 0xFF, 0);
+    if (!src) { CHECK(false); return; }
+    for (LONG i = 0; i < 600; i++) {
+        RECT dr = {0, 0, 256 + i, 256};
+        g_back->Blt(&dr, src, nullptr, DDBLT_WAIT, nullptr);
+    }
+    src->Release();
+    CHECK(LogDistinct("log budget test line"));
+}
+
+// Final review: the focus guard patches Gothic's imports in both modes, so it has an off switch ([Window] FocusGuard).
+static void test_focus_guard_switch() {
+    CHECK(WantFocusGuard(true, 1));
+    CHECK(!WantFocusGuard(true, 0));
+    CHECK(!WantFocusGuard(false, 1));   // unknown exe: nothing is patched
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -874,6 +915,9 @@ int main() {
     RUN(test_patch_import_redirects_calls);
     RUN(test_focus_grab_policy);
     RUN(test_focus_guard_show_window_does_not_activate_when_refused);
+    RUN(test_primary_without_window_keeps_presenting);
+    RUN(test_blits_do_not_use_up_the_log_budget);
+    RUN(test_focus_guard_switch);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

@@ -4,6 +4,8 @@
 #pragma once
 #include "common.h"
 
+// Whether to install the guard: a known exe and [Window] FocusGuard (default 1) not 0.
+bool WantFocusGuard(bool knownExe, int iniValue);
 // True when a focus grab by the game may go ahead.
 bool AllowFocusGrab(bool gameWasInFront, bool gameInFront);
 // The ShowWindow command to use: the same one when allowed, its non-activating twin when refused.

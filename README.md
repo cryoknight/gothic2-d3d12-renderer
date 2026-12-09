@@ -20,6 +20,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 |---|---|---|---|
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
+| `[Window]` | `FocusGuard` | `1` (default), `0` | after alt-tab, Gothic cannot pull focus back while another program is in front (both modes) |
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
@@ -31,7 +32,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 - `[GAME] scaleVideos=1`: in the d3d12 renderer, videos are stretched to fill the screen (aspect kept).
 
 Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
-modes, those calls are refused while another program is in front (`focus: ... ignored` in the log).
+modes, those calls are refused while another program is in front (`focus: ... ignored` in the log); `[Window] FocusGuard=0` turns this off.
 
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.

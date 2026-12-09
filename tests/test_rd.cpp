@@ -248,6 +248,41 @@ static void test_blend_modulate_and_add() {
     CHECK(Near(Pixel(30, 30), 0xFF505050, 1));
 }
 
+static rd::Tex* SolidTex(uint32_t c) {
+    rd::Tex* t = rd::CreateTex(1, 1, 1, rd::TexFmt::RGBA8);
+    rd::UploadTex(t, 0, &c, 4);
+    return t;
+}
+// Final review: a draw whose vertex data does not fit the upload ring flushes the frame halfway through the draw.
+// The descriptors it already took must not be handed to the next draw (that one would overwrite its texture).
+static void test_draw_survives_mid_draw_ring_flush() {
+    rd::Tex* red = SolidTex(0xFFFF0000);
+    rd::Tex* green = SolidTex(0xFF00FF00);
+    Clear(0xFF000000);
+    Pixel(0, 0);   // a readback submits: ring and descriptor slots start over
+    rd::Tex* big = rd::CreateTex(512, 512, 1, rd::TexFmt::RGBA8);
+    rd::Tex* small = rd::CreateTex(64, 1, 1, rd::TexFmt::RGBA8);
+    std::vector<uint32_t> fill(512 * 512, 0xFF123456);
+    while (rd::RingSpaceLeft() > (1u << 20) + 16384) rd::UploadTex(big, 0, fill.data(), 512 * 4);   // 1 MB each
+    while (rd::RingSpaceLeft() > 16384) rd::UploadTex(small, 0, fill.data(), 64 * 4);                // 512 bytes each
+    CHECK(rd::RingSpaceLeft() > 4096);   // room for the constants, not for the vertices below
+
+    rd::DrawState s = Flat();
+    s.stage[0].colorOp = 2; s.stage[0].colorArg1 = 2;   // SELECTARG1(TEXTURE)
+    std::vector<rd::Vtx> a(2001, Scr(0, 0, 0xFFFFFFFF));  // left half + degenerate padding: ~100 KB of vertices
+    a[0] = Scr(0, 0, 0xFFFFFFFF, 0, 0); a[1] = Scr(32, 0, 0xFFFFFFFF, 1, 0); a[2] = Scr(0, H, 0xFFFFFFFF, 0, 1);
+    a[3] = Scr(0, H, 0xFFFFFFFF, 0, 1); a[4] = Scr(32, 0, 0xFFFFFFFF, 1, 0); a[5] = Scr(32, H, 0xFFFFFFFF, 1, 1);
+    s.tex[0] = red;
+    rd::Draw(s, a.data(), (UINT)a.size(), nullptr, 0);
+    rd::Vtx b[6] = {Scr(32, 0, 0xFFFFFFFF, 0, 0), Scr(W, 0, 0xFFFFFFFF, 1, 0), Scr(32, H, 0xFFFFFFFF, 0, 1),
+                    Scr(32, H, 0xFFFFFFFF, 0, 1), Scr(W, 0, 0xFFFFFFFF, 1, 0), Scr(W, H, 0xFFFFFFFF, 1, 1)};
+    s.tex[0] = green;
+    rd::Draw(s, b, 6, nullptr, 0);
+    CHECK(Pixel(10, 30) == 0xFFFF0000);
+    CHECK(Pixel(50, 30) == 0xFF00FF00);
+    rd::DestroyTex(big); rd::DestroyTex(small); rd::DestroyTex(red); rd::DestroyTex(green);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -263,6 +298,7 @@ int main() {
     RUN(test_reflection_texcoords);
     RUN(test_depth_test);
     RUN(test_blend_modulate_and_add);
+    RUN(test_draw_survives_mid_draw_ring_flush);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

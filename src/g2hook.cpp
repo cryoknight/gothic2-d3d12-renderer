@@ -43,7 +43,8 @@ static void InitOnce() {
         if (!InstallBinkCopyHook(GetModuleHandleW(nullptr))) Log("video: BinkCopyToBuffer import not found - videos stay unscaled");
     }
     else if (build != ExeBuild::Unknown) InstallGogSnapshot(g_fn);   // GOG's wrapper renders: read its back buffer at Flip
-    if (build != ExeBuild::Unknown) InstallFocusGuard(GetModuleHandleW(nullptr));   // alt-tab: no focus grabs from behind
+    if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
+        InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(checksum);
 }
