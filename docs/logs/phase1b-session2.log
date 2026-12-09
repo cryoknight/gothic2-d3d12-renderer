@@ -1,0 +1,103 @@
+[      47] renderer: d3d12
+[      47] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      47] focus: guard installed on 5 of 5 imports
+[      47] origins: on, hooks installed; Ctrl+Shift+F11 cycles drop modes
+[      47] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      47] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     172] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     172] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     203] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     203] SetCooperativeLevel hwnd=00C210E4 flags=0x13
+[     218] window: borderless 1920x1080 at 0,0
+[     531] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     828] rd: swap chain 1920x1080
+[     843] rd: scene target 1920x1080
+[     843] rd: ready (tearing supported, vsync 1)
+[     843] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     843] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     843] CreateDevice F5049E78 rt=01564000 1920x1080
+[     843] gamma ramp set (mid entry 30072)
+[     843] gamma ramp set (mid entry 34401)
+[    1406] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1453] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[    4093] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[    4968] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    5765] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    5812] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    5812] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[    5812] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[    5812] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    5812] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    7562] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    7562] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    7609] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    7625] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    8593] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   10297] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   12281] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[   12297] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[   12328] CreateSurface 256x32 caps=0x10405008 mips=1 DXT3
+[   12359] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   12359] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   16078] gamma ramp set (mid entry 34401)
+[   18515] origins: before world dump (1 distinct, 598 frames)
+[   18515] origin fvf=1C4 prim=6 phase=outside n=19104
+[   18515] world dump: poly 0 raw 38 82 DB 17 FF FF FF FF 2F 15 26 47 17 59 EE BD 53 49 06 BF FF E7 57 3F 40 21 A5 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 82 DB 17 03 90 FF FF 50 82 DB 17 FF FF FF FF 81 81 AA 47 
+[   18515] world dump: poly 1 raw 50 82 DB 17 FF FF FF FF 81 81 AA 47 F2 32 7F 3F 5A 76 5B BD 40 08 6E 3D 40 21 A5 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5C 82 DB 17 03 90 FF FF 68 82 DB 17 FF FF FF FF 4C 61 AC 47 
+[   18515] world dump: poly 2 raw 68 82 DB 17 FF FF FF FF 4C 61 AC 47 A0 74 7F 3F 11 85 16 3C AA 29 84 3D 40 21 A5 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 74 82 DB 17 03 94 FF FF 80 82 DB 17 FF FF FF FF CF EA 26 47 
+[   18515] world dump: poly 3 raw 80 82 DB 17 FF FF FF FF CF EA 26 47 72 3A 16 3F E7 2C 4F BF 14 99 D8 BC 40 21 A5 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 8C 82 DB 17 03 90 FF FF 98 82 DB 17 FF FF FF FF CD 61 7D 47 
+[   18797] world dump: 739684 polygons (12 unreadable), 1399 materials
+[   37515] origins: every 3000 frames (8 distinct, 3000 frames)
+[   37515] origin fvf=112 prim=4 phase=bsp n=258244
+[   37515] origin fvf=142 prim=4 phase=bsp n=233400
+[   37515] origin fvf=144 prim=4 phase=flush n=53808
+[   37515] origin fvf=1C4 prim=6 phase=outside n=34152
+[   37515] origin fvf=112 prim=4 phase=flush n=19675
+[   37515] origin fvf=252 prim=4 phase=flush n=19621
+[   37515] origin fvf=242 prim=4 phase=bsp n=13936
+[   37515] origin fvf=252 prim=4 phase=bsp n=930
+[   58843] origins: every 3000 frames (8 distinct, 6000 frames)
+[   58843] origin fvf=112 prim=4 phase=bsp n=606778
+[   58843] origin fvf=142 prim=4 phase=bsp n=507208
+[   58843] origin fvf=144 prim=4 phase=flush n=140935
+[   58843] origin fvf=112 prim=4 phase=flush n=66570
+[   58843] origin fvf=1C4 prim=6 phase=outside n=66281
+[   58843] origin fvf=252 prim=4 phase=flush n=44944
+[   58843] origin fvf=242 prim=4 phase=bsp n=37670
+[   58843] origin fvf=252 prim=4 phase=bsp n=2756
+[   80656] origins: every 3000 frames (8 distinct, 9000 frames)
+[   80656] origin fvf=112 prim=4 phase=bsp n=1305826
+[   80656] origin fvf=142 prim=4 phase=bsp n=849475
+[   80656] origin fvf=144 prim=4 phase=flush n=279607
+[   80656] origin fvf=112 prim=4 phase=flush n=137915
+[   80656] origin fvf=252 prim=4 phase=flush n=93917
+[   80656] origin fvf=1C4 prim=6 phase=outside n=76145
+[   80656] origin fvf=242 prim=4 phase=bsp n=40521
+[   80656] origin fvf=252 prim=4 phase=bsp n=5772
+[   82828] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134006-216.bmp (1920x1080)
+[   85672] origins: drop mode 1 = all draws in the poly flush
+[   93656] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134017-050.bmp (1920x1080)
+[   95890] origins: drop mode 2 = fvf 252 anywhere
+[   98015] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134021-412.bmp (1920x1080)
+[   99781] origins: drop mode 3 = fans (1C4) in the world render
+[  101234] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134024-625.bmp (1920x1080)
+[  101578] origins: every 3000 frames (8 distinct, 12000 frames)
+[  101578] origin fvf=112 prim=4 phase=bsp n=2205826
+[  101578] origin fvf=142 prim=4 phase=bsp n=1159330
+[  101578] origin fvf=144 prim=4 phase=flush n=344610
+[  101578] origin fvf=112 prim=4 phase=flush n=176915
+[  101578] origin fvf=252 prim=4 phase=flush n=100043
+[  101578] origin fvf=1C4 prim=6 phase=outside n=85145
+[  101578] origin fvf=242 prim=4 phase=bsp n=40521
+[  101578] origin fvf=252 prim=4 phase=bsp n=5772
+[  102359] origins: drop mode 4 = all draws in zCBspTree::Render
+[  104156] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134027-562.bmp (1920x1080)
+[  105531] origins: drop mode 5 = fvf 142 in the world render
+[  107250] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134030-654.bmp (1920x1080)
+[  108750] origins: drop mode 6 = fvf 112 anywhere
+[  110250] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134033-653.bmp (1920x1080)
+[  111422] origins: drop mode 0 = none
+[  113015] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261209-134036-415.bmp (1920x1080)
+[  116875] gamma ramp set (mid entry 34401)
+[  116953] exception C0000005 at 0A93EDDC (SHW32.DLL+0xEDDC) thread 79884 info 0 30a6001c (first chance; may be handled)
