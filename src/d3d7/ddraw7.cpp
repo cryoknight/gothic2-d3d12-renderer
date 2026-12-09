@@ -3,6 +3,7 @@
 #include "d3d7/pixfmt.h"
 #include "d3d7/window.h"
 #include "snapshot.h"
+#include "d3d7/video_scale.h"
 #include <algorithm>
 #include <set>
 #include <string.h>
@@ -246,6 +247,24 @@ HRESULT Surface::Unlock(LPRECT) {
     if (IsRT()) {
         // write the locked rectangle back to the scene render target
         DWORD lw = lockRect.right - lockRect.left, lh = lockRect.bottom - lockRect.top, bpp = BytesPerPixel(pf);
+        RECT vr;
+        if (TakeVideoRect(mem.data(), mem.size(), bpp, vr) && ScaleVideos() && vr.left >= 0 && vr.top >= 0 &&
+            vr.right <= (LONG)w && vr.bottom <= (LONG)h) {
+            // a Bink frame at its native size: fill the target with it, aspect kept (see video_scale.h)
+            UINT vw = vr.right - vr.left, vh = vr.bottom - vr.top;
+            std::vector<uint32_t> vpx((size_t)vw * vh);
+            if (ToD3DColor(pf, mem.data() + (size_t)vr.top * pitch + (size_t)vr.left * bpp, pitch, vw, vh, false, 0, 0, vpx.data())) {
+                if (rd::Tex* t = rd::CreateTex(vw, vh, 1, rd::TexFmt::RGBA8)) {
+                    RECT full = {0, 0, (LONG)w, (LONG)h};
+                    rd::Clear(&full, 1, true, 0xFF000000, false, 0);
+                    rd::UploadTex(t, 0, vpx.data(), vw * 4);
+                    rd::Blit(t, RECT{0, 0, (LONG)vw, (LONG)vh}, FitRect(vw, vh, w, h), false, true);
+                    rd::DestroyTex(t);
+                }
+            }
+            if (IsPrimary()) PresentFrame();
+            return DD_OK;
+        }
         std::vector<uint32_t> px((size_t)lw * lh);
         if (bpp && ToD3DColor(pf, mem.data() + (size_t)lockRect.top * pitch + (size_t)lockRect.left * bpp, pitch, lw, lh, false, 0, 0, px.data())) {
             if (rd::Tex* t = rd::CreateTex(lw, lh, 1, rd::TexFmt::RGBA8)) {
@@ -424,11 +443,17 @@ void DDraw::ModeFormat(DDPIXELFORMAT& pf) const {
     else MakePixelFormat(pf, 32, 0xFF0000, 0xFF00, 0xFF, 0);
 }
 
+static void DesktopSize(DWORD& w, DWORD& h);
 HRESULT DDraw::SetCooperativeLevel(HWND h, DWORD f) {
     Log("SetCooperativeLevel hwnd=%p flags=0x%lX", h, f);
     if (h) hwnd = h;
     coop = f;
-    if ((f & DDSCL_FULLSCREEN) && hwnd && modeW) MakeBorderless(hwnd, modeW, modeH);   // exclusive mode is emulated
+    if ((f & DDSCL_FULLSCREEN) && hwnd) {   // exclusive mode is emulated with a borderless window
+        // without SetDisplayMode (Gothic skips it when its mode equals the desktop's) the mode is the desktop's
+        DWORD w = modeW, h = modeH;
+        if (!w || !h) DesktopSize(w, h);
+        MakeBorderless(hwnd, w, h);
+    }
     if (rd::Ready() && hwnd) rd::SetWindow(hwnd);
     return DD_OK;
 }

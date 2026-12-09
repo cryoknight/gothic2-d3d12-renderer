@@ -10,6 +10,7 @@
 #include "renderer_mode.h"
 #include "d3d7/exports7.h"
 #include "gog_snapshot.h"
+#include "d3d7/video_scale.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -36,7 +37,10 @@ static void InitOnce() {
     ExeBuild build = IdentifyChecksum(checksum);
     RendererMode mode = ReadRendererMode(build);   // read once, before the first export runs
     Log("renderer: %s", ModeName(mode));
-    if (mode == RendererMode::D3D12) InstallOwnExports(g_fn);       // snapshots are taken at Present
+    if (mode == RendererMode::D3D12) {   // snapshots are taken at Present
+        InstallOwnExports(g_fn);
+        if (!InstallBinkCopyHook(GetModuleHandleW(nullptr))) Log("video: BinkCopyToBuffer import not found - videos stay unscaled");
+    }
     else if (build != ExeBuild::Unknown) InstallGogSnapshot(g_fn);   // GOG's wrapper renders: read its back buffer at Flip
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     G2HookInitWithChecksum(checksum);

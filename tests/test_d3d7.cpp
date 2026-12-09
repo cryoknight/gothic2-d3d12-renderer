@@ -6,6 +6,7 @@
 #include "d3d7/exports7.h"
 #include "snapshot.h"
 #include "gog_snapshot.h"
+#include "d3d7/video_scale.h"
 #include <string>
 #include "rd/renderer.h"
 #include <stdio.h>
@@ -755,6 +756,53 @@ static void test_patch_vtable_slot() {
     VirtualFree(vt, 0, MEM_RELEASE);
 }
 
+// Gothic skips SetDisplayMode when the chosen mode equals the desktop's: exclusive fullscreen without a mode change
+// still means a borderless window covering the monitor.
+static void test_fullscreen_without_mode_change_is_borderless() {
+    HWND hw = CreateWindowA("d3d7_test", "fs_test", WS_OVERLAPPEDWINDOW, 10, 10, 200, 150, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
+    IDirectDraw7* dd = nullptr;
+    CHECK(CreateDDraw7(&dd) == DD_OK && dd);
+    if (!dd || !hw) return;
+    CHECK(dd->SetCooperativeLevel(hw, DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_ALLOWREBOOT) == DD_OK);
+    LONG style = GetWindowLongA(hw, GWL_STYLE);
+    CHECK((style & WS_POPUP) && !(style & WS_CAPTION) && !(style & WS_THICKFRAME));
+    DEVMODEA dm = {}; dm.dmSize = sizeof(dm);
+    EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+    RECT wr = {};
+    GetWindowRect(hw, &wr);
+    CHECK((DWORD)(wr.right - wr.left) == dm.dmPelsWidth && (DWORD)(wr.bottom - wr.top) == dm.dmPelsHeight);
+    dd->Release();
+    g_dd->SetCooperativeLevel(g_hwnd, DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_ALLOWREBOOT);   // presents go to the test window again
+    DestroyWindow(hw);
+}
+
+// Intro videos: Bink writes each frame at its native size into a screen-sized render target (top-left); with
+// scaleVideos the frame must fill the screen, aspect kept.
+static void test_fit_rect_keeps_aspect() {
+    RECT r = FitRect(640, 480, 1920, 1080);
+    CHECK(r.left == 240 && r.top == 0 && r.right == 1680 && r.bottom == 1080);
+    r = FitRect(1920, 800, 1280, 800);
+    CHECK(r.left == 0 && r.right == 1280 && r.top == 133 && r.bottom == 666);
+}
+
+static void test_video_frame_is_stretched_on_unlock() {
+    DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
+    CHECK(g_back->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr) == DD_OK);
+    if (!d.lpSurface) return;
+    for (DWORD y = 0; y < H; y++) memset((uint8_t*)d.lpSurface + (size_t)y * d.lPitch, 0, W * 4);
+    for (DWORD y = 0; y < 16; y++)   // a 16x16 frame as BinkCopyToBuffer writes it, at 0,0
+        for (DWORD x = 0; x < 16; x++) ((uint32_t*)((uint8_t*)d.lpSurface + (size_t)y * d.lPitch))[x] = 0x00C02010;
+    RecordVideoCopy(d.lpSurface, d.lPitch, 0, 0, 16, 16, 0);
+    CHECK(g_back->Unlock(nullptr) == D3D_OK);
+    CHECKPX(2, 2, 0xFFC02010);
+    CHECKPX(60, 60, 0xFFC02010);   // the frame now fills the 64x64 target
+    // a copy into some other buffer does not affect this surface's unlock
+    char other[64];
+    RecordVideoCopy(other, 16, 0, 0, 4, 4, 0);
+    RECT r;
+    CHECK(!TakeVideoRect(d.lpSurface, (size_t)d.lPitch * H, 4, r));
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -789,6 +837,9 @@ int main() {
     RUN(test_snapshot_writes_bmp);
     RUN(test_capture_back_buffer_through_d3d7);
     RUN(test_patch_vtable_slot);
+    RUN(test_fullscreen_without_mode_change_is_borderless);
+    RUN(test_fit_rect_keeps_aspect);
+    RUN(test_video_frame_is_stretched_on_unlock);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }
