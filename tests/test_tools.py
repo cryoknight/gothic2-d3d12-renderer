@@ -208,5 +208,15 @@ class VerifyAddressesTests(unittest.TestCase):
             self.assertIn(name + "_prologue[", out)
         self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 6)
 
+class CliTests(unittest.TestCase):
+    """install.bat runs every tool as `python -I tools/<x>.py`; -I drops the script dir from sys.path."""
+    def test_tools_run_isolated(self):
+        import subprocess
+        for tool in ("exeinfo", "laa", "backup", "verify_addresses"):
+            r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
+                               capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
+            self.assertNotIn("ModuleNotFoundError", r.stderr, tool)
+
+
 if __name__ == "__main__":
     unittest.main()

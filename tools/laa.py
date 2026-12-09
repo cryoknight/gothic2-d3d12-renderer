@@ -2,10 +2,13 @@
 
 CLI: python -I tools/laa.py on|off|status <exe>
 """
+import os
 import struct
 import sys
 
-import exeinfo
+# `python -I` leaves the script's own folder off sys.path; sibling modules live there.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exeinfo  # noqa: E402
 
 LAA = exeinfo.IMAGE_FILE_LARGE_ADDRESS_AWARE
 
