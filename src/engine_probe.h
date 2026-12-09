@@ -11,20 +11,22 @@ struct ProbeLight {
     float pos[3];
     uint8_t r, g, b;
     float range;
-    uint32_t info;   // raw flags at Light_Info
-    bool enabled;
+    uint32_t info;   // raw dword at Light_Info (session 1: bit 0x20 is set on every light, so not an enable flag)
 };
 
 void EngineProbeInstall();
 const ProbeStats& GetProbeStats();
 
 // Entry points used by the detours (and by tests with simulated engine objects).
+// Vobs are tracked per world: the game renders and disposes small extra worlds (inventory/item views).
 void ProbeOnFrame(void* world);      // zCWorld::Render; samples every ProbeEveryFrames frames
-void ProbeOnVobAdded(void* vob);
-void ProbeOnVobRemoved(void* vob);
-void ProbeOnDispose();               // forget the world and every vob
-void ProbeSampleNow();               // log one sample block immediately
-size_t VobCount();
+void ProbeOnVobAdded(void* world, void* vob);
+void ProbeOnVobRemoved(void* world, void* vob);
+void ProbeOnDispose(void* world);    // forget this world and its vobs
+void ProbeSampleNow();               // log one sample block immediately (samples ProbeSampledWorld())
+size_t VobCount(void* world);
+void* ProbeSampledWorld();           // the world with the most vobs (the loaded level); nullptr if none
+uint32_t ProbeMemQueries();          // VirtualQuery calls made so far (sampling cost)
 bool ProbeItemDisabled(const char* item);   // items: vobs, camera, sky, player
 
 // Decoding helpers (read-only, fault-safe).

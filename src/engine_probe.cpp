@@ -12,9 +12,23 @@
 
 namespace {
 ProbeStats g_stats = {};
-void* g_world = nullptr;
-std::unordered_set<void*> g_vobs;
+void* g_world = nullptr;                                     // last world rendered
+std::unordered_map<void*, std::unordered_set<void*>> g_worlds; // vobs per world
 int g_every = 300;
+uint32_t g_memQueries = 0;
+
+// Readable regions seen this sample. Sampling runs on the game thread inside zCWorld::Render, so memory
+// does not change under it; the cache is emptied at the start of every sample.
+struct Region { const uint8_t* lo; const uint8_t* hi; };
+Region g_regions[16]; int g_regionCount = 0, g_regionNext = 0;
+
+const std::unordered_set<void*>* SampledSet(void** worldOut) {
+    const std::unordered_set<void*>* best = nullptr; void* bw = nullptr;
+    for (auto& w : g_worlds)
+        if (!w.second.empty() && (!best || w.second.size() > best->size())) { best = &w.second; bw = w.first; }
+    if (worldOut) *worldOut = bw;
+    return best;
+}
 
 struct Item { const char* name; int faults; bool disabled; };
 Item g_items[] = {{"vobs", 0, false}, {"camera", 0, false}, {"sky", 0, false}, {"player", 0, false}};
@@ -32,10 +46,20 @@ void Fault(Item* it) {
 }
 
 bool Readable(const void* p, size_t n) {
+    const uint8_t* a = (const uint8_t*)p;
+    if (!a) return false;
+    for (int i = 0; i < g_regionCount; ++i)
+        if (a >= g_regions[i].lo && a + n <= g_regions[i].hi) return true;
     MEMORY_BASIC_INFORMATION mi;
-    if (!p || !VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) return false;
+    ++g_memQueries;
+    if (!VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) return false;
     if (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
-    return (const uint8_t*)p + n <= (const uint8_t*)mi.BaseAddress + mi.RegionSize;
+    const uint8_t* hi = (const uint8_t*)mi.BaseAddress + mi.RegionSize;
+    if (a + n > hi) return false;
+    g_regions[g_regionNext] = {(const uint8_t*)mi.BaseAddress, hi};
+    g_regionNext = (g_regionNext + 1) % 16;
+    if (g_regionCount < 16) ++g_regionCount;
+    return true;
 }
 template <class T> bool Rd(const void* base, uintptr_t off, T* out) {
     const uint8_t* p = (const uint8_t*)base + off;
@@ -89,17 +113,18 @@ bool ReadVob(void* v, const float camPos[3], bool haveCam, uintptr_t* cd, bool* 
 void SampleVobs(const float camPos[3], bool haveCam) {
     Item* it = FindItem("vobs");
     if (it->disabled) return;
+    const std::unordered_set<void*>* vobs = SampledSet(nullptr);
+    if (!vobs) { Log("probe vobs: no world with vobs"); return; }
     std::unordered_map<uintptr_t, int> hist;
     std::vector<std::pair<float, ProbeLight>> lights;
-    int lightsEnabled = 0, near50m = 0;
+    int near50m = 0;
     bool faulted = false;
-    for (void* v : g_vobs) {
+    for (void* v : *vobs) {
         uintptr_t cd; bool nearCam, isLight; ProbeLight l;
         if (!ReadVob(v, camPos, haveCam, &cd, &nearCam, &isLight, &l)) { faulted = true; continue; }
         ++hist[cd];
         near50m += nearCam;
         if (isLight) {
-            if (l.enabled) ++lightsEnabled;
             lights.push_back({haveCam ? Dist(l.pos, camPos) : 0.0f, l});
         }
     }
@@ -115,9 +140,9 @@ void SampleVobs(const float camPos[3], bool haveCam) {
         if (k >= (int)sizeof(buf)) break;
     }
     Log("%s", buf);
-    Log("probe vobs within 50m of camera=%d (of %u total)", near50m, (unsigned)g_vobs.size());
+    Log("probe vobs within 50m of camera=%d (of %u total)", near50m, (unsigned)vobs->size());
     std::sort(lights.begin(), lights.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    Log("probe lights total=%u enabled=%d", (unsigned)lights.size(), lightsEnabled);
+    Log("probe lights total=%u", (unsigned)lights.size());
     for (size_t i = 0; i < lights.size() && i < 5; ++i) {
         const ProbeLight& l = lights[i].second;
         Log("probe  light d=%.0f pos=(%.0f,%.0f,%.0f) rgb=(%u,%u,%u) range=%.0f info=0x%08X",
@@ -131,11 +156,9 @@ void SampleSky() {
     __try {
         void* sky = nullptr;
         if (!Rd((const void*)g2::OBJ_ActiveSkyController, 0, &sky) || !sky) { Log("probe sky: none"); return; }
-        float t = 0, day = 0; int weather = 0;
-        if (!Rd(sky, g2::Sky_MasterTime, &t) || !Rd(sky, g2::Sky_DayCounter, &day) || !Rd(sky, g2::Sky_WeatherType, &weather)) {
-            Fault(it); return;
-        }
-        Log("probe sky time=%.4f day=%.2f weather=%d", t, day, weather);
+        float t = 0; int weather = 0;
+        if (!Rd(sky, g2::Sky_MasterTime, &t) || !Rd(sky, g2::Sky_WeatherType, &weather)) { Fault(it); return; }
+        Log("probe sky time=%.4f weather=%d", t, weather);
     } __except (EXCEPTION_EXECUTE_HANDLER) { Fault(it); }
 }
 
@@ -164,21 +187,21 @@ int __fastcall D_LoadWorld(void* self, void*, void* name, int mode) {
     ++g_stats.worldLoads;
     Log("probe LoadWorld world=%p mode=%d", self, mode);
     int r = ((int(__thiscall*)(void*, void*, int))t_load)(self, name, mode);
-    Log("probe LoadWorld done -> %d, vobs=%u", r, (unsigned)g_vobs.size());
+    Log("probe LoadWorld done -> %d, vobs=%u", r, (unsigned)VobCount(self));
     return r;
 }
 void __fastcall D_Dispose(void* self, void*) {
     ++g_stats.worldDisposes;
-    Log("probe DisposeWorld world=%p vobs=%u", self, (unsigned)g_vobs.size());
-    ProbeOnDispose();
+    Log("probe DisposeWorld world=%p vobs=%u", self, (unsigned)VobCount(self));
+    ProbeOnDispose(self);
     ((void(__thiscall*)(void*))t_dispose)(self);
 }
 void __fastcall D_VobAdded(void* self, void*, void* vob) {
     ((void(__thiscall*)(void*, void*))t_added)(self, vob);
-    ProbeOnVobAdded(vob);
+    ProbeOnVobAdded(self, vob);
 }
 void __fastcall D_VobRemoved(void* self, void*, void* vob) {
-    ProbeOnVobRemoved(vob);
+    ProbeOnVobRemoved(self, vob);
     ((void(__thiscall*)(void*, void*))t_removed)(self, vob);
 }
 void __fastcall D_AdvanceAnis(void* self, void*) {
@@ -203,17 +226,25 @@ bool ProbeDecodeLight(const void* vob, ProbeLight* out) {
     if (!VobPos(vob, out->pos) || !Rd(vob, g2::Light_Color, &color) || !Rd(vob, g2::Light_Range, &out->range) ||
         !Rd(vob, g2::Light_Info, &out->info)) return false;
     out->b = (uint8_t)color; out->g = (uint8_t)(color >> 8); out->r = (uint8_t)(color >> 16);
-    out->enabled = (out->info & g2::Light_MaskEnabled) != 0;
     return true;
 }
 
 const ProbeStats& GetProbeStats() { return g_stats; }
-size_t VobCount() { return g_vobs.size(); }
+size_t VobCount(void* world) { auto i = g_worlds.find(world); return i == g_worlds.end() ? 0 : i->second.size(); }
+void* ProbeSampledWorld() { void* w; SampledSet(&w); return w; }
+uint32_t ProbeMemQueries() { return g_memQueries; }
 bool ProbeItemDisabled(const char* item) { Item* i = FindItem(item); return i && i->disabled; }
 
-void ProbeOnVobAdded(void* vob) { ++g_stats.vobAdds; g_vobs.insert(vob); }
-void ProbeOnVobRemoved(void* vob) { ++g_stats.vobRemoves; g_vobs.erase(vob); }
-void ProbeOnDispose() { g_world = nullptr; g_vobs.clear(); }
+void ProbeOnVobAdded(void* world, void* vob) { ++g_stats.vobAdds; g_worlds[world].insert(vob); }
+void ProbeOnVobRemoved(void* world, void* vob) {
+    ++g_stats.vobRemoves;
+    auto i = g_worlds.find(world);
+    if (i != g_worlds.end()) i->second.erase(vob);
+}
+void ProbeOnDispose(void* world) {
+    if (g_world == world) g_world = nullptr;
+    g_worlds.erase(world);
+}
 
 void ProbeOnFrame(void* world) {
     g_world = world;
@@ -221,8 +252,11 @@ void ProbeOnFrame(void* world) {
 }
 
 void ProbeSampleNow() {
-    Log("probe frame %u world=%p vobs=%u added=%u removed=%u loads=%u disposes=%u", g_stats.frames, g_world,
-        (unsigned)g_vobs.size(), g_stats.vobAdds, g_stats.vobRemoves, g_stats.worldLoads, g_stats.worldDisposes);
+    g_regionCount = 0;
+    void* sampled = ProbeSampledWorld();
+    Log("probe frame %u rendering=%p level=%p vobs=%u worlds=%u added=%u removed=%u loads=%u disposes=%u",
+        g_stats.frames, g_world, sampled, (unsigned)VobCount(sampled), (unsigned)g_worlds.size(), g_stats.vobAdds,
+        g_stats.vobRemoves, g_stats.worldLoads, g_stats.worldDisposes);
     float camPos[3] = {}, fwd[3] = {}, fov[2] = {}, clip[2] = {};
     bool haveCam = CameraPose(camPos, fwd, fov, clip);
     if (haveCam)

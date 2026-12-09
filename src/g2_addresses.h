@@ -38,7 +38,7 @@ constexpr uintptr_t Vob_Flags = 0x104;
 constexpr uintptr_t Light_Color = 0x140;   // zCOLOR, bytes B,G,R,A
 constexpr uintptr_t Light_Range = 0x144;   // float
 constexpr uintptr_t Light_Info = 0x164;    // flags; 0x20 = enabled
-constexpr uint32_t Light_MaskEnabled = 0x20;
+// (Light_MaskEnabled 0x20 removed: probe session 1 found it set on every light.)
 // ---- zCCamera
 constexpr uintptr_t Cam_FarPlane = 0x8FC;
 constexpr uintptr_t Cam_NearPlane = 0x900;
@@ -48,7 +48,7 @@ constexpr uintptr_t Cam_ConnectedVob = 0x920;
 // ---- zCSkyControler_Outdoor
 constexpr uintptr_t Sky_WeatherType = 0x30;
 constexpr uintptr_t Sky_MasterTime = 0x80;
-constexpr uintptr_t Sky_DayCounter = 0x534;
+// (Sky_DayCounter 0x534 removed: probe session 1 read 0.00 across midnight.)
 // ---- zCModel
 constexpr uintptr_t Model_HomeVob = 0x60;
 constexpr uintptr_t Model_NodeList = 0x70;
