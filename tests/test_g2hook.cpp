@@ -15,6 +15,7 @@
 #include "exports_resolve.h"
 #include "crash_log.h"
 #include "d3d7_trace.h"
+#include "renderer_mode.h"
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -395,6 +396,32 @@ static void test_light_fields_decode() {
     CHECK(!ProbeDecodeLight(notLight.ptr(), &li));
 }
 
+// [Renderer] Mode=d3d12 is honoured only on the supported exe; anything else renders through GOG's wrapper.
+static void test_unsupported_exe_forces_gog() {
+    CHECK(ChooseRenderer(ExeBuild::Unknown, "d3d12") == RendererMode::Gog);
+    CHECK(ChooseRenderer(ExeBuild::G2_26Fix4GB, "d3d12") == RendererMode::D3D12);
+    CHECK(ChooseRenderer(ExeBuild::G2_26Fix, "D3D12") == RendererMode::D3D12);
+    CHECK(ChooseRenderer(ExeBuild::G2_26Fix4GB, "gog") == RendererMode::Gog);
+    CHECK(ChooseRenderer(ExeBuild::G2_26Fix4GB, "") == RendererMode::Gog);
+    CHECK(ChooseRenderer(ExeBuild::G2_26Fix4GB, "nonsense") == RendererMode::Gog);
+}
+
+// Mode gog (the default; the test exe is unsupported anyway): DirectDrawCreateEx returns GOG's object.
+static void test_mode_gog_forwards_create() {
+    HMODULE m = LoadLibraryW((ExeDir() + L"fwd\\ddraw.dll").c_str());
+    HMODULE gog = GetModuleHandleW(L"ddraw_gog.dll");
+    auto create = m ? (HRESULT(WINAPI*)(GUID*, LPVOID*, REFIID, IUnknown*))GetProcAddress(m, "DirectDrawCreateEx") : nullptr;
+    CHECK(create && gog);
+    if (!create || !gog) return;
+    IUnknown* dd = nullptr;
+    CHECK(create(nullptr, (void**)&dd, IID_IDirectDraw7, nullptr) == DD_OK && dd);
+    if (!dd) return;
+    HMODULE owner = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR) * (void**)dd, &owner);
+    CHECK(owner == gog);
+    dd->Release();
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_identify_checksum);
@@ -418,6 +445,8 @@ int main() {
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);
+    RUN(test_unsupported_exe_forces_gog);
+    RUN(test_mode_gog_forwards_create);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

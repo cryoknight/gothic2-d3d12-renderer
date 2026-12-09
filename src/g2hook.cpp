@@ -1,11 +1,14 @@
 // g2hook ddraw.dll: forwards every DirectDraw export to GOG's wrapper (ddraw_gog.dll next to us; the system
 // ddraw.dll if that is missing) and runs G2HookInit on the first call (never inside DllMain/loader lock).
+// With [Renderer] Mode=d3d12 on the supported exe, DirectDrawCreateEx and DirectDrawEnumerate* are ours instead.
 #include "common.h"
 #include "build_id.h"
 #include "g2hook_init.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
 #include "d3d7_trace.h"
+#include "renderer_mode.h"
+#include "d3d7/exports7.h"
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -28,8 +31,12 @@ static void InitOnce() {
     wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\ddraw.dll");
     HMODULE sys = LoadLibraryW(path);
     ResolveExports(target, sys, g_fn);   // never leaves an entry null
+    uint32_t checksum = LoadedExeChecksum();
+    RendererMode mode = ReadRendererMode(IdentifyChecksum(checksum));   // read once, before the first export runs
+    Log("renderer: %s", ModeName(mode));
+    if (mode == RendererMode::D3D12) InstallOwnExports(g_fn);
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
-    G2HookInitWithChecksum(LoadedExeChecksum());
+    G2HookInitWithChecksum(checksum);
 }
 
 extern "C" void __stdcall EnsureInit() { g_once.Run(InitOnce); }

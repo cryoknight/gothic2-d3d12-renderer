@@ -1,6 +1,6 @@
 # Gothic II D3D12 renderer (in progress)
 
-Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 0 (engine probe; the game still renders through GOG's wrapper).
+Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 1A (our Direct3D 12 renderer behind `[Renderer] Mode`; the default is still GOG's wrapper).
 
 ## Install (game closed)
 1. Install the community patch **Gothic2_fix-2.6.0.0-rev2** into the game folder.
@@ -12,6 +12,18 @@ Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 0 (en
 
 Installed files: `system\ddraw.dll`, `system\ddraw_gog.dll`, `system\gothic_d3d12.ini`; log: `system\gothic_d3d12.log`
 (overwritten each launch). Save-game backups: `backups\saves-*.zip` (one per install).
+
+## Settings (`system\gothic_d3d12.ini`)
+Until the in-game F10 menu exists (Phase 2), these are set by editing the ini with the game closed.
+
+| Section | Key | Values | Meaning |
+|---|---|---|---|
+| `[Renderer]` | `Mode` | `gog` (default), `d3d12` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
+| `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
+| `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
+| `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
+| `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
+| `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.

@@ -52,6 +52,17 @@ int IniInt(const char* section, const char* key, int def) {
     return (int)GetPrivateProfileIntW(sec, k, def, path);
 }
 
+void IniStr(const char* section, const char* key, const char* def, char* out, unsigned outSize) {
+    wchar_t path[MAX_PATH], sec[64], k[64], d[128], v[256];
+    swprintf(path, MAX_PATH, L"%sgothic_d3d12.ini", ModuleDir());
+    MultiByteToWideChar(CP_ACP, 0, section, -1, sec, 64);
+    MultiByteToWideChar(CP_ACP, 0, key, -1, k, 64);
+    MultiByteToWideChar(CP_ACP, 0, def, -1, d, 128);
+    GetPrivateProfileStringW(sec, k, d, v, 256, path);
+    WideCharToMultiByte(CP_ACP, 0, v, -1, out, (int)outSize, nullptr, nullptr);
+    if (outSize) out[outSize - 1] = 0;
+}
+
 static CRITICAL_SECTION* UnimplLock() {
     static CRITICAL_SECTION cs;
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;

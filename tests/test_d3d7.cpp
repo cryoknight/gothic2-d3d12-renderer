@@ -3,6 +3,7 @@
 #include "d3d7/ddraw7.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/fvf.h"
+#include "d3d7/exports7.h"
 #include "rd/renderer.h"
 #include <stdio.h>
 #include <string.h>
@@ -564,6 +565,31 @@ static void test_unimplemented_methods_return_safely() {
     CHECK(UnimplCount() == after);   // logged once per method
 }
 
+static int g_enumCount = 0;
+static BOOL WINAPI CountEnumEx(GUID* g, LPSTR desc, LPSTR name, LPVOID, HMONITOR) { ++g_enumCount; return desc && name && !g ? TRUE : FALSE; }
+
+// Mode d3d12: the factory exports are ours (objects whose vtables live in this module); the rest still forward.
+static void test_mode_d3d12_creates_ours() {
+    void* fn[14] = {};
+    InstallOwnExports(fn);
+    CHECK(fn[7] && fn[8] && fn[9] && fn[10] && fn[11]);
+    CHECK(fn[0] == nullptr && fn[5] == nullptr && fn[12] == nullptr);   // AcquireDDThreadLock, DirectDrawCreate, DllGetClassObject forward
+    if (!fn[7] || !fn[9]) return;
+    auto create = (HRESULT(WINAPI*)(GUID*, LPVOID*, REFIID, IUnknown*))fn[7];
+    IUnknown* dd = nullptr;
+    CHECK(create(nullptr, (void**)&dd, IID_IDirectDraw7, nullptr) == DD_OK && dd);
+    if (dd) {
+        HMODULE owner = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR) * (void**)dd, &owner);
+        CHECK(owner == GetModuleHandleW(nullptr));
+        dd->Release();
+    }
+    IUnknown* bad = nullptr;
+    CHECK(create(nullptr, (void**)&bad, IID_IDirectDraw4, nullptr) == DDERR_INVALIDPARAMS && !bad);
+    auto en = (HRESULT(WINAPI*)(LPDDENUMCALLBACKEXA, LPVOID, DWORD))fn[9];
+    CHECK(en(CountEnumEx, nullptr, 0) == DD_OK && g_enumCount == 1);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
@@ -589,6 +615,7 @@ int main() {
     RUN(test_fixed_function_light);
     RUN(test_textured_draw_uses_stage_state);
     RUN(test_unimplemented_methods_return_safely);
+    RUN(test_mode_d3d12_creates_ours);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

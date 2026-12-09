@@ -11,6 +11,8 @@ void Log(const char* fmt, ...);
 #define LOG_ONCE(...) do { static bool _o = false; if (!_o) { _o = true; Log(__VA_ARGS__); } } while (0)
 // Reads an integer from <ModuleDir>\gothic_d3d12.ini.
 int IniInt(const char* section, const char* key, int def);
+// Reads a string from <ModuleDir>\gothic_d3d12.ini (def when missing); always NUL-terminated.
+void IniStr(const char* section, const char* key, const char* def, char* out, unsigned outSize);
 // A COM method we do not implement was called: logs "unimplemented <what>" once per name (any thread).
 void Unimpl(const char* what);
 uint32_t UnimplCount();   // distinct names logged so far
