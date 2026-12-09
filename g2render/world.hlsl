@@ -8,6 +8,11 @@ cbuffer Frame : register(b0) {
     uint alphaTest;      // 1: discard texels with alpha < 0.5
     uint hasLightmap;
 };
+// Per frame: the engine's static light colours (FramePacket::lightLut) and texture-stage ops (FramePacket::texOp).
+cbuffer Light : register(b1) {
+    uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
+    uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
+};
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
 SamplerState texSampler : register(s0);
@@ -24,9 +29,19 @@ struct VOut {
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
     float2 lmuv : TEXCOORD1;
-    float4 col : COLOR;
+    float3 light : COLOR;
     float viewZ : TEXCOORD2;
 };
+
+// D3D7 texture stage op on (arg1, arg2): MODULATE (0 = default, 4), 2X (5), 4X (6), SELECTARG1 (2), SELECTARG2 (3)
+float3 StageOp(uint op, float3 arg1, float3 arg2) {
+    if (op == 1) return arg2;   // DISABLE: the stage passes CURRENT through
+    if (op == 2) return arg1;
+    if (op == 3) return arg2;
+    if (op == 5) return saturate(arg1 * arg2 * 2);
+    if (op == 6) return saturate(arg1 * arg2 * 4);
+    return arg1 * arg2;
+}
 struct POut {
     float4 color : SV_Target0;
     float depth : SV_Target1;
@@ -38,7 +53,10 @@ VOut VSMain(VIn i) {
     o.pos = mul(p, viewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
-    o.col = i.col;
+    uint level = (uint)round(max(i.col.r, max(i.col.g, i.col.b)) * 255.0);
+    uint k = (hasLightmap != 0 ? 256 : 0) + level;
+    uint e = lut[k >> 2][k & 3];
+    o.light = (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : i.col.rgb;
     o.viewZ = dot(p, viewZ);
     return o;
 }
@@ -46,8 +64,8 @@ VOut VSMain(VIn i) {
 POut PSMain(VOut i) {
     float4 t = tex.Sample(texSampler, i.uv);
     if (alphaTest != 0 && t.a < 0.5) discard;
-    float3 c = t.rgb * i.col.rgb;
-    if (hasLightmap != 0) c *= lightmap.Sample(lmSampler, i.lmuv).rgb;
+    float3 c = StageOp(hasLightmap != 0 ? ops.z : ops.x, t.rgb, i.light);
+    if (hasLightmap != 0) c = StageOp(ops.w, lightmap.Sample(lmSampler, i.lmuv).rgb, c);
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         c = lerp(fogColor.rgb, c, f);

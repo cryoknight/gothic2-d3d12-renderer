@@ -1,6 +1,7 @@
 #include "world_frame.h"
 #include "render_link.h"
 #include "rd/renderer.h"
+#include "world_light.h"
 #include "common.h"
 #include "g2_addresses.h"
 #include <math.h>
@@ -21,6 +22,7 @@ uint32_t g_outSeq = 0;
 uint64_t g_outSignal = 0;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
+uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -78,6 +80,9 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->viewport[2] = d.viewport[2] > 0 ? d.viewport[2] : (float)g_tw;
     p->viewport[3] = d.viewport[3] > 0 ? d.viewport[3] : (float)g_th;
     p->fog = d.fog;
+    memcpy(p->lightLut[0], LightLut(0), sizeof(p->lightLut[0]));
+    memcpy(p->lightLut[1], LightLut(1), sizeof(p->lightLut[1]));
+    memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     g_ops->send();
@@ -115,10 +120,13 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
 void WorldFrameBspBegin() { g_frame = Frame::Idle; ++g_frames; }
-void WorldFrameBspEnd() { g_frame = Frame::Idle; }
+void WorldFrameBspEnd() { g_frame = Frame::Idle; LightFrameEnd(); }
 
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     if (!WorldFrameEnabled() || !d.inBsp || d.blend || !IsWorldFvf(d.fvf)) return false;
+    const int set = d.fvf == 0x242 ? 1 : 0;
+    g_texOp[set][0] = d.colorOp[0];
+    g_texOp[set][1] = d.colorOp[1];
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;

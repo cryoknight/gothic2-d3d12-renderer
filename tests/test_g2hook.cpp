@@ -21,6 +21,8 @@
 #include "world_extract.h"
 #include "texture_feed.h"
 #include "world_frame.h"
+#include "world_light.h"
+#include <array>
 #include <vector>
 
 static int g_fail = 0;
@@ -759,6 +761,56 @@ static void test_view_from_camera_vob() {
     CHECK(!WorldViewFromCamera(cam, view));
 }
 
+static int Chan(uint32_t c, int sh) { return (c >> sh) & 255; }
+
+static void test_light_learner_tracks_min_and_rises_slowly() {
+    LightReset();
+    CHECK(LightLut(0)[0x40] == 0);                         // nothing learned: passthrough (alpha 0)
+    LightLearn(0, 0x40, 0xFF806040);
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x40] == 0xFF806040);
+    LightLearn(0, 0x40, 0xFF403020);                       // darker (night falls): follows at once
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x40] == 0xFF403020);
+    LightLearn(0, 0x40, 0xFFFFFFFF);                       // a torch-lit sample: rises only a little
+    LightFrameEnd();
+    CHECK(Chan(LightLut(0)[0x40], 16) < 0x50);
+    CHECK(LightLut(1)[0x40] == 0);                         // the lightmapped table is separate
+}
+
+static void test_light_learner_fills_gaps() {
+    LightReset();
+    LightLearn(0, 0x20, 0xFF200000);
+    LightLearn(0, 0x60, 0xFF600000);
+    LightFrameEnd();
+    const uint32_t* lut = LightLut(0);
+    CHECK(Chan(lut[0x40], 16) >= 0x3F && Chan(lut[0x40], 16) <= 0x41);   // between two learned entries: linear
+    CHECK(lut[0x40] >> 24 == 0xFF);
+    CHECK(Chan(lut[0x10], 16) >= 0x0F && Chan(lut[0x10], 16) <= 0x11);  // below the lowest: proportional
+    CHECK(Chan(lut[0xC0], 16) == 0xC0 || Chan(lut[0xC0], 16) == 0xBF);   // above the highest: proportional
+}
+
+static void test_light_samples_match_world_positions() {
+    LightReset();
+    // pick positions the sampler keeps (it keeps a fixed 1/64 of all positions)
+    std::vector<std::array<float, 3>> kept;
+    for (int i = 0; kept.size() < 3 && i < 100000; ++i) {
+        float p[3] = {(float)i, 7.0f, -3.5f};
+        if (LightKeepsPosition(p)) kept.push_back({p[0], p[1], p[2]});
+    }
+    CHECK(kept.size() == 3);
+    for (auto& k : kept) LightAddWorldVertex(k.data(), 0xFF303030, false);
+    struct V { float p[3]; uint32_t dif; } vb[4] = {
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF102030},
+        {{12345.5f, 1, 1}, 0xFFFFFFFF},                     // not a world vertex (clipped / unknown): ignored
+        {{kept[1][0], kept[1][1], kept[1][2]}, 0xFF102030},
+        {{kept[2][0], kept[2][1], kept[2][2]}, 0xFF102030},
+    };
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 4, 12, false) == 3);
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x30] == 0xFF102030);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -798,6 +850,9 @@ int main() {
     RUN(test_texture_refill_resends);
     RUN(test_texture_ring_full_defers);
     RUN(test_view_from_camera_vob);
+    RUN(test_light_learner_tracks_min_and_rises_slowly);
+    RUN(test_light_learner_fills_gaps);
+    RUN(test_light_samples_match_world_positions);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

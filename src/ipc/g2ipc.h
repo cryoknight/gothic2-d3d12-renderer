@@ -45,6 +45,10 @@ struct FramePacket {
     uint32_t clearColor;          // ARGB the colour target is cleared to (alpha 0 = no world there)
     uint64_t fenceWait;           // g2render waits for this value before drawing
     uint64_t fenceSignal;         // and signals this when done
+    // Static vertex light: lightStat intensity (0..255) -> the colour the engine draws it with this frame (D3DCOLOR),
+    // [0] vertex-lit polygons, [1] lightmapped ones. Alpha 0 = unknown: use lightStat as it is.
+    uint32_t lightLut[2][256];
+    uint32_t texOp[2][2];         // D3DTOP of stage 0 / 1 for [0] vertex-lit / [1] lightmapped world draws; 0 = MODULATE
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data); the world
@@ -120,13 +124,13 @@ inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
 
 static const size_t kG2ControlBytes = 4096;
 static const uint32_t kG2FramePackets = 3;
-static const size_t kG2PacketStride = 1024;
+static const size_t kG2PacketStride = 4096;
 static const size_t kG2BlobOffset = 65536;
 
 static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

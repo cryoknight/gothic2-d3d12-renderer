@@ -4,6 +4,7 @@
 #include <unordered_map>
 #include <vector>
 #include "world_extract.h"
+#include "world_light.h"
 #include "world_dump.h"
 #include "texture_feed.h"
 #include "render_link.h"
@@ -132,6 +133,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     uint32_t* iout = (uint32_t*)(blob + h.idxOffset);
     float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f};
     uint32_t lost = 0;
+    LightReset();   // the light learner matches stream vertices against this world's positions
     for (auto& pg : polys) {
         const uint32_t g = pg.group;
         // the counts were fixed in pass 1; a polygon that changed since is written degenerate (all zero)
@@ -147,6 +149,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             memcpy(o.nrm, wp.nrm[i], 12);
             o.uv[0] = wp.uv[i][0]; o.uv[1] = wp.uv[i][1];
             o.color = wp.lightStat[i];
+            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0);
             if (wp.lightmap) {
                 const float q[3] = {wp.pos[i][0] - wp.lmOrigin[0], wp.pos[i][1] - wp.lmOrigin[1], wp.pos[i][2] - wp.lmOrigin[2]};
                 o.lmuv[0] = q[0] * wp.lmRight[0] + q[1] * wp.lmRight[1] + q[2] * wp.lmRight[2];

@@ -17,6 +17,7 @@ constexpr UINT kFrames = 3;
 constexpr UINT kSrvSlots = 8192;     // slot 0: white
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
+constexpr UINT kLightCB = 4096;      // per frame: lut (2048) + ops (16), 256-aligned slots
 
 struct Constants {
     float viewProj[16];
@@ -38,6 +39,8 @@ uint64_t g_allocFence[kFrames] = {};
 UINT g_fi = 0;
 ComPtr<ID3D12GraphicsCommandList> g_cl;
 bool g_ready = false;
+ComPtr<ID3D12Resource> g_lightCB;    // kFrames slots of kLightCB bytes
+uint8_t* g_lightCpu = nullptr;
 
 ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 uint32_t g_w = 0, g_h = 0;
@@ -98,7 +101,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[3] = {};
+    D3D12_ROOT_PARAMETER params[4] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -108,6 +111,9 @@ bool Setup() {
         params[1 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[3].Descriptor.ShaderRegister = 1;
+    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -116,7 +122,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {3, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {4, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -164,6 +170,8 @@ bool Setup() {
         if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_alloc[i])))) return false;
     if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_alloc[0].Get(), nullptr, IID_PPV_ARGS(&g_cl)))) return false;
     g_cl->Close();
+    g_lightCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kLightCB * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
 
     // slot 0: a white 1x1 texture (untextured materials, missing textures)
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
@@ -444,6 +452,11 @@ bool RenderFrame(const FramePacket& p) {
             c.fogColor[2] = (p.fog.color & 255) / 255.0f;
             c.fogColor[3] = p.fog.enabled ? 1.0f : 0.0f;
             c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
+            uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
+            memcpy(lc, p.lightLut, sizeof(p.lightLut));
+            const uint32_t ops[4] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1]};
+            memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
+            cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST ? 1 : 0;
@@ -495,6 +508,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset();
     g_white.Reset(); g_cl.Reset();
+    if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
     g_ready = false;

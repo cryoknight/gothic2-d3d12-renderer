@@ -1,0 +1,130 @@
+#include "world_light.h"
+#include <string.h>
+#include <unordered_map>
+
+namespace {
+struct Key {
+    uint32_t x, y, z;
+    bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
+};
+struct KeyHash {
+    size_t operator()(const Key& k) const {
+        uint32_t h = k.x * 0x9E3779B1u;
+        h ^= (k.y + 0x7F4A7C15u) * 0x85EBCA77u;
+        h ^= (k.z + 0x165667B1u) * 0xC2B2AE3Du;
+        h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+        return h;
+    }
+};
+struct Entry { uint8_t level; bool lightmapped; };
+
+std::unordered_map<Key, Entry, KeyHash> g_pos;
+uint32_t g_cur[2][256];          // learned colour per level (valid where g_has)
+bool g_has[2][256];
+uint32_t g_frameMin[2][256];     // this frame's per-channel minimum (valid where g_seen)
+bool g_seen[2][256];
+uint32_t g_lut[2][256];
+
+Key MakeKey(const float p[3]) {
+    Key k;
+    memcpy(&k.x, &p[0], 4); memcpy(&k.y, &p[1], 4); memcpy(&k.z, &p[2], 4);
+    return k;
+}
+int Ch(uint32_t c, int sh) { return (int)((c >> sh) & 255); }
+uint32_t Rgb(int r, int g, int b) {
+    auto cl = [](int v) { return (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
+    return 0xFF000000u | (cl(r) << 16) | (cl(g) << 8) | cl(b);
+}
+uint32_t MinRgb(uint32_t a, uint32_t b) {
+    return Rgb(Ch(a, 16) < Ch(b, 16) ? Ch(a, 16) : Ch(b, 16), Ch(a, 8) < Ch(b, 8) ? Ch(a, 8) : Ch(b, 8),
+               Ch(a, 0) < Ch(b, 0) ? Ch(a, 0) : Ch(b, 0));
+}
+// darker channels are taken at once; brighter ones move 1/16 of the way
+uint32_t Follow(uint32_t cur, uint32_t s) {
+    int o[3];
+    const int sh[3] = {16, 8, 0};
+    for (int i = 0; i < 3; ++i) {
+        const int c = Ch(cur, sh[i]), n = Ch(s, sh[i]);
+        o[i] = n <= c ? n : c + (n - c) / 16;
+    }
+    return Rgb(o[0], o[1], o[2]);
+}
+uint32_t Scale(uint32_t c, int num, int den) {
+    return Rgb(Ch(c, 16) * num / den, Ch(c, 8) * num / den, Ch(c, 0) * num / den);
+}
+uint32_t Lerp(uint32_t a, uint32_t b, int t, int n) {   // a + (b - a) * t / n
+    return Rgb(Ch(a, 16) + (Ch(b, 16) - Ch(a, 16)) * t / n, Ch(a, 8) + (Ch(b, 8) - Ch(a, 8)) * t / n,
+               Ch(a, 0) + (Ch(b, 0) - Ch(a, 0)) * t / n);
+}
+void BuildLut(int s) {
+    int lo = -1, hi = -1;
+    for (int i = 0; i < 256; ++i) if (g_has[s][i]) { if (lo < 0) lo = i; hi = i; }
+    if (lo < 0) { memset(g_lut[s], 0, sizeof(g_lut[s])); return; }
+    int prev = -1;
+    for (int i = 0; i < 256; ++i) {
+        if (g_has[s][i]) { g_lut[s][i] = g_cur[s][i]; prev = i; continue; }
+        if (i < lo) { g_lut[s][i] = lo ? Scale(g_cur[s][lo], i, lo) : g_cur[s][lo]; continue; }
+        if (i > hi) { g_lut[s][i] = hi ? Scale(g_cur[s][hi], i, hi) : g_cur[s][hi]; continue; }
+        int next = i + 1;
+        while (!g_has[s][next]) ++next;
+        g_lut[s][i] = Lerp(g_cur[s][prev], g_cur[s][next], i - prev, next - prev);
+    }
+}
+}  // namespace
+
+void LightReset() {
+    g_pos.clear();
+    memset(g_has, 0, sizeof(g_has));
+    memset(g_seen, 0, sizeof(g_seen));
+    memset(g_lut, 0, sizeof(g_lut));
+}
+
+void LightLearn(int set, int level, uint32_t argb) {
+    if (set < 0 || set > 1 || level < 0 || level > 255) return;
+    g_frameMin[set][level] = g_seen[set][level] ? MinRgb(g_frameMin[set][level], argb) : (argb | 0xFF000000u);
+    g_seen[set][level] = true;
+}
+
+void LightFrameEnd() {
+    for (int s = 0; s < 2; ++s) {
+        bool changed = false;
+        for (int i = 0; i < 256; ++i) {
+            if (!g_seen[s][i]) continue;
+            g_cur[s][i] = g_has[s][i] ? Follow(g_cur[s][i], g_frameMin[s][i]) : g_frameMin[s][i];
+            g_has[s][i] = true;
+            g_seen[s][i] = false;
+            changed = true;
+        }
+        if (changed) BuildLut(s);
+    }
+}
+
+const uint32_t* LightLut(int set) { return g_lut[set ? 1 : 0]; }
+
+bool LightKeepsPosition(const float pos[3]) { return (KeyHash()(MakeKey(pos)) & 63) == 0; }
+
+void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped) {
+    if (!LightKeepsPosition(pos)) return;
+    int lv = Ch(lightStat, 16);
+    if (Ch(lightStat, 8) > lv) lv = Ch(lightStat, 8);
+    if (Ch(lightStat, 0) > lv) lv = Ch(lightStat, 0);
+    g_pos[MakeKey(pos)] = Entry{(uint8_t)lv, lightmapped};
+}
+
+int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped) {
+    if (!v || g_pos.empty()) return 0;
+    int matched = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t* p = v + (size_t)i * stride;
+        float pos[3];
+        memcpy(pos, p, 12);
+        if (!LightKeepsPosition(pos)) continue;
+        auto it = g_pos.find(MakeKey(pos));
+        if (it == g_pos.end() || it->second.lightmapped != lightmapped) continue;
+        uint32_t dif;
+        memcpy(&dif, p + diffuseOffset, 4);
+        LightLearn(lightmapped ? 1 : 0, it->second.level, dif);
+        ++matched;
+    }
+    return matched;
+}

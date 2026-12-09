@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "draw_origin.h"
 #include "world_frame.h"
+#include "world_light.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -494,6 +495,10 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.fog.color = rs[D3DRENDERSTATE_FOGCOLOR];
         wd.fog.start = F(rs[D3DRENDERSTATE_FOGSTART]);
         wd.fog.end = F(rs[D3DRENDERSTATE_FOGEND]);
+        wd.colorOp[0] = tss[0][D3DTSS_COLOROP];
+        wd.colorOp[1] = tss[1][D3DTSS_COLOROP];
+        if (!wd.blend)   // what the engine lights these vertices with this frame (Task 6 light tables)
+            LightSampleStream(v, fvf == 0x242 ? 32 : 24, nv, 12, fvf == 0x242);
         if (WorldFrameOnDraw(wd)) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;

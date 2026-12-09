@@ -159,6 +159,80 @@ static void test_torn_world_is_not_loaded() {
     CHECK(g2r::LoadedWorldSeq() == 4);
 }
 
+// ---- Task 6: classic lighting
+static void PutTexture(uint32_t id, uint32_t argb) {   // one 1x1 BGRA texture through the ring
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, 1, 1, 1, G2TEX_BGRA8, 4};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), &argb, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
+    g2r::ConsumeTextures(ring.data());
+}
+static void IdentityLut(FramePacket& p) {
+    for (int s = 0; s < 2; ++s)
+        for (uint32_t i = 0; i < 256; ++i) p.lightLut[s][i] = 0xFF000000u | (i << 16) | (i << 8) | i;
+}
+
+static Targets g_lightTargets;
+static void test_lightmap_modulates() {
+    g_lightTargets = MakeTargets(5, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 5, 64, 64));
+    PutTexture(0x2001, 0xFFFFFFFF);   // white material texture
+    PutTexture(0x2002, 0xFF808080);   // grey lightmap
+    auto w = MakeWorld(10, 10, 0xFFFFFFFF, 0x2001);
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2002;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 10);
+    IdentityLut(p);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
+static void test_alpha_test_material_cuts_out() {
+    PutTexture(0x2003, 0x00FFFFFF);   // alpha 0 everywhere
+    auto w = MakeWorld(11, 10, 0xFFFFFFFF, 0x2003);
+    ((WorldMaterial*)(w.data() + ((WorldHeader*)w.data())->matOffset))->alphaMode = WORLD_ALPHA_TEST;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 11);
+    IdentityLut(p);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+static void test_light_lut_maps_vertex_intensity() {
+    PutTexture(0x2004, 0xFFFFFFFF);
+    auto w = MakeWorld(12, 10, 0xFF404040, 0x2004);   // lightStat intensity 0x40
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 12);
+    IdentityLut(p);
+    p.lightLut[0][0x40] = 0xFFFF8000;                 // the day's colour for intensity 0x40 (vertex-lit)
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0xFF, 1) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x00, 1));
+    printf("  centre %08X\n", c);
+}
+
+static void test_texop_modulate2x() {
+    auto w = MakeWorld(13, 10, 0xFF404040, 0x2004);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 13);
+    IdentityLut(p);
+    p.texOp[0][0] = 5;   // D3DTOP_MODULATE2X on stage 0 of vertex-lit world draws
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -167,6 +241,10 @@ int main() {
     RUN(test_fog_linear);
     RUN(test_generation_reopen);
     RUN(test_torn_world_is_not_loaded);
+    RUN(test_lightmap_modulates);
+    RUN(test_alpha_test_material_cuts_out);
+    RUN(test_light_lut_maps_vertex_intensity);
+    RUN(test_texop_modulate2x);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
