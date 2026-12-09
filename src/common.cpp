@@ -3,6 +3,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <wchar.h>
+#include <set>
+#include <string>
 
 static wchar_t g_dir[MAX_PATH];
 static CRITICAL_SECTION g_logLock;
@@ -81,3 +83,14 @@ void Unimpl(const char* what) {
     if (!seen) Log("unimplemented %s", what);
 }
 uint32_t UnimplCount() { return g_unimplCount; }
+
+bool LogDistinct(const char* fmt, ...) {
+    char buf[512];
+    va_list a; va_start(a, fmt); vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
+    static std::set<std::string>* seen = new std::set<std::string>();   // never freed: usable during shutdown
+    EnterCriticalSection(UnimplLock());
+    bool fresh = seen->size() < 512 && seen->insert(buf).second;
+    LeaveCriticalSection(UnimplLock());
+    if (fresh) Log("%s", buf);
+    return fresh;
+}

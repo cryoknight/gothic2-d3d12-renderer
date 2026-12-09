@@ -16,3 +16,5 @@ void IniStr(const char* section, const char* key, const char* def, char* out, un
 // A COM method we do not implement was called: logs "unimplemented <what>" once per name (any thread).
 void Unimpl(const char* what);
 uint32_t UnimplCount();   // distinct names logged so far
+// Logs the formatted line only the first time that exact text is seen (any thread; at most 512 lines). True if logged.
+bool LogDistinct(const char* fmt, ...);

@@ -220,6 +220,9 @@ HRESULT Surface::Lock(LPRECT r, LPDDSURFACEDESC2 d, DWORD f, HANDLE) {
     lockRect = r ? *r : full;
     lockFlags = f;
     DWORD bpp = BytesPerPixel(pf);
+    if (IsRT())
+        LogDistinct("diag: lock render target %lux%lu [%ld,%ld-%ld,%ld] flags %lX", w, h, lockRect.left, lockRect.top, lockRect.right,
+                    lockRect.bottom, f);
     if (IsRT() && !(f & DDLOCK_WRITEONLY) && bpp) {
         std::vector<uint32_t> px;
         if (rd::ReadRT(lockRect, px))
@@ -333,6 +336,9 @@ HRESULT Surface::DoBlt(const RECT* drp, Surface* src, const RECT* srp, DWORD fla
     }
     if (!src) { Unimpl("Surface::Blt(no source, unknown op)"); return DDERR_INVALIDPARAMS; }
     RECT sr = srp ? *srp : RECT{0, 0, (LONG)src->w, (LONG)src->h};
+    if (dr.right - dr.left >= 256 || dr.bottom - dr.top >= 256)
+        LogDistinct("diag: blt %lux%lu caps %lX [%ld,%ld-%ld,%ld] -> %lux%lu caps %lX [%ld,%ld-%ld,%ld] flags %lX", src->w, src->h,
+                    src->caps, sr.left, sr.top, sr.right, sr.bottom, w, h, caps, dr.left, dr.top, dr.right, dr.bottom, flags);
     bool keyed = (flags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)) != 0;
     if ((flags & DDBLT_KEYSRCOVERRIDE) && fx) { src->hasCK = true; src->ck = fx->ddckSrcColorkey; }
     if (src->IsRT() && dstRT) {
@@ -467,7 +473,7 @@ HRESULT DDraw::EnumDisplayModes(DWORD, LPDDSURFACEDESC2, LPVOID ctx, LPDDENUMMOD
     DWORD dw, dh;
     DesktopSize(dw, dh);
     sizes.insert({dw, dh});
-    for (DWORD bpp : {16u, 32u}) {
+    for (DWORD bpp : {32u, 16u}) {   // 32-bit first: Gothic keeps only the first few dozen modes
         for (auto& s : sizes) {
             DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
             d.dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_PITCH | DDSD_REFRESHRATE;

@@ -234,6 +234,31 @@ static void test_enum_display_modes_includes_desktop() {
     CHECK(modes.size() >= 2);
 }
 
+static HRESULT WINAPI CollectModes(LPDDSURFACEDESC2 d, LPVOID ctx) {
+    ((std::vector<DDSURFACEDESC2>*)ctx)->push_back(*d);
+    return DDENUMRET_OK;
+}
+// Gothic keeps only the first few dozen modes it is offered: the 32-bit modes it renders in come first, so the
+// largest (widescreen) sizes are not cut off behind the 16-bit list.
+static void test_enum_display_modes_lists_32bit_first() {
+    std::vector<DDSURFACEDESC2> modes;
+    CHECK(g_dd->EnumDisplayModes(0, nullptr, &modes, CollectModes) == DD_OK);
+    CHECK(!modes.empty() && modes[0].ddpfPixelFormat.dwRGBBitCount == 32);
+    bool seen16 = false, bad = false;
+    for (auto& m : modes) {
+        if (m.ddpfPixelFormat.dwRGBBitCount == 16) seen16 = true;
+        else if (seen16) bad = true;
+    }
+    CHECK(!bad);
+}
+
+// Diagnostics for draws whose arguments change rarely (videos, full-screen blits): each distinct line logs once.
+static void test_log_distinct_logs_each_line_once() {
+    CHECK(LogDistinct("diag test %d", 1));
+    CHECK(!LogDistinct("diag test %d", 1));
+    CHECK(LogDistinct("diag test %d", 2));
+}
+
 static void test_gamma_control_face() {
     IDirectDrawGammaControl* g = nullptr;
     CHECK(g_primary->QueryInterface(IID_IDirectDrawGammaControl, (void**)&g) == DD_OK && g);
@@ -742,6 +767,8 @@ int main() {
     RUN(test_dxt_texture_upload);
     RUN(test_colorfill_backbuffer);
     RUN(test_enum_display_modes_includes_desktop);
+    RUN(test_enum_display_modes_lists_32bit_first);
+    RUN(test_log_distinct_logs_each_line_once);
     RUN(test_gamma_control_face);
     RUN(test_device_identifier);
     RUN(test_enum_devices_offers_tnl_hal);
