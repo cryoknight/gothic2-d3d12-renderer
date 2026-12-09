@@ -49,12 +49,14 @@ static void InitOnce() {
     if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
         InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
-    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall();   // [Debug] DrawOrigins
     char worldSource[16];
     IniStr("World", "Source", "stream", worldSource, sizeof(worldSource));
-    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && _stricmp(worldSource, "engine") == 0) {
-        if (!LinkStart(ModuleDir())) Log("world: g2render link down - the world stays on the stream");
+    bool engineWorld = mode == RendererMode::D3D12 && build != ExeBuild::Unknown && _stricmp(worldSource, "engine") == 0;
+    if (engineWorld && !LinkStart(ModuleDir())) {
+        Log("world: g2render link down - the world stays on the stream");
+        engineWorld = false;
     }
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
     G2HookInitWithChecksum(checksum);
 }
 

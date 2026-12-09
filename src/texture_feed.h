@@ -1,0 +1,16 @@
+// Sends the static world's textures to g2render through the blob's texture ring (layout in src/ipc/g2ipc.h).
+// A texture is identified by its zCTexture*; its pixels come from the DirectDraw surface at zCTexture+0xD4.
+// A tracked texture is (re)sent when its surface pointer changes or the surface was re-filled (Unlock).
+#pragma once
+#include <stdint.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+
+// Fills r->w/h/levels/fmt and *bytes (all levels, packed) from a surface; false if it holds no pixels yet.
+using TexReader = bool (*)(void* surface, TexRecord* r, std::vector<uint8_t>* bytes);
+void TextureFeedSetReader(TexReader reader);
+void TextureFeedReset();                     // forget tracked textures and what was sent
+void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses
+void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)
+void TextureFeedFlushTo(uint8_t* ringRegion);   // writes pending records into the ring (TexRingHeader at the start)
+void TextureFeedFlush();                     // TextureFeedFlushTo the link's ring; nothing while the link is down

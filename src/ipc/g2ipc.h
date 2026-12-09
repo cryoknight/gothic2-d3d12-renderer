@@ -46,7 +46,76 @@ struct FramePacket {
     uint64_t fenceSignal;         // and signals this when done
 };
 
+// ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data); the world
+// region follows: WorldHeader at its start, then vertices, indices, materials, groups (offsets from the region start).
+// While a world is (re)written its header's worldSeq is 0; readers copy, then re-check worldSeq.
+#define G2WORLD_MAGIC 0x42573247u   // bytes "G2WB"
+
+struct WorldHeader {
+    uint32_t magic;
+    uint32_t worldSeq;            // 0 while being written
+    uint32_t vtxCount, idxCount, matCount, groupCount;
+    uint64_t vtxOffset, idxOffset, matOffset, groupOffset;
+    float boundsMin[3], boundsMax[3];
+};
+
+struct WorldVertex {
+    float pos[3];                 // world space (engine units, cm)
+    float nrm[3];
+    float uv[2];
+    float lmuv[2];                // lightmap uv (0 without lightmap)
+    uint32_t color;               // static vertex light (zCVertFeature lightStat, D3DCOLOR)
+    uint32_t lmIndex;             // lightmap texture id (zCTexture*), 0 = none
+};
+
+enum WorldAlphaMode : uint32_t { WORLD_OPAQUE = 0, WORLD_ALPHA_TEST = 1, WORLD_BLEND = 2 };
+
+struct WorldMaterial {
+    uint32_t texId;               // zCTexture*, 0 = untextured
+    uint32_t alphaMode;           // WorldAlphaMode
+    uint32_t flags;               // zCMaterial flags as stored
+    uint32_t color;               // zCMaterial colour (D3DCOLOR)
+};
+
+struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap
+    uint32_t matIndex;
+    uint32_t lmTexId;
+    uint32_t firstIndex, indexCount;
+};
+
+// ---- texture ring: positions are monotonic byte counts (offset = pos % cap); a record never wraps: when fewer
+// than sizeof(TexRecord) bytes remain before the end the reader skips them, and a record with id 0 means
+// "skip to the ring start".
+struct TexRingHeader {
+    uint64_t writePos;            // written by ddraw.dll after the record is complete
+    uint64_t readPos;             // written by g2render
+    uint64_t cap;                 // bytes of ring data after this header (multiple of 16)
+    uint64_t pad;
+};
+
+enum G2TexFmt : uint32_t { G2TEX_BGRA8 = 0, G2TEX_BC1 = 1, G2TEX_BC2 = 2, G2TEX_BC3 = 3 };
+
+struct TexRecord {
+    uint32_t id;                  // zCTexture*
+    uint32_t w, h, levels;
+    uint32_t fmt;                 // G2TexFmt; levels packed tightly, largest first (BC: 4x4 blocks)
+    uint32_t bytes;               // payload size
+    uint32_t pad[2];
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
+static_assert(sizeof(WorldHeader) == 80, "layout differs between builds");
+static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
+
+inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + (uint64_t)payload + 15) & ~15ull; }
+inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }
+inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
+    TexRingHeader* h = (TexRingHeader*)region;
+    h->writePos = h->readPos = h->pad = 0;
+    h->cap = (regionBytes - sizeof(TexRingHeader)) & ~15ull;
+}
 
 static const size_t kG2ControlBytes = 4096;
 static const uint32_t kG2FramePackets = 3;

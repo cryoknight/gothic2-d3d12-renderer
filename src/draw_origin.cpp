@@ -10,6 +10,7 @@
 #include "g2_addresses.h"
 #include "g2_prologues.h"
 #include "world_dump.h"
+#include "world_extract.h"
 
 namespace {
 struct Key {
@@ -21,6 +22,7 @@ struct KeyHash {
 };
 std::unordered_map<Key, uint32_t, KeyHash> g_counts;
 bool g_on = false;
+bool g_engineWorld = false;
 bool g_flag[4] = {};
 int g_dropMode = 0;
 uint32_t g_frames = 0;
@@ -37,8 +39,9 @@ void __fastcall D_WorldRender(void* self, void*, void* cam) {
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
 void __fastcall D_BspRender(void* self, void*) {
+    if (g_engineWorld) WorldOnBspRender(self);
     int n = 0;
-    if (self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
+    if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
         g_dumpedTree = self;
         DrawOriginDump("before world dump");
         std::wstring path = std::wstring(ModuleDir()) + L"gothic_d3d12_world.bin";
@@ -58,9 +61,10 @@ const char* kDropNames[kDropModes] = {"none", "all draws in the poly flush", "fv
                                       "all draws in zCBspTree::Render", "fvf 142 in the world render", "fvf 112 anywhere"};
 }  // namespace
 
-void DrawOriginInstall() {
+void DrawOriginInstall(bool engineWorld) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
-    if (!g_on) return;
+    g_engineWorld = engineWorld;
+    if (!g_on && !engineWorld) return;
     bool probe = IniInt("Debug", "EngineProbe", 1) != 0;   // the probe owns the zCWorld::Render hook
     HookSpec hooks[] = {
         {g2::zCBspTree_Render, (void*)&D_BspRender, g2::zCBspTree_Render_prologue, sizeof(g2::zCBspTree_Render_prologue), &t_bsp, "zCBspTree::Render"},
@@ -68,8 +72,8 @@ void DrawOriginInstall() {
         {g2::zCWorld_Render, (void*)&D_WorldRender, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_world, "zCWorld::Render"},
     };
     bool ok = InstallHookSet(hooks, probe ? 2 : 3);
-    Log("origins: on, hooks %s%s; Ctrl+Shift+F11 cycles drop modes", ok ? "installed" : "NOT installed",
-        probe ? " (zCWorld::Render left to the engine probe)" : "");
+    Log("origins: %s, hooks %s%s%s", g_on ? "on" : "off", ok ? "installed" : "NOT installed",
+        probe ? " (zCWorld::Render left to the engine probe)" : "", g_on ? "; Ctrl+Shift+F11 cycles drop modes" : "");
 }
 bool DrawOriginsOn() { return g_on; }
 

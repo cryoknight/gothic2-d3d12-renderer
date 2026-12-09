@@ -18,6 +18,9 @@
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "world_dump.h"
+#include "world_extract.h"
+#include "texture_feed.h"
+#include <vector>
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -541,6 +544,192 @@ static void test_world_dump_writes_file() {
     DeleteFileW(path.c_str());
 }
 
+// A world of any number of polygons over the 4 corners of a 100x100 quad (n = 3 or 4), each with its own material.
+struct FakeMat {
+    alignas(4) uint8_t m[0x100] = {};
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeString name;
+    FakeMat(const char* n, uint32_t alphaFunc, uint32_t texFlags) {
+        name = {nullptr, 0, n, (uint32_t)strlen(n), (uint32_t)strlen(n)};
+        memcpy(m + 0x10, &name, sizeof(name));
+        FakePolyWorld::put<void*>(m, 0x34, tex);
+        FakePolyWorld::put<uint32_t>(m, 0x38, 0xFFC0C0C0);
+        FakePolyWorld::put<uint32_t>(m, 0x74, alphaFunc);
+        FakePolyWorld::put<uint32_t>(tex, 0x88, texFlags);
+    }
+};
+struct FakeMesh {
+    FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
+    FakeFeature f[4] = {{{0, 1, 0}, 0xFF101010, 0, 0, 0}, {{0, 1, 0}, 0xFF202020, 0, 1, 0},
+                        {{0, 1, 0}, 0xFF303030, 0, 1, 1}, {{0, 1, 0}, 0xFF404040, 0, 0, 1}};
+    void* vp[4]; void* fp[4];
+    std::vector<std::vector<uint8_t>> polys;
+    std::vector<void*> list;
+    alignas(4) uint8_t tree[0x60] = {};
+    FakeMesh() { for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; } }
+    void Add(FakeMat& mat, uint8_t n) {
+        polys.emplace_back(0x40, 0);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x00, vp);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x18, mat.m);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x2C, fp);
+        FakePolyWorld::put<uint8_t>(polys.back().data(), 0x30, n);
+    }
+    void* Tree() {
+        list.clear();
+        for (auto& p : polys) list.push_back(p.data());
+        FakePolyWorld::put<void*>(tree, 0x10, list.data());
+        FakePolyWorld::put<int>(tree, 0x24, (int)list.size());
+        return tree;
+    }
+};
+static const WorldVertex* Verts(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldVertex*)(b.data() + h.vtxOffset); }
+static const uint32_t* Idx(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const uint32_t*)(b.data() + h.idxOffset); }
+static const WorldGroup* Groups(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldGroup*)(b.data() + h.groupOffset); }
+static const WorldMaterial* Mats(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldMaterial*)(b.data() + h.matOffset); }
+
+static void test_quad_becomes_two_triangles() {
+    FakeMat a("STONE", 1, 0);
+    FakeMesh mesh;
+    mesh.Add(a, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.magic == G2WORLD_MAGIC);
+    CHECK(h.vtxCount == 4 && h.idxCount == 6 && h.matCount == 1 && h.groupCount == 1);
+    CHECK(!memcmp(blob.data(), &h, sizeof(h)));   // the header is also at the start of the blob
+    const uint32_t* ix = Idx(blob, h);
+    const uint32_t want[6] = {0, 1, 2, 0, 2, 3};   // fan, engine winding kept
+    CHECK(!memcmp(ix, want, sizeof(want)));
+    const WorldVertex* v = Verts(blob, h);
+    CHECK(v[2].pos[0] == 100.0f && v[2].pos[2] == 100.0f);
+    CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f);
+    CHECK(v[1].nrm[1] == 1.0f);
+    CHECK(v[3].color == 0xFF404040);
+    CHECK(v[0].lmIndex == 0);
+    CHECK(Mats(blob, h)[0].texId == (uint32_t)(uintptr_t)a.tex && Mats(blob, h)[0].alphaMode == 0);
+    CHECK(h.boundsMin[0] == 0.0f && h.boundsMax[2] == 100.0f);
+}
+
+static void test_materials_grouped() {
+    FakeMat a("A", 1, 0), b("B", 1, 1 /* texture has alpha: alpha test */);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(b, 3); mesh.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.matCount == 2 && h.groupCount == 2 && h.idxCount == 9 && h.vtxCount == 9);
+    const WorldGroup* g = Groups(blob, h);
+    const WorldMaterial* m = Mats(blob, h);
+    uint32_t aGroup = m[g[0].matIndex].texId == (uint32_t)(uintptr_t)a.tex ? 0 : 1;
+    CHECK(g[aGroup].indexCount == 6 && g[1 - aGroup].indexCount == 3);
+    CHECK(g[0].firstIndex == 0 && g[1].firstIndex == g[0].indexCount);
+    CHECK(m[g[1 - aGroup].matIndex].alphaMode == 1);
+    const uint32_t* ix = Idx(blob, h);
+    for (uint32_t i = 0; i < h.idxCount; ++i) CHECK(ix[i] < h.vtxCount);
+}
+
+static void test_blended_and_portal_polys_skipped() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), portal("P:HUT_", 2, 0);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(portal, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);
+}
+
+static void test_blob_too_small_fails_cleanly() {
+    FakeMat a("A", 1, 0);
+    FakeMesh mesh;
+    for (int i = 0; i < 50; ++i) mesh.Add(a, 4);
+    std::vector<uint8_t> blob(1024, 0xAB);
+    WorldHeader h = {};
+    h.worldSeq = 77;
+    CHECK(!WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.worldSeq == 77 && h.vtxCount == 0);
+    CHECK(blob[0] == 0xAB && blob[1023] == 0xAB);
+    CHECK(ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log").find("world: blob too small") != std::string::npos);
+}
+
+static void test_world_change_replaces_blob() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h1 = {}, h2 = {};
+    CHECK(WorldExtract(w1.Tree(), blob.data(), blob.size(), &h1));
+    CHECK(WorldExtract(w2.Tree(), blob.data(), blob.size(), &h2));
+    CHECK(h2.worldSeq == h1.worldSeq + 1);
+    CHECK(h2.vtxCount == 6 && h2.idxCount == 6);
+    CHECK(((const WorldHeader*)blob.data())->worldSeq == h2.worldSeq);
+}
+
+struct FakeSurf { uint32_t px[4]; };
+static bool FakeReader(void* s, TexRecord* r, std::vector<uint8_t>* bytes) {
+    auto f = (FakeSurf*)s;
+    r->w = 2; r->h = 2; r->levels = 1; r->fmt = G2TEX_BGRA8;
+    bytes->assign((const uint8_t*)f->px, (const uint8_t*)f->px + sizeof(f->px));
+    return true;
+}
+static std::vector<std::pair<TexRecord, std::vector<uint8_t>>> ReadRing(uint8_t* region) {
+    std::vector<std::pair<TexRecord, std::vector<uint8_t>>> out;
+    auto hd = (TexRingHeader*)region;
+    uint8_t* data = region + sizeof(TexRingHeader);
+    while (hd->readPos < hd->writePos) {
+        uint64_t off = hd->readPos % hd->cap;
+        if (hd->cap - off < sizeof(TexRecord)) { hd->readPos += hd->cap - off; continue; }
+        TexRecord r;
+        memcpy(&r, data + off, sizeof(r));
+        if (r.id == 0) { hd->readPos += hd->cap - off; continue; }   // skip to the ring start
+        out.push_back({r, std::vector<uint8_t>(data + off + sizeof(r), data + off + sizeof(r) + r.bytes)});
+        hd->readPos += G2TexRecordSize(r.bytes);
+    }
+    return out;
+}
+
+static void test_texture_refill_resends() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    s.px[0] = 9;
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    TextureFeedFlushTo(region.data());   // nothing dirty: no record
+    auto recs = ReadRing(region.data());
+    CHECK(recs.size() == 2);
+    if (recs.size() == 2) {
+        CHECK(recs[0].first.id == (uint32_t)(uintptr_t)tex && recs[1].first.id == recs[0].first.id);
+        CHECK(recs[0].second.size() == 16 && recs[0].second[0] == 1);
+        CHECK(recs[1].second.size() == 16 && recs[1].second[0] == 9);
+        CHECK(recs[1].first.w == 2 && recs[1].first.fmt == G2TEX_BGRA8);
+    }
+}
+
+static void test_texture_ring_full_defers() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{5, 6, 7, 8}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 64);   // room for one 48-byte record
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());   // ring full: stays pending
+    CHECK(ReadRing(region.data()).size() == 1);
+    TextureFeedFlushTo(region.data());   // consumer caught up: the pending record goes now
+    CHECK(ReadRing(region.data()).size() == 1);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -572,6 +761,13 @@ int main() {
     RUN(test_drop_modes);
     RUN(test_world_poly_reads_fake_polygon);
     RUN(test_world_dump_writes_file);
+    RUN(test_quad_becomes_two_triangles);
+    RUN(test_materials_grouped);
+    RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_blob_too_small_fails_cleanly);
+    RUN(test_world_change_replaces_blob);
+    RUN(test_texture_refill_resends);
+    RUN(test_texture_ring_full_defers);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }
