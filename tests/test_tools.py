@@ -16,6 +16,7 @@ import exeinfo  # noqa: E402
 import backup  # noqa: E402
 import laa  # noqa: E402
 import verify_addresses  # noqa: E402
+import xp_patch  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -208,11 +209,80 @@ class VerifyAddressesTests(unittest.TestCase):
             self.assertIn(name + "_prologue[", out)
         self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 6)
 
+GOTHIC_DAT = os.path.join(ROOT, "..", "_work", "Data", "Scripts", "_compiled", "GOTHIC.DAT")
+
+
+def make_dat(code):
+    """Minimal GOTHIC.DAT: B_GIVEPLAYERXP (func, 1 param, address 0) + its int parameter, then bytecode."""
+    syms = [("B_GIVEPLAYERXP", 1 | (5 << 12) | (1 << 16), struct.pack("<I", 0)),
+            ("B_GIVEPLAYERXP.ADD_XP", 1 | (2 << 12), struct.pack("<i", 0))]
+    out = bytearray(b"2") + struct.pack("<I", len(syms)) + b"".join(struct.pack("<I", i) for i in range(len(syms)))
+    for name, bits, content in syms:
+        out += struct.pack("<I", 1) + name.encode() + b"\n" + struct.pack("<II", 0, bits) + bytes(20)
+        out += content + struct.pack("<i", -1)
+    return bytes(out + struct.pack("<I", len(code)) + code)
+
+
+def run_until(data, start, stop, args):
+    """Tiny Daedalus VM for the opcodes the patch uses; returns int variables when pc reaches stop."""
+    dat = xp_patch.Dat(data)
+    code, pc, stack, var = dat.code, start, list(args), {}
+    for _ in range(1000):
+        if pc == stop:
+            return var
+        op = code[pc]
+        arg = struct.unpack_from("<i", code, pc + 1)[0] if op in xp_patch.ARG4 else None
+        pc += 5 if arg is not None else 1
+        if op == xp_patch.OP_PUSHI: stack.append(arg)
+        elif op == xp_patch.OP_PUSHV: stack.append(("ref", arg))
+        elif op == xp_patch.OP_MOVI: ref = stack.pop(); var[ref[1]] = stack.pop()
+        elif op == xp_patch.OP_MULMOVI: ref = stack.pop(); var[ref[1]] = var[ref[1]] * stack.pop()
+        elif op == xp_patch.OP_JMP: pc = arg
+        elif op == xp_patch.OP_NOP: pass
+        else: raise AssertionError("unexpected opcode %d at %d" % (op, pc))
+    raise AssertionError("did not reach %d" % stop)
+
+
+class XpPatchTests(unittest.TestCase):
+    CODE = bytes([65]) + struct.pack("<I", 1) + bytes([9, 60])   # PUSHV ADD_XP; MOVI; RET
+
+    def test_patch_multiplies_argument(self):
+        orig = make_dat(self.CODE)
+        out = xp_patch.patch(orig, 5)
+        self.assertEqual(run_until(out, 0, 6, [10])[1], 50)
+        self.assertEqual(xp_patch.multiplier(out), 5)
+        self.assertEqual(xp_patch.multiplier(orig), 1)
+
+    def test_patch_keeps_original_bytes_in_place(self):
+        orig = make_dat(self.CODE)
+        out = xp_patch.patch(orig, 5)
+        d = xp_patch.Dat(orig)
+        self.assertEqual(out[:d.size_off], orig[:d.size_off])          # symbols untouched
+        self.assertEqual(out[d.code_off + 6:len(orig)], orig[d.code_off + 6:])  # code after entry unchanged
+        self.assertEqual(xp_patch.Dat(out).stack_size, len(out) - d.code_off)
+
+    def test_patch_refuses_patched_or_unknown(self):
+        out = xp_patch.patch(make_dat(self.CODE), 5)
+        with self.assertRaises(ValueError):
+            xp_patch.patch(out, 3)
+        with self.assertRaises(ValueError):
+            xp_patch.patch(make_dat(bytes([60])), 5)
+
+    @unittest.skipUnless(os.path.exists(GOTHIC_DAT), "game scripts not present")
+    def test_real_gothic_dat(self):
+        src = GOTHIC_DAT + ".orig-backup" if os.path.exists(GOTHIC_DAT + ".orig-backup") else GOTHIC_DAT
+        orig = open(src, "rb").read()
+        self.assertEqual(xp_patch.multiplier(orig), 1)
+        out = xp_patch.patch(orig, 5)
+        i, a = xp_patch.Dat(orig).func("B_GIVEPLAYERXP")
+        self.assertEqual(run_until(out, a, a + 6, [10])[i + 1], 50)
+
+
 class CliTests(unittest.TestCase):
     """install.bat runs every tool as `python -I tools/<x>.py`; -I drops the script dir from sys.path."""
     def test_tools_run_isolated(self):
         import subprocess
-        for tool in ("exeinfo", "laa", "backup", "verify_addresses"):
+        for tool in ("exeinfo", "laa", "backup", "verify_addresses", "xp_patch"):
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
                                capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
             self.assertNotIn("ModuleNotFoundError", r.stderr, tool)
