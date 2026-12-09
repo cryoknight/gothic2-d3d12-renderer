@@ -1,0 +1,616 @@
+{
+ "commit": "f54697ad0eb6f9cbada5acfdd49414d72295f4e8",
+ "source": "https://github.com/auronen/Gothic-2-vanilla-localization",
+ "weapons": {
+  "HOLY_HAMMER_MIS": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 35
+  },
+  "ITMW_1H_BAU_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 5,
+   "damageTotal": 7
+  },
+  "ITMW_1H_BAU_MACE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 10
+  },
+  "ITMW_1H_BLESSED_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 60
+  },
+  "ITMW_1H_BLESSED_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 70
+  },
+  "ITMW_1H_BLESSED_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 80
+  },
+  "ITMW_1H_COMMON_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 30
+  },
+  "ITMW_1H_FERROSSWORD_MIS": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 60
+  },
+  "ITMW_1H_MACE_L_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 5,
+   "damageTotal": 5
+  },
+  "ITMW_1H_MACE_L_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 8
+  },
+  "ITMW_1H_MACE_L_04": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 10
+  },
+  "ITMW_1H_MIL_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITMW_1H_MISC_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 25
+  },
+  "ITMW_1H_MISC_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 15
+  },
+  "ITMW_1H_NOV_MACE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 15,
+   "damageTotal": 20
+  },
+  "ITMW_1H_PAL_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 30
+  },
+  "ITMW_1H_SLD_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITMW_1H_SLD_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITMW_1H_SPECIAL_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 45
+  },
+  "ITMW_1H_SPECIAL_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 60
+  },
+  "ITMW_1H_SPECIAL_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 75
+  },
+  "ITMW_1H_SPECIAL_04": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 80,
+   "damageTotal": 90
+  },
+  "ITMW_1H_SWORD_L_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 12
+  },
+  "ITMW_1H_VLK_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 10
+  },
+  "ITMW_1H_VLK_DAGGER": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 5,
+   "damageTotal": 5
+  },
+  "ITMW_1H_VLK_MACE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 5,
+   "damageTotal": 8
+  },
+  "ITMW_1H_VLK_SWORD": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 10,
+   "damageTotal": 18
+  },
+  "ITMW_2H_AXE_L_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 20
+  },
+  "ITMW_2H_BAU_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 20
+  },
+  "ITMW_2H_BLESSED_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 70
+  },
+  "ITMW_2H_BLESSED_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 85
+  },
+  "ITMW_2H_BLESSED_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 100
+  },
+  "ITMW_2H_ORCAXE_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 30
+  },
+  "ITMW_2H_ORCAXE_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 55,
+   "damageTotal": 35
+  },
+  "ITMW_2H_ORCAXE_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 60,
+   "damageTotal": 40
+  },
+  "ITMW_2H_ORCAXE_04": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 45
+  },
+  "ITMW_2H_ORCSWORD_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 80,
+   "damageTotal": 40
+  },
+  "ITMW_2H_ORCSWORD_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 70,
+   "damageTotal": 50
+  },
+  "ITMW_2H_PAL_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 40
+  },
+  "ITMW_2H_ROD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 35
+  },
+  "ITMW_2H_SLD_AXE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 35
+  },
+  "ITMW_2H_SLD_SWORD": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 35
+  },
+  "ITMW_2H_SPECIAL_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 50
+  },
+  "ITMW_2H_SPECIAL_02": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 70,
+   "damageTotal": 70
+  },
+  "ITMW_2H_SPECIAL_03": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 90,
+   "damageTotal": 90
+  },
+  "ITMW_2H_SPECIAL_04": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 100,
+   "damageTotal": 110
+  },
+  "ITMW_2H_SWORD_M_01": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 25
+  },
+  "ITMW_ALRIKSSWORD_MIS": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITMW_BARBARENSTREITAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 75,
+   "damageTotal": 75
+  },
+  "ITMW_BARTAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 40,
+   "damageTotal": 40
+  },
+  "ITMW_BERSERKERAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 80,
+   "damageTotal": 80
+  },
+  "ITMW_DOPPELAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 35,
+   "damageTotal": 40
+  },
+  "ITMW_DRACHENSCHNEIDE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 80,
+   "damageTotal": 80
+  },
+  "ITMW_ELBASTARDO": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 65
+  },
+  "ITMW_FOLTERAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 65
+  },
+  "ITMW_HELLEBARDE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 28
+  },
+  "ITMW_INQUISITOR": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 60
+  },
+  "ITMW_KRIEGSHAMMER1": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 28
+  },
+  "ITMW_KRIEGSHAMMER2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 70,
+   "damageTotal": 65
+  },
+  "ITMW_KRIEGSKEULE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 22
+  },
+  "ITMW_KRUMMSCHWERT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 70,
+   "damageTotal": 70
+  },
+  "ITMW_MALETHSGEHSTOCK_MIS": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 5,
+   "damageTotal": 8
+  },
+  "ITMW_MEISTERDEGEN": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 65,
+   "damageTotal": 65
+  },
+  "ITMW_MORGENSTERN": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 45,
+   "damageTotal": 45
+  },
+  "ITMW_NAGELKEULE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 18
+  },
+  "ITMW_NAGELKEULE2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 28
+  },
+  "ITMW_NAGELKNUEPPEL": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 12
+  },
+  "ITMW_ORKSCHLAECHTER": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 65
+  },
+  "ITMW_PIRATENSAEBEL": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 30
+  },
+  "ITMW_RABENSCHNABEL": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 58
+  },
+  "ITMW_RAPIER": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 50,
+   "damageTotal": 50
+  },
+  "ITMW_RICHTSTAB": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITMW_RUBINKLINGE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 50
+  },
+  "ITMW_RUNENSCHWERT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 50,
+   "damageTotal": 55
+  },
+  "ITMW_SCHIFFSAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 30
+  },
+  "ITMW_SCHLACHTAXT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 70,
+   "damageTotal": 70
+  },
+  "ITMW_SCHWERT": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 30
+  },
+  "ITMW_SCHWERT1": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 35
+  },
+  "ITMW_SCHWERT2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 27,
+   "damageTotal": 37
+  },
+  "ITMW_SCHWERT3": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 45,
+   "damageTotal": 45
+  },
+  "ITMW_SCHWERT4": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 35,
+   "damageTotal": 45
+  },
+  "ITMW_SCHWERT5": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 60,
+   "damageTotal": 58
+  },
+  "ITMW_SENSE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 12
+  },
+  "ITMW_SHORTSWORD1": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 10
+  },
+  "ITMW_SHORTSWORD2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 12
+  },
+  "ITMW_SHORTSWORD3": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 16
+  },
+  "ITMW_SHORTSWORD4": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 10,
+   "damageTotal": 20
+  },
+  "ITMW_SHORTSWORD5": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 15,
+   "damageTotal": 25
+  },
+  "ITMW_SPICKER": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 35
+  },
+  "ITMW_STABKEULE": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 20,
+   "damageTotal": 32
+  },
+  "ITMW_STEINBRECHER": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 25,
+   "damageTotal": 35
+  },
+  "ITMW_STREITAXT1": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 35
+  },
+  "ITMW_STREITAXT2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 60,
+   "damageTotal": 60
+  },
+  "ITMW_STREITKOLBEN": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 45,
+   "damageTotal": 50
+  },
+  "ITMW_STURMBRINGER": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 65,
+   "damageTotal": 75
+  },
+  "ITMW_ZWEIHAENDER1": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 30,
+   "damageTotal": 32
+  },
+  "ITMW_ZWEIHAENDER2": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 60,
+   "damageTotal": 55
+  },
+  "ITMW_ZWEIHAENDER3": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 60,
+   "damageTotal": 60
+  },
+  "ITMW_ZWEIHAENDER4": {
+   "cond_atr2": "ATR_STRENGTH",
+   "cond_value2": 68,
+   "damageTotal": 68
+  },
+  "ITRW_BOW_H_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 75,
+   "damageTotal": 60
+  },
+  "ITRW_BOW_H_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 80,
+   "damageTotal": 65
+  },
+  "ITRW_BOW_H_03": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 90,
+   "damageTotal": 70
+  },
+  "ITRW_BOW_H_04": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 95,
+   "damageTotal": 75
+  },
+  "ITRW_BOW_L_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 10,
+   "damageTotal": 15
+  },
+  "ITRW_BOW_L_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 20,
+   "damageTotal": 25
+  },
+  "ITRW_BOW_L_03": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 30,
+   "damageTotal": 30
+  },
+  "ITRW_BOW_L_03_MIS": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 30,
+   "damageTotal": 30
+  },
+  "ITRW_BOW_L_04": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 35,
+   "damageTotal": 35
+  },
+  "ITRW_BOW_M_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 45,
+   "damageTotal": 40
+  },
+  "ITRW_BOW_M_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 50,
+   "damageTotal": 45
+  },
+  "ITRW_BOW_M_03": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 60,
+   "damageTotal": 50
+  },
+  "ITRW_BOW_M_04": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 65,
+   "damageTotal": 55
+  },
+  "ITRW_CROSSBOW_H_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 70,
+   "damageTotal": 85
+  },
+  "ITRW_CROSSBOW_H_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 85,
+   "damageTotal": 100
+  },
+  "ITRW_CROSSBOW_L_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 10,
+   "damageTotal": 25
+  },
+  "ITRW_CROSSBOW_L_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 25,
+   "damageTotal": 40
+  },
+  "ITRW_CROSSBOW_M_01": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 40,
+   "damageTotal": 55
+  },
+  "ITRW_CROSSBOW_M_02": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 55,
+   "damageTotal": 70
+  },
+  "ITRW_DRAGOMIRSARMBRUST_MIS": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 25,
+   "damageTotal": 40
+  },
+  "ITRW_MIL_CROSSBOW": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 20,
+   "damageTotal": 20
+  },
+  "ITRW_SENGRATHSARMBRUST_MIS": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 20,
+   "damageTotal": 20
+  },
+  "ITRW_SLD_BOW": {
+   "cond_atr2": "ATR_DEXTERITY",
+   "cond_value2": 20,
+   "damageTotal": 20
+  }
+ }
+}

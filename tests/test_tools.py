@@ -17,6 +17,8 @@ import backup  # noqa: E402
 import laa  # noqa: E402
 import verify_addresses  # noqa: E402
 import xp_patch  # noqa: E402
+import daedalus  # noqa: E402
+import weapon_patch  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -278,11 +280,106 @@ class XpPatchTests(unittest.TestCase):
         self.assertEqual(run_until(out, a, a + 6, [10])[i + 1], 50)
 
 
+def make_dat_syms(syms, code):
+    """GOTHIC.DAT from (name, type, flags, content bytes or None) symbols; count is 1 for every symbol."""
+    out = bytearray(b"2") + struct.pack("<I", len(syms)) + b"".join(struct.pack("<I", i) for i in range(len(syms)))
+    for name, typ, flags, content in syms:
+        out += struct.pack("<I", 1) + name.encode() + b"\n" + struct.pack("<II", 0, 1 | (typ << 12) | (flags << 16))
+        out += bytes(20) + (content or b"") + struct.pack("<i", -1)
+    return bytes(out + struct.pack("<I", len(code)) + code)
+
+
+def ins(op, arg=None, idx=None):
+    b = bytes([op]) + (struct.pack("<i", arg) if arg is not None else b"")
+    return b + (bytes([idx]) if idx is not None else b"")
+
+
+class WeaponPatchTests(unittest.TestCase):
+    # symbol indices
+    DMG_A, COND_A, DMG_ADDON, ATR_STR, ATR_DEX, F_DMG, F_ATR, F_COND, W_OLD, W_ADDON, W_LIT = range(11)
+
+    def weapon(self, dmg_op, dmg, atr, cond_op, cond):
+        return (ins(dmg_op, dmg) + ins(65, self.F_DMG) + ins(9) + ins(65, atr) + ins(245, self.F_ATR, 2) + ins(9) +
+                ins(cond_op, cond) + ins(245, self.F_COND, 2) + ins(9) + ins(60))
+
+    def build(self):
+        w_old = self.weapon(65, self.DMG_A, self.ATR_STR, 65, self.COND_A)       # original weapon, constants
+        w_addon = self.weapon(65, self.DMG_A, self.ATR_STR, 65, self.COND_A)     # expansion weapon sharing them
+        w_lit = self.weapon(64, 99, self.ATR_STR, 64, 77)                        # original weapon, literals
+        a_old, a_addon, a_lit = 0, len(w_old), len(w_old) + len(w_addon)
+        i32 = lambda v: struct.pack("<i", v)
+        u32 = lambda v: struct.pack("<I", v)
+        syms = [("DAMAGE_A", 2, 1, i32(100)), ("CONDITION_A", 2, 1, i32(90)), ("DAMAGE_ADDON", 2, 1, i32(55)),
+                ("ATR_STRENGTH", 2, 1, i32(4)), ("ATR_DEXTERITY", 2, 1, i32(5)),
+                ("C_ITEM.DAMAGETOTAL", 2, 4, None), ("C_ITEM.COND_ATR", 2, 4, None), ("C_ITEM.COND_VALUE", 2, 4, None),
+                ("ITMW_OLD", 7, 0, u32(a_old)), ("ITMW_ADDON_NEW", 7, 0, u32(a_addon)), ("ITRW_LIT", 7, 0, u32(a_lit))]
+        return make_dat_syms(syms, w_old + w_addon + w_lit)
+
+    TABLE = {"ITMW_OLD": {"damageTotal": 50, "cond_value2": 40, "cond_atr2": "ATR_DEXTERITY"},
+             "ITRW_LIT": {"damageTotal": 30, "cond_value2": 20, "cond_atr2": "ATR_DEXTERITY"}}
+
+    def effective(self, data, name):
+        dat = daedalus.Dat(data)
+        vals, prev = {}, []
+        for pc, op, arg, idx in dat.instructions(dat.func(name)[1]):
+            if op == daedalus.OP_MOVI and len(prev) >= 2:
+                (vop, varg, _), (rop, rarg, ridx) = prev[-2], prev[-1]
+                if vop == 65 and varg in dat.int_off and not dat.names[varg].startswith("ATR_"):
+                    v = dat.int_value(dat.names[varg])
+                else:
+                    v = dat.names[varg] if vop == 65 else varg
+                vals[dat.names[rarg]] = v
+            prev.append((op, arg, idx))
+        return vals
+
+    def test_reverts_constants_and_literals(self):
+        out, report = weapon_patch.revert(self.build(), self.TABLE)
+        self.assertEqual(self.effective(out, "ITMW_OLD"),
+                         {"C_ITEM.DAMAGETOTAL": 50, "C_ITEM.COND_VALUE": 40, "C_ITEM.COND_ATR": "ATR_DEXTERITY"})
+        self.assertEqual(self.effective(out, "ITRW_LIT"),
+                         {"C_ITEM.DAMAGETOTAL": 30, "C_ITEM.COND_VALUE": 20, "C_ITEM.COND_ATR": "ATR_DEXTERITY"})
+        self.assertTrue(report)
+
+    def test_shared_constant_follows_but_own_attribute_stays(self):
+        # user ruling: an expansion weapon sharing a constant keeps sharing the (now original) value
+        out, _ = weapon_patch.revert(self.build(), self.TABLE)
+        self.assertEqual(self.effective(out, "ITMW_ADDON_NEW"),
+                         {"C_ITEM.DAMAGETOTAL": 50, "C_ITEM.COND_VALUE": 40, "C_ITEM.COND_ATR": "ATR_STRENGTH"})
+        self.assertEqual(daedalus.Dat(out).int_value("DAMAGE_ADDON"), 55)
+
+    def test_revert_is_idempotent_and_size_preserving(self):
+        once, _ = weapon_patch.revert(self.build(), self.TABLE)
+        twice, report = weapon_patch.revert(once, self.TABLE)
+        self.assertEqual(once, twice)
+        self.assertEqual(report, [])
+        self.assertEqual(len(once), len(self.build()))
+
+    @unittest.skipUnless(os.path.exists(GOTHIC_DAT), "game scripts not present")
+    def test_real_gothic_dat_matches_classic_table(self):
+        src = GOTHIC_DAT + ".orig-backup" if os.path.exists(GOTHIC_DAT + ".orig-backup") else GOTHIC_DAT
+        table = weapon_patch.load_table()
+        out, report = weapon_patch.revert(open(src, "rb").read(), table)
+        names = {"damageTotal": "C_ITEM.DAMAGETOTAL", "cond_value2": "C_ITEM.COND_VALUE", "cond_atr2": "C_ITEM.COND_ATR"}
+        dat = daedalus.Dat(out)
+        checked = 0
+        for w, row in table.items():
+            if w not in dat.index:
+                continue
+            eff = self.effective(out, w)
+            for k, v in row.items():
+                self.assertEqual(eff.get(names[k]), v, "%s %s" % (w, k))
+            checked += 1
+        self.assertGreaterEqual(checked, 120)
+        both = xp_patch.patch(open(src, "rb").read(), 5)
+        both, _ = weapon_patch.revert(both, table)
+        self.assertEqual(xp_patch.multiplier(both), 5)
+
+
 class CliTests(unittest.TestCase):
     """install.bat runs every tool as `python -I tools/<x>.py`; -I drops the script dir from sys.path."""
     def test_tools_run_isolated(self):
         import subprocess
-        for tool in ("exeinfo", "laa", "backup", "verify_addresses", "xp_patch"):
+        for tool in ("exeinfo", "laa", "backup", "verify_addresses", "xp_patch", "weapon_patch", "script_patch", "gen_classic_weapons"):
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
                                capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
             self.assertNotIn("ModuleNotFoundError", r.stderr, tool)

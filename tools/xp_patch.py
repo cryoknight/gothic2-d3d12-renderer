@@ -5,76 +5,17 @@ first two instructions (PUSHV add_xp; MOVI - storing the argument) are replaced 
 at the end of the bytecode, which stores the argument, multiplies it (add_xp *= N) and jumps back. Nothing
 in the original bytecode moves, so every other address in the file stays valid.
 
-CLI: python -I tools/xp_patch.py set <N> [GOTHIC.DAT]   (N=1 restores the original)
-     python -I tools/xp_patch.py status [GOTHIC.DAT]
-The original is kept once as GOTHIC.DAT.orig-backup; every patch is made from it.
+Library only: tools/script_patch.py applies it.
 """
 import os
 import shutil
 import struct
 import sys
 
-OP_MOVI, OP_MULMOVI, OP_NOP, OP_RET = 9, 21, 45, 60
-OP_CALL, OP_CALLEXT, OP_PUSHI, OP_PUSHV, OP_PUSHVI, OP_JMP, OP_JZ, OP_SETINST = 61, 62, 64, 65, 67, 75, 76, 80
-OP_PUSHVV = 245
-ARG4 = {OP_CALL, OP_CALLEXT, OP_PUSHI, OP_PUSHV, OP_PUSHVI, OP_JMP, OP_JZ, OP_SETINST}
-T_FLOAT, T_INT, T_STRING, T_CLASS, T_FUNC, T_PROTO, T_INST = 1, 2, 3, 4, 5, 6, 7
-F_CLASSVAR, F_EXTERNAL = 4, 8
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from daedalus import *  # noqa: F401,F403 (opcodes, Dat)
 FUNC = "B_GIVEPLAYERXP"
-
-
-class Dat:
-    """Parsed GOTHIC.DAT: symbol names/types/addresses and where the bytecode lives."""
-
-    def __init__(self, data):
-        self.data = bytes(data)
-        d = self.data
-        p = 1
-        n = struct.unpack_from("<I", d, p)[0]
-        p += 4 + 4 * n
-        self.names, self.types, self.counts, self.addr = [], [], [], []
-        for _ in range(n):
-            named = struct.unpack_from("<I", d, p)[0]
-            p += 4
-            name = ""
-            if named:
-                e = d.index(b"\n", p)
-                name = d[p:e].decode("latin1")
-                p = e + 1
-            _, bits = struct.unpack_from("<II", d, p)
-            p += 8 + 20
-            count, typ, flags = bits & 0xFFF, (bits >> 12) & 0xF, (bits >> 16) & 0x3F
-            a = None
-            if not flags & F_CLASSVAR:
-                if typ in (T_FLOAT, T_INT):
-                    p += 4 * count
-                elif typ == T_STRING:
-                    for _ in range(count):
-                        p = d.index(b"\n", p) + 1
-                elif typ == T_CLASS:
-                    p += 4
-                elif typ in (T_FUNC, T_PROTO, T_INST):
-                    a = struct.unpack_from("<I", d, p)[0]
-                    p += 4
-            p += 4  # parent
-            self.names.append(name)
-            self.types.append(typ)
-            self.counts.append(count)
-            self.addr.append(a if not flags & F_EXTERNAL else None)
-        self.size_off = p
-        self.stack_size = struct.unpack_from("<I", d, p)[0]
-        self.code_off = p + 4
-        if self.code_off + self.stack_size != len(d):
-            raise ValueError("bytecode does not end at the end of the file")
-        self.index = {nm: i for i, nm in enumerate(self.names)}
-
-    @property
-    def code(self):
-        return self.data[self.code_off:]
-
-    def func(self, name):
-        i = self.index[name]
-        return i, self.addr[i]
 
 
 def _ins(op, arg=None):
@@ -120,32 +61,6 @@ def patch(data, n):
     return bytes(out)
 
 
-def main(argv):
-    if len(argv) < 2 or argv[1] not in ("set", "status"):
-        print(__doc__)
-        return 2
-    here = os.path.dirname(os.path.abspath(__file__))
-    default = os.path.join(here, "..", "..", "_work", "Data", "Scripts", "_compiled", "GOTHIC.DAT")
-    if argv[1] == "status":
-        path = argv[2] if len(argv) > 2 else default
-        print("xp multiplier = %d" % multiplier(open(path, "rb").read()))
-        return 0
-    n = int(argv[2])
-    path = argv[3] if len(argv) > 3 else default
-    backup = path + ".orig-backup"
-    if not os.path.exists(backup):
-        if multiplier(open(path, "rb").read()) != 1:
-            print("%s is already patched and no backup exists - restore it (GOG verify) first" % path)
-            return 1
-        shutil.copy2(path, backup)
-    patched = patch(open(backup, "rb").read(), n)
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(patched)
-    os.replace(tmp, path)
-    print("xp multiplier = %d (%s)" % (multiplier(patched), path))
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    print("Use tools/script_patch.py (it applies XP and weapon patches together from the backup).")
+    sys.exit(2)
