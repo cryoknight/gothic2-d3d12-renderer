@@ -24,7 +24,7 @@ Not covered by a pair: night, a building interior, water (user played through th
 | Save load | world kept (same world: no re-extraction), composites resume; `phase1b-session-final.log` 114 s |
 | Resolution change 1920x1080 -> 1680x1050 -> 1920x1080 | device and targets recreated, composites resume (128 s, 136 s) |
 | Alt-tab | user: fine |
-| Level change | **not exercised yet** - first thing to check next session (re-extraction, light learner reset) |
+| Level change (after the final-review fixes, 0e391c7) | Khorinis -> other level -> back: worlds 2 and 3 extracted and published (16 / 79 ms), g2render loaded each and released the previous level's textures (265, 81); user: works fine |
 | Long play | ~10 min cave session: 79080/79200 frames composited, 0 late fence signals, g2render ~4 ms/frame |
 
 ## Fixes found in the sessions
@@ -46,7 +46,6 @@ g2render cannot deliver within `[World] DeadlineMs` (20) falls back to the strea
 - Dynamic light (torches, fires, spells) is not on the g2render world: it draws the static light (day/night table)
   only, so a torch in a cave lights NPCs and objects (stream) but not the walls. The engine's per-vertex `lightDyn`
   holds it (light CSVs); carrying it, or computing dynamic lights per pixel, is next-phase lighting work.
-- Level change not yet run in game (see checks).
 
 ## Later (not Phase 1B)
 - Sharpness difference against the stream (texture filtering / mip selection).
