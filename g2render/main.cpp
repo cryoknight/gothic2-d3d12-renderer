@@ -66,6 +66,16 @@ int wmain(int argc, wchar_t** argv) {
     for (;;) {
         DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1000);
         if (w == WAIT_OBJECT_0) { RLog("parent exited"); break; }
+        if (w == WAIT_TIMEOUT && device && !failed && g2r::LastSignal() > g2r::SharedFenceCompleted()) {
+            // idle for a second while our last signal is still not complete: say what the queue is stuck on
+            static uint64_t reported = 0;
+            if (reported != g2r::LastSignal()) {
+                reported = g2r::LastSignal();
+                const HRESULT why = g2r::Device()->GetDeviceRemovedReason();
+                RLog("idle: signal %llu not complete (fence at %llu), device %08lX", (unsigned long long)g2r::LastSignal(),
+                     (unsigned long long)g2r::SharedFenceCompleted(), (unsigned long)why);
+            }
+        }
         if (w != WAIT_OBJECT_0 + 1) continue;
         const uint32_t seq = *(volatile uint32_t*)&c->frameSeq;
         MemoryBarrier();

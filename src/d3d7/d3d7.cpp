@@ -499,6 +499,18 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.colorOp[1] = tss[1][D3DTSS_COLOROP];
         if (!wd.blend)   // what the engine lights these vertices with this frame (Task 6 light tables)
             LightSampleStream(v, fvf == 0x242 ? 32 : 24, nv, 12, fvf == 0x242);
+        if (!wd.blend && LightDiagWanted(fvf == 0x242)) {   // Task 7 diagnostics: how the engine draws the world
+            char st[400];
+            snprintf(st, sizeof(st),
+                     "stage0 op %lu a1 %lu a2 %lu tci %lu tex %d aop %lu | stage1 op %lu a1 %lu a2 %lu tci %lu tex %d | lighting %lu "
+                     "ambient %08lX colorvertex %lu diffusesrc %lu tfactor %08lX alphatest %lu ref %lu",
+                     tss[0][D3DTSS_COLOROP], tss[0][D3DTSS_COLORARG1], tss[0][D3DTSS_COLORARG2], tss[0][D3DTSS_TEXCOORDINDEX], tex[0] != nullptr,
+                     tss[0][D3DTSS_ALPHAOP], tss[1][D3DTSS_COLOROP], tss[1][D3DTSS_COLORARG1], tss[1][D3DTSS_COLORARG2],
+                     tss[1][D3DTSS_TEXCOORDINDEX], tex[1] != nullptr, rs[D3DRENDERSTATE_LIGHTING], rs[D3DRENDERSTATE_AMBIENT],
+                     rs[D3DRENDERSTATE_COLORVERTEX], rs[D3DRENDERSTATE_DIFFUSEMATERIALSOURCE], rs[D3DRENDERSTATE_TEXTUREFACTOR],
+                     rs[D3DRENDERSTATE_ALPHATESTENABLE], rs[D3DRENDERSTATE_ALPHAREF]);
+            LightDiagLog(v, fvf == 0x242 ? 32 : 24, nv, fvf == 0x242, st);
+        }
         if (WorldFrameOnDraw(wd)) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;

@@ -149,13 +149,13 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             memcpy(o.nrm, wp.nrm[i], 12);
             o.uv[0] = wp.uv[i][0]; o.uv[1] = wp.uv[i][1];
             o.color = wp.lightStat[i];
-            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0);
             if (wp.lightmap) {
                 const float q[3] = {wp.pos[i][0] - wp.lmOrigin[0], wp.pos[i][1] - wp.lmOrigin[1], wp.pos[i][2] - wp.lmOrigin[2]};
                 o.lmuv[0] = q[0] * wp.lmRight[0] + q[1] * wp.lmRight[1] + q[2] * wp.lmRight[2];
                 o.lmuv[1] = q[0] * wp.lmUp[0] + q[1] * wp.lmUp[1] + q[2] * wp.lmUp[2];
                 o.lmIndex = (uint32_t)wp.lmTexture;
             }
+            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv);
             for (int a = 0; a < 3; ++a) {
                 if (o.pos[a] < bmin[a]) bmin[a] = o.pos[a];
                 if (o.pos[a] > bmax[a]) bmax[a] = o.pos[a];

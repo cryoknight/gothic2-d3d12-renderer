@@ -22,6 +22,8 @@ uint32_t g_outSeq = 0;
 uint64_t g_outSignal = 0;
 uint64_t g_pendingSignal = 0;      // acked, but g2render's fence signal had not completed: no packets until it has
 uint32_t g_lateSignals = 0;
+DWORD g_pendingSince = 0;
+bool g_pendingLogged = false;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];
@@ -67,9 +69,21 @@ bool StartFrame(const WorldDrawInfo& d) {
         if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
         g_outstanding = false;
         g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
+        g_pendingSince = GetTickCount();
+        g_pendingLogged = false;
     }
     if (g_pendingSignal) {
-        if (!rd::WaitWorldFence(g_pendingSignal, 0)) return false;
+        if (!rd::WaitWorldFence(g_pendingSignal, 0)) {
+            const DWORD waited = GetTickCount() - g_pendingSince;
+            if (waited > 2000 && !g_pendingLogged) {
+                g_pendingLogged = true;
+                Log("world: fence signal %llu still missing after %lu ms (fence at %llu)", (unsigned long long)g_pendingSignal,
+                    waited, (unsigned long long)rd::WorldFenceCompleted());
+            }
+            return false;
+        }
+        if (g_lateSignals <= 5)
+            Log("world: late fence signal %llu arrived after about %lu ms", (unsigned long long)g_pendingSignal, GetTickCount() - g_pendingSince);
         g_pendingSignal = 0;
     }
     if (!EnsureTargets(c)) return false;
@@ -107,6 +121,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     const DWORD spent = GetTickCount() - t0;
     if (!rd::WaitWorldFence(g_outSignal, spent < (DWORD)g_deadline ? (DWORD)g_deadline - spent : 1)) {
         g_pendingSignal = g_outSignal;
+        g_pendingSince = GetTickCount();
+        g_pendingLogged = false;
         ++g_lateSignals;
         LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
                  "the stream draws the world until it does", g_outSeq, g_deadline, (unsigned long long)rd::WorldFenceCompleted(),
@@ -139,8 +155,11 @@ bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 void WorldFrameBspBegin() {
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
-    if (++g_frames % 3600 == 0)
+    if (++g_frames % 3600 == 0 || g_frames == 300) {
         Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals", g_frames, g_composites, g_misses, g_lateSignals);
+        LightLogTables();
+        LightDiagRequest();
+    }
 }
 void WorldFrameBspEnd() {
     g_lastComposited = g_frame == Frame::Composited;

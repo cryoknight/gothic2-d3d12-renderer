@@ -13,6 +13,14 @@ const uint32_t* LightLut(int set);                           // 256 D3DCOLORs, a
 
 // Sampling the stream: world vertices are matched by exact position. A fixed 1/64 of positions is kept.
 bool LightKeepsPosition(const float pos[3]);
-void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped);
+void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv = nullptr,
+                         const float* lmuv = nullptr);
 // Learns from a draw's vertices (position at offset 0, diffuse at diffuseOffset); returns how many matched.
 int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped);
+
+// Diagnostics (Task 7): after LightDiagRequest, the next draw of each set logs up to 3 matched vertices - the
+// stream's diffuse and texture coordinates next to the world's lightStat, uv and lightmap uv - plus `state`.
+void LightDiagRequest();
+bool LightDiagWanted(bool lightmapped);
+void LightDiagLog(const uint8_t* v, uint32_t stride, uint32_t count, bool lightmapped, const char* state);
+void LightLogTables();   // a few entries of both tables and how many levels are learned

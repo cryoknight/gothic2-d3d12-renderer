@@ -1,5 +1,6 @@
 #include "world_light.h"
 #include <string.h>
+#include "common.h"
 #include <unordered_map>
 
 namespace {
@@ -16,7 +17,8 @@ struct KeyHash {
         return h;
     }
 };
-struct Entry { uint8_t level; bool lightmapped; };
+struct Entry { uint8_t level; bool lightmapped; uint32_t lightStat; float uv[2], lmuv[2]; };
+bool g_diagWant[2] = {false, false};
 
 std::unordered_map<Key, Entry, KeyHash> g_pos;
 uint32_t g_cur[2][256];          // learned colour per level (valid where g_has)
@@ -103,12 +105,15 @@ const uint32_t* LightLut(int set) { return g_lut[set ? 1 : 0]; }
 
 bool LightKeepsPosition(const float pos[3]) { return (KeyHash()(MakeKey(pos)) & 63) == 0; }
 
-void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped) {
+void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv, const float* lmuv) {
     if (!LightKeepsPosition(pos)) return;
     int lv = Ch(lightStat, 16);
     if (Ch(lightStat, 8) > lv) lv = Ch(lightStat, 8);
     if (Ch(lightStat, 0) > lv) lv = Ch(lightStat, 0);
-    g_pos[MakeKey(pos)] = Entry{(uint8_t)lv, lightmapped};
+    Entry e = {(uint8_t)lv, lightmapped, lightStat, {0, 0}, {0, 0}};
+    if (uv) { e.uv[0] = uv[0]; e.uv[1] = uv[1]; }
+    if (lmuv) { e.lmuv[0] = lmuv[0]; e.lmuv[1] = lmuv[1]; }
+    g_pos[MakeKey(pos)] = e;
 }
 
 int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped) {
@@ -127,4 +132,39 @@ int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_
         ++matched;
     }
     return matched;
+}
+
+void LightDiagRequest() { g_diagWant[0] = g_diagWant[1] = true; }
+bool LightDiagWanted(bool lightmapped) { return g_diagWant[lightmapped ? 1 : 0] && !g_pos.empty(); }
+
+void LightDiagLog(const uint8_t* v, uint32_t stride, uint32_t count, bool lightmapped, const char* state) {
+    if (!v || !LightDiagWanted(lightmapped)) return;
+    int shown = 0;
+    for (uint32_t i = 0; i < count && shown < 3; ++i) {
+        const uint8_t* p = v + (size_t)i * stride;
+        float pos[3], t[4] = {0, 0, 0, 0};
+        memcpy(pos, p, 12);
+        if (!LightKeepsPosition(pos)) continue;
+        auto it = g_pos.find(MakeKey(pos));
+        if (it == g_pos.end()) continue;
+        uint32_t dif;
+        memcpy(&dif, p + 12, 4);
+        memcpy(t, p + 16, lightmapped ? 16 : 8);
+        const Entry& e = it->second;
+        if (!shown) Log("light diag %s: %s", lightmapped ? "lightmapped (242)" : "vertex-lit (142)", state);
+        Log("light diag   pos (%.0f %.0f %.0f): stream diffuse %08X uv (%.4f %.4f) uv1 (%.4f %.4f) | world lightStat %08X%s uv (%.4f %.4f) lmuv (%.4f %.4f) lut %08X",
+            pos[0], pos[1], pos[2], dif, t[0], t[1], t[2], t[3], e.lightStat, e.lightmapped ? " (lightmapped)" : "", e.uv[0], e.uv[1],
+            e.lmuv[0], e.lmuv[1], g_lut[lightmapped ? 1 : 0][e.level]);
+        ++shown;
+    }
+    if (shown) g_diagWant[lightmapped ? 1 : 0] = false;
+}
+
+void LightLogTables() {
+    for (int s = 0; s < 2; ++s) {
+        int n = 0;
+        for (int i = 0; i < 256; ++i) n += g_has[s][i];
+        Log("light table %d (%s): %d levels learned; 0:%08X 32:%08X 64:%08X 128:%08X 192:%08X 255:%08X", s, s ? "lightmapped" : "vertex-lit", n,
+            g_lut[s][0], g_lut[s][32], g_lut[s][64], g_lut[s][128], g_lut[s][192], g_lut[s][255]);
+    }
 }

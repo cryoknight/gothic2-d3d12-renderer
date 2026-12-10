@@ -321,6 +321,9 @@ bool OpenFence(uint32_t pid) {
     return SUCCEEDED(hr);
 }
 bool HasFence() { return g_shared != nullptr; }
+uint64_t g_lastSignal = 0;
+uint64_t LastSignal() { return g_lastSignal; }
+uint64_t SharedFenceCompleted() { return g_shared ? g_shared->GetCompletedValue() : 0; }
 uint32_t TargetWidth() { return g_w; }
 uint32_t TargetHeight() { return g_h; }
 uint32_t LoadedWorldSeq() { return g_worldSeq; }
@@ -478,7 +481,11 @@ bool RenderFrame(const FramePacket& p) {
     }
     if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
     Submit();
-    if (g_shared && p.fenceSignal) Queue()->Signal(g_shared.Get(), p.fenceSignal);
+    if (g_shared && p.fenceSignal) {
+        const HRESULT hr = Queue()->Signal(g_shared.Get(), p.fenceSignal);
+        if (FAILED(hr)) RLog("frame %u: shared fence Signal(%llu) failed %08lX", p.frameSeq, (unsigned long long)p.fenceSignal, (unsigned long)hr);
+        g_lastSignal = p.fenceSignal;
+    }
     return targets;
 }
 

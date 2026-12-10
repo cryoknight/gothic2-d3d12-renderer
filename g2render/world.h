@@ -9,6 +9,9 @@ namespace g2r {
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h);
 bool OpenFence(uint32_t pid);    // Local\g2r_<pid>_fence (ddraw.dll's shared fence)
 bool HasFence();
+// Diagnostics: the last value RenderFrame signalled and the shared fence's completed value.
+uint64_t LastSignal();
+uint64_t SharedFenceCompleted();
 uint32_t TargetWidth();
 uint32_t TargetHeight();
 // Uploads the world in region[0, cap) unless it is already loaded. False (the previous world stays) when the header is
