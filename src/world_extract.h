@@ -11,8 +11,12 @@
 // blob nor *out is touched. On success *out is a copy of the header, worldSeq one higher than the last success.
 bool WorldExtract(void* bspTree, uint8_t* blob, size_t cap, WorldHeader* out);
 
-// Called at zCBspTree::Render entry with [World] Source=engine: extracts a new level's world into the link's
-// blob once, registers its textures with the texture feed and publishes ControlBlock::worldSeq.
-void WorldOnBspRender(void* bspTree);
+// Publishes bspTree's world into world[0, cap) and c->worldSeq. True when bspTree is the published world (extracted
+// now or earlier). A new tree first sets c->worldSeq = 0, so the previous level is never composited; a tree that
+// failed to extract is not retried (false until another tree comes); trees under minPolys are not the world.
+bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, int minPolys);
+// Called at zCBspTree::Render entry with [World] Source=engine: WorldPublish into the link's blob (minPolys 1000).
+// True when this tree's draws may be replaced by g2render's world (pass it to WorldFrameBspBegin).
+bool WorldOnBspRender(void* bspTree);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();

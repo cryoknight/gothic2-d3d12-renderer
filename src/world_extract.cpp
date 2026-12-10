@@ -17,9 +17,14 @@ constexpr size_t Tex_Flags = 0x88;
 constexpr uint32_t TexFlag_HasAlpha = 0x1;
 
 uint32_t g_seq = 0;
-const void* g_lastTree = nullptr;
-uintptr_t g_lastList = 0;
-int g_lastCount = -1;
+struct TreeKey {
+    const void* tree = nullptr;
+    uintptr_t list = 0;
+    int n = -1;
+    bool operator==(const TreeKey& o) const { return tree == o.tree && list == o.list && n == o.n; }
+};
+TreeKey g_tried;       // the last tree extraction was attempted for (not retried every frame when it failed)
+TreeKey g_published;   // the tree whose world ControlBlock::worldSeq names
 
 template <class T> T At(const void* base, size_t off) { T v; memcpy(&v, (const uint8_t*)base + off, sizeof(T)); return v; }
 
@@ -182,27 +187,38 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
-void WorldOnBspRender(void* tree) {
-    uintptr_t list = 0;
-    int n = 0;
-    if (!ReadTree(tree, &list, &n) || n < 1000) return;   // menus and tiny trees: nothing to do
-    if (tree == g_lastTree && list == g_lastList && n == g_lastCount) return;
-    if (!LinkAlive()) return;
-    g_lastTree = tree; g_lastList = list; g_lastCount = n;
-    size_t size = 0;
-    uint8_t* blob = LinkBlob(&size);
-    const size_t ring = (size_t)G2TexRingRegion(size);
+bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int minPolys) {
+    TreeKey k;
+    k.tree = tree;
+    if (!c || !ReadTree(tree, &k.list, &k.n) || k.n < minPolys) return false;   // menus and small trees: not the world
+    if (k == g_published) return true;
+    if (k == g_tried) return false;            // this tree failed to extract: the stream draws it
+    // a new level: withdraw the old world first, so g2render's copy of it can never be composited under this camera
+    c->worldSeq = 0;
+    MemoryBarrier();
+    g_published = TreeKey();
+    g_tried = k;
     WorldHeader h;
     const DWORD t0 = GetTickCount();
-    if (!WorldExtract(tree, blob + ring, size - ring, &h)) return;
+    if (!WorldExtract(tree, world, cap, &h)) return false;
     TextureFeedReset();
-    const WorldMaterial* mats = (const WorldMaterial*)(blob + ring + h.matOffset);
-    const WorldGroup* groups = (const WorldGroup*)(blob + ring + h.groupOffset);
+    const WorldMaterial* mats = (const WorldMaterial*)(world + h.matOffset);
+    const WorldGroup* groups = (const WorldGroup*)(world + h.groupOffset);
     for (uint32_t i = 0; i < h.matCount; ++i) if (mats[i].texId) TextureFeedTrack(mats[i].texId);
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
     MemoryBarrier();
-    LinkControl()->worldSeq = h.worldSeq;
+    c->worldSeq = h.worldSeq;
+    g_published = k;
     Log("world: published world %u in %lu ms", h.worldSeq, GetTickCount() - t0);
+    return true;
 }
 
-void WorldForget() { g_lastTree = nullptr; g_lastList = 0; g_lastCount = -1; }
+bool WorldOnBspRender(void* tree) {
+    if (!LinkAlive()) return false;
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    const size_t ring = (size_t)G2TexRingRegion(size);
+    return WorldPublish(tree, blob + ring, size - ring, LinkControl(), 1000);
+}
+
+void WorldForget() { g_tried = TreeKey(); g_published = TreeKey(); }

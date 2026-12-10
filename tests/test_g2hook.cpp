@@ -668,6 +668,25 @@ static void test_world_change_replaces_blob() {
     CHECK(((const WorldHeader*)blob.data())->worldSeq == h2.worldSeq);
 }
 
+// Final review: a level whose extraction fails must not leave the previous level's world published (g2render
+// would composite it under the new level's camera); the published tree is the only one that composites.
+static void test_failed_extraction_unpublishes_previous_world() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(c.worldSeq != 0);
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));          // same tree: still the world
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), 64, &c, 1));                   // new level does not fit
+    CHECK(c.worldSeq == 0);                                                    // the old one is withdrawn
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
+    CHECK(c.worldSeq == 0);
+    CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
 struct FakeSurf { uint32_t px[4]; };
 static bool FakeReader(void* s, TexRecord* r, std::vector<uint8_t>* bytes) {
     auto f = (FakeSurf*)s;
@@ -947,6 +966,7 @@ int main() {
     RUN(test_light_ignores_positions_shared_by_different_levels);
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
+    RUN(test_failed_extraction_unpublishes_previous_world);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

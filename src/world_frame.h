@@ -34,7 +34,9 @@ struct WorldDrawInfo {
 // ops null: the real link. deadlineMs <= 0 turns the driver off.
 void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
 bool WorldFrameEnabled();
-void WorldFrameBspBegin();   // zCBspTree::Render entry: the frame may composite once
+// zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
+// not extract): this render's draws all stay on the stream.
+void WorldFrameBspBegin(bool publishedWorld = true);
 void WorldFrameBspEnd();
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets

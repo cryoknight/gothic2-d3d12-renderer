@@ -415,6 +415,18 @@ static int LogCount(const char* needle) {
     return c;
 }
 
+// Final review: a second zCBspTree rendered in the frame (not the published world) must neither send a packet nor
+// have its draws dropped.
+static void test_unpublished_tree_does_not_composite() {
+    ResetFake(7, 7);
+    Clear(0xFF000000);
+    WorldFrameBspBegin(false);
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    CHECK(g_sent == 0);
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameLastComposited());
+}
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -556,6 +568,7 @@ int main() {
     RUN(test_shared_world_targets_open_in_x64);
     RUN(test_composite_writes_depth);
     RUN(test_composite_keeps_sky_where_no_world);
+    RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);

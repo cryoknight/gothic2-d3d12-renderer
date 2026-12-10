@@ -28,10 +28,11 @@ uint32_t g_timed = 0;
 bool g_pendingLogged = false;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
-uint32_t g_texOp[2][2];
-uint32_t g_texSrc[2][2];
-uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)           // 1 material texture, 2 lightmap (FramePacket::texSrc)
-bool g_forceStream = false, g_lastComposited = false;            // last colour ops seen on vertex-lit / lightmapped world draws
+uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
+uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
+uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
+bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
+bool g_forceStream = false, g_lastComposited = false;
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -162,7 +163,9 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
-void WorldFrameBspBegin() {
+void WorldFrameBspBegin(bool publishedWorld) {
+    g_bspIsWorld = publishedWorld;
+    if (!publishedWorld) return;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
@@ -176,6 +179,7 @@ void WorldFrameBspBegin() {
     }
 }
 void WorldFrameBspEnd() {
+    if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
     g_lastComposited = g_frame == Frame::Composited;
     g_frame = Frame::Idle;
     LightFrameEnd();
@@ -186,7 +190,7 @@ void WorldFrameForceStreamOnce() { g_forceStream = true; }
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
-    if (!WorldFrameEnabled() || !d.inBsp || blends || !IsWorldFvf(d.fvf)) return false;
+    if (!WorldFrameEnabled() || !d.inBsp || !g_bspIsWorld || blends || !IsWorldFvf(d.fvf)) return false;
     if (d.alphaRef) g_alphaRef = d.alphaRef;
     const int set = d.fvf == 0x242 ? 1 : 0;
     g_texOp[set][0] = d.colorOp[0];

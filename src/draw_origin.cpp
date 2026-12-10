@@ -40,7 +40,7 @@ void __fastcall D_WorldRender(void* self, void*, void* cam) {
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
 void __fastcall D_BspRender(void* self, void*) {
-    if (g_engineWorld) { WorldOnBspRender(self); WorldFrameBspBegin(); }
+    if (g_engineWorld) WorldFrameBspBegin(WorldOnBspRender(self));
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
         g_dumpedTree = self;
