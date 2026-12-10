@@ -986,25 +986,22 @@ static void test_progmesh_reads_fake_mesh() {
     CHECK(!ReadProgMesh(nullptr, &v));
 }
 
-static void test_find_class_vtable() {
-    // a fake image: a zCClassDef (zSTRING at +0: chars pointer at +8), a getter "mov eax, imm32; ret", a vtable
-    static char name[] = "zCProgMeshProto";
-    alignas(4) static uint8_t image[256] = {};
-    uint8_t* classDef = image + 16;
-    const uint32_t namePtr = (uint32_t)(uintptr_t)name;
-    memcpy(classDef + 8, &namePtr, 4);
-    const uint32_t nameLen = (uint32_t)strlen(name);   // zSTRING length at +0x0C
-    memcpy(classDef + 0x0C, &nameLen, 4);
-    uint8_t* getter = image + 96;
-    getter[0] = 0xB8;
-    const uint32_t cd = (uint32_t)(uintptr_t)classDef;
-    memcpy(getter + 1, &cd, 4);
-    getter[5] = 0xC3;
-    uint8_t* vtbl = image + 128;
-    const uint32_t g = (uint32_t)(uintptr_t)getter;
-    memcpy(vtbl, &g, 4);
-    CHECK(FindClassVtable(image, sizeof(image), "zCProgMeshProto") == (uintptr_t)vtbl);
-    CHECK(FindClassVtable(image, sizeof(image), "zCVobLight") == 0);
+static void test_vtable_rtti_name() {
+    // MSVC RTTI: vtable[-1] = complete object locator {sig 0, offset, cdOffset, type descriptor*};
+    // type descriptor = {vftable*, spare, ".?AV<class>@@"}
+    alignas(4) static uint8_t td[32] = {};
+    memcpy(td + 8, ".?AVzCProgMeshProto@@", 22);
+    alignas(4) static uint32_t col[5] = {0, 0, 0, 0, 0};
+    col[3] = (uint32_t)(uintptr_t)td;
+    alignas(4) static uint32_t mem[4] = {0, 0x11111111, 0x22222222, 0};
+    mem[0] = (uint32_t)(uintptr_t)col;
+    const void* vt = &mem[1];
+    char name[64];
+    CHECK(VtableRttiName(vt, name, sizeof(name)) && strcmp(name, ".?AVzCProgMeshProto@@") == 0);
+    col[0] = 1;                                     // not a locator signature
+    CHECK(!VtableRttiName(vt, name, sizeof(name)));
+    col[0] = 0;
+    CHECK(!VtableRttiName(nullptr, name, sizeof(name)));
 }
 
 int main() {
@@ -1055,7 +1052,7 @@ int main() {
     RUN(test_failed_extraction_unpublishes_previous_world);
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);
-    RUN(test_find_class_vtable);
+    RUN(test_vtable_rtti_name);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

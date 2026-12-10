@@ -42,9 +42,9 @@ const void* CurrentStaticVisual();
 const void* CurrentStaticVob();
 void VisualMarkerReset();
 
-// Finds, inside image[0, size), the vtable whose slot 0 is "mov eax, imm32; ret" with imm32 a zCClassDef named
-// className (zSTRING at +0: characters pointer at +8). 0 if none. The exe: base = module handle, size = SizeOfImage.
-uintptr_t FindClassVtable(const void* image, size_t size, const char* className);
+// MSVC RTTI type name of a vtable (".?AV<class>@@"), read from the complete object locator at vtable[-1]. Static
+// data in the exe: valid from load, unlike the engine's zCClassDef names (built by the exe's startup code). Fault-safe.
+bool VtableRttiName(const void* vtable, char* buf, size_t cap);
 
 // [Debug] VobProbe=1 (D3D12 mode, known build): hook, dump, logs. Called once at init.
 void VobProbeInstall();

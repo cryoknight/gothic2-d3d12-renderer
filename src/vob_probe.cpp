@@ -115,24 +115,18 @@ const void* CurrentStaticVisual() { return g_marks.empty() ? nullptr : g_marks.b
 const void* CurrentStaticVob() { return g_marks.empty() ? nullptr : g_marks.back().vob; }
 void VisualMarkerReset() { g_marks.clear(); }
 
-uintptr_t FindClassVtable(const void* image, size_t size, const char* className) {
-    const uint8_t* base = (const uint8_t*)image;
-    const uintptr_t lo = (uintptr_t)base, hi = lo + size;
-    char name[64];
+bool VtableRttiName(const void* vtable, char* buf, size_t cap) {
+    if (!vtable || !buf || cap < 2) return false;
+    buf[0] = 0;
     __try {
-    for (size_t off = 0; off + 4 <= size; off += 4) {
-        uint32_t fn;
-        memcpy(&fn, base + off, 4);
-        if (fn < lo || fn + 6 > hi) continue;
-        const uint8_t* code = (const uint8_t*)(uintptr_t)fn;
-        if (code[0] != 0xB8 || code[5] != 0xC3) continue;
-        uint32_t cd;
-        memcpy(&cd, code + 1, 4);
-        if (cd < lo || cd + 0x14 > hi) continue;
-        if (ReadZString((const void*)(uintptr_t)cd, name, sizeof(name)) && strcmp(name, className) == 0) return lo + off;
-    }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-    return 0;
+        const uint32_t* col = ((const uint32_t* const*)vtable)[-1];
+        if (!col || col[0] != 0) return false;   // locator signature 0 (x86)
+        const char* name = (const char*)(uintptr_t)col[3] + 8;
+        size_t n = 0;
+        while (n + 1 < cap && name[n]) { buf[n] = name[n]; ++n; }
+        buf[n] = 0;
+        return n > 4 && strncmp(buf, ".?AV", 4) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { buf[0] = 0; return false; }
 }
 
 void VobProbeDumpMeshes() {
@@ -184,15 +178,14 @@ void VobProbeDumpMeshes() {
 }
 
 void VobProbeInstall() {
-    HMODULE exe = GetModuleHandleW(nullptr);
-    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)exe;
-    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const uint8_t*)exe + dos->e_lfanew);
     // 2.6 fix: RTTI locator 0x847D90 -> vtable 0x8329CC; slot 4 = Render(zTRenderContext&) at 0x5C9470 (ends "ret 4").
-    // The runtime scan must agree with both, or the probe stays off.
+    // The vtable's RTTI name and slot 4 must both match, or the probe stays off.
     constexpr uintptr_t kVtable = 0x008329CC, kRender = 0x005C9470;
-    const uintptr_t vt = FindClassVtable(exe, nt->OptionalHeader.SizeOfImage, "zCProgMeshProto");
-    if (vt != kVtable || ((void**)kVtable)[kRenderSlot] != (void*)kRender) {
-        Log("vobprobe: zCProgMeshProto vtable scan found %08X (expected %08X) - probe off", (unsigned)vt, (unsigned)kVtable);
+    const uintptr_t vt = kVtable;
+    char rtti[64] = "";
+    if (!VtableRttiName((const void*)vt, rtti, sizeof(rtti)) || strcmp(rtti, ".?AVzCProgMeshProto@@") != 0 ||
+        ((void**)vt)[kRenderSlot] != (void*)kRender) {
+        Log("vobprobe: vtable %08X is '%s', not zCProgMeshProto with Render at %08X - probe off", (unsigned)vt, rtti, (unsigned)kRender);
         return;
     }
     void** slot = (void**)vt + kRenderSlot;
