@@ -9,6 +9,7 @@
 #include "texture_feed.h"
 #include "world_frame.h"
 #include "world_light.h"
+#include "vob_probe.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -35,6 +36,7 @@ static void PresentFrame() {
                 const std::wstring engineBmp = SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
                 if (!engineBmp.empty())   // the stream frame that follows also dumps how the engine lit each sampled vertex
                     LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
+                VobProbeDumpMeshes();   // [Debug] VobProbe: the meshes seen so far (once)
                 WorldFrameForceStreamOnce();
             } else SaveSnapshot(px.data(), w, h);
         }
@@ -44,6 +46,7 @@ static void PresentFrame() {
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
     DrawOriginOnFrame();
+    VobProbeOnFrame();
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages
 }
 

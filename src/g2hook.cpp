@@ -14,6 +14,7 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "render_link.h"
+#include "vob_probe.h"
 #include "world_frame.h"
 #include <string.h>
 #include <wchar.h>
@@ -59,6 +60,7 @@ static void InitOnce() {
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && IniInt("Debug", "VobProbe", 0)) VobProbeInstall();
     G2HookInitWithChecksum(checksum);
 }
 

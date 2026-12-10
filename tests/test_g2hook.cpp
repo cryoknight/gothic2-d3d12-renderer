@@ -20,6 +20,7 @@
 #include "world_dump.h"
 #include "world_extract.h"
 #include "texture_feed.h"
+#include "vob_probe.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -921,6 +922,91 @@ static void test_light_dump_notes_draws_with_world_vertex_count() {
     printf("  %s", text);
 }
 
+// ---- Phase 1C Task 1
+static void test_visual_marker_nests() {
+    VisualMarkerReset();
+    int vobA, visA, vobB, visB;
+    CHECK(CurrentStaticVisual() == nullptr);
+    VisualMarkerPush(&vobA, &visA);
+    VisualMarkerPush(&vobB, &visB);
+    CHECK(CurrentStaticVisual() == &visB && CurrentStaticVob() == &vobB);
+    VisualMarkerPop();
+    CHECK(CurrentStaticVisual() == &visA && CurrentStaticVob() == &vobA);
+    VisualMarkerPop();
+    CHECK(CurrentStaticVisual() == nullptr);
+    VisualMarkerPop();   // unbalanced pop: stays empty
+    CHECK(CurrentStaticVisual() == nullptr);
+}
+
+struct FakeProgMesh {   // zCProgMeshProto with one submesh: a quad of 4 positions, 2 triangles, 4 wedges
+    alignas(4) uint8_t proto[0x100] = {};
+    alignas(4) uint8_t sub[pm::Sub_Size] = {};
+    float pos[4][3] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}};
+    float nrm[4][3] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    uint16_t tri[6] = {0, 1, 2, 0, 2, 3};
+    alignas(4) uint8_t wedge[4][pm::Wedge_Size] = {};
+    FakeProgMesh() {
+        auto put = [](uint8_t* b, size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
+        put(proto, pm::Proto_Positions, (uint32_t)(uintptr_t)pos); put(proto, pm::Proto_NumPositions, 4);
+        put(proto, pm::Proto_Normals, (uint32_t)(uintptr_t)nrm); put(proto, pm::Proto_NumNormals, 4);
+        put(proto, pm::Proto_Submeshes, (uint32_t)(uintptr_t)sub); put(proto, pm::Proto_NumSubmeshes, 1);
+        put(sub, pm::Sub_Material, 0x5150);
+        put(sub, pm::Sub_Tris, (uint32_t)(uintptr_t)tri); put(sub, pm::Sub_NumTris, 2);
+        put(sub, pm::Sub_Wedges, (uint32_t)(uintptr_t)wedge); put(sub, pm::Sub_NumWedges, 4);
+        for (int i = 0; i < 4; ++i) {
+            const float uv[2] = {(float)(i == 1 || i == 2), (float)(i >= 2)};
+            memcpy(wedge[i] + pm::Wedge_Normal, nrm[i], 12);
+            memcpy(wedge[i] + pm::Wedge_Uv, uv, 8);
+            const uint16_t p = (uint16_t)(3 - i);   // wedge i uses position 3-i
+            memcpy(wedge[i] + pm::Wedge_Pos, &p, 2);
+        }
+    }
+};
+
+static void test_progmesh_reads_fake_mesh() {
+    FakeProgMesh m;
+    ProgMeshView v;
+    CHECK(ReadProgMesh(m.proto, &v));
+    CHECK(v.numPos == 4 && v.numSub == 1);
+    CHECK(v.pos[3 * 2 + 0] == 100.0f && v.pos[3 * 2 + 1] == 100.0f);
+    CHECK(v.sub[0].material == 0x5150 && v.sub[0].numTri == 2 && v.sub[0].numWedge == 4);
+    CHECK(v.sub[0].tri[5] == 3);
+    uint16_t p;
+    memcpy(&p, v.sub[0].wedge + 1 * pm::Wedge_Size + pm::Wedge_Pos, 2);
+    CHECK(p == 2);
+    float uv[2];
+    memcpy(uv, v.sub[0].wedge + 2 * pm::Wedge_Size + pm::Wedge_Uv, 8);
+    CHECK(uv[0] == 1.0f && uv[1] == 1.0f);
+    m.tri[4] = 9;                                   // wedge 9 of 4
+    CHECK(!ReadProgMesh(m.proto, &v));
+    m.tri[4] = 2;
+    const uint16_t bad = 7;                         // position 7 of 4
+    memcpy(m.wedge[0] + pm::Wedge_Pos, &bad, 2);
+    CHECK(!ReadProgMesh(m.proto, &v));
+    CHECK(!ReadProgMesh(nullptr, &v));
+}
+
+static void test_find_class_vtable() {
+    // a fake image: a zCClassDef (zSTRING at +0: chars pointer at +8), a getter "mov eax, imm32; ret", a vtable
+    static char name[] = "zCProgMeshProto";
+    alignas(4) static uint8_t image[256] = {};
+    uint8_t* classDef = image + 16;
+    const uint32_t namePtr = (uint32_t)(uintptr_t)name;
+    memcpy(classDef + 8, &namePtr, 4);
+    const uint32_t nameLen = (uint32_t)strlen(name);   // zSTRING length at +0x0C
+    memcpy(classDef + 0x0C, &nameLen, 4);
+    uint8_t* getter = image + 96;
+    getter[0] = 0xB8;
+    const uint32_t cd = (uint32_t)(uintptr_t)classDef;
+    memcpy(getter + 1, &cd, 4);
+    getter[5] = 0xC3;
+    uint8_t* vtbl = image + 128;
+    const uint32_t g = (uint32_t)(uintptr_t)getter;
+    memcpy(vtbl, &g, 4);
+    CHECK(FindClassVtable(image, sizeof(image), "zCProgMeshProto") == (uintptr_t)vtbl);
+    CHECK(FindClassVtable(image, sizeof(image), "zCVobLight") == 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -967,6 +1053,9 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_visual_marker_nests);
+    RUN(test_progmesh_reads_fake_mesh);
+    RUN(test_find_class_vtable);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

@@ -148,6 +148,11 @@ static void OpenPendingDump() {
 
 bool LightDumpActive() { return g_dumpPath[0] != 0 || g_dump != nullptr; }
 
+void LightDumpLine(const char* line) {
+    OpenPendingDump();
+    if (g_dump && line) fprintf(g_dump, "%s\n", line);
+}
+
 void LightDumpDraw(const uint8_t* v, uint32_t stride, uint32_t count, const char* state) {
     OpenPendingDump();
     if (!g_dump || !v) return;

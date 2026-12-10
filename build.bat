@@ -12,7 +12,7 @@ pushd "%ROOT%build"
 cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
    "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" "%ROOT%src\d3d7_trace.cpp" ^
    "%ROOT%src\renderer_mode.cpp" "%ROOT%src\d3d7\exports7.cpp" "%ROOT%src\d3d7\ddraw7.cpp" "%ROOT%src\d3d7\d3d7.cpp" "%ROOT%src\d3d7\fvf.cpp" "%ROOT%src\d3d7\pixfmt.cpp" ^
-   "%ROOT%src\d3d7\window.cpp" "%ROOT%src\snapshot.cpp" "%ROOT%src\gog_snapshot.cpp" "%ROOT%src\d3d7\video_scale.cpp" "%ROOT%src\iat.cpp" "%ROOT%src\focus_guard.cpp" "%ROOT%src\draw_origin.cpp" "%ROOT%src\world_dump.cpp" "%ROOT%src\world_extract.cpp" "%ROOT%src\texture_feed.cpp" "%ROOT%src\render_link.cpp" "%ROOT%src\world_frame.cpp" "%ROOT%src\camera_view.cpp" "%ROOT%src\world_light.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   "%ROOT%src\d3d7\window.cpp" "%ROOT%src\snapshot.cpp" "%ROOT%src\gog_snapshot.cpp" "%ROOT%src\d3d7\video_scale.cpp" "%ROOT%src\iat.cpp" "%ROOT%src\focus_guard.cpp" "%ROOT%src\draw_origin.cpp" "%ROOT%src\world_dump.cpp" "%ROOT%src\world_extract.cpp" "%ROOT%src\texture_feed.cpp" "%ROOT%src\render_link.cpp" "%ROOT%src\world_frame.cpp" "%ROOT%src\camera_view.cpp" "%ROOT%src\world_light.cpp" "%ROOT%src\vob_probe.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
    /LD /Fe:ddraw.dll /link /DEF:"%ROOT%ddraw.def" /MACHINE:X86 /LARGEADDRESSAWARE /MAP:ddraw.map user32.lib gdi32.lib dxguid.lib d3d12.lib dxgi.lib
 if errorlevel 1 ( popd & exit /b 1 )
 popd
