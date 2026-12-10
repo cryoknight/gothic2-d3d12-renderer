@@ -39,6 +39,10 @@ bool g_has[2][256];
 uint32_t g_frameMin[2][256];     // this frame's per-channel minimum (valid where g_seen)
 bool g_seen[2][256];
 uint32_t g_lut[2][256];
+// Set 0 (vertex-lit): the engine draws lightStat x the sky's light colour, so one per-channel scale (colour at level
+// 255, may exceed 255) describes every level - levels off screen follow the sky with the rest (session 1C-2).
+float g_scale[3];
+bool g_hasScale;
 
 Key MakeKey(const float p[3]) {
     Key k;
@@ -85,9 +89,35 @@ void BuildLut(int s) {
         g_lut[s][i] = Lerp(g_cur[s][prev], g_cur[s][next], i - prev, next - prev);
     }
 }
+
+// This frame's scale from the per-level minima: the darkest estimate over levels >= 16 (low levels round badly),
+// skipping saturated samples, which hide how bright the sky is.
+bool FrameScale(float out[3]) {
+    const int sh[3] = {16, 8, 0};
+    bool any = false;
+    for (int pass = 0; pass < 2 && !any; ++pass) {
+        for (int i = 1; i < 256; ++i) {
+            if (!g_seen[0][i] || (pass == 0 && i < 16)) continue;
+            const uint32_t c = g_frameMin[0][i];
+            if (Ch(c, 16) == 255 || Ch(c, 8) == 255 || Ch(c, 0) == 255) continue;
+            for (int k = 0; k < 3; ++k) {
+                const float e = Ch(c, sh[k]) * 255.0f / i;
+                out[k] = any && out[k] < e ? out[k] : e;
+            }
+            any = true;
+        }
+    }
+    return any;
+}
+void BuildScaleLut() {
+    for (int i = 0; i < 256; ++i)
+        g_lut[0][i] = Rgb((int)(g_scale[0] * i / 255.0f + 0.5f), (int)(g_scale[1] * i / 255.0f + 0.5f),
+                          (int)(g_scale[2] * i / 255.0f + 0.5f));
+}
 }  // namespace
 
 void LightReset() {
+    g_hasScale = false;
     g_pos.clear();
     memset(g_has, 0, sizeof(g_has));
     memset(g_seen, 0, sizeof(g_seen));
@@ -104,7 +134,15 @@ void LightDumpNextFrame(const wchar_t* path) { wcsncpy_s(g_dumpPath, path ? path
 
 void LightFrameEnd() {
     if (g_dump) { fclose(g_dump); g_dump = nullptr; }
-    for (int s = 0; s < 2; ++s) {
+    float fs[3];
+    if (FrameScale(fs)) {
+        for (int k = 0; k < 3; ++k)   // darker at once, brighter 1/16 of the way (torch-lit samples barely move it)
+            g_scale[k] = !g_hasScale || fs[k] <= g_scale[k] ? fs[k] : g_scale[k] + (fs[k] - g_scale[k]) / 16.0f;
+        g_hasScale = true;
+        BuildScaleLut();
+    }
+    for (int i = 0; i < 256; ++i) g_seen[0][i] = false;
+    for (int s = 1; s < 2; ++s) {
         bool changed = false;
         for (int i = 0; i < 256; ++i) {
             if (!g_seen[s][i]) continue;
@@ -221,6 +259,7 @@ void LightLogTables() {
     for (int s = 0; s < 2; ++s) {
         int n = 0;
         for (int i = 0; i < 256; ++i) n += g_has[s][i];
+        if (s == 0) n = g_hasScale ? 256 : 0;   // one sky scale covers every level
         Log("light table %d (%s): %d levels learned; 0:%08X 32:%08X 64:%08X 128:%08X 192:%08X 255:%08X", s, s ? "lightmapped" : "vertex-lit", n,
             g_lut[s][0], g_lut[s][32], g_lut[s][64], g_lut[s][128], g_lut[s][192], g_lut[s][255]);
     }

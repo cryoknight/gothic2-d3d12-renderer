@@ -800,6 +800,23 @@ static void test_light_learner_tracks_min_and_rises_slowly() {
     CHECK(LightLut(1)[0x40] == 0);                         // the lightmapped table is separate
 }
 
+// Session 1C-2 (dusk): the engine draws vertex-lit world colour = lightStat x the sky's light colour. Levels not seen
+// since daytime kept their day colour (64 -> 403F3B next to 128 -> 141E64), so patches of ground stayed lit at night.
+// Levels must follow the sky together.
+static void test_light_unseen_levels_follow_the_sky() {
+    LightReset();
+    LightLearn(0, 0x40, 0xFF403F3B);                       // day
+    LightLearn(0, 0x80, 0xFF807D75);
+    LightFrameEnd();
+    for (int f = 0; f < 4; ++f) {                          // night: only level 0x80 is on screen
+        LightLearn(0, 0x80, 0xFF141E64);
+        LightFrameEnd();
+    }
+    const uint32_t c = LightLut(0)[0x40];
+    printf("  lut[0x40] %08X\n", c);
+    CHECK(Chan(c, 16) <= 0x0B && Chan(c, 8) <= 0x10 && Chan(c, 0) >= 0x30 && Chan(c, 0) <= 0x33);
+}
+
 static void test_light_learner_fills_gaps() {
     LightReset();
     LightLearn(0, 0x20, 0xFF200000);
@@ -1321,6 +1338,7 @@ int main() {
     RUN(test_texture_ring_full_defers);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
+    RUN(test_light_unseen_levels_follow_the_sky);
     RUN(test_light_learner_fills_gaps);
     RUN(test_light_samples_match_world_positions);
     RUN(test_light_ignores_positions_shared_by_different_levels);

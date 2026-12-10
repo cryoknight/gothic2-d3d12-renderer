@@ -1,6 +1,7 @@
 // Learns how the engine lights the static world this frame: lightStat intensity (0..255, max channel of the
 // polygon vertex's static light) -> the colour the engine actually draws that vertex with (the stream's diffuse).
 // The engine maps static light through the sky controller's day/night table and adds dynamic lights on top; the
+// vertex-lit set is one per-channel sky scale (colour = level x scale, session 1C-2); the lightmapped set
 // learner keeps the per-level minimum (dynamic lights only brighten), follows darkening at once and rises slowly,
 // so torch-lit samples barely move it. Set 0: vertex-lit polygons (fvf 0x142), set 1: lightmapped (0x242).
 #pragma once
