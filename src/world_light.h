@@ -13,8 +13,9 @@ const uint32_t* LightLut(int set);                           // 256 D3DCOLORs, a
 
 // Sampling the stream: world vertices are matched by exact position. A fixed 1/64 of positions is kept.
 bool LightKeepsPosition(const float pos[3]);
+// feature: the vertex's zCVertFeature in the game (diagnostics read its current lightStat / lightDyn), may be null
 void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv = nullptr,
-                         const float* lmuv = nullptr);
+                         const float* lmuv = nullptr, const void* feature = nullptr);
 // Learns from a draw's vertices (position at offset 0, diffuse at diffuseOffset); returns how many matched.
 int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped);
 
@@ -23,4 +24,7 @@ int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_
 void LightDiagRequest();
 bool LightDiagWanted(bool lightmapped);
 void LightDiagLog(const uint8_t* v, uint32_t stride, uint32_t count, bool lightmapped, const char* state);
-void LightLogTables();   // a few entries of both tables and how many levels are learned
+void LightLogTables();
+// Snapshot diagnostics: the next frame (up to LightFrameEnd) writes every matched stream vertex to a CSV:
+// set,x,y,z,ambiguous,stream diffuse,lightStat at extraction,feature lightStat now,feature lightDyn now
+void LightDumpNextFrame(const wchar_t* path);   // a few entries of both tables and how many levels are learned

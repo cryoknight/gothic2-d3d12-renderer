@@ -11,6 +11,7 @@ struct WorldPoly {
     float nrm[kMaxPolyVerts][3];
     float uv[kMaxPolyVerts][2];
     uint32_t lightStat[kMaxPolyVerts];   // zCOLOR as stored (bytes B,G,R,A)
+    uintptr_t feature[kMaxPolyVerts];    // zCVertFeature* (diagnostics)
     uintptr_t material;
     uintptr_t lightmap;                  // zCLightMap*, 0 if none
     float lmOrigin[3], lmUp[3], lmRight[3];

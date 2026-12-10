@@ -8,6 +8,7 @@
 #include "focus_guard.h"
 #include "texture_feed.h"
 #include "world_frame.h"
+#include "world_light.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -31,7 +32,9 @@ static void PresentFrame() {
             if (pairHalf) SaveSnapshot(px.data(), w, h, s_pairStem + L"-stream");
             else if (engine) {
                 s_pairStem = SnapshotStem();
-                SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
+                const std::wstring engineBmp = SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
+                if (!engineBmp.empty())   // the stream frame that follows also dumps how the engine lit each sampled vertex
+                    LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
                 WorldFrameForceStreamOnce();
             } else SaveSnapshot(px.data(), w, h);
         }

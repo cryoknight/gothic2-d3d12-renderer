@@ -1,6 +1,7 @@
 #include "world_light.h"
 #include <string.h>
 #include "common.h"
+#include <stdio.h>
 #include <unordered_map>
 
 namespace {
@@ -17,9 +18,20 @@ struct KeyHash {
         return h;
     }
 };
-struct Entry { uint8_t level; bool lightmapped; bool ambiguous; uint32_t lightStat; float uv[2], lmuv[2]; };   // ambiguous: polygons
+struct Entry { uint8_t level; bool lightmapped; bool ambiguous; uint32_t lightStat; float uv[2], lmuv[2]; const void* feature; };   // ambiguous: polygons
                                                                                                   // at this position differ
 bool g_diagWant[2] = {false, false};
+wchar_t g_dumpPath[MAX_PATH] = {};   // non-empty: the next frame is dumped here
+FILE* g_dump = nullptr;
+
+bool ReadFeature(const void* f, uint32_t* stat, uint32_t* dyn) {   // fault-safe: the game may have freed it
+    if (!f) return false;
+    __try {
+        memcpy(stat, (const uint8_t*)f + 0x0C, 4);
+        memcpy(dyn, (const uint8_t*)f + 0x10, 4);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 std::unordered_map<Key, Entry, KeyHash> g_pos;
 uint32_t g_cur[2][256];          // learned colour per level (valid where g_has)
@@ -88,7 +100,10 @@ void LightLearn(int set, int level, uint32_t argb) {
     g_seen[set][level] = true;
 }
 
+void LightDumpNextFrame(const wchar_t* path) { wcsncpy_s(g_dumpPath, path ? path : L"", _TRUNCATE); }
+
 void LightFrameEnd() {
+    if (g_dump) { fclose(g_dump); g_dump = nullptr; }
     for (int s = 0; s < 2; ++s) {
         bool changed = false;
         for (int i = 0; i < 256; ++i) {
@@ -106,7 +121,8 @@ const uint32_t* LightLut(int set) { return g_lut[set ? 1 : 0]; }
 
 bool LightKeepsPosition(const float pos[3]) { return (KeyHash()(MakeKey(pos)) & 63) == 0; }
 
-void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv, const float* lmuv) {
+void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv, const float* lmuv,
+                         const void* feature) {
     if (!LightKeepsPosition(pos)) return;
     int lv = Ch(lightStat, 16);
     if (Ch(lightStat, 8) > lv) lv = Ch(lightStat, 8);
@@ -116,7 +132,7 @@ void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmappe
         if (it->second.level != lv || it->second.lightmapped != lightmapped) it->second.ambiguous = true;
         return;
     }
-    Entry e = {(uint8_t)lv, lightmapped, false, lightStat, {0, 0}, {0, 0}};
+    Entry e = {(uint8_t)lv, lightmapped, false, lightStat, {0, 0}, {0, 0}, feature};
     if (uv) { e.uv[0] = uv[0]; e.uv[1] = uv[1]; }
     if (lmuv) { e.lmuv[0] = lmuv[0]; e.lmuv[1] = lmuv[1]; }
     g_pos[MakeKey(pos)] = e;
@@ -124,6 +140,11 @@ void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmappe
 
 int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped) {
     if (!v || g_pos.empty()) return 0;
+    if (g_dumpPath[0] && !g_dump) {
+        _wfopen_s(&g_dump, g_dumpPath, L"w");
+        g_dumpPath[0] = 0;
+        if (g_dump) fprintf(g_dump, "set,x,y,z,ambiguous,stream,lightStatExtracted,lightStatNow,lightDynNow\n");
+    }
     int matched = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* p = v + (size_t)i * stride;
@@ -131,9 +152,16 @@ int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_
         memcpy(pos, p, 12);
         if (!LightKeepsPosition(pos)) continue;
         auto it = g_pos.find(MakeKey(pos));
-        if (it == g_pos.end() || it->second.ambiguous || it->second.lightmapped != lightmapped) continue;
+        if (it == g_pos.end() || it->second.lightmapped != lightmapped) continue;
         uint32_t dif;
         memcpy(&dif, p + diffuseOffset, 4);
+        if (g_dump) {
+            uint32_t sNow = 0, dNow = 0;
+            ReadFeature(it->second.feature, &sNow, &dNow);
+            fprintf(g_dump, "%d,%.1f,%.1f,%.1f,%d,%08X,%08X,%08X,%08X\n", lightmapped ? 1 : 0, pos[0], pos[1], pos[2],
+                    it->second.ambiguous ? 1 : 0, dif, it->second.lightStat, sNow, dNow);
+        }
+        if (it->second.ambiguous) continue;
         LightLearn(lightmapped ? 1 : 0, it->second.level, dif);
         ++matched;
     }

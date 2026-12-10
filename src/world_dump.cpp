@@ -64,6 +64,7 @@ bool ReadWorldPoly(const void* poly, WorldPoly* out) {
             const uint8_t* f = feats[i];
             memcpy(out->nrm[i], f + Feat_Normal, 12);
             out->lightStat[i] = At<uint32_t>(f, Feat_LightStat);
+            out->feature[i] = (uintptr_t)f;
             out->uv[i][0] = At<float>(f, Feat_TexU);
             out->uv[i][1] = At<float>(f, Feat_TexV);
         }

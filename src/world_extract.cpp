@@ -155,7 +155,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
                 o.lmuv[1] = q[0] * wp.lmUp[0] + q[1] * wp.lmUp[1] + q[2] * wp.lmUp[2];
                 o.lmIndex = (uint32_t)wp.lmTexture;
             }
-            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv);
+            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv, (const void*)wp.feature[i]);
             for (int a = 0; a < 3; ++a) {
                 if (o.pos[a] < bmin[a]) bmin[a] = o.pos[a];
                 if (o.pos[a] > bmax[a]) bmax[a] = o.pos[a];

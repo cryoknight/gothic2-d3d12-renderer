@@ -836,6 +836,44 @@ static void test_light_ignores_positions_shared_by_different_levels() {
     printf("  lut[0x80] %08X\n", LightLut(1)[0x80]);
 }
 
+// Snapshot diagnostics: the frame after LightDumpNextFrame writes one CSV row per matched stream vertex with the
+// stream's diffuse, the lightStat read at extraction, and the feature's lightStat / lightDyn as they are now.
+static void test_light_dump_writes_stream_and_feature_values() {
+    LightReset();
+    float p[3] = {0, 11.0f, -4.0f};
+    for (int i = 0; i < 100000 && !LightKeepsPosition(p); ++i) p[0] = (float)i;
+    CHECK(LightKeepsPosition(p));
+    uint8_t feat[0x1C] = {};   // zCVertFeature: lightStat at 0x0C, lightDyn at 0x10
+    const uint32_t statNow = 0xFF101010, dyn = 0xFF0C0B0A;
+    LightAddWorldVertex(p, 0xFF606060, false, nullptr, nullptr, feat);
+    memcpy(feat + 0x0C, &statNow, 4);   // the engine changed it after extraction
+    memcpy(feat + 0x10, &dyn, 4);
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, "g2hook_light_dump.csv");
+    DeleteFileA(path);
+    wchar_t wpath[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    LightDumpNextFrame(wpath);
+    struct V { float p[3]; uint32_t dif; } vb[1] = {{{p[0], p[1], p[2]}, 0xFF0C0B0A}};
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 1, 12, false) == 1);
+    LightFrameEnd();
+    FILE* f = nullptr;
+    fopen_s(&f, path, "r");
+    CHECK(f != nullptr);
+    char text[1024] = {};
+    if (f) { fread(text, 1, sizeof(text) - 1, f); fclose(f); }
+    CHECK(strstr(text, "FF0C0B0A,FF606060,FF101010,FF0C0B0A") != nullptr);
+    printf("  %s", text);
+    // the dump covers one frame only
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 1, 12, false) == 1);
+    LightFrameEnd();
+    fopen_s(&f, path, "r");
+    char again[1024] = {};
+    if (f) { fread(again, 1, sizeof(again) - 1, f); fclose(f); }
+    CHECK(strcmp(text, again) == 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -879,6 +917,7 @@ int main() {
     RUN(test_light_learner_fills_gaps);
     RUN(test_light_samples_match_world_positions);
     RUN(test_light_ignores_positions_shared_by_different_levels);
+    RUN(test_light_dump_writes_stream_and_feature_values);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }
