@@ -811,6 +811,31 @@ static void test_light_samples_match_world_positions() {
     CHECK(LightLut(0)[0x30] == 0xFF102030);
 }
 
+// Two polygons sharing a corner position with different lightStat (a crease): a stream sample at that position cannot
+// say whose level it belongs to, so it must teach nothing. Session 5 (cave wall): such samples pulled the lightmapped
+// table to ~0.55x while every unambiguous sample showed stream diffuse == lightStat.
+static void test_light_ignores_positions_shared_by_different_levels() {
+    LightReset();
+    std::vector<std::array<float, 3>> kept;
+    for (int i = 0; kept.size() < 2 && i < 100000; ++i) {
+        float p[3] = {(float)i, 9.0f, 2.5f};
+        if (LightKeepsPosition(p)) kept.push_back({p[0], p[1], p[2]});
+    }
+    CHECK(kept.size() == 2);
+    LightAddWorldVertex(kept[0].data(), 0xFF202020, true);   // crease: two polygons, levels 0x20 and 0x80
+    LightAddWorldVertex(kept[0].data(), 0xFF808080, true);
+    LightAddWorldVertex(kept[1].data(), 0xFF808080, true);   // a clean position at level 0x80
+    struct V { float p[3]; uint32_t dif; } vb[3] = {
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF202020},   // the 0x20 polygon's corner
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF808080},   // the 0x80 polygon's corner
+        {{kept[1][0], kept[1][1], kept[1][2]}, 0xFF808080},
+    };
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 3, 12, true) == 1);
+    LightFrameEnd();
+    CHECK(LightLut(1)[0x80] == 0xFF808080);
+    printf("  lut[0x80] %08X\n", LightLut(1)[0x80]);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -853,6 +878,7 @@ int main() {
     RUN(test_light_learner_tracks_min_and_rises_slowly);
     RUN(test_light_learner_fills_gaps);
     RUN(test_light_samples_match_world_positions);
+    RUN(test_light_ignores_positions_shared_by_different_levels);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

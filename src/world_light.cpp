@@ -17,7 +17,8 @@ struct KeyHash {
         return h;
     }
 };
-struct Entry { uint8_t level; bool lightmapped; uint32_t lightStat; float uv[2], lmuv[2]; };
+struct Entry { uint8_t level; bool lightmapped; bool ambiguous; uint32_t lightStat; float uv[2], lmuv[2]; };   // ambiguous: polygons
+                                                                                                  // at this position differ
 bool g_diagWant[2] = {false, false};
 
 std::unordered_map<Key, Entry, KeyHash> g_pos;
@@ -110,7 +111,12 @@ void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmappe
     int lv = Ch(lightStat, 16);
     if (Ch(lightStat, 8) > lv) lv = Ch(lightStat, 8);
     if (Ch(lightStat, 0) > lv) lv = Ch(lightStat, 0);
-    Entry e = {(uint8_t)lv, lightmapped, lightStat, {0, 0}, {0, 0}};
+    auto it = g_pos.find(MakeKey(pos));
+    if (it != g_pos.end()) {   // a shared corner: a stream sample here cannot tell which polygon's level it shows
+        if (it->second.level != lv || it->second.lightmapped != lightmapped) it->second.ambiguous = true;
+        return;
+    }
+    Entry e = {(uint8_t)lv, lightmapped, false, lightStat, {0, 0}, {0, 0}};
     if (uv) { e.uv[0] = uv[0]; e.uv[1] = uv[1]; }
     if (lmuv) { e.lmuv[0] = lmuv[0]; e.lmuv[1] = lmuv[1]; }
     g_pos[MakeKey(pos)] = e;
@@ -125,7 +131,7 @@ int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_
         memcpy(pos, p, 12);
         if (!LightKeepsPosition(pos)) continue;
         auto it = g_pos.find(MakeKey(pos));
-        if (it == g_pos.end() || it->second.lightmapped != lightmapped) continue;
+        if (it == g_pos.end() || it->second.ambiguous || it->second.lightmapped != lightmapped) continue;
         uint32_t dif;
         memcpy(&dif, p + diffuseOffset, 4);
         LightLearn(lightmapped ? 1 : 0, it->second.level, dif);
@@ -146,7 +152,7 @@ void LightDiagLog(const uint8_t* v, uint32_t stride, uint32_t count, bool lightm
         memcpy(pos, p, 12);
         if (!LightKeepsPosition(pos)) continue;
         auto it = g_pos.find(MakeKey(pos));
-        if (it == g_pos.end()) continue;
+        if (it == g_pos.end() || it->second.ambiguous) continue;
         uint32_t dif;
         memcpy(&dif, p + 12, 4);
         memcpy(t, p + 16, lightmapped ? 16 : 8);
