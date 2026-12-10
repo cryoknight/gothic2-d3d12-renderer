@@ -1,0 +1,71 @@
+[1741242921] running for pid 16400, blob 256 MB
+[1741256906] adapter NVIDIA GeForce RTX 4060 Ti
+[1741256953] targets: generation 1, 1920x1080
+[1741257046] world 1 loaded: 2155989 vertices, 2197713 indices, 1075 materials, 2596 groups
+[1741257328] textures: 296 added (62840 KB), 296 total
+[1741257765] textures: 1 added (170 KB), 297 total
+[1741257796] textures: 1 added (341 KB), 298 total
+[1741257812] textures: 1 added (170 KB), 299 total
+[1741257828] textures: 1 added (85 KB), 300 total
+[1741257843] textures: 4 added (682 KB), 304 total
+[1741257859] textures: 1 added (170 KB), 305 total
+[1741257875] textures: 1 added (170 KB), 306 total
+[1741257890] textures: 1 added (42 KB), 307 total
+[1741257937] textures: 1 added (170 KB), 308 total
+[1741258500] textures: 1 added (170 KB), 309 total
+[1741259296] textures: 1 added (170 KB), 310 total
+[1741259609] textures: 1 added (170 KB), 311 total
+[1741259812] textures: 1 added (170 KB), 312 total
+[1741260421] textures: 1 added (170 KB), 313 total
+[1741260750] textures: 2 added (341 KB), 315 total
+[1741260859] textures: 1 added (170 KB), 316 total
+[1741261062] textures: 1 added (42 KB), 317 total
+[1741261500] textures: 1 added (170 KB), 318 total
+[1741262484] textures: 2 added (341 KB), 320 total
+[1741263093] textures: 1 added (170 KB), 321 total
+[1741263640] textures: 1 added (170 KB), 322 total
+[1741263921] textures: 1 added (170 KB), 323 total
+[1741264125] textures: 1 added (170 KB), 324 total
+[1741264312] textures: 1 added (170 KB), 325 total
+[1741264671] textures: 2 added (341 KB), 327 total
+[1741264718] textures: 1 added (170 KB), 328 total
+[1741264953] textures: 1 added (170 KB), 329 total
+[1741265578] textures: 1 added (170 KB), 330 total
+[1741265609] textures: 1 added (170 KB), 331 total
+[1741266187] textures: 1 added (170 KB), 332 total
+[1741266250] textures: 1 added (170 KB), 333 total
+[1741266625] textures: 1 added (85 KB), 334 total
+[1741266687] textures: 1 added (170 KB), 335 total
+[1741266859] textures: 1 added (85 KB), 336 total
+[1741266937] textures: 1 added (85 KB), 337 total
+[1741267437] textures: 3 added (597 KB), 339 total
+[1741267453] textures: 3 added (767 KB), 341 total
+[1741267468] textures: 2 added (341 KB), 342 total
+[1741267531] textures: 3 added (597 KB), 344 total
+[1741267593] textures: 2 added (426 KB), 345 total
+[1741267609] textures: 3 added (597 KB), 347 total
+[1741267625] textures: 2 added (298 KB), 348 total
+[1741267921] textures: 2 added (298 KB), 349 total
+[1741268281] textures: 2 added (426 KB), 350 total
+[1741275593] textures: 1000 single re-sends so far (350 total)
+[1741278015] textures: 4 added (768 KB), 353 total
+[1741280250] textures: 2 added (426 KB), 354 total
+[1741283390] textures: 2000 single re-sends so far (354 total)
+[1741287750] frame 3600: last 3600 frames - textures avg 1.00 max 304.85 ms, draw recording avg 0.29 max 2.21 ms
+[1741287765] textures: 1 added (170 KB), 355 total
+[1741287781] textures: 4 added (682 KB), 359 total
+[1741287796] textures: 3 added (160 KB), 362 total
+[1741287812] textures: 2 added (234 KB), 364 total
+[1741287812] textures: 2 added (256 KB), 366 total
+[1741287828] textures: 3 added (682 KB), 369 total
+[1741289359] textures: 1 added (170 KB), 370 total
+[1741307546] textures: 1 added (85 KB), 371 total
+[1741321359] frame 7200: last 3600 frames - textures avg 0.05 max 2.93 ms, draw recording avg 0.32 max 0.71 ms
+[1741335328] textures: 1 added (2 KB), 372 total
+[1741349500] frame 10800: last 3600 frames - textures avg 0.09 max 1.93 ms, draw recording avg 0.31 max 0.76 ms
+[1741360390] textures: 279 added (65741 KB), 372 total
+[1741360546] textures: 191 added (40006 KB), 372 total
+[1741370984] targets: generation 2, 1680x1050
+[1741371265] textures: 268 added (57987 KB), 372 total
+[1741379203] targets: generation 3, 1920x1080
+[1741379453] textures: 268 added (57987 KB), 372 total
