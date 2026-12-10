@@ -86,6 +86,11 @@ void VobFrameNote(const VobDraw& d) {
     const Key k = {d.vob, d.visual};
     if (g_curKeys.count(k)) return;
     if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
+    // WORLD = identity: the engine transformed the vertices itself (wind-animated trees); the mesh in g2render is in
+    // object space and cannot follow - the stream keeps drawing it
+    bool identity = true;
+    for (int i = 0; i < 16 && identity; ++i) identity = fabsf(d.world[i] - ((i % 5) == 0 ? 1.0f : 0.0f)) < 1e-6f;
+    if (identity) return;
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
     g_curKeys.insert(k);
     g_cur.push_back(d);

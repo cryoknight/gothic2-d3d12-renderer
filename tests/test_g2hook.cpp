@@ -1195,6 +1195,25 @@ static void test_instance_world_matrix_from_draw() {
     CHECK(Close(slot[0].lights[1].dir[0], 1) && Close(slot[0].lights[1].dir[1], 0) && Close(slot[0].lights[1].dir[2], 0));
 }
 
+// Session 1C-1: the engine draws some meshes (wind-animated trees) with vertices it transformed itself and WORLD =
+// identity; WORLD x inverse(view) then put the mesh at the camera. Such draws stay on the stream.
+static void test_pretransformed_draw_not_instanced() {
+    SentMesh sm;
+    float view[16], ident[16];
+    TestView(view);
+    Ident4(ident);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, ident, view);
+    memcpy(d.world, ident, sizeof(d.world));                 // the draw's WORLD is identity
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
 static void test_instance_overflow_falls_back() {
     SentMesh sm;
     float view[16], obj[16];
@@ -1317,6 +1336,7 @@ int main() {
     RUN(test_mesh_waits_for_ring_room);
     RUN(test_one_instance_per_vob_per_frame);
     RUN(test_instance_world_matrix_from_draw);
+    RUN(test_pretransformed_draw_not_instanced);
     RUN(test_instance_overflow_falls_back);
     RUN(test_instances_only_for_current_world_meshes);
     RUN(test_covered_follows_commit);

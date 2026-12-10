@@ -612,7 +612,7 @@ struct VobScene {
         MeshFeedFlushTo(ring.data());
         VobFrameReset();
     }
-    VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; Identity(d.world); return d; }
+    VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; Identity(d.world); d.world[14] = 50; return d; }
 };
 static VobInstance g_slots[3][8];
 static VobInstance* FInstanceSlot(uint32_t seq) { return g_slots[seq % 3]; }
