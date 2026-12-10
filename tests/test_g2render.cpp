@@ -170,6 +170,16 @@ static void PutTexture(uint32_t id, uint32_t argb) {   // one 1x1 BGRA texture t
     ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
     g2r::ConsumeTextures(ring.data());
 }
+static void PutRecord(uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, const void* texels, uint32_t bytes) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, w, h, 1, fmt, bytes};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), texels, bytes);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(bytes);
+    g2r::ConsumeTextures(ring.data());
+}
 static void IdentityLut(FramePacket& p) {
     for (int s = 0; s < 2; ++s)
         for (uint32_t i = 0; i < 256; ++i) p.lightLut[s][i] = 0xFF000000u | (i << 16) | (i << 8) | i;
@@ -233,6 +243,31 @@ static void test_texop_modulate2x() {
     printf("  centre %08X\n", c);
 }
 
+// Foliage: the texture's own texels decide the cut-out, whatever the material's flag says (session 3: tree cards
+// drew their transparent texels black).
+static bool CutsOut(uint32_t texId, uint32_t worldSeq) {
+    auto w = MakeWorld(worldSeq, 10, 0xFFFFFFFF, texId);   // material flagged opaque
+    if (!g2r::LoadWorld(w.data(), w.size())) return false;
+    FramePacket p = Packet(64, 64, worldSeq);
+    IdentityLut(p);
+    if (!g2r::RenderFrame(p)) return false;
+    uint32_t c = 0; float d = 0;
+    if (!g2r::ReadBack(32, 32, &c, &d)) return false;
+    return Ch(c, 3) == 0 && d == 1.0f;
+}
+static void test_transparent_texels_cut_out_without_material_flag() {
+    PutTexture(0x2010, 0x00000000);                    // BGRA, alpha 0
+    CHECK(CutsOut(0x2010, 20));
+    const uint8_t bc1[8] = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};   // c0 <= c1: index 3 = transparent
+    PutRecord(0x2011, 4, 4, G2TEX_BC1, bc1, 8);
+    CHECK(CutsOut(0x2011, 21));
+    const uint8_t bc1Opaque[8] = {0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};   // c0 > c1: 4 colours, opaque
+    PutRecord(0x2012, 4, 4, G2TEX_BC1, bc1Opaque, 8);
+    CHECK(!CutsOut(0x2012, 22));
+    PutTexture(0x2013, 0xFF000000);                    // opaque black stays drawn
+    CHECK(!CutsOut(0x2013, 23));
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -245,6 +280,7 @@ int main() {
     RUN(test_alpha_test_material_cuts_out);
     RUN(test_light_lut_maps_vertex_intensity);
     RUN(test_texop_modulate2x);
+    RUN(test_transparent_texels_cut_out_without_material_flag);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

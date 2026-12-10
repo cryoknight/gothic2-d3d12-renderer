@@ -28,7 +28,7 @@ struct Constants {
 };
 static_assert(sizeof(Constants) == kConstants * 4, "constants");
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; };
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso;
@@ -221,6 +221,45 @@ DXGI_FORMAT DxgiOf(uint32_t fmt, UINT* blockBytes) {
     }
 }
 
+// True if any texel of the top level has alpha below 0.5. The engine alpha-tests such textures; the material's
+// "has alpha" flag is not reliable for that (tree cards whose flag is clear drew their transparent texels black).
+bool HasCutout(const TexRecord& r, const uint8_t* t) {
+    const uint32_t bw = (r.w + 3) / 4, bh = (r.h + 3) / 4;
+    switch (r.fmt) {
+        case G2TEX_BGRA8:
+            for (size_t i = 0; i < (size_t)r.w * r.h; ++i) if (t[i * 4 + 3] < 128) return true;
+            return false;
+        case G2TEX_BC1:   // 3-colour blocks (c0 <= c1): index 3 is transparent
+            for (size_t b = 0; b < (size_t)bw * bh; ++b, t += 8) {
+                const uint16_t c0 = (uint16_t)(t[0] | t[1] << 8), c1 = (uint16_t)(t[2] | t[3] << 8);
+                if (c0 > c1) continue;
+                const uint32_t idx = (uint32_t)t[4] | (uint32_t)t[5] << 8 | (uint32_t)t[6] << 16 | (uint32_t)t[7] << 24;
+                for (int k = 0; k < 16; ++k) if (((idx >> (2 * k)) & 3) == 3) return true;
+            }
+            return false;
+        case G2TEX_BC2:   // explicit 4-bit alpha
+            for (size_t b = 0; b < (size_t)bw * bh; ++b, t += 16)
+                for (int k = 0; k < 8; ++k) if ((t[k] & 0x0F) < 8 || (t[k] >> 4) < 8) return true;
+            return false;
+        case G2TEX_BC3:   // interpolated alpha
+            for (size_t b = 0; b < (size_t)bw * bh; ++b, t += 16) {
+                int pal[8] = {t[0], t[1]};
+                if (t[0] > t[1]) for (int k = 1; k < 7; ++k) pal[k + 1] = ((7 - k) * t[0] + k * t[1]) / 7;
+                else { for (int k = 1; k < 5; ++k) pal[k + 1] = ((5 - k) * t[0] + k * t[1]) / 5; pal[6] = 0; pal[7] = 255; }
+                uint64_t idx = 0;
+                for (int k = 0; k < 6; ++k) idx |= (uint64_t)t[2 + k] << (8 * k);
+                for (int k = 0; k < 16; ++k) if (pal[(idx >> (3 * k)) & 7] < 128) return true;
+            }
+            return false;
+    }
+    return false;
+}
+
+bool TexCutout(uint32_t id) {
+    auto it = g_tex.find(id);
+    return it != g_tex.end() && it->second.cutout;
+}
+
 // Creates the texture of one record, recording its upload into g_cl. The upload buffer goes to `keep`.
 bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<ID3D12Resource>>& keep) {
     UINT bb = 0;
@@ -270,7 +309,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
     Device()->CreateShaderResourceView(res.Get(), nullptr, SrvCpu(slot));
-    g_tex[r.id] = {res, slot};
+    g_tex[r.id] = {res, slot, HasCutout(r, payload)};
     return true;
 }
 }  // namespace
@@ -468,7 +507,7 @@ bool RenderFrame(const FramePacket& p) {
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {
                 const WorldMaterial& m = g_mats[g.matIndex];
-                c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST ? 1 : 0;
+                c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
                 cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(SlotOf(m.texId)));
