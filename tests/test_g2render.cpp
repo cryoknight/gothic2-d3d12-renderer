@@ -366,6 +366,110 @@ static void test_mesh_ring_loads_mesh() {
     CHECK(g2r::HasTexture(0x5002));             // world 51's mesh uses it
 }
 
+// ---- Phase 1C Task 4: vob instances
+static float DepthAt(float z) { return (z * kFar / (kFar - kNear) - kNear * kFar / (kFar - kNear)) / z; }
+// The quad mesh (+-50 in x/y, normal -z) at (0, 0, z): with the test camera it covers the centre of the screen.
+static VobInstance InstanceAt(uint32_t meshId, float z, uint32_t ambient) {
+    VobInstance in = {};
+    in.meshId = meshId;
+    in.ambient = ambient;
+    in.world[0] = in.world[5] = in.world[10] = in.world[15] = 1;
+    in.world[14] = z;
+    return in;
+}
+static FramePacket VobPacket(uint32_t seq, uint32_t n) {
+    FramePacket p = Packet(64, 64, seq);
+    IdentityLut(p);
+    p.instanceCount = n;
+    return p;
+}
+
+static void test_vob_instance_drawn_at_world_matrix() {
+    PutTexture(0x6001, 0xFFFFFFFF);
+    auto w = MakeWorld(60, 90, 0xFF0000FF, 0);   // world behind the vob
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0x8001, 60, 0x6001);
+    VobInstance in = InstanceAt(0x8001, 80, 0xFFFFFFFF);   // full ambient: white
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 1) == 255 && Ch(c, 2) == 255 && Ch(c, 3) == 255);
+    CHECK(fabsf(d - DepthAt(80)) < 1e-5f);
+    printf("  centre %08X depth %.6f (want %.6f)\n", c, d, DepthAt(80));
+    CHECK(g2r::ReadBack(32, 4, &c, &d));          // above the quad (it ends at y = 50/80 of the half height)
+    CHECK(fabsf(d - DepthAt(80)) > 1e-4f);
+    in.world[12] = 1000;                           // moved far off to the side: not on screen
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(d - DepthAt(90)) < 1e-5f);         // the world triangle
+    in = InstanceAt(0x8999, 80, 0xFFFFFFFF);       // a mesh g2render does not have: skipped
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
+}
+
+static void test_vob_lighting_matches_fixed_function() {
+    // one point light 50 in front of the quad's centre; D3D7 lights per vertex: each corner is 86.6 away,
+    // N.L = 50 / 86.6, attenuation 1 / (0.04 * 86.6); the centre interpolates four equal corners
+    VobInstance in = InstanceAt(0x8001, 80, 0x00000000);
+    in.numLights = 1;
+    VobLight& l = in.lights[0];
+    l.type = VOBLIGHT_POINT;
+    l.color[0] = 1; l.color[1] = 0.5f; l.color[2] = 0.25f;
+    l.pos[2] = 30;
+    l.range = 1000;
+    l.att[1] = 0.04f;
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    const float dist = sqrtf(3 * 50.0f * 50.0f), k = (50 / dist) / (0.04f * dist);
+    CHECK(Near(Ch(c, 0), (int)(255 * k + 0.5f), 2) && Near(Ch(c, 1), (int)(255 * 0.5f * k + 0.5f), 2) &&
+          Near(Ch(c, 2), (int)(255 * 0.25f * k + 0.5f), 2));
+    printf("  centre %08X (want %d %d %d)\n", c, (int)(255 * k + 0.5f), (int)(127.5f * k + 0.5f), (int)(63.75f * k + 0.5f));
+    l.range = 80;                                  // the corners are out of range: unlit
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) <= 1 && Ch(c, 1) <= 1 && Ch(c, 2) <= 1 && Ch(c, 3) == 255);
+    l.type = VOBLIGHT_DIRECTIONAL;                 // shining along +z onto the quad (normal -z): fully lit
+    l.dir[0] = 0; l.dir[1] = 0; l.dir[2] = 1;
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Near(Ch(c, 1), 128, 1) && Near(Ch(c, 2), 64, 1));
+    printf("  directional %08X\n", c);
+}
+
+static void test_vob_alpha_test_uses_reference() {
+    PutTexture(0x6002, 0x9FFFFFFF);                // alpha 159
+    PutMesh(0x8002, 60, 0x6002, WORLD_ALPHA_TEST);
+    VobInstance in = InstanceAt(0x8002, 80, 0xFFFFFFFF);
+    FramePacket p = VobPacket(60, 1);
+    p.alphaRef = 176;                              // cut
+    CHECK(g2r::RenderFrame(p, &in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
+    p.alphaRef = 100;                              // kept
+    CHECK(g2r::RenderFrame(p, &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(d - DepthAt(80)) < 1e-5f);
+}
+
+static void test_vobs_occluded_by_world_depth() {
+    auto w = MakeWorld(61, 20, 0xFF0000FF, 0);     // world in front of the vob
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0x8003, 61, 0x6001);
+    VobInstance in = InstanceAt(0x8003, 80, 0xFFFFFFFF);
+    CHECK(g2r::RenderFrame(VobPacket(61, 1), &in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(d - DepthAt(20)) < 1e-5f);
+    FramePacket stale = VobPacket(61, 1);          // the packet asks for another world: no world, no vobs
+    stale.worldSeq = 99;
+    CHECK(g2r::RenderFrame(stale, &in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(d == 1.0f);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -383,6 +487,10 @@ int main() {
     RUN(test_alpha_test_uses_engine_reference);
     RUN(test_new_world_evicts_textures_it_does_not_use);
     RUN(test_mesh_ring_loads_mesh);
+    RUN(test_vob_instance_drawn_at_world_matrix);
+    RUN(test_vob_lighting_matches_fixed_function);
+    RUN(test_vob_alpha_test_uses_reference);
+    RUN(test_vobs_occluded_by_world_depth);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

@@ -105,7 +105,8 @@ int wmain(int argc, wchar_t** argv) {
                 // draw only the world the packet asks for; an older one would composite the wrong level
                 const bool current = p.worldSeq && p.worldSeq == g2r::LoadedWorldSeq();
                 if (!current) { p.worldSeq = 0; }
-                if (g2r::RenderFrame(p) && current) drawnWorld = p.worldSeq;
+                const VobInstance* inst = (const VobInstance*)(blob + G2InstanceSlotOffset(blobSize, p.frameSeq));
+                if (g2r::RenderFrame(p, inst) && current) drawnWorld = p.worldSeq;
             }
             QueryPerformanceCounter(&q2);
             QueryPerformanceFrequency(&qf);

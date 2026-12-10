@@ -8,6 +8,8 @@ if not exist "%ROOT%build\r64" mkdir "%ROOT%build\r64"
 pushd "%ROOT%build\r64"
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh world_vs.h /Vn g_worldVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh vobs_vs.h /Vn g_vobVS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh vobs_ps.h /Vn g_vobPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
 cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" ^
