@@ -428,6 +428,9 @@ static void test_world_frame_composites_and_drops() {
     CHECK(WorldFrameOnDraw(WorldDraw(0x242)));            // lightmapped world: dropped, no new packet
     CHECK(g_sent == 1);
     CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));     // blended (water): the stream draws it
+    WorldDrawInfo onePlusZero = WorldDraw(0x142, true);   // blending on with ONE/ZERO (alpha-tested foliage): no blend,
+    onePlusZero.srcBlend = 2; onePlusZero.dstBlend = 1;   // so g2render's copy covers it - the stream must not draw it again
+    CHECK(WorldFrameOnDraw(onePlusZero));
     CHECK(!WorldFrameOnDraw(WorldDraw(0x112)));           // vob
     WorldDrawInfo outside = WorldDraw();
     outside.inBsp = false;

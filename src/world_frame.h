@@ -20,12 +20,14 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
 struct WorldDrawInfo {
     uint32_t fvf;
     bool blend;          // D3DRENDERSTATE_ALPHABLENDENABLE
+    uint32_t srcBlend, dstBlend;   // D3DBLEND_*; ONE (2) / ZERO (1) with blending on is no blending
     bool inBsp;          // inside zCBspTree::Render
     float worldView[16]; // WORLD * VIEW of the draw (row vectors)
     float proj[16];
     float viewport[6];   // x, y, w, h, minZ, maxZ (w = 0: whole target)
     FogParams fog;
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
+    uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
     uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
 };
 

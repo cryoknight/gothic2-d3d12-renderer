@@ -51,6 +51,8 @@ struct FramePacket {
     uint32_t texOp[2][2];         // D3DTOP of stage 0 / 1 for [0] vertex-lit / [1] lightmapped world draws; 0 = MODULATE
     uint32_t texSrc[2][2];        // what each stage samples: 1 material texture (coords 0), 2 lightmap (coords 1);
                                   // 0 = default (stage 0 material, stage 1 lightmap)
+    uint32_t alphaRef;            // alpha-tested world texels below this (0..255) are cut; 0 = 128
+    uint32_t pad[3];
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data); the world
@@ -133,6 +135,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

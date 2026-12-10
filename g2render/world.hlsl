@@ -13,6 +13,7 @@ cbuffer Light : register(b1) {
     uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
     uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
     uint4 srcs;          // what each stage samples, same order: 1 material texture, 2 lightmap, 0 = default
+    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128
 };
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
@@ -66,7 +67,7 @@ VOut VSMain(VIn i) {
 
 POut PSMain(VOut i) {
     float4 t = tex.Sample(texSampler, i.uv);
-    if (alphaTest != 0 && t.a < 0.5) discard;
+    if (alphaTest != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
         float3 lm = lightmap.Sample(lmSampler, i.lmuv).rgb;

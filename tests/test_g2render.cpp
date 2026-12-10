@@ -216,6 +216,22 @@ static void test_alpha_test_material_cuts_out() {
     CHECK(Ch(c, 3) == 0 && d == 1.0f);
 }
 
+// The engine alpha-tests world foliage with ALPHAREF 176 (GREATEREQUAL, session 9 log): texels below it are cut,
+// not only those below one half.
+static void test_alpha_test_uses_engine_reference() {
+    PutTexture(0x2030, 0x9FFFFFFF);   // alpha 159: kept at 0.5, cut at 176
+    auto w = MakeWorld(31, 10, 0xFFFFFFFF, 0x2030);
+    ((WorldMaterial*)(w.data() + ((WorldHeader*)w.data())->matOffset))->alphaMode = WORLD_ALPHA_TEST;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 31);
+    IdentityLut(p);
+    p.alphaRef = 176;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
 static void test_light_lut_maps_vertex_intensity() {
     PutTexture(0x2004, 0xFFFFFFFF);
     auto w = MakeWorld(12, 10, 0xFF404040, 0x2004);   // lightStat intensity 0x40
@@ -301,6 +317,7 @@ int main() {
     RUN(test_texop_modulate2x);
     RUN(test_transparent_texels_cut_out_without_material_flag);
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
+    RUN(test_alpha_test_uses_engine_reference);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

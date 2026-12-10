@@ -29,7 +29,8 @@ bool g_pendingLogged = false;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];
-uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
+uint32_t g_texSrc[2][2];
+uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)           // 1 material texture, 2 lightmap (FramePacket::texSrc)
 bool g_forceStream = false, g_lastComposited = false;            // last colour ops seen on vertex-lit / lightmapped world draws
 bool g_viewLogged = false;
 
@@ -108,6 +109,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->lightLut[1], LightLut(1), sizeof(p->lightLut[1]));
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     memcpy(p->texSrc, g_texSrc, sizeof(p->texSrc));
+    p->alphaRef = g_alphaRef;
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
@@ -182,7 +184,10 @@ bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
 
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
-    if (!WorldFrameEnabled() || !d.inBsp || d.blend || !IsWorldFvf(d.fvf)) return false;
+    // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
+    const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
+    if (!WorldFrameEnabled() || !d.inBsp || blends || !IsWorldFvf(d.fvf)) return false;
+    if (d.alphaRef) g_alphaRef = d.alphaRef;
     const int set = d.fvf == 0x242 ? 1 : 0;
     g_texOp[set][0] = d.colorOp[0];
     g_texOp[set][1] = d.colorOp[1];
