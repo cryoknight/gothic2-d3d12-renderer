@@ -92,6 +92,12 @@ int wmain(int argc, wchar_t** argv) {
                 if (!current) { p.worldSeq = 0; }
                 if (g2r::RenderFrame(p) && current) drawnWorld = p.worldSeq;
             }
+            static bool removedLogged = false;
+            const HRESULT why = g2r::Device() ? g2r::Device()->GetDeviceRemovedReason() : S_OK;
+            if (FAILED(why) && !removedLogged) {
+                removedLogged = true;
+                RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
+            }
         }
         c->rendererWorldSeq = drawnWorld;
         MemoryBarrier();

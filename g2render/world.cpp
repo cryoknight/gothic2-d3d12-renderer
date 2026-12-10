@@ -408,7 +408,13 @@ void ConsumeTextures(uint8_t* region) {
         Submit();
         WaitIdle();   // descriptors of replaced textures may be in use by earlier frames; upload buffers die here
     }
-    if (added) RLog("textures: %u added (%zu KB), %zu total", added, done >> 10, g_tex.size());
+    // one texture re-sent per frame (an animated texture) is counted, not logged each time
+    static size_t lastTotal = 0;
+    static uint32_t singles = 0;
+    if (added == 1 && g_tex.size() == lastTotal) {
+        if (++singles % 1000 == 0) RLog("textures: %u single re-sends so far (%zu total)", singles, g_tex.size());
+    } else if (added) RLog("textures: %u added (%zu KB), %zu total", added, done >> 10, g_tex.size());
+    lastTotal = g_tex.size();
 }
 
 bool RenderFrame(const FramePacket& p) {

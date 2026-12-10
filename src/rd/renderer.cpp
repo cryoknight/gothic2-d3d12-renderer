@@ -533,6 +533,14 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
     if (SUCCEEDED(g_factory.As(&f6))) f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
     HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_dev));
     if (FAILED(hr)) { Log("rd: D3D12CreateDevice failed %08lX", hr); return false; }
+    if (IniInt("Debug", "D3D12DebugLayer", 0)) {   // debug layer messages into our log (Windows 11 InfoQueue1)
+        ComPtr<ID3D12InfoQueue1> iq;
+        DWORD cookie = 0;
+        if (SUCCEEDED(g_dev.As(&iq)))
+            iq->RegisterMessageCallback([](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY sev, D3D12_MESSAGE_ID id, LPCSTR text, void*) {
+                if (sev <= D3D12_MESSAGE_SEVERITY_WARNING) Log("d3d12 (%d/%d): %s", (int)sev, (int)id, text);
+            }, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
+    }
     if (adapter) {
         DXGI_ADAPTER_DESC1 ad; adapter->GetDesc1(&ad);
         char n[128]; WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, n, 128, nullptr, nullptr);
@@ -984,6 +992,10 @@ bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
     WaitIdle();
     DropWorldTargets();
     const DWORD pid = GetCurrentProcessId();
+    if (g_worldFence && g_worldFence->GetCompletedValue() == UINT64_MAX) {   // lost with its other process: anew
+        g_worldFence.Reset();
+        if (g_worldFenceHandle) { CloseHandle(g_worldFenceHandle); g_worldFenceHandle = nullptr; }
+    }
     wchar_t name[96];
     if (!g_worldFence) {
         swprintf(name, 96, L"Local\\g2r_%lu_fence", pid);
@@ -1022,10 +1034,18 @@ uint64_t ReleaseWorldTargets() {
     g_queue->Signal(g_worldFence.Get(), ++g_worldFenceValue);
     return g_worldFenceValue;
 }
-void AcquireWorldTargets(uint64_t v) {
-    if (!g_worldFence || !v) return;
-    g_queue->Wait(g_worldFence.Get(), v);
-    if (v > g_worldFenceValue) g_worldFenceValue = v;
+bool WaitWorldFence(uint64_t v, DWORD ms) {
+    if (!g_worldFence || !v) return false;
+    uint64_t done = g_worldFence->GetCompletedValue();
+    if (done < v && ms) {
+        static HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (evt && SUCCEEDED(g_worldFence->SetEventOnCompletion(v, evt))) WaitForSingleObject(evt, ms);
+        done = g_worldFence->GetCompletedValue();
+    }
+    if (done == UINT64_MAX) { LOG_ONCE("rd: the shared world fence is lost (g2render's device or process is gone)"); return false; }
+    if (done < v) return false;
+    if (v > g_worldFenceValue) g_worldFenceValue = v;   // rd's next release signals above g2render's last signal
+    return true;
 }
 bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
     if (!g_ready || !g_worldColor) return false;
@@ -1108,6 +1128,7 @@ void DebugFillWorld(uint32_t argb, float depth) {
     TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
     TexState(g_worldDepth, D3D12_RESOURCE_STATE_COMMON);
 }
+uint64_t WorldFenceCompleted() { return g_worldFence ? g_worldFence->GetCompletedValue() : 0; }
 void DebugSignalWorldFence(uint64_t v) {
     if (g_worldFence) g_worldFence->Signal(v);
 }

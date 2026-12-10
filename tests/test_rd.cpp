@@ -312,7 +312,7 @@ static void test_shared_world_targets_open_in_x64() {
     CHECK(LinkWaitAck(5000));
     CHECK(c->rendererState == 1);
     if (c->rendererState != 1) printf("  renderer said: %s\n", c->message);
-    rd::AcquireWorldTargets(release + 1);
+    CHECK(rd::WaitWorldFence(release + 1, 5000));
     std::vector<uint32_t> px;
     CHECK(rd::ReadWorldColor(RECT{0, 0, 64, 32}, px));
     CHECK(px.size() == 64 * 32 && px[0] == 0xFF00FF00 && px[64 * 32 - 1] == 0xFF00FF00);
@@ -330,7 +330,7 @@ static void test_shared_world_targets_open_in_x64() {
     p->fenceSignal = release2 + 1;
     LinkSendFrame();
     CHECK(LinkWaitAck(5000));
-    rd::AcquireWorldTargets(release2 + 1);
+    CHECK(rd::WaitWorldFence(release2 + 1, 5000));
     CHECK(rd::ReadWorldColor(RECT{0, 0, 32, 16}, px));
     CHECK(px.size() == 32 * 16 && px[0] == 0xFFFF0000);
     LinkStop();
@@ -368,6 +368,7 @@ static FramePacket g_fp[3];
 static int g_sent = 0;
 static bool g_ackNow = true;
 static uint32_t g_reportWorld = 0;
+static bool g_signalNow = true;   // false: g2render acks but its fence signal does not arrive (lost device, ...)
 static bool FAlive() { return true; }
 static ControlBlock* FControl() { return &g_fc; }
 static FramePacket* FNext() { uint32_t n = g_fc.frameSeq + 1; FramePacket* p = &g_fp[n % 3]; p->frameSeq = n; return p; }
@@ -375,7 +376,7 @@ static void FSend() { ++g_fc.frameSeq; ++g_sent; }
 static void FakeRender() {
     const FramePacket& p = g_fp[g_fc.frameSeq % 3];
     rd::DebugFillWorld(0xFFFF0000, 0.5f);
-    rd::DebugSignalWorldFence(p.fenceSignal);
+    if (g_signalNow) rd::DebugSignalWorldFence(p.fenceSignal);
     g_fc.rendererWorldSeq = g_reportWorld;
     g_fc.rendererFrameDone = g_fc.frameSeq;
 }
@@ -396,6 +397,7 @@ static void ResetFake(uint32_t worldSeq, uint32_t report) {
     g_reportWorld = report;
     g_sent = 0;
     g_ackNow = true;
+    g_signalNow = true;
     WorldFrameInstall(&kFakeOps, 20);
 }
 static int LogCount(const char* needle) {
@@ -454,6 +456,36 @@ static void test_force_stream_frame_for_paired_snapshot() {
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));                 // once only: back to the engine world
     CHECK(g_sent == 2);
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+}
+
+// An ack whose fence signal never comes must not hang rd: the frame draws the stream's world, no new packet goes
+// out until the signal arrives (fence values never go backwards), and rd's frames keep completing.
+static void test_missing_fence_signal_does_not_hang() {
+    ResetFake(7, 7);
+    g_signalNow = false;
+    const DWORD t0 = GetTickCount();
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    Pixel(0, 0);                                           // a CPU wait on rd's queue: forever if it is stalled
+    CHECK(GetTickCount() - t0 < 2000);
+    CHECK(g_sent == 1);
+    CHECK(LogCount("fence signal did not arrive") == 1);
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));                // still waiting for that signal: no new packet
+    CHECK(g_sent == 1);
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    rd::DebugSignalWorldFence(g_fp[g_fc.frameSeq % 3].fenceSignal);   // the late signal lands
+    g_signalNow = true;
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                 // composites again
+    CHECK(g_sent == 2);
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    CHECK(p.fenceWait > g_fp[(g_fc.frameSeq - 1) % 3].fenceSignal - 1 && p.fenceSignal == p.fenceWait + 1);
     WorldFrameBspEnd();
     WorldFrameOnPresent();
 }
@@ -523,6 +555,7 @@ int main() {
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_world_frame_composites_and_drops);
     RUN(test_force_stream_frame_for_paired_snapshot);
+    RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
     rd::Shutdown();

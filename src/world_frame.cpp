@@ -20,6 +20,8 @@ uint64_t g_released = 0;           // rd signalled this after its last use of th
 bool g_outstanding = false;        // a packet whose ack has not arrived
 uint32_t g_outSeq = 0;
 uint64_t g_outSignal = 0;
+uint64_t g_pendingSignal = 0;      // acked, but g2render's fence signal had not completed: no packets until it has
+uint32_t g_lateSignals = 0;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];
@@ -63,8 +65,12 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (!c || !c->worldSeq) return false;
     if (g_outstanding) {
         if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
-        rd::AcquireWorldTargets(g_outSignal);   // a late ack: keep rd's later signals after g2render's
         g_outstanding = false;
+        g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
+    }
+    if (g_pendingSignal) {
+        if (!rd::WaitWorldFence(g_pendingSignal, 0)) return false;
+        g_pendingSignal = 0;
     }
     if (!EnsureTargets(c)) return false;
     if (!g_released) g_released = rd::ReleaseWorldTargets();
@@ -86,6 +92,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
+    const DWORD t0 = GetTickCount();
     g_ops->send();
     g_outstanding = true;
     g_outSeq = seq;
@@ -97,7 +104,15 @@ bool StartFrame(const WorldDrawInfo& d) {
         return false;
     }
     g_outstanding = false;
-    rd::AcquireWorldTargets(g_outSignal);
+    const DWORD spent = GetTickCount() - t0;
+    if (!rd::WaitWorldFence(g_outSignal, spent < (DWORD)g_deadline ? (DWORD)g_deadline - spent : 1)) {
+        g_pendingSignal = g_outSignal;
+        ++g_lateSignals;
+        LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
+                 "the stream draws the world until it does", g_outSeq, g_deadline, (unsigned long long)rd::WorldFenceCompleted(),
+                 (unsigned long long)g_outSignal);
+        return false;
+    }
     if (c->rendererWorldSeq != p->worldSeq) {
         LOG_ONCE("world: g2render has not loaded world %u yet - the stream draws the world meanwhile", p->worldSeq);
         return false;
@@ -115,6 +130,7 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_deadline = deadlineMs;
     g_frame = Frame::Idle;
     g_outstanding = false;
+    g_pendingSignal = 0;
     g_released = 0;
     g_tw = g_th = 0;
 }
@@ -123,7 +139,8 @@ bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 void WorldFrameBspBegin() {
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
-    ++g_frames;
+    if (++g_frames % 3600 == 0)
+        Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals", g_frames, g_composites, g_misses, g_lateSignals);
 }
 void WorldFrameBspEnd() {
     g_lastComposited = g_frame == Frame::Composited;
@@ -145,7 +162,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
 }
 
 void WorldFrameOnPresent() {
-    if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_released) return;
+    // not while g2render may still signal: rd's release must come after (above) g2render's last signal
+    if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_pendingSignal || g_released) return;
     g_released = rd::ReleaseWorldTargets();
 }
 
