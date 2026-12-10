@@ -51,7 +51,7 @@ static void InitOnce() {
         InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     char worldSource[16];
-    IniStr("World", "Source", "stream", worldSource, sizeof(worldSource));
+    IniStr("World", "Source", "engine", worldSource, sizeof(worldSource));
     bool engineWorld = mode == RendererMode::D3D12 && build != ExeBuild::Unknown && _stricmp(worldSource, "engine") == 0;
     if (engineWorld && !LinkStart(ModuleDir())) {
         Log("world: g2render link down - the world stays on the stream");

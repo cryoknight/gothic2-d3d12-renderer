@@ -20,7 +20,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 |---|---|---|---|
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
-| `[World]` | `Source` | `stream` (default), `engine` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh; `stream` keeps the game's draws (d3d12 mode, work in progress) |
+| `[World]` | `Source` | `engine` (default), `stream` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh, falling back to the game's draws for any frame it cannot deliver in time; `stream`: the game's draws only (as Phase 1A) |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
 | `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
