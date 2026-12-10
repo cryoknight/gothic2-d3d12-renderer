@@ -15,9 +15,11 @@ struct VobDraw {
 };
 
 void VobFrameReset();                       // forget everything (tests, a new world)
+void VobFrameEnable(bool on);               // [Vobs] Source=engine (default on; off: the stream draws every vob)
+bool VobFrameEnabled();
 void VobFrameSetView(const float view[16]); // world -> camera of the current frame (from its world draws)
-// A non-blended draw of a static-mesh visual: one instance per (vob, visual) per frame, if its mesh is in g2render's
-// ring (MeshFeedRequest != 0).
+// A non-blended draw of a static-mesh visual: one instance per (vob, visual) per frame, if the vob's own visual is
+// this mesh (not an item a model holds: that moves with the model's animation) and the mesh is in g2render's ring.
 void VobFrameNote(const VobDraw& d);
 void VobFrameEndFrame();                    // Present: this frame's notes become the next packet's instances
 // Writes the ready instances to slot (at most cap); returns the count, or UINT32_MAX on overflow (nothing covered then).
@@ -27,3 +29,5 @@ void VobFrameUncover();                     // this frame is not composited: g2r
 // Whether this draw's pixels come from g2render this frame: its (vob, visual) was committed and the mesh has a
 // submesh with this texture.
 bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId);
+bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface);   // by the bound surface
+constexpr size_t kVobVisualOffset = 0xC8;   // zCVob::visual (zCVob::GetVisual at 0x616B20: mov eax, [ecx+0C8h])

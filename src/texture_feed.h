@@ -11,6 +11,7 @@ using TexReader = bool (*)(void* surface, TexRecord* r, std::vector<uint8_t>* by
 void TextureFeedSetReader(TexReader reader);
 void TextureFeedReset();                     // forget tracked textures and what was sent
 void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses
+void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable
 void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)
 void TextureFeedFlushTo(uint8_t* ringRegion);   // writes pending records into the ring (TexRingHeader at the start)
 void TextureFeedFlush();                     // TextureFeedFlushTo the link's ring; nothing while the link is down

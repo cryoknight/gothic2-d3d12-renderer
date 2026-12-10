@@ -6,8 +6,12 @@
 #include <math.h>
 #include <string.h>
 #include <vector>
+#include <initializer_list>
 #include "render_link.h"
 #include "world_frame.h"
+#include "vob_frame.h"
+#include "vob_mesh.h"
+#include "vob_probe.h"
 #include <string>
 #include <wchar.h>
 
@@ -580,6 +584,103 @@ static void test_repeated_misses_back_off() {
     WorldFrameInstall(nullptr, 0);   // off
 }
 
+// ---- Phase 1C Task 5: the stream's copies of g2render's vobs
+// A static-mesh visual (one submesh, one triangle) whose material's texture has the surface g_surfA, and vobs.
+struct VobScene {
+    alignas(4) uint8_t proto[0x100] = {}, sub[0x58] = {}, mat[0x100] = {}, tex[0x100] = {};
+    float pos[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    uint16_t tri[3] = {0, 1, 2};
+    alignas(4) uint8_t wedge[3][24] = {};
+    char name[8] = "ROCK";
+    alignas(4) uint8_t vob[0x120] = {}, other[0x120] = {}, npc[0x120] = {};
+    int surfA = 0, surfB = 0;   // stand-ins for the bound IDirectDrawSurface7*
+    std::vector<uint8_t> ring = std::vector<uint8_t>(sizeof(TexRingHeader) + 4096);
+    static void put(uint8_t* b, size_t off, const void* p) { const uint32_t v = (uint32_t)(uintptr_t)p; memcpy(b + off, &v, 4); }
+    static void put32(uint8_t* b, size_t off, uint32_t v) { memcpy(b + off, &v, 4); }
+    VobScene() {
+        put(proto, 0x34, pos); put32(proto, 0x38, 3); put(proto, 0xA4, sub); put32(proto, 0xA8, 1);
+        put(sub, 0x00, mat); put(sub, 0x04, tri); put32(sub, 0x08, 1); put(sub, 0x0C, wedge); put32(sub, 0x10, 3);
+        for (uint16_t i = 0; i < 3; ++i) memcpy(wedge[i] + 20, &i, 2);
+        put(mat, 0x18, name); put32(mat, 0x1C, 4);           // zSTRING name at +0x10 (chars +8, length +12)
+        put(mat, 0x34, tex);
+        put(tex, 0xD4, &surfA);                              // zCTexture -> surface
+        put(vob, 0xC8, proto); put(other, 0xC8, proto);      // zCVob::visual
+        put32(npc, 0xC8, 0x12345678);                        // a model: the mesh is only something it holds
+        G2TexRingInit(ring.data(), ring.size());
+        MeshFeedReset(11);
+        MeshFeedRequest(proto);
+        MeshFeedFlushTo(ring.data());
+        VobFrameReset();
+    }
+    VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; Identity(d.world); return d; }
+};
+static VobInstance g_slots[3][8];
+static VobInstance* FInstanceSlot(uint32_t seq) { return g_slots[seq % 3]; }
+static const WorldLinkOps kFakeVobOps = {FAlive, FControl, FNext, FSend, FWaitAck, FInstanceSlot};
+// One frame: the world draw (packet, composite), then the vob draws the engine issues; returns the frame's packet.
+static const FramePacket& VobFrame(VobScene& sc, std::initializer_list<const void*> vobs) {
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    for (const void* v : vobs) VobFrameNote(sc.Draw(v));
+    return g_fp[g_fc.frameSeq % 3];
+}
+static void EndVobFrame() { WorldFrameBspEnd(); WorldFrameOnPresent(); VobFrameEndFrame(); }
+
+static void test_static_vob_draws_dropped_when_composited() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.vob});
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: g2render has no instance yet
+    EndVobFrame();
+    const FramePacket& p = VobFrame(sc, {sc.vob});
+    CHECK(p.instanceCount == 1 && g_slots[p.frameSeq % 3][0].meshId == (uint32_t)(uintptr_t)sc.proto);
+    CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    CHECK(!WorldFrameDropVobDraw(sc.other, sc.proto, &sc.surfA)); // newly in view: the stream draws it this frame
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_only_covered_submesh_draws_dropped() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.vob});
+    EndVobFrame();
+    VobFrame(sc, {sc.vob});
+    CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfB));   // another texture (a blended submesh): kept
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, nullptr));
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_vob_draws_kept_on_fallback_frame() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.vob});
+    EndVobFrame();
+    g_ackNow = false;                                             // g2render misses this frame
+    VobFrame(sc, {sc.vob});
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_model_draws_never_dropped() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.npc});                                       // the mesh rendered for a vob that does not own it
+    EndVobFrame();
+    const FramePacket& p = VobFrame(sc, {sc.npc});
+    CHECK(p.instanceCount == 0);
+    CHECK(!WorldFrameDropVobDraw(sc.npc, sc.proto, &sc.surfA));
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -606,6 +707,10 @@ int main() {
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_repeated_misses_back_off);
+    RUN(test_static_vob_draws_dropped_when_composited);
+    RUN(test_only_covered_submesh_draws_dropped);
+    RUN(test_vob_draws_kept_on_fallback_frame);
+    RUN(test_model_draws_never_dropped);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

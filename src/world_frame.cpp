@@ -190,6 +190,10 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
+bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface) {
+    return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
+}
+
 void WorldFrameBspBegin(bool publishedWorld) {
     g_bspIsWorld = publishedWorld;
     if (!publishedWorld) return;

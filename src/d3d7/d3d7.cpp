@@ -481,7 +481,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
         VobProbeNoteDraw(fvf, blends);
-        if (!blends && fvf == 0x112 && WorldFrameEnabled()) {   // Phase 1C: an instance for g2render
+        if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
             VobDraw vd = {};
             vd.vob = CurrentStaticVob();
             vd.visual = CurrentStaticVisual();
@@ -499,6 +499,8 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
             }
             VobFrameNote(vd);
+            // g2render drew this vob (last frame's instance) into this frame's world: the stream must not draw it again
+            if (WorldFrameDropVobDraw(vd.vob, vd.visual, tex[0] ? (const void*)tex[0]->S7() : nullptr)) return D3D_OK;
         }
         if (LightDumpActive()) {
             char row[1024];

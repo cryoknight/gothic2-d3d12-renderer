@@ -1137,7 +1137,10 @@ struct SentMesh {   // a FakeProgMesh whose record is in a ring, for world 9
     }
     uint32_t tex() const { return (uint32_t)(uintptr_t)mat.tex; }
 };
-static VobDraw DrawOf(const void* vob, const void* visual, const float* objToWorld, const float* view) {
+struct FakeVobBuf { alignas(4) uint8_t b[0x120] = {}; };   // a zCVob: its own visual at +0xC8
+static VobDraw DrawOf(FakeVobBuf* vob, const void* visual, const float* objToWorld, const float* view) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual;
+    memcpy(vob->b + kVobVisualOffset, &v, 4);
     VobDraw d = {};
     d.vob = vob; d.visual = visual;
     Mul4(objToWorld, view, d.world);
@@ -1150,7 +1153,7 @@ static void test_one_instance_per_vob_per_frame() {
     float view[16], obj[16];
     TestView(view);
     Ident4(obj);
-    int vob;
+    FakeVobBuf vob;
     VobFrameReset();
     VobFrameSetView(view);
     for (int i = 0; i < 3; ++i) VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));   // three submesh draws
@@ -1159,6 +1162,13 @@ static void test_one_instance_per_vob_per_frame() {
     CHECK(VobFrameCommit(slot, 4) == 1);
     CHECK(slot[0].meshId == (uint32_t)(uintptr_t)sm.m.proto && slot[0].ambient == 0x00303030);
     CHECK(VobFrameCommit(slot, 4) == 0);                     // committed once; nothing noted since
+    VobDraw held = DrawOf(&vob, sm.m.proto, obj, view);      // the mesh rendered for a vob whose visual is a model
+    const uint32_t model = 0x12345678;
+    memcpy(vob.b + kVobVisualOffset, &model, 4);
+    VobFrameSetView(view);
+    VobFrameNote(held);
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 0);
 }
 
 static void test_instance_world_matrix_from_draw() {
@@ -1166,7 +1176,7 @@ static void test_instance_world_matrix_from_draw() {
     float view[16], obj[16];
     TestView(view);
     Ident4(obj); obj[12] = 100; obj[13] = 5;                 // object at (100, 5, 0)
-    int vob;
+    FakeVobBuf vob;
     VobFrameReset();
     VobFrameSetView(view);
     VobDraw d = DrawOf(&vob, sm.m.proto, obj, view);
@@ -1190,14 +1200,14 @@ static void test_instance_overflow_falls_back() {
     float view[16], obj[16];
     TestView(view);
     Ident4(obj);
-    int vobs[3];
+    FakeVobBuf vobs[3];
     VobFrameReset();
     VobFrameSetView(view);
-    for (int& v : vobs) VobFrameNote(DrawOf(&v, sm.m.proto, obj, view));
+    for (FakeVobBuf& v : vobs) VobFrameNote(DrawOf(&v, sm.m.proto, obj, view));
     VobFrameEndFrame();
     VobInstance slot[2];
     CHECK(VobFrameCommit(slot, 2) == UINT32_MAX);
-    for (int& v : vobs) CHECK(!VobFrameCovered(&v, sm.m.proto, sm.tex()));   // the stream keeps every vob
+    for (FakeVobBuf& v : vobs) CHECK(!VobFrameCovered(&v, sm.m.proto, sm.tex()));   // the stream keeps every vob
 }
 
 static void test_instances_only_for_current_world_meshes() {
@@ -1205,7 +1215,7 @@ static void test_instances_only_for_current_world_meshes() {
     float view[16], obj[16];
     TestView(view);
     Ident4(obj);
-    int vob;
+    FakeVobBuf vob;
     VobFrameReset();
     VobFrameSetView(view);
     VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
@@ -1225,7 +1235,7 @@ static void test_covered_follows_commit() {
     float view[16], obj[16];
     TestView(view);
     Ident4(obj);
-    int vob, other;
+    FakeVobBuf vob, other;
     VobFrameReset();
     VobFrameSetView(view);
     VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));

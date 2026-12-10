@@ -61,6 +61,10 @@ void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) 
 }
 }  // namespace
 
+namespace { bool g_enabled = true; }
+void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
+bool VobFrameEnabled() { return g_enabled; }
+
 void VobFrameReset() {
     g_cur.clear(); g_curKeys.clear(); g_ready.clear(); g_covered.clear();
     g_haveView = false;
@@ -71,9 +75,17 @@ void VobFrameSetView(const float view[16]) {
     g_haveView = true;
 }
 
+static bool OwnsVisual(const void* vob, const void* visual) {
+    if (!vob) return false;
+    __try { return *(const void* const*)((const uint8_t*)vob + kVobVisualOffset) == visual; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 void VobFrameNote(const VobDraw& d) {
+    if (!g_enabled) return;
     const Key k = {d.vob, d.visual};
     if (g_curKeys.count(k)) return;
+    if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
     g_curKeys.insert(k);
     g_cur.push_back(d);
@@ -125,4 +137,8 @@ void VobFrameUncover() { g_covered.clear(); }
 
 bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId) {
     return g_covered.count({vob, visual}) && MeshFeedCovers(visual, texId);
+}
+
+bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface) {
+    return g_covered.count({vob, visual}) && MeshFeedCoversSurface(visual, surface);
 }

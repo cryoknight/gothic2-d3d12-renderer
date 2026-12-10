@@ -49,6 +49,11 @@ bool Put(uint8_t* region, const TexRecord& r, const std::vector<uint8_t>& payloa
 
 void TextureFeedSetReader(TexReader reader) { g_reader = reader; }
 
+void* TextureSurface(uintptr_t texId) {
+    void* s = nullptr;
+    return texId && SurfaceOf(texId, &s) ? s : nullptr;
+}
+
 void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 
 void TextureFeedTrack(uintptr_t id) {

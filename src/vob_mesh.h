@@ -16,5 +16,6 @@ void MeshFeedReset(uint32_t worldSeq);          // a new world: forget every mes
 // The first request builds and queues the record and tracks its textures.
 uint32_t MeshFeedRequest(const void* visual);
 bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
+bool MeshFeedCoversSurface(const void* visual, const void* surface);   // same, by the texture's bound surface
 void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
 void MeshFeedFlush();                           // MeshFeedFlushTo the link's mesh ring; nothing while the link is down

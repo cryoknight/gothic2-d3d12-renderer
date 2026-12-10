@@ -154,6 +154,14 @@ bool MeshFeedCovers(const void* visual, uint32_t texId) {
     return std::find(t.begin(), t.end(), texId) != t.end();
 }
 
+bool MeshFeedCoversSurface(const void* visual, const void* surface) {
+    auto it = g_meshes.find((uintptr_t)visual);
+    if (!surface || it == g_meshes.end() || it->second.state != State::Sent) return false;
+    for (uint32_t t : it->second.tex)
+        if (t && TextureSurface(t) == surface) return true;
+    return false;
+}
+
 void MeshFeedFlushTo(uint8_t* region) {
     if (!region) return;
     size_t done = 0;
