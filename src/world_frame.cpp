@@ -2,13 +2,19 @@
 #include "render_link.h"
 #include "rd/renderer.h"
 #include "world_light.h"
+#include "vob_frame.h"
 #include "common.h"
 #include "g2_addresses.h"
 #include <math.h>
 #include <string.h>
 
 namespace {
-const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck};
+VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? (VobInstance*)(blob + G2InstanceSlotOffset(size, frameSeq)) : nullptr;
+}
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -123,6 +129,10 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     memcpy(p->texSrc, g_texSrc, sizeof(p->texSrc));
     p->alphaRef = g_alphaRef;
+    // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
+    VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
+    const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
+    p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
@@ -183,6 +193,7 @@ bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 void WorldFrameBspBegin(bool publishedWorld) {
     g_bspIsWorld = publishedWorld;
     if (!publishedWorld) return;
+    VobFrameUncover();   // until this frame's packet commits its instances
     if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
@@ -215,9 +226,11 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     g_texOp[set][1] = d.colorOp[1];
     g_texSrc[set][0] = d.texCoordIndex[0] == 1 ? 2 : 1;
     g_texSrc[set][1] = d.texCoordIndex[1] == 1 ? 2 : 1;
+    VobFrameSetView(d.worldView);   // vob draws of this frame are moved to world space with it
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
+    if (g_frame == Frame::Stream) VobFrameUncover();   // g2render's vobs are not on screen this frame
     return g_frame == Frame::Composited;
 }
 

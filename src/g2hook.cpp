@@ -60,7 +60,8 @@ static void InitOnce() {
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
-    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && IniInt("Debug", "VobProbe", 0)) VobProbeInstall();
+    const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);
 }
 

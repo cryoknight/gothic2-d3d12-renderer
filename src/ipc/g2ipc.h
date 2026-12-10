@@ -52,7 +52,8 @@ struct FramePacket {
     uint32_t texSrc[2][2];        // what each stage samples: 1 material texture (coords 0), 2 lightmap (coords 1);
                                   // 0 = default (stage 0 material, stage 1 lightmap)
     uint32_t alphaRef;            // alpha-tested world texels below this (0..255) are cut; 0 = 128
-    uint32_t pad[3];
+    uint32_t instanceCount;       // vob instances in slot frameSeq % kG2FramePackets of the instance region (Phase 1C)
+    uint32_t pad[2];
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -135,8 +136,31 @@ struct MeshSub {                  // one draw of the mesh: indices [firstIndex, 
     uint32_t firstIndex, indexCount;
 };
 
+// ---- vob instances (Phase 1C): the static-mesh vobs the engine drew in the previous frame, world space. Lighting is
+// D3D7 fixed function as the engine set it: ambient + lights, material diffuse = ambient = 1.
+enum VobLightType : uint32_t { VOBLIGHT_POINT = 1, VOBLIGHT_SPOT = 2, VOBLIGHT_DIRECTIONAL = 3 };
+struct VobLight {
+    uint32_t type;                // VobLightType
+    float color[3];               // diffuse
+    float pos[3];                 // world space (point, spot)
+    float dir[3];                 // world space (directional, spot)
+    float range;
+    float att[3];                 // 1 / (att0 + att1 d + att2 d^2)
+};
+static const uint32_t kG2MaxVobLights = 8;
+struct VobInstance {
+    uint32_t meshId;
+    uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)
+    uint32_t numLights;
+    uint32_t pad;
+    float world[16];              // object -> world, row-major, row vector * matrix
+    VobLight lights[kG2MaxVobLights];
+};
+
 #pragma pack(pop)
 
+static_assert(sizeof(VobLight) == 56, "layout differs between builds");
+static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56, "layout differs between builds");
 static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
@@ -149,7 +173,14 @@ inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + 
 inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }
 inline uint64_t G2MeshRingRegion(uint64_t blobSize) { return (blobSize / 16) & ~0xFFFFull; }
 inline uint64_t G2MeshRingOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize); }
-inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize) + G2MeshRingRegion(blobSize); }
+static const uint32_t kG2MaxInstances = 4096;   // per frame; more falls back to the stream for vobs
+inline uint64_t G2InstanceSlotBytes() { return (uint64_t)kG2MaxInstances * sizeof(VobInstance); }
+inline uint64_t G2InstanceOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize) + G2MeshRingRegion(blobSize); }
+inline uint64_t G2InstanceRegion() { return (3 * G2InstanceSlotBytes() + 0xFFFF) & ~0xFFFFull; }
+inline uint64_t G2InstanceSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
+    return G2InstanceOffset(blobSize) + (frameSeq % 3) * G2InstanceSlotBytes();
+}
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2InstanceOffset(blobSize) + G2InstanceRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;
@@ -159,6 +190,7 @@ inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
 
 static const size_t kG2ControlBytes = 4096;
 static const uint32_t kG2FramePackets = 3;
+static_assert(kG2FramePackets == 3, "the instance region has one slot per packet (G2InstanceRegion)");
 static const size_t kG2PacketStride = 4096;
 static const size_t kG2BlobOffset = 65536;
 

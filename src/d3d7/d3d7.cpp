@@ -3,6 +3,7 @@
 #include "world_frame.h"
 #include "world_light.h"
 #include "vob_probe.h"
+#include "vob_frame.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -480,6 +481,25 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
         VobProbeNoteDraw(fvf, blends);
+        if (!blends && fvf == 0x112 && WorldFrameEnabled()) {   // Phase 1C: an instance for g2render
+            VobDraw vd = {};
+            vd.vob = CurrentStaticVob();
+            vd.visual = CurrentStaticVisual();
+            memcpy(vd.world, &world, sizeof(vd.world));
+            vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
+            for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {
+                if (!lights[i].on) continue;
+                const D3DLIGHT7& l = lights[i].l;
+                VobLight& o = vd.lights[vd.numLights++];
+                o.type = (uint32_t)l.dltType;
+                o.color[0] = l.dcvDiffuse.r; o.color[1] = l.dcvDiffuse.g; o.color[2] = l.dcvDiffuse.b;
+                o.pos[0] = l.dvPosition.x; o.pos[1] = l.dvPosition.y; o.pos[2] = l.dvPosition.z;
+                o.dir[0] = l.dvDirection.x; o.dir[1] = l.dvDirection.y; o.dir[2] = l.dvDirection.z;
+                o.range = l.dvRange;
+                o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
+            }
+            VobFrameNote(vd);
+        }
         if (LightDumpActive()) {
             char row[1024];
             int n = snprintf(row, sizeof(row),

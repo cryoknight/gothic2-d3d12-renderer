@@ -46,8 +46,9 @@ void VisualMarkerReset();
 // data in the exe: valid from load, unlike the engine's zCClassDef names (built by the exe's startup code). Fault-safe.
 bool VtableRttiName(const void* vtable, char* buf, size_t cap);
 
-// [Debug] VobProbe=1 (D3D12 mode, known build): hook, dump, logs. Called once at init.
-void VobProbeInstall();
+// Hooks zCProgMeshProto::Render (the visual marker) - with [World] Source=engine or [Debug] VobProbe=1;
+// diagnostics (VobProbe): draw counts, the mesh dump, #vob rows. Called once at init.
+void VobProbeInstall(bool diagnostics);
 // d3d7 draw notification: counts draws inside the marker per (fvf, blend) and logs every 3600 frames.
 void VobProbeNoteDraw(uint32_t fvf, bool blend);
 void VobProbeOnFrame();

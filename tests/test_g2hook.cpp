@@ -22,6 +22,7 @@
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "vob_mesh.h"
+#include "vob_frame.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -1106,6 +1107,151 @@ static void test_mesh_waits_for_ring_room() {
     CHECK(MeshFeedRequest(b.proto) != 0);
 }
 
+// ---- Phase 1C Task 3: instances per frame
+static void Ident4(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
+static void Mul4(const float* a, const float* b, float* o) {   // o = a * b (row-major)
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) { float t = 0; for (int k = 0; k < 4; ++k) t += a[4 * i + k] * b[4 * k + j]; o[4 * i + j] = t; }
+}
+static void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) * m
+    for (int j = 0; j < 3; ++j) o[j] = v[0] * m[j] + v[1] * m[4 + j] + v[2] * m[8 + j] + w * m[12 + j];
+}
+static bool Close(float a, float b) { return fabsf(a - b) < 1e-3f; }
+// The camera at (10, 20, 30) turned 90 degrees about z: view = T(-10,-20,-30) * Rz(90).
+static void TestView(float* view) {
+    float t[16], rz[16];
+    Ident4(t); t[12] = -10; t[13] = -20; t[14] = -30;
+    Ident4(rz); rz[0] = 0; rz[1] = 1; rz[4] = -1; rz[5] = 0;
+    Mul4(t, rz, view);
+}
+struct SentMesh {   // a FakeProgMesh whose record is in a ring, for world 9
+    FakeProgMesh m;
+    FakeMat mat{"ROCK", 0, 0};
+    std::vector<uint8_t> ring = std::vector<uint8_t>(sizeof(TexRingHeader) + 8192);
+    SentMesh() {
+        G2TexRingInit(ring.data(), ring.size());
+        SetSubMaterial(m, mat.m);
+        MeshFeedReset(9);
+        MeshFeedRequest(m.proto);
+        MeshFeedFlushTo(ring.data());
+    }
+    uint32_t tex() const { return (uint32_t)(uintptr_t)mat.tex; }
+};
+static VobDraw DrawOf(const void* vob, const void* visual, const float* objToWorld, const float* view) {
+    VobDraw d = {};
+    d.vob = vob; d.visual = visual;
+    Mul4(objToWorld, view, d.world);
+    d.ambient = 0x00303030;
+    return d;
+}
+
+static void test_one_instance_per_vob_per_frame() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    int vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    for (int i = 0; i < 3; ++i) VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));   // three submesh draws
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 1);
+    CHECK(slot[0].meshId == (uint32_t)(uintptr_t)sm.m.proto && slot[0].ambient == 0x00303030);
+    CHECK(VobFrameCommit(slot, 4) == 0);                     // committed once; nothing noted since
+}
+
+static void test_instance_world_matrix_from_draw() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj); obj[12] = 100; obj[13] = 5;                 // object at (100, 5, 0)
+    int vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, obj, view);
+    d.numLights = 2;
+    const float lp[3] = {5, 6, 7}, ld[3] = {1, 0, 0};
+    d.lights[0].type = VOBLIGHT_POINT; d.lights[0].range = 200; Xform(lp, 1, view, d.lights[0].pos);
+    d.lights[1].type = VOBLIGHT_DIRECTIONAL; Xform(ld, 0, view, d.lights[1].dir);
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    for (int i = 0; i < 16; ++i) CHECK(Close(slot[0].world[i], obj[i]));
+    CHECK(slot[0].numLights == 2);
+    CHECK(Close(slot[0].lights[0].pos[0], 5) && Close(slot[0].lights[0].pos[1], 6) && Close(slot[0].lights[0].pos[2], 7));
+    CHECK(Close(slot[0].lights[0].range, 200));
+    CHECK(Close(slot[0].lights[1].dir[0], 1) && Close(slot[0].lights[1].dir[1], 0) && Close(slot[0].lights[1].dir[2], 0));
+}
+
+static void test_instance_overflow_falls_back() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    int vobs[3];
+    VobFrameReset();
+    VobFrameSetView(view);
+    for (int& v : vobs) VobFrameNote(DrawOf(&v, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == UINT32_MAX);
+    for (int& v : vobs) CHECK(!VobFrameCovered(&v, sm.m.proto, sm.tex()));   // the stream keeps every vob
+}
+
+static void test_instances_only_for_current_world_meshes() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    int vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    MeshFeedReset(10);                                       // a new world between the frame and its commit
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));       // mesh not in the new world's ring yet: no instance
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 2) == 0);
+}
+
+static void test_covered_follows_commit() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    int vob, other;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));     // noted, not committed yet
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, 0x4444));       // a submesh texture g2render does not draw
+    CHECK(!VobFrameCovered(&other, sm.m.proto, sm.tex()));   // a vob that was not in the previous frame
+    VobFrameUncover();
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
+static void test_mesh_resent_when_visual_changes() {
+    SentMesh sm;
+    CHECK(MeshFeedRequest(sm.m.proto) != 0);
+    static float other[4][3] = {{0, 0, 0}, {50, 0, 0}, {50, 50, 0}, {0, 50, 0}};
+    const uint32_t p = (uint32_t)(uintptr_t)other;           // the address now holds another mesh
+    memcpy(sm.m.proto + pm::Proto_Positions, &p, 4);
+    CHECK(MeshFeedRequest(sm.m.proto) == 0);                 // queued again
+    MeshFeedFlushTo(sm.ring.data());
+    CHECK(MeshFeedRequest(sm.m.proto) != 0);
+    CHECK(RingRecords(sm.ring.data()).size() == 2);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -1159,6 +1305,12 @@ int main() {
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
+    RUN(test_one_instance_per_vob_per_frame);
+    RUN(test_instance_world_matrix_from_draw);
+    RUN(test_instance_overflow_falls_back);
+    RUN(test_instances_only_for_current_world_meshes);
+    RUN(test_covered_follows_commit);
+    RUN(test_mesh_resent_when_visual_changes);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

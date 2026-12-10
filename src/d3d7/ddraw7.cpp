@@ -11,6 +11,7 @@
 #include "world_light.h"
 #include "vob_probe.h"
 #include "vob_mesh.h"
+#include "vob_frame.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -46,6 +47,7 @@ static void PresentFrame() {
     rd::Present();
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
+    VobFrameEndFrame();   // this frame's vob draws become the next packet's instances
     MeshFeedFlush();      // and vob meshes requested this frame
     DrawOriginOnFrame();
     VobProbeOnFrame();

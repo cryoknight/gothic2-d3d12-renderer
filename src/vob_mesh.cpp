@@ -11,8 +11,26 @@
 
 namespace {
 enum class State : uint8_t { Queued, Sent, Failed };
+// What a visual's address held when its record was built: positions, counts and submesh list. Another mesh at the
+// same address (a freed visual's memory reused) differs here, and is sent again.
+struct Sig {
+    uint32_t pos, numPos, subs, numSub;
+    bool operator==(const Sig& o) const { return pos == o.pos && numPos == o.numPos && subs == o.subs && numSub == o.numSub; }
+};
+bool ReadSig(const void* visual, Sig* out) {
+    __try {
+        const uint8_t* p = (const uint8_t*)visual;
+        memcpy(&out->pos, p + pm::Proto_Positions, 4);
+        memcpy(&out->numPos, p + pm::Proto_NumPositions, 4);
+        memcpy(&out->subs, p + pm::Proto_Submeshes, 4);
+        memcpy(&out->numSub, p + pm::Proto_NumSubmeshes, 4);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 struct Entry {
     State state;
+    Sig sig;
     std::vector<uint32_t> tex;        // texture ids of the sent submeshes
     MeshRecord rec;
     std::vector<uint8_t> payload;     // until written
@@ -108,9 +126,16 @@ void MeshFeedReset(uint32_t worldSeq) {
 uint32_t MeshFeedRequest(const void* visual) {
     const uintptr_t id = (uintptr_t)visual;
     if (!id) return 0;
+    Sig sig = {};
+    if (!ReadSig(visual, &sig)) return 0;
     auto it = g_meshes.find(id);
+    if (it != g_meshes.end() && !(it->second.sig == sig)) {   // another mesh now: build and send it again
+        g_meshes.erase(it);
+        it = g_meshes.end();
+    }
     if (it == g_meshes.end()) {
         Entry e;
+        e.sig = sig;
         e.state = BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex) ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);

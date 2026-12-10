@@ -1,0 +1,29 @@
+// Phase 1C: the static-mesh vobs the engine draws, collected per frame and sent as instances with the next packet.
+// The engine folds the camera into WORLD (VIEW is identity) and gives D3D7 its lights in that camera space, so a draw
+// is noted in camera space and moved to world space with the frame's world->camera view at the end of the frame.
+#pragma once
+#include <stdint.h>
+#include "ipc/g2ipc.h"
+
+struct VobDraw {
+    const void* vob;
+    const void* visual;
+    float world[16];              // the draw's WORLD: object -> camera
+    uint32_t ambient;             // D3DCOLOR
+    uint32_t numLights;
+    VobLight lights[kG2MaxVobLights];   // camera space
+};
+
+void VobFrameReset();                       // forget everything (tests, a new world)
+void VobFrameSetView(const float view[16]); // world -> camera of the current frame (from its world draws)
+// A non-blended draw of a static-mesh visual: one instance per (vob, visual) per frame, if its mesh is in g2render's
+// ring (MeshFeedRequest != 0).
+void VobFrameNote(const VobDraw& d);
+void VobFrameEndFrame();                    // Present: this frame's notes become the next packet's instances
+// Writes the ready instances to slot (at most cap); returns the count, or UINT32_MAX on overflow (nothing covered then).
+// Instances whose mesh is no longer sent (a new world) are left out. Coverage (VobFrameCovered) follows the commit.
+uint32_t VobFrameCommit(VobInstance* slot, uint32_t cap);
+void VobFrameUncover();                     // this frame is not composited: g2render's vobs are not on screen
+// Whether this draw's pixels come from g2render this frame: its (vob, visual) was committed and the mesh has a
+// submesh with this texture.
+bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId);

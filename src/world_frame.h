@@ -15,6 +15,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     FramePacket* (*nextPacket)();
     void (*send)();
     bool (*waitAck)(DWORD ms);
+    VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
 };
 
 struct WorldDrawInfo {

@@ -18,8 +18,8 @@ std::vector<Mark> g_marks;
 // hook state
 constexpr int kRenderSlot = 4;     // zCVisual::Render(zTRenderContext&) - hypothesis, confirmed by the session
 void* g_origRender = nullptr;
-int g_vobDword = -1;               // which render-context dword holds the vob (found in the first calls)
-int g_ctxLogged = 0;
+constexpr int kCtxVob = 1;          // zTRenderContext dword 1 = the vob (Phase 1C Task 1 session)
+bool g_diag = false;                // [Debug] VobProbe: context logs, mesh dump, draw counts
 std::unordered_map<uint32_t, uint64_t> g_drawCounts;   // (fvf << 1 | blend) -> draws inside the marker
 uint32_t g_frames = 0;
 uint64_t g_renders = 0;
@@ -33,44 +33,17 @@ bool SafeCopy(void* dst, const void* src, size_t n) {
 }
 bool SafeRead32(const void* p, uint32_t* v) { return SafeCopy(v, p, 4); }
 
-// the class name of an engine object: vtable[0] = mov eax, imm32 (zCClassDef*); ret
-bool ClassNameOf(const void* obj, char* buf, size_t cap) {
-    buf[0] = 0;
-    uint32_t vt = 0, fn = 0;
-    uint8_t code[6];
-    if (!obj || !SafeRead32(obj, &vt) || !vt || !SafeRead32((const void*)(uintptr_t)vt, &fn) || !fn) return false;
-    if (!SafeCopy(code, (const void*)(uintptr_t)fn, 6) || code[0] != 0xB8 || code[5] != 0xC3) return false;
-    uint32_t cd;
-    memcpy(&cd, code + 1, 4);
-    return ReadZString((const void*)(uintptr_t)cd, buf, cap);
-}
 
-bool IsVobClass(const char* n) { return strstr(n, "Vob") || strncmp(n, "oC", 2) == 0; }
 
 int __fastcall D_ProgMeshRender(void* self, void*, void* ctx) {
-    if (g_ctxLogged < 6) {   // which context dword is the vob?
-        ++g_ctxLogged;
-        std::string line;
-        for (int i = 0; i < 8; ++i) {
-            uint32_t d = 0;
-            char name[48] = "";
-            if (!SafeRead32((const uint8_t*)ctx + 4 * i, &d)) break;
-            ClassNameOf((const void*)(uintptr_t)d, name, sizeof(name));
-            char part[96];
-            snprintf(part, sizeof(part), " [%d]%08X%s%s", i, d, name[0] ? " " : "", name);
-            line += part;
-            if (g_vobDword < 0 && name[0] && IsVobClass(name)) g_vobDword = i;
-        }
-        Log("vobprobe: render(visual %p) context:%s -> vob dword %d", self, line.c_str(), g_vobDword);
-    }
     uint32_t vob = 0;
-    if (g_vobDword >= 0) SafeRead32((const uint8_t*)ctx + 4 * g_vobDword, &vob);
+    SafeRead32((const uint8_t*)ctx + 4 * kCtxVob, &vob);
     ++g_renders;
-    if (!g_dumped && g_seenSet.size() < kDumpMeshes && g_seenSet.insert(self).second) g_seen.push_back(self);
+    if (g_diag && !g_dumped && g_seenSet.size() < kDumpMeshes && g_seenSet.insert(self).second) g_seen.push_back(self);
     VisualMarkerPush((const void*)(uintptr_t)vob, self);
     const int r = ((int(__fastcall*)(void*, void*, void*))g_origRender)(self, nullptr, ctx);
     VisualMarkerPop();
-    if (!g_dumped && g_seen.size() >= kDumpMeshes) VobProbeDumpMeshes();
+    if (g_diag && !g_dumped && g_seen.size() >= kDumpMeshes) VobProbeDumpMeshes();
     return r;
 }
 
@@ -130,7 +103,7 @@ bool VtableRttiName(const void* vtable, char* buf, size_t cap) {
 }
 
 void VobProbeDumpMeshes() {
-    if (g_dumped) return;
+    if (g_dumped || !g_diag) return;
     g_dumped = true;
     std::vector<uint8_t> b;
     uint32_t written = 0, bad = 0;
@@ -177,7 +150,9 @@ void VobProbeDumpMeshes() {
     Log("vobprobe: dumped %u meshes (%u unreadable) to gothic_d3d12_vobmesh.bin", written, bad);
 }
 
-void VobProbeInstall() {
+void VobProbeInstall(bool diagnostics) {
+    g_diag = diagnostics;
+    if (g_origRender) return;
     // 2.6 fix: RTTI locator 0x847D90 -> vtable 0x8329CC; slot 4 = Render(zTRenderContext&) at 0x5C9470 (ends "ret 4").
     // The vtable's RTTI name and slot 4 must both match, or the probe stays off.
     constexpr uintptr_t kVtable = 0x008329CC, kRender = 0x005C9470;
@@ -198,7 +173,7 @@ void VobProbeInstall() {
 }
 
 void VobProbeNoteDraw(uint32_t fvf, bool blend) {
-    if (g_marks.empty()) return;
+    if (g_marks.empty() || !g_diag) return;
     ++g_drawCounts[(fvf << 1) | (blend ? 1u : 0u)];
 }
 
