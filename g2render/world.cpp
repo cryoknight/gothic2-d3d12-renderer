@@ -5,6 +5,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "world_vs.h"
 #include "world_ps.h"
@@ -55,6 +56,7 @@ uint32_t g_worldSeq = 0;
 
 std::unordered_map<uint32_t, Tex> g_tex;
 UINT g_nextSlot = 1;
+std::vector<UINT> g_freeSlots;       // slots of textures a new world no longer uses
 ComPtr<ID3D12Resource> g_white;
 
 D3D12_CPU_DESCRIPTOR_HANDLE SrvCpu(UINT i) { auto h = g_srvHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * g_srvInc; return h; }
@@ -304,8 +306,9 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     UINT slot;
     if (it != g_tex.end()) slot = it->second.slot;
     else {
-        if (g_nextSlot >= kSrvSlots) { RLog("texture slots exhausted"); return false; }
-        slot = g_nextSlot++;
+        if (!g_freeSlots.empty()) { slot = g_freeSlots.back(); g_freeSlots.pop_back(); }
+        else if (g_nextSlot >= kSrvSlots) { RLog("texture slots exhausted"); return false; }
+        else slot = g_nextSlot++;
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
     Device()->CreateShaderResourceView(res.Get(), nullptr, SrvCpu(slot));
@@ -367,6 +370,7 @@ uint32_t TargetWidth() { return g_w; }
 uint32_t TargetHeight() { return g_h; }
 uint32_t LoadedWorldSeq() { return g_worldSeq; }
 bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
+uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
 bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!Setup() || cap < sizeof(WorldHeader)) return false;
@@ -408,6 +412,18 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     Submit();
     WaitIdle();
+    // the GPU is idle: textures only the previous world used can go, and their slots are reused
+    std::unordered_set<uint32_t> used;
+    for (auto& m : mats) if (m.texId) used.insert(m.texId);
+    for (auto& g : groups) if (g.lmTexId) used.insert(g.lmTexId);
+    size_t evicted = 0;
+    for (auto it = g_tex.begin(); it != g_tex.end();) {
+        if (used.count(it->first)) { ++it; continue; }
+        g_freeSlots.push_back(it->second.slot);
+        it = g_tex.erase(it);
+        ++evicted;
+    }
+    if (evicted) RLog("world %u: %zu textures of the previous world released", h.worldSeq, evicted);
     g_vb = vb; g_ib = ib;
     g_vbv = {vb->GetGPUVirtualAddress(), (UINT)vbBytes, sizeof(WorldVertex)};
     g_ibv = {ib->GetGPUVirtualAddress(), (UINT)ibBytes, DXGI_FORMAT_R32_UINT};
@@ -566,5 +582,6 @@ void ShutdownWorld() {
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
     g_ready = false;
     g_nextSlot = 1;
+    g_freeSlots.clear();
 }
 }  // namespace g2r

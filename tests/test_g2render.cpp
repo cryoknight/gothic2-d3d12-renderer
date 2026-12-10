@@ -232,6 +232,24 @@ static void test_alpha_test_uses_engine_reference() {
     CHECK(Ch(c, 3) == 0 && d == 1.0f);
 }
 
+// Final review: a new world drops the textures only the previous world used (each level change would otherwise
+// take ~1100 more of the 8192 descriptor slots until the world renders untextured) and their slots are reused.
+static void test_new_world_evicts_textures_it_does_not_use() {
+    PutTexture(0x3001, 0xFFFFFFFF);
+    auto a = MakeWorld(40, 10, 0xFFFFFFFF, 0x3001);
+    CHECK(g2r::LoadWorld(a.data(), a.size()));
+    CHECK(g2r::HasTexture(0x3001));
+    PutTexture(0x3002, 0xFFFFFFFF);            // the next world's texture (the DLL sends them after publishing)
+    const uint32_t before = g2r::TextureSlotsInUse();
+    auto b = MakeWorld(41, 10, 0xFFFFFFFF, 0x3002);
+    CHECK(g2r::LoadWorld(b.data(), b.size()));
+    CHECK(!g2r::HasTexture(0x3001));           // only world 40 used it
+    CHECK(g2r::HasTexture(0x3002));
+    CHECK(g2r::TextureSlotsInUse() < before);
+    PutTexture(0x3003, 0xFFFFFFFF);            // reuses the freed slot
+    CHECK(g2r::TextureSlotsInUse() == before);
+}
+
 static void test_light_lut_maps_vertex_intensity() {
     PutTexture(0x2004, 0xFFFFFFFF);
     auto w = MakeWorld(12, 10, 0xFF404040, 0x2004);   // lightStat intensity 0x40
@@ -318,6 +336,7 @@ int main() {
     RUN(test_transparent_texels_cut_out_without_material_flag);
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     RUN(test_alpha_test_uses_engine_reference);
+    RUN(test_new_world_evicts_textures_it_does_not_use);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

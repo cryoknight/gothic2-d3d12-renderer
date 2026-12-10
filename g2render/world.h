@@ -21,6 +21,7 @@ uint32_t LoadedWorldSeq();
 // Creates/replaces textures from the ring's records and advances readPos.
 void ConsumeTextures(uint8_t* ringRegion);
 bool HasTexture(uint32_t id);
+uint32_t TextureSlotsInUse();   // descriptor slots held by textures (diagnostics, tests)
 // Waits for p.fenceWait (if a fence is open and it is non-zero), clears (colour = p.clearColor, depth 1), draws
 // the world if it is p.worldSeq, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
 bool RenderFrame(const FramePacket& p);
