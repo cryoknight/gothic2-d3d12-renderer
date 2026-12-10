@@ -1,26 +1,49 @@
 #define NOMINMAX
+#include "draw_origin.h"
 #include "d3d7/ddraw7.h"
 #include "d3d7/pixfmt.h"
 #include "d3d7/window.h"
 #include "snapshot.h"
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
+#include "texture_feed.h"
+#include "world_frame.h"
+#include "world_light.h"
+#include <unordered_set>
 #include <algorithm>
 #include <set>
 #include <string.h>
 
 DDraw* g_mainDD = nullptr;
 
-// Every present goes through here: Ctrl+Shift+F12 saves the frame.
+// Every present goes through here: Ctrl+Shift+F12 saves the frame. With [World] Source=engine a frame whose world
+// came from g2render is saved as <time>-engine.bmp and the next frame, forced to the stream's world, as
+// <time>-stream.bmp: the same camera within a frame, for tools/imgdiff.py.
 static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
-    if (SnapshotKeyPressed()) {
+    static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
+    const bool pairHalf = !s_pairStem.empty();
+    if (pairHalf || SnapshotKeyPressed()) {
         UINT w = 0, h = 0;
         rd::GetRTSize(w, h);
         std::vector<uint32_t> px;
-        if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) SaveSnapshot(px.data(), w, h);
+        const bool engine = !pairHalf && WorldFrameEnabled() && WorldFrameLastComposited();
+        if (rd::ReadRT(RECT{0, 0, (LONG)w, (LONG)h}, px)) {
+            if (pairHalf) SaveSnapshot(px.data(), w, h, s_pairStem + L"-stream");
+            else if (engine) {
+                s_pairStem = SnapshotStem();
+                const std::wstring engineBmp = SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
+                if (!engineBmp.empty())   // the stream frame that follows also dumps how the engine lit each sampled vertex
+                    LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
+                WorldFrameForceStreamOnce();
+            } else SaveSnapshot(px.data(), w, h);
+        }
+        if (pairHalf) s_pairStem.clear();
     }
     rd::Present();
+    WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
+    TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
+    DrawOriginOnFrame();
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages
 }
 
@@ -35,7 +58,37 @@ ULONG Clipper::Release() { LONG r = InterlockedDecrement(&ref); if (r == 0) { de
 // ================================================================= Surface
 static void IdentityGamma(WORD g[3][256]) { for (int i = 0; i < 256; i++) g[0][i] = g[1][i] = g[2][i] = (WORD)(i * 257); }
 
+// Texture roots that hold pixels: the texture feed only reads surfaces still in this set.
+static std::unordered_set<Surface*> g_liveTextures;
+
+// TexReader for the texture feed: all levels of a texture surface (the IDirectDrawSurface7* a zCTexture holds),
+// BC blocks as stored, other formats as D3DCOLOR.
+static bool SurfaceTexels(void* s7, TexRecord* r, std::vector<uint8_t>* out) {
+    Surface* s = Surface::From((IDirectDrawSurface7*)s7);
+    if (!g_liveTextures.count(s)) return false;
+    s = s->root;
+    if (s->IsRT() || s->IsZ()) return false;
+    const DWORD bb = DxtBlockBytes(s->pf);
+    r->w = s->w; r->h = s->h; r->levels = 1 + (uint32_t)s->chain.size();
+    r->fmt = !bb ? G2TEX_BGRA8 : s->pf.dwFourCC == MAKEFOURCC('D', 'X', 'T', '1') ? G2TEX_BC1
+           : (s->pf.dwFourCC == MAKEFOURCC('D', 'X', 'T', '2') || s->pf.dwFourCC == MAKEFOURCC('D', 'X', 'T', '3')) ? G2TEX_BC2 : G2TEX_BC3;
+    out->clear();
+    for (uint32_t l = 0; l < r->levels; ++l) {
+        Surface* lv = l == 0 ? s : s->chain[l - 1];
+        if (lv->mem.empty()) return false;
+        if (bb) { out->insert(out->end(), lv->mem.begin(), lv->mem.begin() + lv->RowBytes() * lv->Rows()); continue; }
+        const size_t at = out->size();
+        out->resize(at + (size_t)lv->w * lv->h * 4);
+        if (!ToD3DColor(lv->pf, lv->mem.data(), lv->pitch, lv->w, lv->h, s->hasCK, s->ck.dwColorSpaceLowValue,
+                        s->ck.dwColorSpaceHighValue, (uint32_t*)(out->data() + at)))
+            return false;
+    }
+    return true;
+}
+static const bool g_readerSet = (TextureFeedSetReader(&SurfaceTexels), true);
+
 Surface::~Surface() {
+    g_liveTextures.erase(this);
     ReleaseGpu();
     for (Surface* s : chain) { s->root = s; s->chain.clear(); delete s; }
     if (backBuffer) { delete backBuffer; backBuffer = nullptr; }
@@ -276,6 +329,10 @@ HRESULT Surface::Unlock(LPRECT) {
         return DD_OK;
     }
     MarkDirty();
+    if (caps & DDSCAPS_TEXTURE) {
+        g_liveTextures.insert(root);
+        TextureFeedDirty(root->S7());
+    }
     return DD_OK;
 }
 

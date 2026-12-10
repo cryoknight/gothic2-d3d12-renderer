@@ -1,0 +1,19 @@
+@echo off
+rem Builds g2render.exe (64-bit) and build\test_g2render.exe into build\. Called by build.bat before its own 32-bit
+rem environment is set up. Shaders are compiled with fxc into build\r64\*.h.
+setlocal
+set ROOT=%~dp0
+call "%~dp0tools\vsenv.bat" x64 || exit /b 1
+if not exist "%ROOT%build\r64" mkdir "%ROOT%build\r64"
+pushd "%ROOT%build\r64"
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh world_vs.h /Vn g_worldVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\log.cpp"
+set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
+cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" ^
+   "%ROOT%g2render\main.cpp" %SRC% /Fe:..\g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
+if errorlevel 1 ( popd & exit /b 1 )
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" ^
+   "%ROOT%tests\test_g2render.cpp" %SRC% /Fe:..\test_g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
+if errorlevel 1 ( popd & exit /b 1 )
+popd

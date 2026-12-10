@@ -1,0 +1,48 @@
+// Per-frame driver of the engine world ([World] Source=engine). At the frame's first static-world draw inside
+// zCBspTree::Render (fvf 0x142/0x242, blending off; Task 1 ruling) it sends g2render a packet with that draw's own
+// WORLD*VIEW, PROJECTION, viewport and fog, waits for the ack ([World] DeadlineMs), makes rd's queue wait for
+// g2render's fence and composites the world (colour + depth) into the scene. That draw and the frame's later
+// static-world draws are then dropped. Anything that goes wrong leaves the frame to the stream.
+#pragma once
+#include <stdint.h>
+#include "ipc/g2ipc.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+struct WorldLinkOps {   // the link (render_link.h) or a test fake
+    bool (*alive)();
+    ControlBlock* (*control)();
+    FramePacket* (*nextPacket)();
+    void (*send)();
+    bool (*waitAck)(DWORD ms);
+};
+
+struct WorldDrawInfo {
+    uint32_t fvf;
+    bool blend;          // D3DRENDERSTATE_ALPHABLENDENABLE
+    uint32_t srcBlend, dstBlend;   // D3DBLEND_*; ONE (2) / ZERO (1) with blending on is no blending
+    bool inBsp;          // inside zCBspTree::Render
+    float worldView[16]; // WORLD * VIEW of the draw (row vectors)
+    float proj[16];
+    float viewport[6];   // x, y, w, h, minZ, maxZ (w = 0: whole target)
+    FogParams fog;
+    uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
+    uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
+    uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
+};
+
+// ops null: the real link. deadlineMs <= 0 turns the driver off.
+void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
+bool WorldFrameEnabled();
+// zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
+// not extract): this render's draws all stay on the stream.
+void WorldFrameBspBegin(bool publishedWorld = true);
+void WorldFrameBspEnd();
+bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
+void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
+uint32_t WorldFrameComposites();
+bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
+void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
+
+// zCCamera -> connected vob's trafo -> D3D view matrix (row vectors). False if unreadable (diagnostics, tests).
+bool WorldViewFromCamera(const void* camera, float view[16]);

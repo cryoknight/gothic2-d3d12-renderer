@@ -20,6 +20,7 @@ import xp_patch  # noqa: E402
 import daedalus  # noqa: E402
 import weapon_patch  # noqa: E402
 import imgdiff  # noqa: E402
+import world_dump  # noqa: E402
 
 E_LFANEW = 0x80
 CHARACTERISTICS_OFF = E_LFANEW + 4 + 18   # IMAGE_FILE_HEADER.Characteristics
@@ -258,7 +259,7 @@ class VerifyAddressesTests(unittest.TestCase):
         out = verify_addresses.verify(image, hdr, functions=verify_addresses.HOOKED_FUNCTIONS)
         for name in verify_addresses.HOOKED_FUNCTIONS:
             self.assertIn(name + "_prologue[", out)
-        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 6)
+        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 8)   # + zCBspTree_Render, zCRnd_D3D_FlushPolys (phase 1B)
 
 GOTHIC_DAT = os.path.join(ROOT, "..", "_work", "Data", "Scripts", "_compiled", "GOTHIC.DAT")
 
@@ -488,6 +489,41 @@ class CliTests(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
                                capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
             self.assertNotIn("ModuleNotFoundError", r.stderr, tool)
+
+class WorldDumpTests(unittest.TestCase):
+    @staticmethod
+    def _write(path):
+        polys = b""
+        for mi, n, lm in ((0, 3, 0), (1, 4, 0x1234)):
+            polys += struct.pack("<3I", mi, n, lm) + struct.pack("<9f", *range(9)) + struct.pack("<I", 0x99)
+            for v in range(n):
+                polys += struct.pack("<8fI", v, 0, v * 2, 0, 1, 0, v * 0.5, 1, 0xFF808080)
+        mats = b""
+        for i, (name, tex) in enumerate(((b"STONE", b"STONE.TGA"), (b"WATER", b"WATER.TGA"))):
+            mats += struct.pack("<5I", 0x100 + i, 0x200 + i, 0xFFFFFFFF, 1 if i else 0, 0) + name.ljust(64, b"\0") + tex.ljust(64, b"\0")
+        with open(path, "wb") as f:
+            f.write(b"G2WD" + struct.pack("<3I", 1, 2, 2) + polys + mats)
+
+    def test_reads_header_and_polys(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "w.bin")
+            self._write(path)
+            w = world_dump.read(path)
+            self.assertEqual(len(w["polys"]), 2)
+            self.assertEqual(len(w["materials"]), 2)
+            self.assertEqual(w["polys"][1]["n"], 4)
+            self.assertEqual(w["polys"][1]["lightmap"], 0x1234)
+            self.assertEqual(w["polys"][0]["verts"][2]["pos"], (2.0, 0.0, 4.0))
+            self.assertEqual(w["materials"][1]["texture"], "WATER.TGA")
+            s = world_dump.summary(w)
+            self.assertIn("polygons 2", s)
+            self.assertIn("with lightmap 1", s)
+            obj = os.path.join(d, "w.obj")
+            world_dump.write_obj(w, obj)
+            text = open(obj).read()
+            lines = text.splitlines()
+            self.assertEqual(sum(1 for l in lines if l.startswith("v ")), 7)
+            self.assertEqual(sum(1 for l in lines if l.startswith("f ")), 2)
 
 
 if __name__ == "__main__":

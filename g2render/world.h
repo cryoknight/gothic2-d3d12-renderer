@@ -1,0 +1,31 @@
+// g2render's world renderer: shared targets opened by name, the static world from the blob, textures from the ring.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include "ipc/g2ipc.h"
+
+namespace g2r {
+// Opens Local\g2r_<pid>_g<gen>_color (R8G8B8A8) and _depth (R32F), both w x h; creates the private D32 buffer.
+bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h);
+bool OpenFence(uint32_t pid);    // Local\g2r_<pid>_fence (ddraw.dll's shared fence)
+bool HasFence();
+// Diagnostics: the last value RenderFrame signalled and the shared fence's completed value.
+uint64_t LastSignal();
+uint64_t SharedFenceCompleted();
+uint32_t TargetWidth();
+uint32_t TargetHeight();
+// Uploads the world in region[0, cap) unless it is already loaded. False (the previous world stays) when the header is
+// being written (worldSeq 0), changes during the copy, or its offsets fall outside the region.
+bool LoadWorld(const uint8_t* region, size_t cap);
+uint32_t LoadedWorldSeq();
+// Creates/replaces textures from the ring's records and advances readPos.
+void ConsumeTextures(uint8_t* ringRegion);
+bool HasTexture(uint32_t id);
+uint32_t TextureSlotsInUse();   // descriptor slots held by textures (diagnostics, tests)
+// Waits for p.fenceWait (if a fence is open and it is non-zero), clears (colour = p.clearColor, depth 1), draws
+// the world if it is p.worldSeq, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
+bool RenderFrame(const FramePacket& p);
+// Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
+bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
+void ShutdownWorld();
+}  // namespace g2r

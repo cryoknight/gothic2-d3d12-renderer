@@ -100,4 +100,28 @@ bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h);   // D3DCOLOR row
 uint32_t FrameIndex();
 void Shutdown();
 
+// ---- shared world targets (g2render.exe draws the static world into them; see src/ipc/g2ipc.h)
+// Colour R8G8B8A8 and depth R32F render targets of w x h, shared as Local\g2r_<pid>_g<gen>_color / _depth, plus the
+// shared fence Local\g2r_<pid>_fence (created once). Replaces the previous generation. Both stay in COMMON state
+// between uses.
+bool CreateWorldTargets(UINT w, UINT h, uint32_t gen);
+Tex* WorldColor();   // null before CreateWorldTargets
+Tex* WorldDepth();
+uint64_t AdapterLuid();
+// Signals the shared fence once rd's submitted work no longer uses the world targets; returns the value (the
+// frame packet's fenceWait). Submits (and waits for) an open command list first.
+uint64_t ReleaseWorldTargets();
+// True once g2render's signal of `value` (the packet's fenceSignal) has completed, waiting up to ms on the CPU.
+// rd's queue never waits for g2render on the GPU: a signal that does not come cannot stall rd (a hang). False for a
+// fence that is lost (UINT64_MAX: its other process died).
+bool WaitWorldFence(uint64_t value, DWORD ms);
+bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels (tests, diagnostics)
+// Draws the world targets into the scene: colour where the world colour has alpha (and depth < 1), SV_Depth = the
+// world depth, depth test LESS_EQUAL against what is already drawn. False without targets of the scene's size.
+bool CompositeWorld();
+// Tests: fill the world targets (ARGB colour, depth) on rd's queue / signal the shared fence from the CPU.
+void DebugFillWorld(uint32_t argb, float depth);
+void DebugSignalWorldFence(uint64_t value);
+uint64_t WorldFenceCompleted();   // the shared fence's completed value (0 without one)
+
 }  // namespace rd

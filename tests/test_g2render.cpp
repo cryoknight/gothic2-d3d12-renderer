@@ -1,0 +1,344 @@
+// Tests for g2render's world renderer (x64): renders into shared targets this test creates by name, reads pixels back.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d12.h>
+#include <wrl/client.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+#include "../g2render/device.h"
+#include "../g2render/world.h"
+
+using Microsoft::WRL::ComPtr;
+static int g_failed = 0;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
+#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+
+struct Shared { ComPtr<ID3D12Resource> res; HANDLE h = nullptr; };
+static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
+    Shared s;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (FAILED(g2r::Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&s.res))))
+        return s;
+    g2r::Device()->CreateSharedHandle(s.res.Get(), nullptr, GENERIC_ALL, name, &s.h);
+    return s;
+}
+struct Targets { Shared color, depth; };
+static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
+    wchar_t n[96];
+    Targets t;
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", GetCurrentProcessId(), gen);
+    t.color = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", GetCurrentProcessId(), gen);
+    t.depth = MakeShared(n, DXGI_FORMAT_R32_FLOAT, w, h);
+    return t;
+}
+
+static const float kNear = 1, kFar = 100;
+static void Identity(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
+static void Perspective(float* m) {   // D3D left-handed, fov 90 degrees, square
+    memset(m, 0, 64);
+    m[0] = 1; m[5] = 1; m[10] = kFar / (kFar - kNear); m[11] = 1; m[14] = -kNear * kFar / (kFar - kNear);
+}
+static FramePacket Packet(UINT w, UINT h, uint32_t seq) {
+    FramePacket p = {};
+    p.frameSeq = seq;
+    p.worldSeq = seq;   // each test loads world <seq>
+    Identity(p.view);
+    Perspective(p.proj);
+    p.viewport[2] = (float)w; p.viewport[3] = (float)h;
+    p.farPlane = kFar;
+    return p;
+}
+
+// A world region (header + data) with one triangle at view depth z, one material, one group.
+static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uint32_t texId) {
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
+    h.vtxCount = 3; h.idxCount = 3; h.matCount = 1; h.groupCount = 1;
+    h.vtxOffset = 128; h.idxOffset = h.vtxOffset + 3 * sizeof(WorldVertex);
+    h.matOffset = h.idxOffset + 16; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
+    std::vector<uint8_t> b(h.groupOffset + sizeof(WorldGroup), 0);
+    memcpy(b.data(), &h, sizeof(h));
+    WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset);
+    const float p[3][3] = {{-z / 2, -z / 2, z}, {0, z / 2, z}, {z / 2, -z / 2, z}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, p[i], 12); v[i].nrm[2] = -1; v[i].color = color; }
+    uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
+    ix[0] = 0; ix[1] = 1; ix[2] = 2;
+    WorldMaterial m = {texId, WORLD_OPAQUE, 0, 0xFFFFFFFF};
+    memcpy(b.data() + h.matOffset, &m, sizeof(m));
+    WorldGroup g = {0, 0, 0, 3};
+    memcpy(b.data() + h.groupOffset, &g, sizeof(g));
+    return b;
+}
+static int Ch(uint32_t rgba, int i) { return (rgba >> (8 * i)) & 255; }   // R8G8B8A8: byte 0 = R
+static bool Near(int a, int b, int tol) { return a - b <= tol && b - a <= tol; }
+
+static void test_triangle_world_renders() {
+    Targets t = MakeTargets(1, 64, 64);
+    CHECK(t.color.h && t.depth.h);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 1, 64, 64));
+    auto w = MakeWorld(1, 10, 0xFFFF0000, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 1);
+    CHECK(g2r::RenderFrame(Packet(64, 64, 1)));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 1) == 0 && Ch(c, 2) == 0 && Ch(c, 3) == 255);
+    const float want = (10 * kFar / (kFar - kNear) - kNear * kFar / (kFar - kNear)) / 10;
+    CHECK(d > 0 && d < 1 && fabsf(d - want) < 1e-5f);
+    printf("  centre %08X depth %.6f (want %.6f)\n", c, d, want);
+    CHECK(g2r::ReadBack(0, 0, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+static void test_vertex_colour_modulates() {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {0x1234, 1, 1, 1, G2TEX_BGRA8, 4};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    const uint32_t white = 0xFFFFFFFF;
+    memcpy(data + sizeof(r), &white, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
+    g2r::ConsumeTextures(ring.data());
+    CHECK(((TexRingHeader*)ring.data())->readPos == G2TexRecordSize(4));
+    CHECK(g2r::HasTexture(0x1234));
+    auto w = MakeWorld(2, 10, 0x80404040, 0x1234);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::RenderFrame(Packet(64, 64, 2)));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x40, 2) && Near(Ch(c, 1), 0x40, 2) && Near(Ch(c, 2), 0x40, 2) && Ch(c, 3) == 255);
+    printf("  centre %08X\n", c);
+}
+
+static void test_fog_linear() {
+    auto w = MakeWorld(3, 10, 0xFFFF0000, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 3);
+    p.fog = {1, 0xFF0000FF, 0.0f, 20.0f};   // blue fog, the triangle halfway
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 3) && Near(Ch(c, 1), 0, 1) && Near(Ch(c, 2), 0x80, 3));
+    printf("  centre %08X\n", c);
+}
+
+static void test_generation_reopen() {
+    Targets t = MakeTargets(2, 32, 16);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 2, 32, 16));
+    CHECK(g2r::TargetWidth() == 32 && g2r::TargetHeight() == 16);
+    auto w = MakeWorld(4, 10, 0xFF00FF00, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(32, 16, 4);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(16, 8, &c, &d));
+    CHECK(Ch(c, 1) == 255 && Ch(c, 3) == 255);
+    CHECK(!g2r::ReadBack(40, 8, &c, &d));   // outside the new size
+    p.worldSeq = 99;                         // a packet for a world not loaded: cleared only
+    CHECK(g2r::RenderFrame(p));
+    CHECK(g2r::ReadBack(16, 8, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+static void test_torn_world_is_not_loaded() {
+    auto w = MakeWorld(5, 10, 0xFFFF0000, 0);
+    ((WorldHeader*)w.data())->worldSeq = 0;   // being written
+    CHECK(!g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 4);        // the last good world stays
+    ((WorldHeader*)w.data())->worldSeq = 5;
+    ((WorldHeader*)w.data())->groupOffset = 1u << 30;   // offsets past the region: refused
+    CHECK(!g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::LoadedWorldSeq() == 4);
+}
+
+// ---- Task 6: classic lighting
+static void PutTexture(uint32_t id, uint32_t argb) {   // one 1x1 BGRA texture through the ring
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, 1, 1, 1, G2TEX_BGRA8, 4};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), &argb, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
+    g2r::ConsumeTextures(ring.data());
+}
+static void PutRecord(uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, const void* texels, uint32_t bytes) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, w, h, 1, fmt, bytes};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), texels, bytes);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(bytes);
+    g2r::ConsumeTextures(ring.data());
+}
+static void IdentityLut(FramePacket& p) {
+    for (int s = 0; s < 2; ++s)
+        for (uint32_t i = 0; i < 256; ++i) p.lightLut[s][i] = 0xFF000000u | (i << 16) | (i << 8) | i;
+}
+
+static Targets g_lightTargets;
+static void test_lightmap_modulates() {
+    g_lightTargets = MakeTargets(5, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 5, 64, 64));
+    PutTexture(0x2001, 0xFFFFFFFF);   // white material texture
+    PutTexture(0x2002, 0xFF808080);   // grey lightmap
+    auto w = MakeWorld(10, 10, 0xFFFFFFFF, 0x2001);
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2002;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 10);
+    IdentityLut(p);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
+static void test_alpha_test_material_cuts_out() {
+    PutTexture(0x2003, 0x00FFFFFF);   // alpha 0 everywhere
+    auto w = MakeWorld(11, 10, 0xFFFFFFFF, 0x2003);
+    ((WorldMaterial*)(w.data() + ((WorldHeader*)w.data())->matOffset))->alphaMode = WORLD_ALPHA_TEST;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 11);
+    IdentityLut(p);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+// The engine alpha-tests world foliage with ALPHAREF 176 (GREATEREQUAL, session 9 log): texels below it are cut,
+// not only those below one half.
+static void test_alpha_test_uses_engine_reference() {
+    PutTexture(0x2030, 0x9FFFFFFF);   // alpha 159: kept at 0.5, cut at 176
+    auto w = MakeWorld(31, 10, 0xFFFFFFFF, 0x2030);
+    ((WorldMaterial*)(w.data() + ((WorldHeader*)w.data())->matOffset))->alphaMode = WORLD_ALPHA_TEST;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 31);
+    IdentityLut(p);
+    p.alphaRef = 176;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+// Final review: a new world drops the textures only the previous world used (each level change would otherwise
+// take ~1100 more of the 8192 descriptor slots until the world renders untextured) and their slots are reused.
+static void test_new_world_evicts_textures_it_does_not_use() {
+    PutTexture(0x3001, 0xFFFFFFFF);
+    auto a = MakeWorld(40, 10, 0xFFFFFFFF, 0x3001);
+    CHECK(g2r::LoadWorld(a.data(), a.size()));
+    CHECK(g2r::HasTexture(0x3001));
+    PutTexture(0x3002, 0xFFFFFFFF);            // the next world's texture (the DLL sends them after publishing)
+    const uint32_t before = g2r::TextureSlotsInUse();
+    auto b = MakeWorld(41, 10, 0xFFFFFFFF, 0x3002);
+    CHECK(g2r::LoadWorld(b.data(), b.size()));
+    CHECK(!g2r::HasTexture(0x3001));           // only world 40 used it
+    CHECK(g2r::HasTexture(0x3002));
+    CHECK(g2r::TextureSlotsInUse() < before);
+    PutTexture(0x3003, 0xFFFFFFFF);            // reuses the freed slot
+    CHECK(g2r::TextureSlotsInUse() == before);
+}
+
+static void test_light_lut_maps_vertex_intensity() {
+    PutTexture(0x2004, 0xFFFFFFFF);
+    auto w = MakeWorld(12, 10, 0xFF404040, 0x2004);   // lightStat intensity 0x40
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 12);
+    IdentityLut(p);
+    p.lightLut[0][0x40] = 0xFFFF8000;                 // the day's colour for intensity 0x40 (vertex-lit)
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0xFF, 1) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x00, 1));
+    printf("  centre %08X\n", c);
+}
+
+static void test_texop_modulate2x() {
+    auto w = MakeWorld(13, 10, 0xFF404040, 0x2004);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 13);
+    IdentityLut(p);
+    p.texOp[0][0] = 5;   // D3DTOP_MODULATE2X on stage 0 of vertex-lit world draws
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
+// Lightmapped polygons as the engine sets them up (session 4 log): stage 0 = lightmap (coords 1) ADD diffuse,
+// stage 1 = material texture (coords 0) MODULATE current: texture * (lightmap + vertex light).
+static void test_lightmapped_stages_add_lightmap_and_vertex_light() {
+    PutTexture(0x2020, 0xFFFFFFFF);   // material: white
+    PutTexture(0x2021, 0xFF404040);   // lightmap: 0.25
+    auto w = MakeWorld(30, 10, 0xFF404040, 0x2020);   // vertex light 0.25
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2021;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 30);
+    IdentityLut(p);
+    p.texOp[1][0] = 7; p.texSrc[1][0] = 2;   // D3DTOP_ADD, lightmap
+    p.texOp[1][1] = 4; p.texSrc[1][1] = 1;   // D3DTOP_MODULATE, material
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
+// Foliage: the texture's own texels decide the cut-out, whatever the material's flag says (session 3: tree cards
+// drew their transparent texels black).
+static bool CutsOut(uint32_t texId, uint32_t worldSeq) {
+    auto w = MakeWorld(worldSeq, 10, 0xFFFFFFFF, texId);   // material flagged opaque
+    if (!g2r::LoadWorld(w.data(), w.size())) return false;
+    FramePacket p = Packet(64, 64, worldSeq);
+    IdentityLut(p);
+    if (!g2r::RenderFrame(p)) return false;
+    uint32_t c = 0; float d = 0;
+    if (!g2r::ReadBack(32, 32, &c, &d)) return false;
+    return Ch(c, 3) == 0 && d == 1.0f;
+}
+static void test_transparent_texels_cut_out_without_material_flag() {
+    PutTexture(0x2010, 0x00000000);                    // BGRA, alpha 0
+    CHECK(CutsOut(0x2010, 20));
+    const uint8_t bc1[8] = {0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};   // c0 <= c1: index 3 = transparent
+    PutRecord(0x2011, 4, 4, G2TEX_BC1, bc1, 8);
+    CHECK(CutsOut(0x2011, 21));
+    const uint8_t bc1Opaque[8] = {0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF};   // c0 > c1: 4 colours, opaque
+    PutRecord(0x2012, 4, 4, G2TEX_BC1, bc1Opaque, 8);
+    CHECK(!CutsOut(0x2012, 22));
+    PutTexture(0x2013, 0xFF000000);                    // opaque black stays drawn
+    CHECK(!CutsOut(0x2013, 23));
+}
+
+int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
+    RUN(test_triangle_world_renders);
+    RUN(test_vertex_colour_modulates);
+    RUN(test_fog_linear);
+    RUN(test_generation_reopen);
+    RUN(test_torn_world_is_not_loaded);
+    RUN(test_lightmap_modulates);
+    RUN(test_alpha_test_material_cuts_out);
+    RUN(test_light_lut_maps_vertex_intensity);
+    RUN(test_texop_modulate2x);
+    RUN(test_transparent_texels_cut_out_without_material_flag);
+    RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
+    RUN(test_alpha_test_uses_engine_reference);
+    RUN(test_new_world_evicts_textures_it_does_not_use);
+    g2r::ShutdownWorld();
+    g2r::ShutdownDevice();
+    printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
+    return g_failed ? 1 : 0;
+}

@@ -1,0 +1,135 @@
+// g2render.exe (x64): renders Gothic II's static world for ddraw.dll. Started as "g2render.exe <parent pid>" inside
+// the parent's kill-on-close job; also exits when the parent process ends. Log: g2render.log next to the exe.
+// Per frame request: (re)open the shared targets when ControlBlock::gen changes, load a new world when worldSeq
+// changes, take new textures from the ring, render the packet, then ack. An ack means the packet's fenceSignal
+// has been submitted.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include "ipc/g2ipc.h"
+#include "device.h"
+#include "world.h"
+#include "log.h"
+
+static void Refuse(ControlBlock* c, const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(c->message, sizeof(c->message), fmt, ap);
+    va_end(ap);
+    c->message[sizeof(c->message) - 1] = 0;
+    MemoryBarrier();
+    c->rendererState = -1;
+    RLog("refused: %s", c->message);
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 2) { RLog("usage: g2render.exe <parent pid>"); return 2; }
+    const DWORD pid = (DWORD)wcstoul(argv[1], nullptr, 10);
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\g2r_%lu_map", pid);
+    HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
+    if (!map) { RLog("no section for pid %lu (error %lu)", pid, GetLastError()); return 3; }
+    uint8_t* head = (uint8_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, kG2BlobOffset);
+    if (!head) { RLog("MapViewOfFile failed (error %lu)", GetLastError()); return 3; }
+    ControlBlock* c = (ControlBlock*)head;
+    if (c->magic != G2IPC_MAGIC) { Refuse(c, "bad magic %08X", c->magic); return 4; }
+    if (c->version != G2IPC_VERSION) {
+        Refuse(c, "protocol version %u, g2render.exe speaks %u - reinstall both files", c->version, G2IPC_VERSION);
+        return 4;
+    }
+    const uint64_t blobSize = c->blobSize;
+    uint8_t* view = (uint8_t*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, (SIZE_T)(kG2BlobOffset + blobSize));
+    if (!view) { Refuse(c, "cannot map the %llu MB blob (error %lu)", (unsigned long long)(blobSize >> 20), GetLastError()); return 3; }
+    UnmapViewOfFile(head);
+    c = (ControlBlock*)view;
+    uint8_t* blob = view + kG2BlobOffset;
+    const uint64_t ringBytes = G2TexRingRegion(blobSize);
+    uint8_t* worldRegion = blob + ringBytes;
+    const size_t worldCap = (size_t)(blobSize - ringBytes);
+
+    HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    swprintf(name, 64, L"Local\\g2r_%lu_req", pid);
+    HANDLE req = OpenEventW(SYNCHRONIZE, FALSE, name);
+    swprintf(name, 64, L"Local\\g2r_%lu_ack", pid);
+    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+    if (!parent || !req || !ack) { Refuse(c, "cannot open parent/events (error %lu)", GetLastError()); return 5; }
+
+    RLog("running for pid %lu, blob %llu MB", pid, (unsigned long long)(blobSize >> 20));
+    MemoryBarrier();
+    c->rendererState = 1;
+    bool device = false, failed = false;
+    uint32_t openedGen = 0;
+    HANDLE hs[2] = {parent, req};
+    for (;;) {
+        DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1000);
+        if (w == WAIT_OBJECT_0) { RLog("parent exited"); break; }
+        if (w == WAIT_TIMEOUT && device && !failed && g2r::LastSignal() > g2r::SharedFenceCompleted()) {
+            // idle for a second while our last signal is still not complete: say what the queue is stuck on
+            static uint64_t reported = 0;
+            if (reported != g2r::LastSignal()) {
+                reported = g2r::LastSignal();
+                const HRESULT why = g2r::Device()->GetDeviceRemovedReason();
+                RLog("idle: signal %llu not complete (fence at %llu), device %08lX", (unsigned long long)g2r::LastSignal(),
+                     (unsigned long long)g2r::SharedFenceCompleted(), (unsigned long)why);
+            }
+        }
+        if (w != WAIT_OBJECT_0 + 1) continue;
+        const uint32_t seq = *(volatile uint32_t*)&c->frameSeq;
+        MemoryBarrier();
+        FramePacket p;
+        memcpy(&p, view + G2PacketOffset(seq), sizeof(p));
+        const uint32_t gen = c->gen;
+        if (!failed && gen && !device) {
+            const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
+            device = g2r::InitDevice(luid);
+            if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
+        }
+        uint32_t drawnWorld = 0;
+        if (device && !failed) {
+            if (gen && gen != openedGen) {
+                openedGen = gen;
+                if (!g2r::OpenTargets(pid, gen, c->rtW, c->rtH)) RLog("frame %u: targets of generation %u not opened", seq, gen);
+            }
+            const uint32_t ws = *(volatile uint32_t*)&c->worldSeq;
+            if (ws && ws != g2r::LoadedWorldSeq()) g2r::LoadWorld(worldRegion, worldCap);
+            LARGE_INTEGER q0, q1, q2, qf;
+            QueryPerformanceCounter(&q0);
+            g2r::ConsumeTextures(blob);
+            QueryPerformanceCounter(&q1);
+            if (p.frameSeq == seq) {
+                // draw only the world the packet asks for; an older one would composite the wrong level
+                const bool current = p.worldSeq && p.worldSeq == g2r::LoadedWorldSeq();
+                if (!current) { p.worldSeq = 0; }
+                if (g2r::RenderFrame(p) && current) drawnWorld = p.worldSeq;
+            }
+            QueryPerformanceCounter(&q2);
+            QueryPerformanceFrequency(&qf);
+            static double texSum = 0, texMax = 0, drawSum = 0, drawMax = 0;
+            static uint32_t timed = 0;
+            const double tex = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart, draw = (q2.QuadPart - q1.QuadPart) * 1000.0 / qf.QuadPart;
+            texSum += tex; drawSum += draw;
+            if (tex > texMax) texMax = tex;
+            if (draw > drawMax) drawMax = draw;
+            if (++timed == 3600) {
+                RLog("frame %u: last 3600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms", seq,
+                     texSum / timed, texMax, drawSum / timed, drawMax);
+                texSum = texMax = drawSum = drawMax = 0;
+                timed = 0;
+            }
+            static bool removedLogged = false;
+            const HRESULT why = g2r::Device() ? g2r::Device()->GetDeviceRemovedReason() : S_OK;
+            if (FAILED(why) && !removedLogged) {
+                removedLogged = true;
+                RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
+            }
+        }
+        c->rendererWorldSeq = drawnWorld;
+        MemoryBarrier();
+        c->rendererFrameDone = seq;
+        SetEvent(ack);
+    }
+    return 0;
+}

@@ -3,15 +3,19 @@
 #include <vector>
 #include <wchar.h>
 
-std::wstring SaveSnapshot(const uint32_t* px, UINT w, UINT h) {
-    if (!px || !w || !h) return L"";
-    std::wstring dir = std::wstring(ModuleDir()) + L"gothic_d3d12_snapshots\\";
-    CreateDirectoryW(dir.c_str(), nullptr);
+std::wstring SnapshotStem() {
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t name[64];
-    swprintf(name, 64, L"%04u%02u%02u-%02u%02u%02u-%03u.bmp", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    std::wstring path = dir + name;
+    swprintf(name, 64, L"%04u%02u%02u-%02u%02u%02u-%03u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    return name;
+}
+
+std::wstring SaveSnapshot(const uint32_t* px, UINT w, UINT h, const std::wstring& stem) {
+    if (!px || !w || !h) return L"";
+    std::wstring dir = std::wstring(ModuleDir()) + L"gothic_d3d12_snapshots\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring path = dir + (stem.empty() ? SnapshotStem() : stem) + L".bmp";
     size_t row = ((size_t)w * 3 + 3) & ~(size_t)3;
     BITMAPFILEHEADER fh = {};
     BITMAPINFOHEADER ih = {};

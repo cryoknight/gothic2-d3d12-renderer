@@ -1,0 +1,180 @@
+[      16] renderer: d3d12
+[      16] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      16] focus: guard installed on 5 of 5 imports
+[      31] link: g2render.exe started (pid 78912, blob 256 MB)
+[      31] origins: off, hooks installed
+[      31] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      31] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[      94] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     141] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     141] SetCooperativeLevel hwnd=00391D8C flags=0x13
+[     141] window: borderless 1920x1080 at 0,0
+[     406] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     672] rd: swap chain 1920x1080
+[     672] rd: scene target 1920x1080
+[     672] rd: ready (tearing supported, vsync 1)
+[     672] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     672] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     672] CreateDevice F5049E78 rt=01679C90 1920x1080
+[     672] gamma ramp set (mid entry 30072)
+[     672] gamma ramp set (mid entry 34401)
+[    1078] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1125] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[    4047] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[    4516] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    5078] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    5125] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    5125] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[    5125] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[    5125] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    5125] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    6266] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    6266] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    6312] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    6312] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    7500] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    8312] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[    8312] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[    8344] CreateSurface 256x32 caps=0x10405008 mips=1 DXT3
+[    8375] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    8375] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    8375] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   11250] gamma ramp set (mid entry 34401)
+[   13797] world: extracted 711709 polygons (12 unreadable, 27975 skipped, 0 changed): 2155989 vertices, 2197713 indices, 1075 materials, 2596 groups, 107 MB
+[   13797] world: published world 1 in 110 ms
+[   13812] rd: shared world targets 1920x1080, generation 1
+[   13828] world: g2render missed the 20 ms deadline - the stream draws the world in such frames
+[   14516] world: late fence signal 2 arrived after about 0.0 ms
+[   14516] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   17156] world: 300 frames: 277 composited, 1 deadline misses, 0 late fence signals; g2render answer avg 0.4 max 3.4 ms, done avg 1.2 max 4.1 ms
+[   17156] light table 0 (vertex-lit): 47 levels learned; 0:FF000000 32:FF0A0A19 64:FF141632 128:FF272B64 192:FF3B4196 255:FF4F57C8
+[   17156] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF893E20 64:FFFF7D40 128:FFFFFA80 192:FFFFFFC0 255:FFFFFFFF
+[   17156] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 0 tex 1 | lighting 0 ambient 000F1026 colorvertex 1 diffusesrc 1 tfactor 872D261B alphatest 0 ref 171
+[   17156] light diag   pos (2220 104 -1514): stream diffuse FF1E2046 uv (-0.0058 0.6502) uv1 (0.0000 0.0000) | world lightStat FF585858 uv (-0.0019 1.0000) lmuv (0.0000 0.0000) lut FF1B1E45
+[   17156] light diag   pos (2220 104 -1514): stream diffuse FF1E2046 uv (-0.0058 0.6502) uv1 (0.0000 0.0000) | world lightStat FF585858 uv (-0.0019 1.0000) lmuv (0.0000 0.0000) lut FF1B1E45
+[   19812] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   25953] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   30703] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   35203] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   40031] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   44719] world: 3600 frames: 3577 composited, 1 deadline misses, 0 late fence signals; g2render answer avg 1.3 max 3.4 ms, done avg 3.1 max 5.8 ms
+[   44719] light table 0 (vertex-lit): 71 levels learned; 0:FF000000 32:FF131319 64:FF141632 128:FF272B64 192:FF6B6D9B 255:FFFFFAEA
+[   44719] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF893E20 64:FFFF7D40 128:FFFFFA80 192:FFFFFFC0 255:FFFFFFFF
+[   44719] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   44719] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 0 tex 1 | lighting 0 ambient 007C7A72 colorvertex 1 diffusesrc 1 tfactor B8251913 alphatest 0 ref 94
+[   44719] light diag   pos (7803 270 -5767): stream diffuse FFBBB7AC uv (-0.3934 0.6601) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.0000 -0.3943) lmuv (0.0000 0.0000) lut FFACA89D
+[   44719] light diag   pos (7803 270 -5767): stream diffuse FFBBB7AC uv (-0.3934 0.6601) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.0000 -0.3943) lmuv (0.0000 0.0000) lut FFACA89D
+[   44719] light diag   pos (7803 270 -5767): stream diffuse FFBBB7AC uv (-0.3934 0.6601) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.0000 -0.3943) lmuv (0.0000 0.0000) lut FFACA89D
+[   50469] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   54594] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-070744-653-engine.bmp (1920x1080)
+[   54625] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-070744-653-stream.bmp (1920x1080)
+[   55250] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   58953] light diag lightmapped (242): stage0 op 7 a1 2 a2 0 tci 1 tex 1 aop 3 | stage1 op 4 a1 2 a2 1 tci 0 tex 1 | lighting 0 ambient 0031302D colorvertex 1 diffusesrc 1 tfactor A75F4925 alphatest 0 ref 176
+[   58953] light diag   pos (9038 384 811): stream diffuse FF241C18 uv (0.0000 0.7863) uv1 (0.5151 0.3935) | world lightStat FF181818 (lightmapped) uv (-0.0000 0.6508) lmuv (0.5151 0.3935) lut FF672F18
+[   58953] light diag   pos (9038 384 811): stream diffuse FF241C18 uv (-0.0000 0.6508) uv1 (0.5151 0.3935) | world lightStat FF181818 (lightmapped) uv (-0.0000 0.6508) lmuv (0.5151 0.3935) lut FF672F18
+[   60391] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   66516] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   72594] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   78312] world: 7200 frames: 7176 composited, 1 deadline misses, 0 late fence signals; g2render answer avg 0.4 max 3.2 ms, done avg 2.6 max 5.5 ms
+[   78312] light table 0 (vertex-lit): 84 levels learned; 0:FF000000 32:FF131319 64:FF313032 128:FF7B7871 192:FFB8B4A9 255:FFFFFAEA
+[   78312] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF2D2220 64:FF5A4540 128:FFB58A80 192:FFFFD0C0 255:FFFFFFFF
+[   78312] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0010
+[   78312] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 0 tex 1 | lighting 0 ambient 00343330 colorvertex 1 diffusesrc 1 tfactor CE171707 alphatest 0 ref 141
+[   78312] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (1.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[   78312] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[   78312] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[   83141] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   87422] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0010
+[   91609] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   96062] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0002
+[  101453] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[  106437] world: 10800 frames: 10776 composited, 1 deadline misses, 0 late fence signals; g2render answer avg 0.4 max 2.2 ms, done avg 2.3 max 4.1 ms
+[  106437] light table 0 (vertex-lit): 86 levels learned; 0:FF000000 32:FF20201D 64:FF313032 128:FF7B7871 192:FFB8B4A9 255:FFFFFAEA
+[  106437] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF2D2220 64:FF5A4540 128:FFB58A80 192:FFFFD0C0 255:FFFFFFFF
+[  106453] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0005
+[  106453] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 2 | stage1 op 1 a1 2 a2 1 tci 0 tex 1 | lighting 0 ambient 0031302D colorvertex 1 diffusesrc 1 tfactor 54FFFFFF alphatest 1 ref 176
+[  106453] light diag   pos (19760 2843 10953): stream diffuse FF4E4D48 uv (0.5000 1.0000) uv1 (0.0000 0.0000) | world lightStat FF4E4E4E uv (0.5000 1.0000) lmuv (0.0000 0.0000) lut FF3F3E3D
+[  106453] light diag   pos (19760 2843 10953): stream diffuse FF4E4D48 uv (0.5000 1.0000) uv1 (0.0000 0.0000) | world lightStat FF4E4E4E uv (0.5000 1.0000) lmuv (0.0000 0.0000) lut FF3F3E3D
+[  106453] light diag   pos (19904 2944 11237): stream diffuse FF4E4D48 uv (0.5000 0.5000) uv1 (0.0000 0.0000) | world lightStat FF4E4E4E uv (0.5000 0.5000) lmuv (0.0000 0.0000) lut FF3F3E3D
+[  111047] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  114172] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  114172] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  114172] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer no
+[  114172] CreateSurface 1920x1080 caps=0x10006040 mips=1 RGB32 FF0000/FF00/FF/0
+[  114172] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[  114172] CreateDevice F5049E78 rt=4136EC38 1920x1080
+[  114187] gamma ramp set (mid entry 35149)
+[  114187] focus: SetWindowPos ignored while another program is in front (alt-tab)
+[  114281] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  117344] SetCooperativeLevel hwnd=00391D8C flags=0x13
+[  117344] window: borderless 1920x1080 at 0,0
+[  117344] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[  117344] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[  117344] CreateDevice F5049E78 rt=401A49A8 1920x1080
+[  117344] gamma ramp set (mid entry 35149)
+[  117594] world: late fence signal 22652 arrived after about 0.0 ms
+[  117734] world: late fence signal 22654 arrived after about 0.0 ms
+[  118125] world: 14400 frames: 11361 composited, 3 deadline misses, 0 late fence signals; g2render answer avg 0.5 max 2.3 ms, done avg 2.5 max 9.1 ms
+[  118125] light table 0 (vertex-lit): 87 levels learned; 0:FF000000 32:FF20201D 64:FF201C16 128:FF7B7871 192:FFB8B4A9 255:FFFFFAEA
+[  118125] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF2D2220 64:FF5A4540 128:FFB58A80 192:FFFFD0C0 255:FFFFFFFF
+[  118125] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 1 tex 0 | lighting 0 ambient 00303030 colorvertex 1 diffusesrc 1 tfactor 00FFFFFF alphatest 0 ref 176
+[  118125] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (1.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  118125] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  118125] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  118531] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[  124031] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[  125016] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  128062] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  128062] SetCooperativeLevel hwnd=00391D8C flags=0x13
+[  128078] window: borderless 1920x1080 at 0,0
+[  128078] SetDisplayMode 1680x1050x32 (the desktop mode is not changed)
+[  128078] window: borderless 1680x1050 at 120,15
+[  128094] rd: scene target 1680x1050
+[  128094] primary 1680x1050 RGB32 FF0000/FF00/FF/0, back buffer yes
+[  128094] CreateSurface 64x64 caps=0x10006040 mips=1 RGB32 FF0000/FF00/FF/0
+[  128094] CreateDevice 84E63DE0 rt=401A27C0 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice 84E63DE0 rt=401A3C18 64x64
+[  128094] CreateDevice F5049E78 rt=401A27C0 64x64
+[  128094] CreateDevice F5049E78 rt=401A49A8 64x64
+[  128094] CreateDevice F5049E78 rt=401A1A30 64x64
+[  128094] CreateDevice F5049E78 rt=401A1A30 64x64
+[  128094] CreateDevice F5049E78 rt=401A3C18 64x64
+[  128094] CreateDevice F5049E78 rt=401A3C18 64x64
+[  128094] CreateDevice F5049E78 rt=401A1A30 64x64
+[  128094] CreateSurface 1680x1050 caps=0x10024000 mips=1 Z32
+[  128094] CreateDevice F5049E78 rt=401A3550 1680x1050
+[  128094] gamma ramp set (mid entry 35149)
+[  128125] rd: shared world targets 1680x1050, generation 2
+[  128469] world: late fence signal 24213 arrived after about 0.0 ms
+[  130750] gamma ramp set (mid entry 35898)
+[  131875] gamma ramp set (mid entry 34401)
+[  132266] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[  133312] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[  136297] SetCooperativeLevel hwnd=00000000 flags=0x8
+[  136297] SetCooperativeLevel hwnd=00391D8C flags=0x13
+[  136312] window: borderless 1680x1050 at 120,15
+[  136312] SetDisplayMode 1920x1080x32 (the desktop mode is not changed)
+[  136312] window: borderless 1920x1080 at 0,0
+[  136312] rd: scene target 1920x1080
+[  136312] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[  136312] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[  136312] CreateDevice F5049E78 rt=401A3550 1920x1080
+[  136328] gamma ramp set (mid entry 35149)
+[  136344] rd: shared world targets 1920x1080, generation 3
+[  136656] world: late fence signal 25406 arrived after about 0.0 ms
+[  140422] world: 18000 frames: 13157 composited, 5 deadline misses, 0 late fence signals; g2render answer avg 0.4 max 2.0 ms, done avg 1.6 max 5.2 ms
+[  140422] light table 0 (vertex-lit): 87 levels learned; 0:FF000000 32:FF20201D 64:FF31302C 128:FF7B7871 192:FFB8B4A9 255:FFFFFAEA
+[  140422] light table 1 (lightmapped): 1 levels learned; 0:FF000000 32:FF2D2220 64:FF5A4540 128:FFB58A80 192:FFFFD0C0 255:FFFFFFFF
+[  140422] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 1 tex 0 | lighting 0 ambient 0031302D colorvertex 1 diffusesrc 1 tfactor C33E3723 alphatest 0 ref 127
+[  140422] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (1.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  140422] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  140422] light diag   pos (8176 270 4508): stream diffuse FFBBB7AC uv (0.2737 -1.4908) uv1 (0.0000 0.0000) | world lightStat FFBBBBBB uv (0.2737 -1.4908) lmuv (0.0000 0.0000) lut FFACA89D
+[  140422] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[  143078] gamma ramp set (mid entry 34401)

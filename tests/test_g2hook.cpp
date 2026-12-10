@@ -16,6 +16,14 @@
 #include "crash_log.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
+#include "draw_origin.h"
+#include "world_dump.h"
+#include "world_extract.h"
+#include "texture_feed.h"
+#include "world_frame.h"
+#include "world_light.h"
+#include <array>
+#include <vector>
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -422,6 +430,497 @@ static void test_mode_gog_forwards_create() {
     dd->Release();
 }
 
+// ---- Phase 1B Task 1: draw origins and the world mesh dump
+// Session 1 showed the stack scan returns stale addresses; draws are classified by engine phase instead:
+// inside zCWorld::Render, inside zCBspTree::Render (vobs), inside the renderer's poly flush (world batches).
+static void test_draw_phase_counts() {
+    DrawOriginReset();
+    CHECK(CurrentDrawPhase() == DrawPhase::Outside);
+    NoteDrawOriginFor(0x1C4, 6);
+    SetDrawPhaseFlag(DrawPhase::World, true);
+    SetDrawPhaseFlag(DrawPhase::Bsp, true);
+    CHECK(CurrentDrawPhase() == DrawPhase::Bsp);
+    NoteDrawOriginFor(0x112, 4);
+    SetDrawPhaseFlag(DrawPhase::Bsp, false);
+    SetDrawPhaseFlag(DrawPhase::Flush, true);
+    CHECK(CurrentDrawPhase() == DrawPhase::Flush);
+    NoteDrawOriginFor(0x252, 4);
+    NoteDrawOriginFor(0x252, 4);
+    SetDrawPhaseFlag(DrawPhase::Flush, false);
+    CHECK(CurrentDrawPhase() == DrawPhase::World);
+    SetDrawPhaseFlag(DrawPhase::World, false);
+    CHECK(DrawOriginCount(0x1C4, DrawPhase::Outside) == 1);
+    CHECK(DrawOriginCount(0x112, DrawPhase::Bsp) == 1);
+    CHECK(DrawOriginCount(0x252, DrawPhase::Flush) == 2);
+    CHECK(DrawOriginCount(0x252, DrawPhase::Bsp) == 0);
+}
+
+static void test_drop_modes() {
+    CHECK(!ShouldDropDraw(0, 0x252, DrawPhase::Flush));                  // 0: nothing dropped
+    CHECK(ShouldDropDraw(1, 0x112, DrawPhase::Flush));                   // 1: everything in the flush
+    CHECK(!ShouldDropDraw(1, 0x112, DrawPhase::Bsp));
+    CHECK(ShouldDropDraw(2, 0x252, DrawPhase::Outside));                 // 2: fvf 0x252 anywhere
+    CHECK(!ShouldDropDraw(2, 0x142, DrawPhase::Flush));
+    CHECK(ShouldDropDraw(3, 0x1C4, DrawPhase::World));                   // 3: fans inside the world render
+    CHECK(!ShouldDropDraw(3, 0x1C4, DrawPhase::Outside));                //    (UI fans stay)
+    CHECK(ShouldDropDraw(4, 0x142, DrawPhase::Bsp));                     // 4: everything inside zCBspTree::Render
+    CHECK(ShouldDropDraw(5, 0x142, DrawPhase::Flush));                   // 5: fvf 0x142 inside the world render
+    CHECK(!ShouldDropDraw(5, 0x142, DrawPhase::Outside));
+    CHECK(ShouldDropDraw(6, 0x112, DrawPhase::Bsp));                     // 6: fvf 0x112 anywhere
+    CHECK(kDropModes == 7);
+}
+
+struct FakeVertex { float p[3]; int a, b; };
+struct FakeFeature { float n[3]; uint32_t lightStat, lightDyn; float u, v; };
+struct FakeString { void* vt; uint32_t alloc; const char* ptr; uint32_t len, res; };
+struct FakePolyWorld {
+    FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
+    FakeFeature f[4] = {{{0, 1, 0}, 0xFF808080, 0, 0, 0}, {{0, 1, 0}, 0xFF808080, 0, 1, 0},
+                        {{0, 1, 0}, 0xFF404040, 0, 1, 1}, {{0, 1, 0}, 0xFF404040, 0, 0, 1}};
+    void* vp[4]; void* fp[4];
+    alignas(4) uint8_t poly[2][0x40] = {};
+    alignas(4) uint8_t material[0x100] = {};
+    alignas(4) uint8_t texture[0x100] = {};
+    alignas(4) uint8_t lightmap[0x60] = {};
+    void* polyList[2];
+    alignas(4) uint8_t tree[0x60] = {};
+    template <class T> static void put(uint8_t* m, size_t off, T x) { memcpy(m + off, &x, sizeof(T)); }
+    FakePolyWorld() {
+        for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; }
+        FakeString tn = {nullptr, 0, "STONE_WALL.TGA", 14, 14}, mn = {nullptr, 0, "STONE", 5, 5};
+        memcpy(texture + 0x10, &tn, sizeof(tn));
+        memcpy(material + 0x10, &mn, sizeof(mn));
+        put<void*>(material, 0x34, texture);
+        put<uint32_t>(material, 0x38, 0xFFC0C0C0);
+        float lm[9] = {1, 2, 3, 0, 0, 0.01f, 0.01f, 0, 0};
+        memcpy(lightmap + 0x24, lm, sizeof(lm));
+        put<void*>(lightmap, 0x48, texture);
+        for (int k = 0; k < 2; ++k) {
+            put<void*>(poly[k], 0x00, vp);
+            put<void*>(poly[k], 0x18, material);
+            put<void*>(poly[k], 0x2C, fp);
+            put<uint8_t>(poly[k], 0x30, k == 0 ? 4 : 3);
+            polyList[k] = poly[k];
+        }
+        put<void*>(poly[1], 0x1C, lightmap);
+        put<void*>(tree, 0x10, polyList);
+        put<int>(tree, 0x24, 2);
+    }
+};
+
+static void test_world_poly_reads_fake_polygon() {
+    FakePolyWorld w;
+    WorldPoly p;
+    CHECK(ReadWorldPoly(w.poly[0], &p));
+    CHECK(p.n == 4);
+    CHECK(p.pos[1][0] == 100.0f && p.pos[2][2] == 100.0f);
+    CHECK(p.uv[2][0] == 1.0f && p.uv[2][1] == 1.0f);
+    CHECK(p.nrm[0][1] == 1.0f);
+    CHECK(p.lightStat[3] == 0xFF404040);
+    CHECK(p.material == (uintptr_t)w.material);
+    CHECK(p.lightmap == 0);
+    CHECK(ReadWorldPoly(w.poly[1], &p));
+    CHECK(p.n == 3 && p.lightmap == (uintptr_t)w.lightmap);
+    CHECK(p.lmOrigin[0] == 1.0f && p.lmUp[2] == 0.01f && p.lmRight[0] == 0.01f);
+    CHECK(p.lmTexture == (uintptr_t)w.texture);
+    char name[64];
+    CHECK(ReadZString(w.texture + 0x10, name, sizeof(name)) && !strcmp(name, "STONE_WALL.TGA"));
+    w.put<uint8_t>(w.poly[0], 0x30, 0);
+    CHECK(!ReadWorldPoly(w.poly[0], &p));
+    w.put<uint8_t>(w.poly[0], 0x30, kMaxPolyVerts + 1);
+    CHECK(!ReadWorldPoly(w.poly[0], &p));
+    auto bad = (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    CHECK(!ReadWorldPoly(bad, &p));
+    VirtualFree(bad, 0, MEM_RELEASE);
+}
+
+static void test_world_dump_writes_file() {
+    FakePolyWorld w;
+    std::wstring path = std::wstring(ModuleDir()) + L"test_world.bin";
+    CHECK(DumpWorld(w.tree, path.c_str()) == 2);
+    std::string f = ReadFileStr(path);
+    CHECK(f.size() > 16 && !memcmp(f.data(), "G2WD", 4));
+    uint32_t hdr[4];
+    if (f.size() >= 16) memcpy(hdr, f.data(), 16);
+    CHECK(hdr[1] == 1 && hdr[2] == 2 && hdr[3] == 1);   // version, polys, materials
+    CHECK(f.find("STONE_WALL.TGA") != std::string::npos);
+    DeleteFileW(path.c_str());
+}
+
+// A world of any number of polygons over the 4 corners of a 100x100 quad (n = 3 or 4), each with its own material.
+struct FakeMat {
+    alignas(4) uint8_t m[0x100] = {};
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeString name;
+    FakeMat(const char* n, uint32_t alphaFunc, uint32_t texFlags) {
+        name = {nullptr, 0, n, (uint32_t)strlen(n), (uint32_t)strlen(n)};
+        memcpy(m + 0x10, &name, sizeof(name));
+        FakePolyWorld::put<void*>(m, 0x34, tex);
+        FakePolyWorld::put<uint32_t>(m, 0x38, 0xFFC0C0C0);
+        FakePolyWorld::put<uint32_t>(m, 0x74, alphaFunc);
+        FakePolyWorld::put<uint32_t>(tex, 0x88, texFlags);
+    }
+};
+struct FakeMesh {
+    FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
+    FakeFeature f[4] = {{{0, 1, 0}, 0xFF101010, 0, 0, 0}, {{0, 1, 0}, 0xFF202020, 0, 1, 0},
+                        {{0, 1, 0}, 0xFF303030, 0, 1, 1}, {{0, 1, 0}, 0xFF404040, 0, 0, 1}};
+    void* vp[4]; void* fp[4];
+    std::vector<std::vector<uint8_t>> polys;
+    std::vector<void*> list;
+    alignas(4) uint8_t tree[0x60] = {};
+    FakeMesh() { for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; } }
+    void Add(FakeMat& mat, uint8_t n) {
+        polys.emplace_back(0x40, 0);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x00, vp);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x18, mat.m);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x2C, fp);
+        FakePolyWorld::put<uint8_t>(polys.back().data(), 0x30, n);
+    }
+    void* Tree() {
+        list.clear();
+        for (auto& p : polys) list.push_back(p.data());
+        FakePolyWorld::put<void*>(tree, 0x10, list.data());
+        FakePolyWorld::put<int>(tree, 0x24, (int)list.size());
+        return tree;
+    }
+};
+static const WorldVertex* Verts(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldVertex*)(b.data() + h.vtxOffset); }
+static const uint32_t* Idx(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const uint32_t*)(b.data() + h.idxOffset); }
+static const WorldGroup* Groups(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldGroup*)(b.data() + h.groupOffset); }
+static const WorldMaterial* Mats(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WorldMaterial*)(b.data() + h.matOffset); }
+
+static void test_quad_becomes_two_triangles() {
+    FakeMat a("STONE", 1, 0);
+    FakeMesh mesh;
+    mesh.Add(a, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.magic == G2WORLD_MAGIC);
+    CHECK(h.vtxCount == 4 && h.idxCount == 6 && h.matCount == 1 && h.groupCount == 1);
+    CHECK(!memcmp(blob.data(), &h, sizeof(h)));   // the header is also at the start of the blob
+    const uint32_t* ix = Idx(blob, h);
+    const uint32_t want[6] = {0, 1, 2, 0, 2, 3};   // fan, engine winding kept
+    CHECK(!memcmp(ix, want, sizeof(want)));
+    const WorldVertex* v = Verts(blob, h);
+    CHECK(v[2].pos[0] == 100.0f && v[2].pos[2] == 100.0f);
+    CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f);
+    CHECK(v[1].nrm[1] == 1.0f);
+    CHECK(v[3].color == 0xFF404040);
+    CHECK(v[0].lmIndex == 0);
+    CHECK(Mats(blob, h)[0].texId == (uint32_t)(uintptr_t)a.tex && Mats(blob, h)[0].alphaMode == 0);
+    CHECK(h.boundsMin[0] == 0.0f && h.boundsMax[2] == 100.0f);
+}
+
+static void test_materials_grouped() {
+    FakeMat a("A", 1, 0), b("B", 1, 1 /* texture has alpha: alpha test */);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(b, 3); mesh.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.matCount == 2 && h.groupCount == 2 && h.idxCount == 9 && h.vtxCount == 9);
+    const WorldGroup* g = Groups(blob, h);
+    const WorldMaterial* m = Mats(blob, h);
+    uint32_t aGroup = m[g[0].matIndex].texId == (uint32_t)(uintptr_t)a.tex ? 0 : 1;
+    CHECK(g[aGroup].indexCount == 6 && g[1 - aGroup].indexCount == 3);
+    CHECK(g[0].firstIndex == 0 && g[1].firstIndex == g[0].indexCount);
+    CHECK(m[g[1 - aGroup].matIndex].alphaMode == 1);
+    const uint32_t* ix = Idx(blob, h);
+    for (uint32_t i = 0; i < h.idxCount; ++i) CHECK(ix[i] < h.vtxCount);
+}
+
+static void test_blended_and_portal_polys_skipped() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), portal("P:HUT_", 2, 0);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(portal, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);
+}
+
+static void test_blob_too_small_fails_cleanly() {
+    FakeMat a("A", 1, 0);
+    FakeMesh mesh;
+    for (int i = 0; i < 50; ++i) mesh.Add(a, 4);
+    std::vector<uint8_t> blob(1024, 0xAB);
+    WorldHeader h = {};
+    h.worldSeq = 77;
+    CHECK(!WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.worldSeq == 77 && h.vtxCount == 0);
+    CHECK(blob[0] == 0xAB && blob[1023] == 0xAB);
+    CHECK(ReadFileStr(std::wstring(ModuleDir()) + L"gothic_d3d12.log").find("world: blob too small") != std::string::npos);
+}
+
+static void test_world_change_replaces_blob() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h1 = {}, h2 = {};
+    CHECK(WorldExtract(w1.Tree(), blob.data(), blob.size(), &h1));
+    CHECK(WorldExtract(w2.Tree(), blob.data(), blob.size(), &h2));
+    CHECK(h2.worldSeq == h1.worldSeq + 1);
+    CHECK(h2.vtxCount == 6 && h2.idxCount == 6);
+    CHECK(((const WorldHeader*)blob.data())->worldSeq == h2.worldSeq);
+}
+
+// Final review: a level whose extraction fails must not leave the previous level's world published (g2render
+// would composite it under the new level's camera); the published tree is the only one that composites.
+static void test_failed_extraction_unpublishes_previous_world() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(c.worldSeq != 0);
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));          // same tree: still the world
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), 64, &c, 1));                   // new level does not fit
+    CHECK(c.worldSeq == 0);                                                    // the old one is withdrawn
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
+    CHECK(c.worldSeq == 0);
+    CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+struct FakeSurf { uint32_t px[4]; };
+static bool FakeReader(void* s, TexRecord* r, std::vector<uint8_t>* bytes) {
+    auto f = (FakeSurf*)s;
+    r->w = 2; r->h = 2; r->levels = 1; r->fmt = G2TEX_BGRA8;
+    bytes->assign((const uint8_t*)f->px, (const uint8_t*)f->px + sizeof(f->px));
+    return true;
+}
+static std::vector<std::pair<TexRecord, std::vector<uint8_t>>> ReadRing(uint8_t* region) {
+    std::vector<std::pair<TexRecord, std::vector<uint8_t>>> out;
+    auto hd = (TexRingHeader*)region;
+    uint8_t* data = region + sizeof(TexRingHeader);
+    while (hd->readPos < hd->writePos) {
+        uint64_t off = hd->readPos % hd->cap;
+        if (hd->cap - off < sizeof(TexRecord)) { hd->readPos += hd->cap - off; continue; }
+        TexRecord r;
+        memcpy(&r, data + off, sizeof(r));
+        if (r.id == 0) { hd->readPos += hd->cap - off; continue; }   // skip to the ring start
+        out.push_back({r, std::vector<uint8_t>(data + off + sizeof(r), data + off + sizeof(r) + r.bytes)});
+        hd->readPos += G2TexRecordSize(r.bytes);
+    }
+    return out;
+}
+
+static void test_texture_refill_resends() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    s.px[0] = 9;
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    TextureFeedFlushTo(region.data());   // nothing dirty: no record
+    auto recs = ReadRing(region.data());
+    CHECK(recs.size() == 2);
+    if (recs.size() == 2) {
+        CHECK(recs[0].first.id == (uint32_t)(uintptr_t)tex && recs[1].first.id == recs[0].first.id);
+        CHECK(recs[0].second.size() == 16 && recs[0].second[0] == 1);
+        CHECK(recs[1].second.size() == 16 && recs[1].second[0] == 9);
+        CHECK(recs[1].first.w == 2 && recs[1].first.fmt == G2TEX_BGRA8);
+    }
+}
+
+static void test_texture_ring_full_defers() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{5, 6, 7, 8}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 64);   // room for one 48-byte record
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());   // ring full: stays pending
+    CHECK(ReadRing(region.data()).size() == 1);
+    TextureFeedFlushTo(region.data());   // consumer caught up: the pending record goes now
+    CHECK(ReadRing(region.data()).size() == 1);
+}
+
+static void test_view_from_camera_vob() {
+    alignas(4) uint8_t vob[0x120] = {};
+    alignas(4) uint8_t cam[0x930] = {};
+    float trafo[16] = {1, 0, 0, 1,
+                       0, 1, 0, 2,
+                       0, 0, 1, 3,
+                       0, 0, 0, 1};   // zMAT4: row-major, position in column 3
+    memcpy(vob + 0x3C, trafo, sizeof(trafo));
+    FakePolyWorld::put<void*>(cam, 0x920, vob);
+    float view[16];
+    CHECK(WorldViewFromCamera(cam, view));
+    CHECK(view[12] == -1.0f && view[13] == -2.0f && view[14] == -3.0f && view[15] == 1.0f);   // D3D: translation in row 3
+    CHECK(view[0] == 1.0f && view[5] == 1.0f && view[10] == 1.0f && view[3] == 0.0f);
+    // rotated 90 degrees about y (right = -z, at = +x): a point straight ahead maps to view z > 0
+    float rot[16] = {0, 0, 1, 0,
+                     0, 1, 0, 0,
+                     -1, 0, 0, 0,
+                     0, 0, 0, 1};
+    memcpy(vob + 0x3C, rot, sizeof(rot));
+    CHECK(WorldViewFromCamera(cam, view));
+    const float ahead[4] = {5, 0, 0, 1};   // world +x = the camera's at
+    float vz = 0;
+    for (int k = 0; k < 4; ++k) vz += ahead[k] * view[k * 4 + 2];
+    CHECK(vz == 5.0f);
+    FakePolyWorld::put<void*>(cam, 0x920, nullptr);
+    CHECK(!WorldViewFromCamera(cam, view));
+}
+
+static int Chan(uint32_t c, int sh) { return (c >> sh) & 255; }
+
+static void test_light_learner_tracks_min_and_rises_slowly() {
+    LightReset();
+    CHECK(LightLut(0)[0x40] == 0);                         // nothing learned: passthrough (alpha 0)
+    LightLearn(0, 0x40, 0xFF806040);
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x40] == 0xFF806040);
+    LightLearn(0, 0x40, 0xFF403020);                       // darker (night falls): follows at once
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x40] == 0xFF403020);
+    LightLearn(0, 0x40, 0xFFFFFFFF);                       // a torch-lit sample: rises only a little
+    LightFrameEnd();
+    CHECK(Chan(LightLut(0)[0x40], 16) < 0x50);
+    CHECK(LightLut(1)[0x40] == 0);                         // the lightmapped table is separate
+}
+
+static void test_light_learner_fills_gaps() {
+    LightReset();
+    LightLearn(0, 0x20, 0xFF200000);
+    LightLearn(0, 0x60, 0xFF600000);
+    LightFrameEnd();
+    const uint32_t* lut = LightLut(0);
+    CHECK(Chan(lut[0x40], 16) >= 0x3F && Chan(lut[0x40], 16) <= 0x41);   // between two learned entries: linear
+    CHECK(lut[0x40] >> 24 == 0xFF);
+    CHECK(Chan(lut[0x10], 16) >= 0x0F && Chan(lut[0x10], 16) <= 0x11);  // below the lowest: proportional
+    CHECK(Chan(lut[0xC0], 16) == 0xC0 || Chan(lut[0xC0], 16) == 0xBF);   // above the highest: proportional
+}
+
+static void test_light_samples_match_world_positions() {
+    LightReset();
+    // pick positions the sampler keeps (it keeps a fixed 1/64 of all positions)
+    std::vector<std::array<float, 3>> kept;
+    for (int i = 0; kept.size() < 3 && i < 100000; ++i) {
+        float p[3] = {(float)i, 7.0f, -3.5f};
+        if (LightKeepsPosition(p)) kept.push_back({p[0], p[1], p[2]});
+    }
+    CHECK(kept.size() == 3);
+    for (auto& k : kept) LightAddWorldVertex(k.data(), 0xFF303030, false);
+    struct V { float p[3]; uint32_t dif; } vb[4] = {
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF102030},
+        {{12345.5f, 1, 1}, 0xFFFFFFFF},                     // not a world vertex (clipped / unknown): ignored
+        {{kept[1][0], kept[1][1], kept[1][2]}, 0xFF102030},
+        {{kept[2][0], kept[2][1], kept[2][2]}, 0xFF102030},
+    };
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 4, 12, false) == 3);
+    LightFrameEnd();
+    CHECK(LightLut(0)[0x30] == 0xFF102030);
+}
+
+// Two polygons sharing a corner position with different lightStat (a crease): a stream sample at that position cannot
+// say whose level it belongs to, so it must teach nothing. Session 5 (cave wall): such samples pulled the lightmapped
+// table to ~0.55x while every unambiguous sample showed stream diffuse == lightStat.
+static void test_light_ignores_positions_shared_by_different_levels() {
+    LightReset();
+    std::vector<std::array<float, 3>> kept;
+    for (int i = 0; kept.size() < 2 && i < 100000; ++i) {
+        float p[3] = {(float)i, 9.0f, 2.5f};
+        if (LightKeepsPosition(p)) kept.push_back({p[0], p[1], p[2]});
+    }
+    CHECK(kept.size() == 2);
+    LightAddWorldVertex(kept[0].data(), 0xFF202020, true);   // crease: two polygons, levels 0x20 and 0x80
+    LightAddWorldVertex(kept[0].data(), 0xFF808080, true);
+    LightAddWorldVertex(kept[1].data(), 0xFF808080, true);   // a clean position at level 0x80
+    struct V { float p[3]; uint32_t dif; } vb[3] = {
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF202020},   // the 0x20 polygon's corner
+        {{kept[0][0], kept[0][1], kept[0][2]}, 0xFF808080},   // the 0x80 polygon's corner
+        {{kept[1][0], kept[1][1], kept[1][2]}, 0xFF808080},
+    };
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 3, 12, true) == 1);
+    LightFrameEnd();
+    CHECK(LightLut(1)[0x80] == 0xFF808080);
+    printf("  lut[0x80] %08X\n", LightLut(1)[0x80]);
+}
+
+// Snapshot diagnostics: the frame after LightDumpNextFrame writes one CSV row per matched stream vertex with the
+// stream's diffuse, the lightStat read at extraction, and the feature's lightStat / lightDyn as they are now.
+static void test_light_dump_writes_stream_and_feature_values() {
+    LightReset();
+    float p[3] = {0, 11.0f, -4.0f};
+    for (int i = 0; i < 100000 && !LightKeepsPosition(p); ++i) p[0] = (float)i;
+    CHECK(LightKeepsPosition(p));
+    uint8_t feat[0x1C] = {};   // zCVertFeature: lightStat at 0x0C, lightDyn at 0x10
+    const uint32_t statNow = 0xFF101010, dyn = 0xFF0C0B0A;
+    LightAddWorldVertex(p, 0xFF606060, false, nullptr, nullptr, feat);
+    memcpy(feat + 0x0C, &statNow, 4);   // the engine changed it after extraction
+    memcpy(feat + 0x10, &dyn, 4);
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, "g2hook_light_dump.csv");
+    DeleteFileA(path);
+    wchar_t wpath[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    LightDumpNextFrame(wpath);
+    struct V { float p[3]; uint32_t dif; } vb[1] = {{{p[0], p[1], p[2]}, 0xFF0C0B0A}};
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 1, 12, false) == 1);
+    LightFrameEnd();
+    FILE* f = nullptr;
+    fopen_s(&f, path, "r");
+    CHECK(f != nullptr);
+    char text[1024] = {};
+    if (f) { fread(text, 1, sizeof(text) - 1, f); fclose(f); }
+    CHECK(strstr(text, "FF0C0B0A,FF606060,FF101010,FF0C0B0A") != nullptr);
+    printf("  %s", text);
+    // the dump covers one frame only
+    CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 1, 12, false) == 1);
+    LightFrameEnd();
+    fopen_s(&f, path, "r");
+    char again[1024] = {};
+    if (f) { fread(again, 1, sizeof(again) - 1, f); fclose(f); }
+    CHECK(strcmp(text, again) == 0);
+}
+
+// The dump frame also notes each world-format draw's state and how many of its vertices are world positions, so a
+// blended stream draw of polygons g2render already drew shows up.
+static void test_light_dump_notes_draws_with_world_vertex_count() {
+    LightReset();
+    float p[3] = {0, 13.0f, -6.0f};
+    for (int i = 0; i < 100000 && !LightKeepsPosition(p); ++i) p[0] = (float)i;
+    LightAddWorldVertex(p, 0xFF404040, false);
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, "g2hook_light_dump2.csv");
+    DeleteFileA(path);
+    wchar_t wpath[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    CHECK(!LightDumpActive());
+    LightDumpNextFrame(wpath);
+    CHECK(LightDumpActive());
+    struct V { float p[3]; uint32_t dif; } vb[2] = {{{p[0], p[1], p[2]}, 0xFF404040}, {{12345.5f, 1, 1}, 0xFF404040}};
+    LightDumpDraw((const uint8_t*)vb, sizeof(V), 2, "blend 1 5 6");
+    LightFrameEnd();
+    CHECK(!LightDumpActive());
+    FILE* f = nullptr;
+    fopen_s(&f, path, "r");
+    char text[1024] = {};
+    if (f) { fread(text, 1, sizeof(text) - 1, f); fclose(f); }
+    CHECK(strstr(text, "#draw,2,1,blend 1 5 6") != nullptr);
+    printf("  %s", text);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -449,6 +948,25 @@ int main() {
     RUN(test_reentrant_init_does_not_deadlock);
     RUN(test_unsupported_exe_forces_gog);
     RUN(test_mode_gog_forwards_create);
+    RUN(test_draw_phase_counts);
+    RUN(test_drop_modes);
+    RUN(test_world_poly_reads_fake_polygon);
+    RUN(test_world_dump_writes_file);
+    RUN(test_quad_becomes_two_triangles);
+    RUN(test_materials_grouped);
+    RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_blob_too_small_fails_cleanly);
+    RUN(test_world_change_replaces_blob);
+    RUN(test_texture_refill_resends);
+    RUN(test_texture_ring_full_defers);
+    RUN(test_view_from_camera_vob);
+    RUN(test_light_learner_tracks_min_and_rises_slowly);
+    RUN(test_light_learner_fills_gaps);
+    RUN(test_light_samples_match_world_positions);
+    RUN(test_light_ignores_positions_shared_by_different_levels);
+    RUN(test_light_dump_writes_stream_and_feature_values);
+    RUN(test_light_dump_notes_draws_with_world_vertex_count);
+    RUN(test_failed_extraction_unpublishes_previous_world);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

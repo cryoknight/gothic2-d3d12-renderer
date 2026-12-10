@@ -233,6 +233,16 @@ float4 PSBlit(BO i) : SV_Target {
     return float4(c.rgb, 1.0);
 }
 
+// ---- composite: g2render's world (T0 colour, T1 depth) into the scene, writing depth
+float4 PSComposite(BO i, out float depth : SV_Depth) : SV_Target {
+    int3 p = int3(i.p.xy, 0);
+    float4 c = T0.Load(p);
+    float d = T1.Load(p).r;
+    if (c.a < 0.5 || d >= 1.0) discard;
+    depth = d;
+    return float4(c.rgb, 1.0);
+}
+
 // ---- present: scene RT -> swap chain through the game's gamma ramp (T1 = 256x1 LUT)
 float4 PSPresent(BO i) : SV_Target {
     float3 c = saturate(T0.Sample(S0, i.uv).rgb);

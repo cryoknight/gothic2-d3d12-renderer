@@ -8,10 +8,14 @@
 #include "crash_log.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
+#include "draw_origin.h"
 #include "d3d7/exports7.h"
 #include "gog_snapshot.h"
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
+#include "render_link.h"
+#include "world_frame.h"
+#include <string.h>
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
@@ -46,6 +50,15 @@ static void InitOnce() {
     if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
         InstallFocusGuard(GetModuleHandleW(nullptr));
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
+    char worldSource[16];
+    IniStr("World", "Source", "engine", worldSource, sizeof(worldSource));
+    bool engineWorld = mode == RendererMode::D3D12 && build != ExeBuild::Unknown && _stricmp(worldSource, "engine") == 0;
+    if (engineWorld && !LinkStart(ModuleDir())) {
+        Log("world: g2render link down - the world stays on the stream");
+        engineWorld = false;
+    }
+    if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
     G2HookInitWithChecksum(checksum);
 }
 

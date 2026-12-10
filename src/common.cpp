@@ -46,6 +46,13 @@ void Log(const char* fmt, ...) {
     LeaveCriticalSection(&g_logLock);
 }
 
+double NowMs() {
+    static LARGE_INTEGER f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
 int IniInt(const char* section, const char* key, int def) {
     wchar_t path[MAX_PATH], sec[64], k[64];
     swprintf(path, MAX_PATH, L"%sgothic_d3d12.ini", ModuleDir());

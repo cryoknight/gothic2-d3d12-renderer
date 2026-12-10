@@ -1,4 +1,7 @@
 #define NOMINMAX
+#include "draw_origin.h"
+#include "world_frame.h"
+#include "world_light.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -471,6 +474,59 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
 
 // ---------------------------------------------------------------- draws
 HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
+    if (DrawOriginsOn() && NoteDrawOrigin(fvf, (int)pt)) return D3D_OK;   // [Debug] DrawOrigins drop mode
+    if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
+        // [World] Source=engine: the static world comes from g2render (composited at the first such draw)
+        WorldDrawInfo wd = {};
+        wd.fvf = fvf;
+        wd.blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;
+        wd.srcBlend = rs[D3DRENDERSTATE_SRCBLEND];
+        wd.dstBlend = rs[D3DRENDERSTATE_DESTBLEND];
+        wd.alphaRef = rs[D3DRENDERSTATE_ALPHATESTENABLE] ? rs[D3DRENDERSTATE_ALPHAREF] & 255 : 0;
+        const bool blends = wd.blend && !(wd.srcBlend == D3DBLEND_ONE && wd.dstBlend == D3DBLEND_ZERO);
+        wd.inBsp = true;
+        const float* a = &world._11; const float* b = &view._11;
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                wd.worldView[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+        memcpy(wd.proj, &proj, 64);
+        if (vp.dwWidth && vp.dwHeight) {
+            const float v6[6] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight, vp.dvMinZ, vp.dvMaxZ};
+            memcpy(wd.viewport, v6, sizeof(v6));
+        }
+        wd.fog.enabled = rs[D3DRENDERSTATE_FOGENABLE] &&
+                         (rs[D3DRENDERSTATE_FOGTABLEMODE] == D3DFOG_LINEAR || rs[D3DRENDERSTATE_FOGVERTEXMODE] == D3DFOG_LINEAR);
+        wd.fog.color = rs[D3DRENDERSTATE_FOGCOLOR];
+        wd.fog.start = F(rs[D3DRENDERSTATE_FOGSTART]);
+        wd.fog.end = F(rs[D3DRENDERSTATE_FOGEND]);
+        wd.colorOp[0] = tss[0][D3DTSS_COLOROP];
+        wd.colorOp[1] = tss[1][D3DTSS_COLOROP];
+        wd.texCoordIndex[0] = tss[0][D3DTSS_TEXCOORDINDEX] & 0xFFFF;
+        wd.texCoordIndex[1] = tss[1][D3DTSS_TEXCOORDINDEX] & 0xFFFF;
+        if (!blends)   // what the engine lights these vertices with this frame (Task 6 light tables)
+            LightSampleStream(v, fvf == 0x242 ? 32 : 24, nv, 12, fvf == 0x242);
+        if (!blends && LightDiagWanted(fvf == 0x242)) {   // Task 7 diagnostics: how the engine draws the world
+            char st[400];
+            snprintf(st, sizeof(st),
+                     "stage0 op %lu a1 %lu a2 %lu tci %lu tex %d aop %lu | stage1 op %lu a1 %lu a2 %lu tci %lu tex %d | lighting %lu "
+                     "ambient %08lX colorvertex %lu diffusesrc %lu tfactor %08lX alphatest %lu ref %lu",
+                     tss[0][D3DTSS_COLOROP], tss[0][D3DTSS_COLORARG1], tss[0][D3DTSS_COLORARG2], tss[0][D3DTSS_TEXCOORDINDEX], tex[0] != nullptr,
+                     tss[0][D3DTSS_ALPHAOP], tss[1][D3DTSS_COLOROP], tss[1][D3DTSS_COLORARG1], tss[1][D3DTSS_COLORARG2],
+                     tss[1][D3DTSS_TEXCOORDINDEX], tex[1] != nullptr, rs[D3DRENDERSTATE_LIGHTING], rs[D3DRENDERSTATE_AMBIENT],
+                     rs[D3DRENDERSTATE_COLORVERTEX], rs[D3DRENDERSTATE_DIFFUSEMATERIALSOURCE], rs[D3DRENDERSTATE_TEXTUREFACTOR],
+                     rs[D3DRENDERSTATE_ALPHATESTENABLE], rs[D3DRENDERSTATE_ALPHAREF]);
+            LightDiagLog(v, fvf == 0x242 ? 32 : 24, nv, fvf == 0x242, st);
+        }
+        if (LightDumpActive()) {   // Task 7 diagnostics: every world-format draw of the snapshot's stream frame
+            char st[200];
+            snprintf(st, sizeof(st), "fvf %lX blend %lu src %lu dst %lu alphatest %lu func %lu ref %lu zfunc %lu zwrite %lu tex %p",
+                     fvf, rs[D3DRENDERSTATE_ALPHABLENDENABLE], rs[D3DRENDERSTATE_SRCBLEND], rs[D3DRENDERSTATE_DESTBLEND],
+                     rs[D3DRENDERSTATE_ALPHATESTENABLE], rs[D3DRENDERSTATE_ALPHAFUNC], rs[D3DRENDERSTATE_ALPHAREF],
+                     rs[D3DRENDERSTATE_ZFUNC], rs[D3DRENDERSTATE_ZWRITEENABLE], (void*)tex[0]);
+            LightDumpDraw(v, fvf == 0x242 ? 32 : 24, nv, st);
+        }
+        if (WorldFrameOnDraw(wd)) return D3D_OK;
+    }
     if (!v || !nv) return D3D_OK;
     FvfLayout l;
     if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }

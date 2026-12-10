@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -100,7 +101,7 @@ bool g_capReady = false;
 const UINT kRtvScene = kSwapBuffers;
 
 ComPtr<ID3D12RootSignature> g_rootSig;
-ComPtr<ID3DBlob> g_vs3d, g_ps3d, g_vsBlit, g_psBlit, g_psPresent;
+ComPtr<ID3DBlob> g_vs3d, g_ps3d, g_vsBlit, g_psBlit, g_psPresent, g_psComposite;
 std::map<uint64_t, ComPtr<ID3D12PipelineState>> g_psoCache;
 std::map<uint64_t, UINT> g_samplerCache;
 UINT g_samplerNext = 0;
@@ -235,7 +236,7 @@ D3D12_BLEND MapBlend(uint8_t b, bool src) {
     }
 }
 
-enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2 };
+enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2, PSO_COMPOSITE = 3 };
 
 uint64_t PsoKey(PsoKind kind, const DrawState* s) {
     uint64_t k = kind;
@@ -292,6 +293,14 @@ ID3D12PipelineState* GetPso(PsoKind kind, const DrawState* s) {
         d.RasterizerState.DepthBias = -s->zbias * 1024;
         d.PrimitiveTopologyType = s->topo == TOPO_LINE ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE
                                  : s->topo == TOPO_POINT ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    } else if (kind == PSO_COMPOSITE) {
+        d.VS = {g_vsBlit->GetBufferPointer(), g_vsBlit->GetBufferSize()};
+        d.PS = {g_psComposite->GetBufferPointer(), g_psComposite->GetBufferSize()};
+        d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+        d.DepthStencilState.DepthEnable = TRUE;
+        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     } else if (kind == PSO_BLIT) {
         d.VS = {g_vsBlit->GetBufferPointer(), g_vsBlit->GetBufferSize()};
         d.PS = {g_psBlit->GetBufferPointer(), g_psBlit->GetBufferSize()};
@@ -417,6 +426,38 @@ void CreateTargets(UINT w, UINT h) {
     Log("rd: scene target %ux%u", g_rtW, g_rtH);
 }
 
+// shared world targets
+Tex* g_worldColor = nullptr;
+Tex* g_worldDepth = nullptr;
+HANDLE g_worldHandle[2] = {};
+ComPtr<ID3D12Fence> g_worldFence;
+HANDLE g_worldFenceHandle = nullptr;
+uint64_t g_worldFenceValue = 0;
+
+void DropWorldTargets() {
+    for (Tex** t : {&g_worldColor, &g_worldDepth})
+        if (*t) { g_freeSrv.push_back((*t)->srv); delete *t; *t = nullptr; }
+    for (HANDLE& h : g_worldHandle)
+        if (h) { CloseHandle(h); h = nullptr; }
+}
+
+Tex* SharedTarget(DXGI_FORMAT fmt, UINT w, UINT h, const wchar_t* name, HANDLE* handle) {
+    Tex* t = new Tex();
+    t->w = w; t->h = h; t->fmt = fmt; t->state = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC rd = {};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&t->res))) ||
+        FAILED(g_dev->CreateSharedHandle(t->res.Get(), nullptr, GENERIC_ALL, name, handle))) {
+        delete t;
+        return nullptr;
+    }
+    t->srv = AllocStagingSrv();
+    g_dev->CreateShaderResourceView(t->res.Get(), nullptr, StagingCpu(t->srv));
+    return t;
+}
+
 void ColorF(uint32_t c, float* f) {
     f[0] = ((c >> 16) & 255) / 255.0f; f[1] = ((c >> 8) & 255) / 255.0f; f[2] = (c & 255) / 255.0f; f[3] = (c >> 24) / 255.0f;
 }
@@ -492,6 +533,14 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
     if (SUCCEEDED(g_factory.As(&f6))) f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
     HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_dev));
     if (FAILED(hr)) { Log("rd: D3D12CreateDevice failed %08lX", hr); return false; }
+    if (IniInt("Debug", "D3D12DebugLayer", 0)) {   // debug layer messages into our log (Windows 11 InfoQueue1)
+        ComPtr<ID3D12InfoQueue1> iq;
+        DWORD cookie = 0;
+        if (SUCCEEDED(g_dev.As(&iq)))
+            iq->RegisterMessageCallback([](D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY sev, D3D12_MESSAGE_ID id, LPCSTR text, void*) {
+                if (sev <= D3D12_MESSAGE_SEVERITY_WARNING) Log("d3d12 (%d/%d): %s", (int)sev, (int)id, text);
+            }, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
+    }
     if (adapter) {
         DXGI_ADAPTER_DESC1 ad; adapter->GetDesc1(&ad);
         char n[128]; WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, n, 128, nullptr, nullptr);
@@ -511,7 +560,7 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
         D3D12_DESCRIPTOR_HEAP_DESC d = {t, n, vis ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
         return SUCCEEDED(g_dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&out)));
     };
-    if (!heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSwapBuffers + 1, false, g_rtvHeap) || !heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false, g_dsvHeap) ||
+    if (!heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSwapBuffers + 3, false, g_rtvHeap) || !heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false, g_dsvHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kStagingSrv, false, g_stagingHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kGpuSrvPerFrame * kFrames, true, g_gpuSrvHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerHeap, true, g_samplerHeap)) { Log("rd: descriptor heaps failed"); return false; }
@@ -537,7 +586,8 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
     g_cl->Close();
 
     if (!Compile("VS3D", "vs_5_0", g_vs3d) || !Compile("PS3D", "ps_5_0", g_ps3d) || !Compile("VSBlit", "vs_5_0", g_vsBlit) ||
-        !Compile("PSBlit", "ps_5_0", g_psBlit) || !Compile("PSPresent", "ps_5_0", g_psPresent))
+        !Compile("PSBlit", "ps_5_0", g_psBlit) || !Compile("PSPresent", "ps_5_0", g_psPresent) ||
+        !Compile("PSComposite", "ps_5_0", g_psComposite))
         return false;
     if (!CreateRootSig()) { Log("rd: root signature failed"); return false; }
 
@@ -936,10 +986,160 @@ bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h) {
 
 uint32_t FrameIndex() { return g_frameIndex; }
 
+bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
+    if (!g_ready || !w || !h) return false;
+    SubmitAndWait();
+    WaitIdle();
+    DropWorldTargets();
+    const DWORD pid = GetCurrentProcessId();
+    if (g_worldFence && g_worldFence->GetCompletedValue() == UINT64_MAX) {   // lost with its other process: anew
+        g_worldFence.Reset();
+        if (g_worldFenceHandle) { CloseHandle(g_worldFenceHandle); g_worldFenceHandle = nullptr; }
+    }
+    wchar_t name[96];
+    if (!g_worldFence) {
+        swprintf(name, 96, L"Local\\g2r_%lu_fence", pid);
+        if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&g_worldFence))) ||
+            FAILED(g_dev->CreateSharedHandle(g_worldFence.Get(), nullptr, GENERIC_ALL, name, &g_worldFenceHandle))) {
+            Log("rd: shared fence failed");
+            g_worldFence.Reset();
+            return false;
+        }
+        g_worldFenceValue = 0;
+    }
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_color", pid, gen);
+    g_worldColor = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, name, &g_worldHandle[0]);
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_depth", pid, gen);
+    g_worldDepth = SharedTarget(DXGI_FORMAT_R32_FLOAT, w, h, name, &g_worldHandle[1]);
+    if (!g_worldColor || !g_worldDepth) {
+        Log("rd: shared world targets %ux%u (generation %u) failed", w, h, gen);
+        DropWorldTargets();
+        return false;
+    }
+    g_dev->CreateRenderTargetView(g_worldColor->res.Get(), nullptr, RtvCpu(kRtvScene + 1));
+    g_dev->CreateRenderTargetView(g_worldDepth->res.Get(), nullptr, RtvCpu(kRtvScene + 2));
+    Log("rd: shared world targets %ux%u, generation %u", w, h, gen);
+    return true;
+}
+Tex* WorldColor() { return g_worldColor; }
+Tex* WorldDepth() { return g_worldDepth; }
+uint64_t AdapterLuid() {
+    if (!g_dev) return 0;
+    LUID l = g_dev->GetAdapterLuid();
+    return ((uint64_t)(uint32_t)l.HighPart << 32) | l.LowPart;
+}
+uint64_t ReleaseWorldTargets() {
+    if (!g_worldFence) return 0;
+    SubmitAndWait();
+    g_queue->Signal(g_worldFence.Get(), ++g_worldFenceValue);
+    return g_worldFenceValue;
+}
+bool WaitWorldFence(uint64_t v, DWORD ms) {
+    if (!g_worldFence || !v) return false;
+    uint64_t done = g_worldFence->GetCompletedValue();
+    if (done < v && ms) {
+        static HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (evt && SUCCEEDED(g_worldFence->SetEventOnCompletion(v, evt))) WaitForSingleObject(evt, ms);
+        done = g_worldFence->GetCompletedValue();
+    }
+    if (done == UINT64_MAX) { LOG_ONCE("rd: the shared world fence is lost (g2render's device or process is gone)"); return false; }
+    if (done < v) return false;
+    if (v > g_worldFenceValue) g_worldFenceValue = v;   // rd's next release signals above g2render's last signal
+    return true;
+}
+bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
+    if (!g_ready || !g_worldColor) return false;
+    const UINT tw = g_worldColor->w, th = g_worldColor->h;
+    RECT r = {std::max<LONG>(0, rIn.left), std::max<LONG>(0, rIn.top), std::min<LONG>((LONG)tw, rIn.right), std::min<LONG>((LONG)th, rIn.bottom)};
+    if (r.right <= r.left || r.bottom <= r.top) return false;
+    UINT w = r.right - r.left, h = r.bottom - r.top, pitch = (w * 4 + 255) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC bd = {};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = (UINT64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> rb;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb)))) return false;
+    EnsureList();
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = g_worldColor->res.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = rb.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch};
+    D3D12_BOX box = {(UINT)r.left, (UINT)r.top, 0, (UINT)r.right, (UINT)r.bottom, 1};
+    g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
+    SubmitAndWait();
+    uint8_t* p = nullptr;
+    D3D12_RANGE rr = {0, (SIZE_T)pitch * h};
+    if (FAILED(rb->Map(0, &rr, (void**)&p))) return false;
+    out.resize((size_t)w * h);
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x) {
+            const uint8_t* q = p + (size_t)y * pitch + x * 4;   // R, G, B, A
+            out[(size_t)y * w + x] = ((uint32_t)q[3] << 24) | ((uint32_t)q[0] << 16) | ((uint32_t)q[1] << 8) | q[2];
+        }
+    D3D12_RANGE none = {0, 0};
+    rb->Unmap(0, &none);
+    return true;
+}
+
+bool CompositeWorld() {
+    if (!g_ready || !g_worldColor || !g_worldDepth || g_worldColor->w != g_rtW || g_worldColor->h != g_rtH) return false;
+    EnsureList();
+    ID3D12PipelineState* pso = GetPso(PSO_COMPOSITE, nullptr);
+    if (!pso) return false;
+    CB cb = {};
+    cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
+    cb.blitDst[0] = -1; cb.blitDst[1] = 1; cb.blitDst[2] = 1; cb.blitDst[3] = -1;
+    Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 1; sa.mip = 1;
+    D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
+    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {   // as in Draw: redo the allocations if one of them flushed
+        UINT64 flushes = g_flushes;
+        srv = SrvTable(g_worldColor->srv, g_worldDepth->srv);
+        smp = SamplerTable(sa, sa);
+        cbGpu = PushCB(cb);
+        if (g_flushes == flushes) break;
+    }
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    TexState(g_worldDepth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (pso != g_curPso) { g_cl->SetPipelineState(pso); g_curPso = pso; }
+    g_cl->SetGraphicsRootConstantBufferView(0, cbGpu);
+    g_cl->SetGraphicsRootDescriptorTable(1, srv);
+    g_cl->SetGraphicsRootDescriptorTable(2, smp);
+    D3D12_RECT sc = {0, 0, (LONG)g_rtW, (LONG)g_rtH};
+    g_cl->RSSetScissorRects(1, &sc);
+    g_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_cl->DrawInstanced(6, 1, 0, 0);
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);   // shared: back to COMMON for g2render
+    TexState(g_worldDepth, D3D12_RESOURCE_STATE_COMMON);
+    return true;
+}
+
+void DebugFillWorld(uint32_t argb, float depth) {
+    if (!g_ready || !g_worldColor || !g_worldDepth) return;
+    EnsureList();
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    TexState(g_worldDepth, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const float c[4] = {((argb >> 16) & 255) / 255.0f, ((argb >> 8) & 255) / 255.0f, (argb & 255) / 255.0f, (argb >> 24) / 255.0f};
+    const float d[4] = {depth, depth, depth, depth};
+    g_cl->ClearRenderTargetView(RtvCpu(kRtvScene + 1), c, 0, nullptr);
+    g_cl->ClearRenderTargetView(RtvCpu(kRtvScene + 2), d, 0, nullptr);
+    TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
+    TexState(g_worldDepth, D3D12_RESOURCE_STATE_COMMON);
+}
+uint64_t WorldFenceCompleted() { return g_worldFence ? g_worldFence->GetCompletedValue() : 0; }
+void DebugSignalWorldFence(uint64_t v) {
+    if (g_worldFence) g_worldFence->Signal(v);
+}
+
 void Shutdown() {
     if (!g_ready) return;
     SubmitAndWait();
     WaitIdle();
+    DropWorldTargets();
+    g_worldFence.Reset();
+    if (g_worldFenceHandle) { CloseHandle(g_worldFenceHandle); g_worldFenceHandle = nullptr; }
     for (auto& f : g_frame) { RetireFrame(f); f.ring.Reset(); f.alloc.Reset(); }
     delete g_white; g_white = nullptr;
     delete g_gammaLut; g_gammaLut = nullptr;
