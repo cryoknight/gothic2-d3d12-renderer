@@ -22,11 +22,14 @@ uint32_t g_outSeq = 0;
 uint64_t g_outSignal = 0;
 uint64_t g_pendingSignal = 0;      // acked, but g2render's fence signal had not completed: no packets until it has
 uint32_t g_lateSignals = 0;
-DWORD g_pendingSince = 0;
+double g_pendingSince = 0;
+double g_ackSum = 0, g_ackMax = 0, g_doneSum = 0, g_doneMax = 0;   // per stats window: send->ack, send->fence done
+uint32_t g_timed = 0;
 bool g_pendingLogged = false;
 uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];
+uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
 bool g_forceStream = false, g_lastComposited = false;            // last colour ops seen on vertex-lit / lightmapped world draws
 bool g_viewLogged = false;
 
@@ -69,21 +72,21 @@ bool StartFrame(const WorldDrawInfo& d) {
         if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
         g_outstanding = false;
         g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
-        g_pendingSince = GetTickCount();
+        g_pendingSince = NowMs();
         g_pendingLogged = false;
     }
     if (g_pendingSignal) {
         if (!rd::WaitWorldFence(g_pendingSignal, 0)) {
-            const DWORD waited = GetTickCount() - g_pendingSince;
+            const double waited = NowMs() - g_pendingSince;
             if (waited > 2000 && !g_pendingLogged) {
                 g_pendingLogged = true;
-                Log("world: fence signal %llu still missing after %lu ms (fence at %llu)", (unsigned long long)g_pendingSignal,
+                Log("world: fence signal %llu still missing after %.0f ms (fence at %llu)", (unsigned long long)g_pendingSignal,
                     waited, (unsigned long long)rd::WorldFenceCompleted());
             }
             return false;
         }
         if (g_lateSignals <= 5)
-            Log("world: late fence signal %llu arrived after about %lu ms", (unsigned long long)g_pendingSignal, GetTickCount() - g_pendingSince);
+            Log("world: late fence signal %llu arrived after about %.1f ms", (unsigned long long)g_pendingSignal, NowMs() - g_pendingSince);
         g_pendingSignal = 0;
     }
     if (!EnsureTargets(c)) return false;
@@ -104,9 +107,10 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->lightLut[0], LightLut(0), sizeof(p->lightLut[0]));
     memcpy(p->lightLut[1], LightLut(1), sizeof(p->lightLut[1]));
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
+    memcpy(p->texSrc, g_texSrc, sizeof(p->texSrc));
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
-    const DWORD t0 = GetTickCount();
+    const double t0 = NowMs();
     g_ops->send();
     g_outstanding = true;
     g_outSeq = seq;
@@ -118,10 +122,10 @@ bool StartFrame(const WorldDrawInfo& d) {
         return false;
     }
     g_outstanding = false;
-    const DWORD spent = GetTickCount() - t0;
-    if (!rd::WaitWorldFence(g_outSignal, spent < (DWORD)g_deadline ? (DWORD)g_deadline - spent : 1)) {
+    const double acked = NowMs() - t0;
+    if (!rd::WaitWorldFence(g_outSignal, acked < g_deadline ? (DWORD)(g_deadline - acked) + 1 : 1)) {
         g_pendingSignal = g_outSignal;
-        g_pendingSince = GetTickCount();
+        g_pendingSince = NowMs();
         g_pendingLogged = false;
         ++g_lateSignals;
         LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
@@ -133,6 +137,10 @@ bool StartFrame(const WorldDrawInfo& d) {
         LOG_ONCE("world: g2render has not loaded world %u yet - the stream draws the world meanwhile", p->worldSeq);
         return false;
     }
+    const double done = NowMs() - t0;
+    g_ackSum += acked; g_doneSum += done; ++g_timed;
+    if (acked > g_ackMax) g_ackMax = acked;
+    if (done > g_doneMax) g_doneMax = done;
     if (!rd::CompositeWorld()) return false;
     ++g_composites;
     memcpy(g_frameView, d.worldView, sizeof(g_frameView));
@@ -156,7 +164,11 @@ void WorldFrameBspBegin() {
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
-        Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals", g_frames, g_composites, g_misses, g_lateSignals);
+        Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals; g2render answer avg %.1f max %.1f ms, "
+            "done avg %.1f max %.1f ms", g_frames, g_composites, g_misses, g_lateSignals, g_timed ? g_ackSum / g_timed : 0.0, g_ackMax,
+            g_timed ? g_doneSum / g_timed : 0.0, g_doneMax);
+        g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;
+        g_timed = 0;
         LightLogTables();
         LightDiagRequest();
     }
@@ -174,6 +186,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     const int set = d.fvf == 0x242 ? 1 : 0;
     g_texOp[set][0] = d.colorOp[0];
     g_texOp[set][1] = d.colorOp[1];
+    g_texSrc[set][0] = d.texCoordIndex[0] == 1 ? 2 : 1;
+    g_texSrc[set][1] = d.texCoordIndex[1] == 1 ? 2 : 1;
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;

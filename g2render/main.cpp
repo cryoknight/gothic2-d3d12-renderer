@@ -95,12 +95,29 @@ int wmain(int argc, wchar_t** argv) {
             }
             const uint32_t ws = *(volatile uint32_t*)&c->worldSeq;
             if (ws && ws != g2r::LoadedWorldSeq()) g2r::LoadWorld(worldRegion, worldCap);
+            LARGE_INTEGER q0, q1, q2, qf;
+            QueryPerformanceCounter(&q0);
             g2r::ConsumeTextures(blob);
+            QueryPerformanceCounter(&q1);
             if (p.frameSeq == seq) {
                 // draw only the world the packet asks for; an older one would composite the wrong level
                 const bool current = p.worldSeq && p.worldSeq == g2r::LoadedWorldSeq();
                 if (!current) { p.worldSeq = 0; }
                 if (g2r::RenderFrame(p) && current) drawnWorld = p.worldSeq;
+            }
+            QueryPerformanceCounter(&q2);
+            QueryPerformanceFrequency(&qf);
+            static double texSum = 0, texMax = 0, drawSum = 0, drawMax = 0;
+            static uint32_t timed = 0;
+            const double tex = (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart, draw = (q2.QuadPart - q1.QuadPart) * 1000.0 / qf.QuadPart;
+            texSum += tex; drawSum += draw;
+            if (tex > texMax) texMax = tex;
+            if (draw > drawMax) drawMax = draw;
+            if (++timed == 3600) {
+                RLog("frame %u: last 3600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms", seq,
+                     texSum / timed, texMax, drawSum / timed, drawMax);
+                texSum = texMax = drawSum = drawMax = 0;
+                timed = 0;
             }
             static bool removedLogged = false;
             const HRESULT why = g2r::Device() ? g2r::Device()->GetDeviceRemovedReason() : S_OK;

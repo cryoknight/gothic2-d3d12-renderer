@@ -243,6 +243,25 @@ static void test_texop_modulate2x() {
     printf("  centre %08X\n", c);
 }
 
+// Lightmapped polygons as the engine sets them up (session 4 log): stage 0 = lightmap (coords 1) ADD diffuse,
+// stage 1 = material texture (coords 0) MODULATE current: texture * (lightmap + vertex light).
+static void test_lightmapped_stages_add_lightmap_and_vertex_light() {
+    PutTexture(0x2020, 0xFFFFFFFF);   // material: white
+    PutTexture(0x2021, 0xFF404040);   // lightmap: 0.25
+    auto w = MakeWorld(30, 10, 0xFF404040, 0x2020);   // vertex light 0.25
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2021;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 30);
+    IdentityLut(p);
+    p.texOp[1][0] = 7; p.texSrc[1][0] = 2;   // D3DTOP_ADD, lightmap
+    p.texOp[1][1] = 4; p.texSrc[1][1] = 1;   // D3DTOP_MODULATE, material
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x80, 2));
+    printf("  centre %08X\n", c);
+}
+
 // Foliage: the texture's own texels decide the cut-out, whatever the material's flag says (session 3: tree cards
 // drew their transparent texels black).
 static bool CutsOut(uint32_t texId, uint32_t worldSeq) {
@@ -281,6 +300,7 @@ int main() {
     RUN(test_light_lut_maps_vertex_intensity);
     RUN(test_texop_modulate2x);
     RUN(test_transparent_texels_cut_out_without_material_flag);
+    RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

@@ -26,6 +26,7 @@ struct WorldDrawInfo {
     float viewport[6];   // x, y, w, h, minZ, maxZ (w = 0: whole target)
     FogParams fog;
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
+    uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
 };
 
 // ops null: the real link. deadlineMs <= 0 turns the driver off.

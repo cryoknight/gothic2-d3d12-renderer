@@ -502,7 +502,8 @@ bool RenderFrame(const FramePacket& p) {
             c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
-            const uint32_t ops[4] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1]};
+            const uint32_t ops[8] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
+                                     p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1]};
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {

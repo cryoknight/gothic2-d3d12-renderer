@@ -12,6 +12,7 @@ cbuffer Frame : register(b0) {
 cbuffer Light : register(b1) {
     uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
     uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
+    uint4 srcs;          // what each stage samples, same order: 1 material texture, 2 lightmap, 0 = default
 };
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
@@ -40,6 +41,8 @@ float3 StageOp(uint op, float3 arg1, float3 arg2) {
     if (op == 3) return arg2;
     if (op == 5) return saturate(arg1 * arg2 * 2);
     if (op == 6) return saturate(arg1 * arg2 * 4);
+    if (op == 7) return saturate(arg1 + arg2);          // ADD
+    if (op == 8) return saturate(arg1 + arg2 - 0.5);    // ADDSIGNED
     return arg1 * arg2;
 }
 struct POut {
@@ -64,8 +67,15 @@ VOut VSMain(VIn i) {
 POut PSMain(VOut i) {
     float4 t = tex.Sample(texSampler, i.uv);
     if (alphaTest != 0 && t.a < 0.5) discard;
-    float3 c = StageOp(hasLightmap != 0 ? ops.z : ops.x, t.rgb, i.light);
-    if (hasLightmap != 0) c = StageOp(ops.w, lightmap.Sample(lmSampler, i.lmuv).rgb, c);
+    float3 c;
+    if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
+        float3 lm = lightmap.Sample(lmSampler, i.lmuv).rgb;
+        uint s0 = srcs.z != 0 ? srcs.z : 1, s1 = srcs.w != 0 ? srcs.w : 2;
+        c = StageOp(ops.z, s0 == 2 ? lm : t.rgb, i.light);
+        c = StageOp(ops.w, s1 == 2 ? lm : t.rgb, c);
+    } else {
+        c = StageOp(ops.x, t.rgb, i.light);
+    }
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         c = lerp(fogColor.rgb, c, f);

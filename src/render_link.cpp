@@ -111,13 +111,14 @@ void LinkSendFrame() {
 bool LinkWaitAck(DWORD ms) {
     if (!g_view) return false;
     ControlBlock* c = (ControlBlock*)g_view;
-    const DWORD t0 = GetTickCount();
+    const double t0 = NowMs();
     for (;;) {
         if (*(volatile uint32_t*)&c->rendererFrameDone == c->frameSeq) return true;
-        const DWORD spent = GetTickCount() - t0;
+        const double spent = NowMs() - t0;
         if (spent >= ms) return false;
         HANDLE hs[2] = {g_ack, g_proc};
-        if (WaitForMultipleObjects(2, hs, FALSE, ms - spent) == WAIT_OBJECT_0 + 1) return false;   // renderer died
+        const DWORD left = (DWORD)(ms - spent) + 1;   // round up: never a 0 ms busy loop
+        if (WaitForMultipleObjects(2, hs, FALSE, left) == WAIT_OBJECT_0 + 1) return false;   // renderer died
     }
 }
 

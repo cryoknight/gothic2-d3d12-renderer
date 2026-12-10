@@ -497,6 +497,8 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.fog.end = F(rs[D3DRENDERSTATE_FOGEND]);
         wd.colorOp[0] = tss[0][D3DTSS_COLOROP];
         wd.colorOp[1] = tss[1][D3DTSS_COLOROP];
+        wd.texCoordIndex[0] = tss[0][D3DTSS_TEXCOORDINDEX] & 0xFFFF;
+        wd.texCoordIndex[1] = tss[1][D3DTSS_TEXCOORDINDEX] & 0xFFFF;
         if (!wd.blend)   // what the engine lights these vertices with this frame (Task 6 light tables)
             LightSampleStream(v, fvf == 0x242 ? 32 : 24, nv, 12, fvf == 0x242);
         if (!wd.blend && LightDiagWanted(fvf == 0x242)) {   // Task 7 diagnostics: how the engine draws the world
