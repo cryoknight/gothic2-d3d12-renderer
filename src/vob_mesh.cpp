@@ -1,0 +1,157 @@
+#include "vob_mesh.h"
+#include <windows.h>
+#include <string.h>
+#include <unordered_map>
+#include <algorithm>
+#include "common.h"
+#include "render_link.h"
+#include "texture_feed.h"
+#include "vob_probe.h"
+#include "world_extract.h"
+
+namespace {
+enum class State : uint8_t { Queued, Sent, Failed };
+struct Entry {
+    State state;
+    std::vector<uint32_t> tex;        // texture ids of the sent submeshes
+    MeshRecord rec;
+    std::vector<uint8_t> payload;     // until written
+};
+std::unordered_map<uintptr_t, Entry> g_meshes;
+std::vector<uintptr_t> g_queue;       // queued ids in request order
+uint32_t g_worldSeq = 0;
+
+bool SafeCopy(void* dst, const void* src, size_t n) {
+    __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// Same writer rules as the texture ring (see TexRingHeader); false when the ring lacks room.
+bool Put(uint8_t* region, const MeshRecord& r, const std::vector<uint8_t>& payload) {
+    TexRingHeader* h = (TexRingHeader*)region;
+    uint8_t* data = region + sizeof(TexRingHeader);
+    const uint64_t need = G2MeshRecordSize(r.bytes);
+    if (need > h->cap) return false;
+    const uint64_t readPos = *(volatile uint64_t*)&h->readPos;
+    uint64_t pos = h->writePos;
+    const uint64_t off = pos % h->cap, toEnd = h->cap - off;
+    const uint64_t skip = toEnd < need ? toEnd : 0;
+    if (h->cap - (pos - readPos) < skip + need) return false;
+    if (skip) {
+        if (toEnd >= sizeof(MeshRecord)) { MeshRecord z = {}; memcpy(data + off, &z, sizeof(z)); }
+        pos += skip;
+    }
+    uint8_t* at = data + pos % h->cap;
+    memcpy(at, &r, sizeof(r));
+    memcpy(at + sizeof(r), payload.data(), r.bytes);
+    MemoryBarrier();
+    *(volatile uint64_t*)&h->writePos = pos + need;
+    return true;
+}
+}  // namespace
+
+bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                     std::vector<uint32_t>* coveredTex) {
+    coveredTex->clear();
+    payload->clear();
+    ProgMeshView v;
+    if (!ReadProgMesh(visual, &v)) return false;
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    for (uint32_t s = 0; s < v.numSub; ++s) {
+        const ProgMeshView::Sub& sb = v.sub[s];
+        if (!sb.numTri) continue;
+        WorldMaterial mat;
+        bool skip = true;
+        if (!ReadWorldMaterial(sb.material, &mat, &skip) || skip) continue;   // blended/portal: the stream keeps it
+        std::vector<uint8_t> wedges(sb.numWedge * pm::Wedge_Size);
+        std::vector<uint16_t> tris(sb.numTri * 3);
+        if (!SafeCopy(wedges.data(), sb.wedge, wedges.size()) || !SafeCopy(tris.data(), sb.tri, tris.size() * 2)) return false;
+        const uint32_t base = (uint32_t)verts.size();
+        for (uint32_t w = 0; w < sb.numWedge; ++w) {
+            const uint8_t* wd = wedges.data() + w * pm::Wedge_Size;
+            uint16_t p;
+            memcpy(&p, wd + pm::Wedge_Pos, 2);
+            MeshVertex mv;
+            if (!SafeCopy(mv.pos, v.pos + 3 * p, 12)) return false;
+            memcpy(mv.nrm, wd + pm::Wedge_Normal, 12);
+            memcpy(mv.uv, wd + pm::Wedge_Uv, 8);
+            verts.push_back(mv);
+        }
+        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx.size(), sb.numTri * 3};
+        for (uint16_t t : tris) idx.push_back(base + t);
+        subs.push_back(ms);
+        if (std::find(coveredTex->begin(), coveredTex->end(), mat.texId) == coveredTex->end()) coveredTex->push_back(mat.texId);
+    }
+    if (subs.empty()) return false;
+    *r = {};
+    r->meshId = (uint32_t)(uintptr_t)visual;
+    r->worldSeq = worldSeq;
+    r->vtxCount = (uint32_t)verts.size();
+    r->idxCount = (uint32_t)idx.size();
+    r->subCount = (uint32_t)subs.size();
+    const size_t vb = verts.size() * sizeof(MeshVertex), ib = idx.size() * 4, sbytes = subs.size() * sizeof(MeshSub);
+    r->bytes = (uint32_t)(vb + ib + sbytes);
+    payload->resize(r->bytes);
+    memcpy(payload->data(), verts.data(), vb);
+    memcpy(payload->data() + vb, idx.data(), ib);
+    memcpy(payload->data() + vb + ib, subs.data(), sbytes);
+    return true;
+}
+
+void MeshFeedReset(uint32_t worldSeq) {
+    g_meshes.clear();
+    g_queue.clear();
+    g_worldSeq = worldSeq;
+}
+
+uint32_t MeshFeedRequest(const void* visual) {
+    const uintptr_t id = (uintptr_t)visual;
+    if (!id) return 0;
+    auto it = g_meshes.find(id);
+    if (it == g_meshes.end()) {
+        Entry e;
+        e.state = BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex) ? State::Queued : State::Failed;
+        if (e.state == State::Queued) {
+            for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
+            g_queue.push_back(id);
+        }
+        g_meshes.emplace(id, std::move(e));
+        return 0;
+    }
+    return it->second.state == State::Sent ? (uint32_t)id : 0;
+}
+
+bool MeshFeedCovers(const void* visual, uint32_t texId) {
+    auto it = g_meshes.find((uintptr_t)visual);
+    if (it == g_meshes.end() || it->second.state != State::Sent) return false;
+    const auto& t = it->second.tex;
+    return std::find(t.begin(), t.end(), texId) != t.end();
+}
+
+void MeshFeedFlushTo(uint8_t* region) {
+    if (!region) return;
+    size_t done = 0;
+    for (; done < g_queue.size(); ++done) {
+        auto it = g_meshes.find(g_queue[done]);
+        if (it == g_meshes.end() || it->second.state != State::Queued) continue;
+        Entry& e = it->second;
+        if (G2MeshRecordSize(e.rec.bytes) > ((const TexRingHeader*)region)->cap) {   // can never fit
+            LOG_ONCE("mesh feed: a %u-vertex mesh is larger than the ring - it stays on the stream", e.rec.vtxCount);
+            e.state = State::Failed;
+            e.payload.clear();
+            continue;
+        }
+        if (!Put(region, e.rec, e.payload)) break;   // the ring is full: the rest waits for the next flush
+        e.state = State::Sent;
+        e.payload.clear();
+        e.payload.shrink_to_fit();
+    }
+    g_queue.erase(g_queue.begin(), g_queue.begin() + done);
+}
+
+void MeshFeedFlush() {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    if (blob && LinkAlive()) MeshFeedFlushTo(blob + G2MeshRingOffset(size));
+}

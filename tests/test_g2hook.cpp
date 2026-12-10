@@ -21,6 +21,7 @@
 #include "world_extract.h"
 #include "texture_feed.h"
 #include "vob_probe.h"
+#include "vob_mesh.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -1004,6 +1005,107 @@ static void test_vtable_rtti_name() {
     CHECK(!VtableRttiName(nullptr, name, sizeof(name)));
 }
 
+// ---- Phase 1C Task 2: mesh records and the mesh ring
+static void SetSubMaterial(FakeProgMesh& m, const void* mat) {
+    const uint32_t p = (uint32_t)(uintptr_t)mat;
+    memcpy(m.sub + pm::Sub_Material, &p, 4);
+}
+static std::vector<MeshRecord> RingRecords(uint8_t* region) {   // every record between readPos and writePos
+    std::vector<MeshRecord> out;
+    const TexRingHeader* h = (const TexRingHeader*)region;
+    const uint8_t* data = region + sizeof(TexRingHeader);
+    for (uint64_t pos = h->readPos; pos < h->writePos;) {
+        MeshRecord rec;
+        memcpy(&rec, data + pos % h->cap, sizeof(rec));
+        if (rec.meshId == 0) { pos += h->cap - pos % h->cap; continue; }
+        out.push_back(rec);
+        pos += G2MeshRecordSize(rec.bytes);
+    }
+    return out;
+}
+
+static void test_mesh_record_from_fake_progmesh() {
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshRecord r;
+    std::vector<uint8_t> pay;
+    std::vector<uint32_t> tex;
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    CHECK(r.meshId == (uint32_t)(uintptr_t)m.proto && r.worldSeq == 7);
+    CHECK(r.vtxCount == 4 && r.idxCount == 6 && r.subCount == 1);
+    CHECK(r.bytes == 4 * sizeof(MeshVertex) + 6 * 4 + sizeof(MeshSub) && pay.size() == r.bytes);
+    const MeshVertex* v = (const MeshVertex*)pay.data();
+    CHECK(v[1].pos[0] == 100.0f && v[1].pos[1] == 100.0f);   // wedge 1 uses position 2 (100, 100, 0)
+    CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f && v[2].nrm[2] == 1.0f);
+    const uint32_t* ix = (const uint32_t*)(pay.data() + 4 * sizeof(MeshVertex));
+    CHECK(ix[3] == 0 && ix[4] == 2 && ix[5] == 3);
+    MeshSub sub;
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.texId == (uint32_t)(uintptr_t)mat.tex && sub.alphaMode == WORLD_OPAQUE && sub.firstIndex == 0 && sub.indexCount == 6);
+    CHECK(tex.size() == 1 && tex[0] == sub.texId);
+    FakeMat cut("LEAVES", 0, 1);                             // texture with alpha: alpha-tested
+    SetSubMaterial(m, cut.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_ALPHA_TEST);
+    FakeMat glass("GLASS", 2, 0);                            // blended: stays on the stream, nothing to send
+    SetSubMaterial(m, glass.m);
+    CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+}
+
+static void test_mesh_sent_once_per_world() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshFeedReset(3);
+    CHECK(MeshFeedRequest(m.proto) == 0);                    // queued, not in the ring yet
+    CHECK(!MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(m.proto) == (uint32_t)(uintptr_t)m.proto);
+    CHECK(MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    CHECK(!MeshFeedCovers(m.proto, 0x1234));                 // another texture of the same vob: not covered
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 1 && recs[0].worldSeq == 3);
+}
+
+static void test_mesh_id_reused_after_world_change_resends() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshFeedReset(3);
+    MeshFeedRequest(m.proto);
+    MeshFeedFlushTo(region.data());
+    MeshFeedReset(4);                                        // new world: the same pointer may be another mesh now
+    CHECK(MeshFeedRequest(m.proto) == 0);
+    CHECK(!MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 2 && recs[1].worldSeq == 4);
+}
+
+static void test_mesh_waits_for_ring_room() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 256);   // room for one 32+184-byte record
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh a, b;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(a, mat.m);
+    SetSubMaterial(b, mat.m);
+    MeshFeedReset(5);
+    MeshFeedRequest(a.proto);
+    MeshFeedRequest(b.proto);
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(a.proto) != 0 && MeshFeedRequest(b.proto) == 0);   // b waits
+    ((TexRingHeader*)region.data())->readPos = ((TexRingHeader*)region.data())->writePos;   // g2render consumed a
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(b.proto) != 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -1053,6 +1155,10 @@ int main() {
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);
     RUN(test_vtable_rtti_name);
+    RUN(test_mesh_record_from_fake_progmesh);
+    RUN(test_mesh_sent_once_per_world);
+    RUN(test_mesh_id_reused_after_world_change_resends);
+    RUN(test_mesh_waits_for_ring_room);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

@@ -46,9 +46,10 @@ int wmain(int argc, wchar_t** argv) {
     UnmapViewOfFile(head);
     c = (ControlBlock*)view;
     uint8_t* blob = view + kG2BlobOffset;
-    const uint64_t ringBytes = G2TexRingRegion(blobSize);
-    uint8_t* worldRegion = blob + ringBytes;
-    const size_t worldCap = (size_t)(blobSize - ringBytes);
+    const uint64_t worldOff = G2WorldRegionOffset(blobSize);
+    uint8_t* worldRegion = blob + worldOff;
+    const size_t worldCap = (size_t)(blobSize - worldOff);
+    uint8_t* meshRing = blob + G2MeshRingOffset(blobSize);
 
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
     swprintf(name, 64, L"Local\\g2r_%lu_req", pid);
@@ -98,6 +99,7 @@ int wmain(int argc, wchar_t** argv) {
             LARGE_INTEGER q0, q1, q2, qf;
             QueryPerformanceCounter(&q0);
             g2r::ConsumeTextures(blob);
+            g2r::ConsumeMeshes(meshRing);
             QueryPerformanceCounter(&q1);
             if (p.frameSeq == seq) {
                 // draw only the world the packet asks for; an older one would composite the wrong level

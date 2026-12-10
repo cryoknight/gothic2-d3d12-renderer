@@ -321,6 +321,51 @@ static void test_transparent_texels_cut_out_without_material_flag() {
     CHECK(!CutsOut(0x2013, 23));
 }
 
+// ---- Phase 1C Task 2: meshes through the mesh ring
+// A one-quad mesh (2 triangles, 4 vertices, 100x100 at z = 0 in object space) with one submesh of texture texId.
+static std::vector<uint8_t> MeshPayload(uint32_t texId, uint32_t alphaMode, MeshRecord* r, uint32_t id, uint32_t worldSeq) {
+    MeshVertex v[4] = {};
+    const float p[4][2] = {{-50, -50}, {-50, 50}, {50, 50}, {50, -50}};
+    for (int i = 0; i < 4; ++i) { v[i].pos[0] = p[i][0]; v[i].pos[1] = p[i][1]; v[i].nrm[2] = -1; v[i].uv[0] = (float)(i >= 2); v[i].uv[1] = (float)(i == 1 || i == 2); }
+    const uint32_t ix[6] = {0, 1, 2, 0, 2, 3};
+    const MeshSub sub = {texId, alphaMode, 0, 6};
+    std::vector<uint8_t> b(sizeof(v) + sizeof(ix) + sizeof(sub));
+    memcpy(b.data(), v, sizeof(v));
+    memcpy(b.data() + sizeof(v), ix, sizeof(ix));
+    memcpy(b.data() + sizeof(v) + sizeof(ix), &sub, sizeof(sub));
+    *r = {id, worldSeq, 4, 6, 1, (uint32_t)b.size(), {0, 0}};
+    return b;
+}
+static void PutMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, uint32_t alphaMode = WORLD_OPAQUE) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    MeshRecord r;
+    auto pay = MeshPayload(texId, alphaMode, &r, id, worldSeq);
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+    CHECK(((TexRingHeader*)ring.data())->readPos == G2MeshRecordSize(r.bytes));
+}
+
+static void test_mesh_ring_loads_mesh() {
+    auto a = MakeWorld(50, 10, 0xFFFFFFFF, 0x3001);
+    CHECK(g2r::LoadWorld(a.data(), a.size()));
+    PutTexture(0x5001, 0xFFFFFFFF);
+    PutMesh(0x7001, 50, 0x5001);
+    CHECK(g2r::HasMesh(0x7001));
+    CHECK(!g2r::HasMesh(0x7002));
+    PutTexture(0x5002, 0xFFFFFFFF);
+    PutMesh(0x7002, 51, 0x5002);                // the next world's mesh arrives before that world is loaded
+    auto b = MakeWorld(51, 10, 0xFFFFFFFF, 0x3001);
+    CHECK(g2r::LoadWorld(b.data(), b.size()));
+    CHECK(!g2r::HasMesh(0x7001));               // world 50's mesh is gone
+    CHECK(g2r::HasMesh(0x7002));
+    CHECK(!g2r::HasTexture(0x5001));            // only world 50's mesh used it
+    CHECK(g2r::HasTexture(0x5002));             // world 51's mesh uses it
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -337,6 +382,7 @@ int main() {
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     RUN(test_alpha_test_uses_engine_reference);
     RUN(test_new_world_evicts_textures_it_does_not_use);
+    RUN(test_mesh_ring_loads_mesh);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

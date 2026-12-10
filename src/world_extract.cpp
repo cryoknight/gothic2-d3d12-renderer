@@ -7,6 +7,7 @@
 #include "world_light.h"
 #include "world_dump.h"
 #include "texture_feed.h"
+#include "vob_mesh.h"
 #include "render_link.h"
 #include "common.h"
 
@@ -61,6 +62,14 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
 
 size_t Align16(size_t x) { return (x + 15) & ~(size_t)15; }
 }  // namespace
+
+bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip) {
+    MatInfo mi;
+    if (!ReadMatInfo(mat, &mi)) return false;
+    *m = mi.m;
+    *skip = mi.skip;
+    return true;
+}
 
 bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     uintptr_t list = 0;
@@ -202,6 +211,7 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     const DWORD t0 = GetTickCount();
     if (!WorldExtract(tree, world, cap, &h)) return false;
     TextureFeedReset();
+    MeshFeedReset(h.worldSeq);   // vob meshes are sent again for this world (g2render drops the old ones)
     const WorldMaterial* mats = (const WorldMaterial*)(world + h.matOffset);
     const WorldGroup* groups = (const WorldGroup*)(world + h.groupOffset);
     for (uint32_t i = 0; i < h.matCount; ++i) if (mats[i].texId) TextureFeedTrack(mats[i].texId);
@@ -217,7 +227,7 @@ bool WorldOnBspRender(void* tree) {
     if (!LinkAlive()) return false;
     size_t size = 0;
     uint8_t* blob = LinkBlob(&size);
-    const size_t ring = (size_t)G2TexRingRegion(size);
+    const size_t ring = (size_t)G2WorldRegionOffset(size);
     return WorldPublish(tree, blob + ring, size - ring, LinkControl(), 1000);
 }
 

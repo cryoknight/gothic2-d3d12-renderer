@@ -52,6 +52,7 @@ bool LinkStartVersion(const wchar_t* exeDir, uint32_t version) {
     c->parentPid = pid;
     c->blobSize = g_blobSize;
     G2TexRingInit(g_view + kG2BlobOffset, G2TexRingRegion(g_blobSize));
+    G2TexRingInit(g_view + kG2BlobOffset + G2MeshRingOffset(g_blobSize), G2MeshRingRegion(g_blobSize));
 
     g_job = CreateJobObjectW(nullptr, nullptr);
     if (!g_job) return Fail("CreateJobObject");

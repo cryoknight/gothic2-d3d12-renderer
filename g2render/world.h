@@ -22,6 +22,10 @@ uint32_t LoadedWorldSeq();
 void ConsumeTextures(uint8_t* ringRegion);
 bool HasTexture(uint32_t id);
 uint32_t TextureSlotsInUse();   // descriptor slots held by textures (diagnostics, tests)
+// Creates/replaces meshes from the mesh ring's records (all of them) and advances readPos. LoadWorld drops meshes of
+// other worlds and keeps the textures the remaining meshes use.
+void ConsumeMeshes(uint8_t* meshRingRegion);
+bool HasMesh(uint32_t id);
 // Waits for p.fenceWait (if a fence is open and it is non-zero), clears (colour = p.clearColor, depth 1), draws
 // the world if it is p.worldSeq, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
 bool RenderFrame(const FramePacket& p);

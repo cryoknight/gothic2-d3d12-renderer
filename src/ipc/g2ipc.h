@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 1u
+#define G2IPC_VERSION 2u   // 2: mesh ring (Phase 1C)
 
 #pragma pack(push, 8)
 
@@ -55,8 +55,9 @@ struct FramePacket {
     uint32_t pad[3];
 };
 
-// ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data); the world
-// region follows: WorldHeader at its start, then vertices, indices, materials, groups (offsets from the region start).
+// ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
+// G2MeshRingRegion(blobSize) the mesh ring (same header and record rules); the world region
+// (G2WorldRegionOffset) follows: WorldHeader at its start, then vertices, indices, materials, groups (offsets from the region start).
 // While a world is (re)written its header's worldSeq is 0; readers copy, then re-check worldSeq.
 #define G2WORLD_MAGIC 0x42573247u   // bytes "G2WB"
 
@@ -112,7 +113,33 @@ struct TexRecord {
     uint32_t pad[2];
 };
 
+// ---- mesh ring (static-mesh vob visuals, Phase 1C). Same rules as the texture ring; a record with meshId 0 means
+// "skip to the ring start". Payload: MeshVertex[vtxCount], uint32_t indices[idxCount], MeshSub[subCount].
+struct MeshRecord {
+    uint32_t meshId;              // zCProgMeshProto*
+    uint32_t worldSeq;            // the world this mesh was sent for (dropped by g2render when another world loads)
+    uint32_t vtxCount, idxCount, subCount;
+    uint32_t bytes;               // payload size
+    uint32_t pad[2];
+};
+
+struct MeshVertex {
+    float pos[3];                 // object space
+    float nrm[3];
+    float uv[2];
+};
+
+struct MeshSub {                  // one draw of the mesh: indices [firstIndex, firstIndex + indexCount) of one material
+    uint32_t texId;               // zCTexture*, 0 = untextured
+    uint32_t alphaMode;           // WorldAlphaMode (never WORLD_BLEND: blended submeshes stay on the stream)
+    uint32_t firstIndex, indexCount;
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
+static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
+static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
 static_assert(sizeof(WorldHeader) == 80, "layout differs between builds");
@@ -120,6 +147,10 @@ static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
 
 inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }
+inline uint64_t G2MeshRingRegion(uint64_t blobSize) { return (blobSize / 16) & ~0xFFFFull; }
+inline uint64_t G2MeshRingOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize); }
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize) + G2MeshRingRegion(blobSize); }
+inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;
     h->writePos = h->readPos = h->pad = 0;

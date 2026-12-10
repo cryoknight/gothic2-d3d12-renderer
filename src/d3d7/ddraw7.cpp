@@ -10,6 +10,7 @@
 #include "world_frame.h"
 #include "world_light.h"
 #include "vob_probe.h"
+#include "vob_mesh.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -45,6 +46,7 @@ static void PresentFrame() {
     rd::Present();
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
+    MeshFeedFlush();      // and vob meshes requested this frame
     DrawOriginOnFrame();
     VobProbeOnFrame();
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages

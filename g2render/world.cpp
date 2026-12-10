@@ -50,6 +50,14 @@ ComPtr<ID3D12Fence> g_shared;
 ComPtr<ID3D12Resource> g_vb, g_ib;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
 D3D12_INDEX_BUFFER_VIEW g_ibv = {};
+struct Mesh {                         // a vob visual (Phase 1C): upload-heap buffers, read by the GPU in place
+    uint32_t worldSeq;
+    ComPtr<ID3D12Resource> buf;       // vertices then indices
+    D3D12_VERTEX_BUFFER_VIEW vbv;
+    D3D12_INDEX_BUFFER_VIEW ibv;
+    std::vector<MeshSub> subs;
+};
+std::unordered_map<uint32_t, Mesh> g_meshes;
 std::vector<WorldMaterial> g_mats;
 std::vector<WorldGroup> g_groups;
 uint32_t g_worldSeq = 0;
@@ -412,8 +420,10 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     Submit();
     WaitIdle();
-    // the GPU is idle: textures only the previous world used can go, and their slots are reused
+    // the GPU is idle: meshes of other worlds go, then textures neither this world nor its meshes use
+    for (auto it = g_meshes.begin(); it != g_meshes.end();) it = it->second.worldSeq == h.worldSeq ? std::next(it) : g_meshes.erase(it);
     std::unordered_set<uint32_t> used;
+    for (auto& kv : g_meshes) for (auto& sb : kv.second.subs) if (sb.texId) used.insert(sb.texId);
     for (auto& m : mats) if (m.texId) used.insert(m.texId);
     for (auto& g : groups) if (g.lmTexId) used.insert(g.lmTexId);
     size_t evicted = 0;
@@ -575,6 +585,7 @@ void ShutdownWorld() {
     if (Device()) WaitIdle();
     g_tex.clear();
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
+    g_meshes.clear();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
@@ -584,4 +595,56 @@ void ShutdownWorld() {
     g_nextSlot = 1;
     g_freeSlots.clear();
 }
+void ConsumeMeshes(uint8_t* region) {
+    if (!Setup()) return;
+    TexRingHeader* rh = (TexRingHeader*)region;
+    const uint8_t* data = region + sizeof(TexRingHeader);
+    const uint64_t cap = rh->cap;
+    if (!cap) return;
+    bool replaced = false;
+    std::vector<ComPtr<ID3D12Resource>> old;   // replaced buffers live until the GPU is idle
+    uint32_t added = 0;
+    for (;;) {
+        const uint64_t writePos = *(volatile uint64_t*)&rh->writePos;
+        MemoryBarrier();
+        const uint64_t readPos = rh->readPos;
+        if (readPos >= writePos) break;
+        const uint64_t off = readPos % cap;
+        if (cap - off < sizeof(MeshRecord)) { rh->readPos = readPos + (cap - off); continue; }
+        MeshRecord r;
+        memcpy(&r, data + off, sizeof(r));
+        if (r.meshId == 0) { rh->readPos = readPos + (cap - off); continue; }
+        const uint64_t size = G2MeshRecordSize(r.bytes);
+        const uint64_t vb = (uint64_t)r.vtxCount * sizeof(MeshVertex), ib = (uint64_t)r.idxCount * 4;
+        if (size > cap - off || vb + ib + (uint64_t)r.subCount * sizeof(MeshSub) != r.bytes) {
+            RLog("mesh ring: bad record - ring reset");
+            rh->readPos = writePos;
+            break;
+        }
+        const uint8_t* pay = data + off + sizeof(r);
+        Mesh m;
+        m.worldSeq = r.worldSeq;
+        m.buf = Buffer(D3D12_HEAP_TYPE_UPLOAD, vb + ib, D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (m.buf) {
+            uint8_t* p = nullptr;
+            m.buf->Map(0, nullptr, (void**)&p);
+            memcpy(p, pay, (size_t)(vb + ib));
+            m.buf->Unmap(0, nullptr);
+            const D3D12_GPU_VIRTUAL_ADDRESS va = m.buf->GetGPUVirtualAddress();
+            m.vbv = {va, (UINT)vb, sizeof(MeshVertex)};
+            m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+            m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
+            auto it = g_meshes.find(r.meshId);
+            if (it != g_meshes.end()) { old.push_back(it->second.buf); replaced = true; }
+            g_meshes[r.meshId] = std::move(m);
+            ++added;
+        } else RLog("mesh %08X: buffer creation failed", r.meshId);
+        MemoryBarrier();
+        rh->readPos = readPos + size;
+    }
+    if (replaced) WaitIdle();
+    if (added) RLog("meshes: %u added, %zu total", added, g_meshes.size());
+}
+
+bool HasMesh(uint32_t id) { return g_meshes.count(id) != 0; }
 }  // namespace g2r
