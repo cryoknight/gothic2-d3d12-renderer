@@ -27,4 +27,7 @@ void LightDiagLog(const uint8_t* v, uint32_t stride, uint32_t count, bool lightm
 void LightLogTables();
 // Snapshot diagnostics: the next frame (up to LightFrameEnd) writes every matched stream vertex to a CSV:
 // set,x,y,z,ambiguous,stream diffuse,lightStat at extraction,feature lightStat now,feature lightDyn now
-void LightDumpNextFrame(const wchar_t* path);   // a few entries of both tables and how many levels are learned
+void LightDumpNextFrame(const wchar_t* path);
+bool LightDumpActive();   // a dump is pending or being written this frame
+// Dump frame only: one "#draw,<vertices>,<kept world positions among them>,<state>" row for a world-format draw.
+void LightDumpDraw(const uint8_t* v, uint32_t stride, uint32_t count, const char* state);   // a few entries of both tables and how many levels are learned

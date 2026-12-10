@@ -874,6 +874,34 @@ static void test_light_dump_writes_stream_and_feature_values() {
     CHECK(strcmp(text, again) == 0);
 }
 
+// The dump frame also notes each world-format draw's state and how many of its vertices are world positions, so a
+// blended stream draw of polygons g2render already drew shows up.
+static void test_light_dump_notes_draws_with_world_vertex_count() {
+    LightReset();
+    float p[3] = {0, 13.0f, -6.0f};
+    for (int i = 0; i < 100000 && !LightKeepsPosition(p); ++i) p[0] = (float)i;
+    LightAddWorldVertex(p, 0xFF404040, false);
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, "g2hook_light_dump2.csv");
+    DeleteFileA(path);
+    wchar_t wpath[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    CHECK(!LightDumpActive());
+    LightDumpNextFrame(wpath);
+    CHECK(LightDumpActive());
+    struct V { float p[3]; uint32_t dif; } vb[2] = {{{p[0], p[1], p[2]}, 0xFF404040}, {{12345.5f, 1, 1}, 0xFF404040}};
+    LightDumpDraw((const uint8_t*)vb, sizeof(V), 2, "blend 1 5 6");
+    LightFrameEnd();
+    CHECK(!LightDumpActive());
+    FILE* f = nullptr;
+    fopen_s(&f, path, "r");
+    char text[1024] = {};
+    if (f) { fread(text, 1, sizeof(text) - 1, f); fclose(f); }
+    CHECK(strstr(text, "#draw,2,1,blend 1 5 6") != nullptr);
+    printf("  %s", text);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -918,6 +946,7 @@ int main() {
     RUN(test_light_samples_match_world_positions);
     RUN(test_light_ignores_positions_shared_by_different_levels);
     RUN(test_light_dump_writes_stream_and_feature_values);
+    RUN(test_light_dump_notes_draws_with_world_vertex_count);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

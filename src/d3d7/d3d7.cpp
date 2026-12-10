@@ -513,6 +513,14 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                      rs[D3DRENDERSTATE_ALPHATESTENABLE], rs[D3DRENDERSTATE_ALPHAREF]);
             LightDiagLog(v, fvf == 0x242 ? 32 : 24, nv, fvf == 0x242, st);
         }
+        if (LightDumpActive()) {   // Task 7 diagnostics: every world-format draw of the snapshot's stream frame
+            char st[200];
+            snprintf(st, sizeof(st), "fvf %lX blend %lu src %lu dst %lu alphatest %lu func %lu ref %lu zfunc %lu zwrite %lu tex %p",
+                     fvf, rs[D3DRENDERSTATE_ALPHABLENDENABLE], rs[D3DRENDERSTATE_SRCBLEND], rs[D3DRENDERSTATE_DESTBLEND],
+                     rs[D3DRENDERSTATE_ALPHATESTENABLE], rs[D3DRENDERSTATE_ALPHAFUNC], rs[D3DRENDERSTATE_ALPHAREF],
+                     rs[D3DRENDERSTATE_ZFUNC], rs[D3DRENDERSTATE_ZWRITEENABLE], (void*)tex[0]);
+            LightDumpDraw(v, fvf == 0x242 ? 32 : 24, nv, st);
+        }
         if (WorldFrameOnDraw(wd)) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;

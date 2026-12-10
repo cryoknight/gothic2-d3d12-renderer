@@ -138,13 +138,31 @@ void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmappe
     g_pos[MakeKey(pos)] = e;
 }
 
-int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped) {
-    if (!v || g_pos.empty()) return 0;
+static void OpenPendingDump() {
     if (g_dumpPath[0] && !g_dump) {
         _wfopen_s(&g_dump, g_dumpPath, L"w");
         g_dumpPath[0] = 0;
         if (g_dump) fprintf(g_dump, "set,x,y,z,ambiguous,stream,lightStatExtracted,lightStatNow,lightDynNow\n");
     }
+}
+
+bool LightDumpActive() { return g_dumpPath[0] != 0 || g_dump != nullptr; }
+
+void LightDumpDraw(const uint8_t* v, uint32_t stride, uint32_t count, const char* state) {
+    OpenPendingDump();
+    if (!g_dump || !v) return;
+    uint32_t world = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        float pos[3];
+        memcpy(pos, v + (size_t)i * stride, 12);
+        if (LightKeepsPosition(pos) && g_pos.count(MakeKey(pos))) ++world;
+    }
+    fprintf(g_dump, "#draw,%u,%u,%s\n", count, world, state ? state : "");
+}
+
+int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped) {
+    if (!v || g_pos.empty()) return 0;
+    OpenPendingDump();
     int matched = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* p = v + (size_t)i * stride;
