@@ -485,6 +485,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             VobDraw vd = {};
             vd.vob = CurrentStaticVob();
             vd.visual = CurrentStaticVisual();
+            vd.worldPass = CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp();
             memcpy(vd.world, &world, sizeof(vd.world));
             vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
             for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {

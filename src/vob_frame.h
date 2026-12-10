@@ -9,6 +9,7 @@ struct VobDraw {
     const void* vob;
     const void* visual;
     float world[16];              // the draw's WORLD: object -> camera
+    bool worldPass;               // drawn inside the published world's zCBspTree::Render (not an inventory preview)
     uint32_t ambient;             // D3DCOLOR
     uint32_t numLights;
     VobLight lights[kG2MaxVobLights];   // camera space

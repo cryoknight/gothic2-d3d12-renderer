@@ -612,7 +612,7 @@ struct VobScene {
         MeshFeedFlushTo(ring.data());
         VobFrameReset();
     }
-    VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; Identity(d.world); d.world[14] = 50; return d; }
+    VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; d.worldPass = true; Identity(d.world); d.world[14] = 50; return d; }
 };
 static VobInstance g_slots[3][8];
 static VobInstance* FInstanceSlot(uint32_t seq) { return g_slots[seq % 3]; }
@@ -681,6 +681,19 @@ static void test_model_draws_never_dropped() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// Session 1C-2: vob draws are only taken from inside the published world's bsp pass (inventory previews are not).
+static void test_in_world_bsp_only_inside_published_pass() {
+    CHECK(!WorldFrameInWorldBsp());
+    WorldFrameBspBegin(true);
+    CHECK(WorldFrameInWorldBsp());
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameInWorldBsp());
+    WorldFrameBspBegin(false);                 // another world's tree (an inventory or preview world)
+    CHECK(!WorldFrameInWorldBsp());
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameInWorldBsp());
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -711,6 +724,7 @@ int main() {
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_model_draws_never_dropped);
+    RUN(test_in_world_bsp_only_inside_published_pass);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

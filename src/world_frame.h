@@ -43,6 +43,7 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
 // not extract): this render's draws all stay on the stream.
 void WorldFrameBspBegin(bool publishedWorld = true);
 void WorldFrameBspEnd();
+bool WorldFrameInWorldBsp();   // inside the published world's zCBspTree::Render now
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
 uint32_t WorldFrameComposites();

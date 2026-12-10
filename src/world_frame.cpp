@@ -37,6 +37,7 @@ float g_frameView[16];
 uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
 uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
 uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
+bool g_inWorldBsp = false;          // between BspBegin(published) and its BspEnd
 bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
 constexpr int kMissesBeforeBackoff = 3, kBackoffFrames = 300;
 int g_missesInRow = 0;             // deadline misses / late signals since the last composite
@@ -196,6 +197,7 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
 
 void WorldFrameBspBegin(bool publishedWorld) {
     g_bspIsWorld = publishedWorld;
+    g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
     VobFrameUncover();   // until this frame's packet commits its instances
     if (g_backoff > 0) --g_backoff;
@@ -212,11 +214,13 @@ void WorldFrameBspBegin(bool publishedWorld) {
     }
 }
 void WorldFrameBspEnd() {
+    g_inWorldBsp = false;
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
     g_lastComposited = g_frame == Frame::Composited;
     g_frame = Frame::Idle;
     LightFrameEnd();
 }
+bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
 

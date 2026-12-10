@@ -1159,7 +1159,7 @@ static VobDraw DrawOf(FakeVobBuf* vob, const void* visual, const float* objToWor
     const uint32_t v = (uint32_t)(uintptr_t)visual;
     memcpy(vob->b + kVobVisualOffset, &v, 4);
     VobDraw d = {};
-    d.vob = vob; d.visual = visual;
+    d.vob = vob; d.visual = visual; d.worldPass = true;
     Mul4(objToWorld, view, d.world);
     d.ambient = 0x00303030;
     return d;
@@ -1224,6 +1224,25 @@ static void test_pretransformed_draw_not_instanced() {
     VobFrameSetView(view);
     VobDraw d = DrawOf(&vob, sm.m.proto, ident, view);
     memcpy(d.world, ident, sizeof(d.world));                 // the draw's WORLD is identity
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
+// Session 1C-2: inventory and chest previews render item meshes outside the world pass, with WORLD = item -> preview
+// camera; instanced, they appeared in the world right behind the player. Only world-pass draws are instanced.
+static void test_inventory_preview_not_instanced() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj); obj[12] = 100; obj[13] = 20; obj[14] = 300;
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, obj, view);
+    d.worldPass = false;
     VobFrameNote(d);
     VobFrameEndFrame();
     VobInstance slot[2];
@@ -1355,6 +1374,7 @@ int main() {
     RUN(test_one_instance_per_vob_per_frame);
     RUN(test_instance_world_matrix_from_draw);
     RUN(test_pretransformed_draw_not_instanced);
+    RUN(test_inventory_preview_not_instanced);
     RUN(test_instance_overflow_falls_back);
     RUN(test_instances_only_for_current_world_meshes);
     RUN(test_covered_follows_commit);

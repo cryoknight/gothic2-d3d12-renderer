@@ -85,6 +85,7 @@ void VobFrameNote(const VobDraw& d) {
     if (!g_enabled) return;
     const Key k = {d.vob, d.visual};
     if (g_curKeys.count(k)) return;
+    if (!d.worldPass) return;                   // an inventory / chest preview: not part of the world
     if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
     // WORLD = identity: the engine transformed the vertices itself (wind-animated trees); the mesh in g2render is in
     // object space and cannot follow - the stream keeps drawing it
