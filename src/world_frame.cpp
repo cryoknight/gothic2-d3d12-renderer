@@ -32,6 +32,17 @@ uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / light
 uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
 uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
 bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
+constexpr int kMissesBeforeBackoff = 3, kBackoffFrames = 300;
+int g_missesInRow = 0;             // deadline misses / late signals since the last composite
+int g_backoff = 0;                 // frames left in which the stream draws the world without asking g2render
+
+void NoteMiss() {
+    if (++g_missesInRow < kMissesBeforeBackoff) return;
+    g_missesInRow = 0;
+    g_backoff = kBackoffFrames;
+    Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for the next %d frames",
+        kMissesBeforeBackoff, kBackoffFrames);
+}
 bool g_forceStream = false, g_lastComposited = false;
 bool g_viewLogged = false;
 
@@ -70,6 +81,7 @@ void CompareCameraView(const float* drawView) {
 bool StartFrame(const WorldDrawInfo& d) {
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
+    if (g_backoff > 0) return false;
     if (g_outstanding) {
         if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
         g_outstanding = false;
@@ -121,6 +133,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_released = 0;
     if (!g_ops->waitAck((DWORD)g_deadline)) {
         ++g_misses;
+        NoteMiss();
         LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", g_deadline);
         return false;
     }
@@ -131,6 +144,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         g_pendingSince = NowMs();
         g_pendingLogged = false;
         ++g_lateSignals;
+        NoteMiss();
         LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
                  "the stream draws the world until it does", g_outSeq, g_deadline, (unsigned long long)rd::WorldFenceCompleted(),
                  (unsigned long long)g_outSignal);
@@ -146,6 +160,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (done > g_doneMax) g_doneMax = done;
     if (!rd::CompositeWorld()) return false;
     ++g_composites;
+    g_missesInRow = 0;
     memcpy(g_frameView, d.worldView, sizeof(g_frameView));
     CompareCameraView(d.worldView);
     return true;
@@ -160,12 +175,15 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_pendingSignal = 0;
     g_released = 0;
     g_tw = g_th = 0;
+    g_missesInRow = 0;
+    g_backoff = 0;
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
 void WorldFrameBspBegin(bool publishedWorld) {
     g_bspIsWorld = publishedWorld;
     if (!publishedWorld) return;
+    if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {

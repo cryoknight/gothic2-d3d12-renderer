@@ -549,6 +549,37 @@ static void test_deadline_miss_uses_stream() {
     WorldFrameInstall(nullptr, 0);   // off
 }
 
+// Final review: a g2render that keeps missing must not cost the game the full deadline every other frame. After 3
+// misses in a row the stream draws the world for 300 frames without waiting, then g2render gets another chance.
+static void test_repeated_misses_back_off() {
+    ResetFake(9, 9);
+    g_ackNow = false;
+    for (int i = 0; i < 3; ++i) {
+        WorldFrameBspBegin();
+        CHECK(!WorldFrameOnDraw(WorldDraw()));
+        WorldFrameBspEnd();
+        WorldFrameOnPresent();
+        FakeRender();                                     // each late frame does arrive, after the deadline
+    }
+    CHECK(g_sent == 3);
+    for (int i = 0; i < 299; ++i) {
+        WorldFrameBspBegin();
+        CHECK(!WorldFrameOnDraw(WorldDraw()));            // backing off: nothing sent, nothing waited for
+        WorldFrameBspEnd();
+        WorldFrameOnPresent();
+    }
+    CHECK(g_sent == 3);
+    CHECK(LogCount("backing off") >= 1);
+    g_ackNow = true;
+    Clear(0xFF000000);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                 // back: composites again
+    WorldFrameBspEnd();
+    CHECK(g_sent == 4);
+    WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);   // off
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -574,6 +605,7 @@ int main() {
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
+    RUN(test_repeated_misses_back_off);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

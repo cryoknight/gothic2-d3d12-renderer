@@ -42,6 +42,12 @@ Not covered by a pair: night, a building interior, water (user played through th
 `[World] Source=engine` is the code default from this phase on; `stream` keeps Phase 1A behaviour. Any frame
 g2render cannot deliver within `[World] DeadlineMs` (20) falls back to the stream for that frame.
 
+## Known gaps
+- Dynamic light (torches, fires, spells) is not on the g2render world: it draws the static light (day/night table)
+  only, so a torch in a cave lights NPCs and objects (stream) but not the walls. The engine's per-vertex `lightDyn`
+  holds it (light CSVs); carrying it, or computing dynamic lights per pixel, is next-phase lighting work.
+- Level change not yet run in game (see checks).
+
 ## Later (not Phase 1B)
 - Sharpness difference against the stream (texture filtering / mip selection).
 - User feature request: transparent window glass (one window seen in a snapshot).
