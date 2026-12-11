@@ -817,6 +817,31 @@ static void test_light_unseen_levels_follow_the_sky() {
     CHECK(Chan(c, 16) <= 0x0B && Chan(c, 8) <= 0x10 && Chan(c, 0) >= 0x30 && Chan(c, 0) <= 0x33);
 }
 
+// Session 1C-3: a few vertices draw far below the sky colour (pure black, or stale per-frame light: 2C drawn as 08).
+// The darkest estimate made those the sky - the whole world went black or dark. The scale must ignore them.
+static void test_light_scale_ignores_outlier_samples() {
+    LightReset();
+    LightLearn(0, 0x40, 0xFF403F3B);
+    LightLearn(0, 0x60, 0xFF605E58);
+    LightLearn(0, 0x80, 0xFF807D75);
+    LightLearn(0, 0x50, 0xFF000000);                       // black
+    LightLearn(0, 0x2C, 0xFF080808);                       // stale
+    LightFrameEnd();
+    const uint32_t c = LightLut(0)[0x80];
+    printf("  lut[0x80] %08X\n", c);
+    CHECK(Chan(c, 16) >= 0x7E && Chan(c, 8) >= 0x7B && Chan(c, 0) >= 0x73);
+}
+
+// Session 1C-3 (interior): lightmapped surfaces draw their static light unless a torch is near; torch-lit samples
+// (22 drawn as 703E22) taught the table orange. The lightmapped set uses the vertex's own light (passthrough).
+static void test_lightmapped_uses_static_light() {
+    LightReset();
+    LightLearn(1, 0x22, 0xFF703E22);
+    LightFrameEnd();
+    CHECK(LightLut(1)[0x22] == 0);
+    CHECK(LightLut(1)[0x80] == 0);
+}
+
 static void test_light_learner_fills_gaps() {
     LightReset();
     LightLearn(0, 0x20, 0xFF200000);
@@ -871,8 +896,7 @@ static void test_light_ignores_positions_shared_by_different_levels() {
     };
     CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 3, 12, true) == 1);
     LightFrameEnd();
-    CHECK(LightLut(1)[0x80] == 0xFF808080);
-    printf("  lut[0x80] %08X\n", LightLut(1)[0x80]);
+    CHECK(LightLut(1)[0x80] == 0);   // lightmapped: passthrough (session 1C-3)
 }
 
 // Snapshot diagnostics: the frame after LightDumpNextFrame writes one CSV row per matched stream vertex with the
@@ -1358,6 +1382,8 @@ int main() {
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
     RUN(test_light_unseen_levels_follow_the_sky);
+    RUN(test_light_scale_ignores_outlier_samples);
+    RUN(test_lightmapped_uses_static_light);
     RUN(test_light_learner_fills_gaps);
     RUN(test_light_samples_match_world_positions);
     RUN(test_light_ignores_positions_shared_by_different_levels);

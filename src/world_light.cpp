@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "world_light.h"
 #include <string.h>
 #include "common.h"
@@ -90,24 +91,28 @@ void BuildLut(int s) {
     }
 }
 
-// This frame's scale from the per-level minima: the darkest estimate over levels >= 16 (low levels round badly),
-// skipping saturated samples, which hide how bright the sky is.
+// This frame's scale from the per-level minima: the median estimate per channel over levels >= 16 (low levels round
+// badly), skipping saturated samples, which hide how bright the sky is. A median, not the darkest: a few vertices
+// draw far below the sky (black, or stale per-frame light) and turned the whole world black (session 1C-3).
 bool FrameScale(float out[3]) {
     const int sh[3] = {16, 8, 0};
-    bool any = false;
-    for (int pass = 0; pass < 2 && !any; ++pass) {
+    float est[3][256];
+    int n = 0;
+    for (int pass = 0; pass < 2 && n == 0; ++pass) {
         for (int i = 1; i < 256; ++i) {
             if (!g_seen[0][i] || (pass == 0 && i < 16)) continue;
             const uint32_t c = g_frameMin[0][i];
             if (Ch(c, 16) == 255 || Ch(c, 8) == 255 || Ch(c, 0) == 255) continue;
-            for (int k = 0; k < 3; ++k) {
-                const float e = Ch(c, sh[k]) * 255.0f / i;
-                out[k] = any && out[k] < e ? out[k] : e;
-            }
-            any = true;
+            for (int k = 0; k < 3; ++k) est[k][n] = Ch(c, sh[k]) * 255.0f / i;
+            ++n;
         }
     }
-    return any;
+    if (n == 0) return false;
+    for (int k = 0; k < 3; ++k) {
+        std::nth_element(est[k], est[k] + n / 2, est[k] + n);
+        out[k] = est[k][n / 2];
+    }
+    return true;
 }
 void BuildScaleLut() {
     for (int i = 0; i < 256; ++i)
@@ -141,18 +146,9 @@ void LightFrameEnd() {
         g_hasScale = true;
         BuildScaleLut();
     }
-    for (int i = 0; i < 256; ++i) g_seen[0][i] = false;
-    for (int s = 1; s < 2; ++s) {
-        bool changed = false;
-        for (int i = 0; i < 256; ++i) {
-            if (!g_seen[s][i]) continue;
-            g_cur[s][i] = g_has[s][i] ? Follow(g_cur[s][i], g_frameMin[s][i]) : g_frameMin[s][i];
-            g_has[s][i] = true;
-            g_seen[s][i] = false;
-            changed = true;
-        }
-        if (changed) BuildLut(s);
-    }
+    for (int i = 0; i < 256; ++i) g_seen[0][i] = g_seen[1][i] = false;
+    // Lightmapped (set 1): the engine draws the vertex's static light unless a torch is near; the table stays
+    // empty, so g2render uses the vertex light itself (session 1C-3: torch-lit samples taught it orange).
 }
 
 const uint32_t* LightLut(int set) { return g_lut[set ? 1 : 0]; }
