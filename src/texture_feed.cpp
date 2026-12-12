@@ -11,7 +11,9 @@
 namespace {
 constexpr size_t Tex_Surface = 0xD4;   // zCTexture -> IDirectDrawSurface7* (zCTex_D3D)
 
-struct Tracked { uintptr_t id; void* sent; bool pending; };
+struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; };
+// Diagnostics (session 1C-4: ~280 textures resent every flush): why each resend happened, logged per 600 flushes.
+uint32_t g_flushes = 0, g_sendNew = 0, g_sendUnlocked = 0, g_sendFirst = 0;
 TexReader g_reader = nullptr;
 std::vector<Tracked> g_tracked;
 std::unordered_map<uintptr_t, size_t> g_index;
@@ -59,7 +61,7 @@ void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 void TextureFeedTrack(uintptr_t id) {
     if (!id || g_index.count(id)) return;
     g_index[id] = g_tracked.size();
-    g_tracked.push_back({id, nullptr, false});
+    g_tracked.push_back({id, nullptr, false, 0, false, false});
 }
 
 void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirty.insert(surface); }
@@ -70,7 +72,11 @@ void TextureFeedFlushTo(uint8_t* region) {
     for (Tracked& t : g_tracked) {
         void* s = nullptr;
         if (!SurfaceOf(t.id, &s) || !s) continue;
-        if (s != t.sent || g_dirty.count(s)) t.pending = true;
+        if (s != t.sent || g_dirty.count(s)) {
+            t.pending = true;
+            if (t.sent && s != t.sent) t.newSurface = true;
+            if (s == t.sent) t.unlocked = true;
+        }
         if (!t.pending || full) continue;
         TexRecord r = {};
         if (!g_reader(s, &r, &g_bytes) || g_bytes.empty()) continue;   // not filled yet: try next flush
@@ -82,10 +88,22 @@ void TextureFeedFlushTo(uint8_t* region) {
             continue;
         }
         if (!Put(region, r, g_bytes)) { full = true; continue; }
+        if (!t.sends) ++g_sendFirst;
+        else if (t.newSurface) ++g_sendNew;
+        else ++g_sendUnlocked;
+        if (++t.sends == 4)
+            Log("texture feed: %08X (%ux%u fmt %u) resent 3 times: %s", (uint32_t)t.id, r.w, r.h, r.fmt,
+                t.newSurface ? "its surface changed" : "the game unlocked it");
+        t.newSurface = t.unlocked = false;
         t.sent = s;
         t.pending = false;
     }
     g_dirty.clear();
+    if (++g_flushes % 600 == 0 && (g_sendNew || g_sendUnlocked)) {
+        Log("texture feed: 600 flushes: %u first sends, %u resends after a surface change, %u after an unlock",
+            g_sendFirst, g_sendNew, g_sendUnlocked);
+        g_sendFirst = g_sendNew = g_sendUnlocked = 0;
+    }
 }
 
 void TextureFeedFlush() {
