@@ -76,6 +76,11 @@ void TextureFeedTrack(uintptr_t id) {
     g_tracked.push_back({id, nullptr, false, 0, false, false, 0});
 }
 
+bool TextureFeedSent(uintptr_t id) {
+    auto it = g_index.find(id);
+    return it != g_index.end() && g_tracked[it->second].sends > 0;
+}
+
 void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirty.insert(surface); }
 
 void TextureFeedFlushTo(uint8_t* region) {

@@ -150,15 +150,15 @@ uint32_t MeshFeedRequest(const void* visual) {
 bool MeshFeedCovers(const void* visual, uint32_t texId) {
     auto it = g_meshes.find((uintptr_t)visual);
     if (it == g_meshes.end() || it->second.state != State::Sent) return false;
-    const auto& t = it->second.tex;
-    return std::find(t.begin(), t.end(), texId) != t.end();
+    const auto& t = it->second.tex;   // g2render draws a submesh whose texture never arrived white: keep the stream
+    return std::find(t.begin(), t.end(), texId) != t.end() && TextureFeedSent(texId);
 }
 
 bool MeshFeedCoversSurface(const void* visual, const void* surface) {
     auto it = g_meshes.find((uintptr_t)visual);
     if (!surface || it == g_meshes.end() || it->second.state != State::Sent) return false;
     for (uint32_t t : it->second.tex)
-        if (t && TextureSurface(t) == surface) return true;
+        if (t && TextureSurface(t) == surface && TextureFeedSent(t)) return true;
     return false;
 }
 

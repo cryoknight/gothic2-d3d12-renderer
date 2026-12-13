@@ -154,12 +154,21 @@ static void test_code_return_candidates_keep_only_the_range() {
 }
 
 static void test_hang_report_timing() {
-    CHECK(!HangReportDue(4999, true, 0));
-    CHECK(HangReportDue(5000, true, 0));
-    CHECK(!HangReportDue(5000, false, 0));   // paused in the background
-    CHECK(!HangReportDue(14999, true, 1));
-    CHECK(HangReportDue(15000, true, 1));
-    CHECK(!HangReportDue(60000, true, 3));   // at most 3 reports
+    // second argument: how long the game has been in front (0 = in the background)
+    CHECK(!HangReportDue(4999, 99999, 0));
+    CHECK(HangReportDue(5000, 99999, 0));
+    CHECK(!HangReportDue(5000, 0, 0));       // paused in the background
+    CHECK(!HangReportDue(14999, 99999, 1));
+    CHECK(HangReportDue(15000, 99999, 1));
+    CHECK(!HangReportDue(60000, 99999, 3));  // at most 3 reports
+    CHECK(!HangReportDue(30000, 1000, 0));   // back from alt-tab 1 s ago: the game has not had time to present
+    CHECK(HangReportDue(30000, 5000, 0));
+}
+
+static void test_hang_stack_copy_stays_in_the_stack_region() {
+    CHECK(StackWordsToCopy(0x1000, 0x2000, 4096) == 0x1000 / sizeof(uintptr_t));   // clamped to the region end
+    CHECK(StackWordsToCopy(0x1000, 0x100000, 512) == 512);                         // clamped to the buffer
+    CHECK(StackWordsToCopy(0x2000, 0x1000, 512) == 0);                             // sp outside the region
 }
 
 static void test_crash_log_records_access_violation() {
@@ -1161,6 +1170,12 @@ static void test_mesh_sent_once_per_world() {
     CHECK(!MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
     MeshFeedFlushTo(region.data());
     CHECK(MeshFeedRequest(m.proto) == (uint32_t)(uintptr_t)m.proto);
+    FakeSurf surf = {{1, 2, 3, 4}};                          // and its texture delivered
+    FakePolyWorld::put<void*>(mat.tex, 0xD4, &surf);
+    std::vector<uint8_t> texRing(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(texRing.data(), texRing.size());
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedFlushTo(texRing.data());
     CHECK(MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
     CHECK(!MeshFeedCovers(m.proto, 0x1234));                 // another texture of the same vob: not covered
     MeshFeedFlushTo(region.data());
@@ -1219,17 +1234,25 @@ static void TestView(float* view) {
     Ident4(rz); rz[0] = 0; rz[1] = 1; rz[4] = -1; rz[5] = 0;
     Mul4(t, rz, view);
 }
-struct SentMesh {   // a FakeProgMesh whose record is in a ring, for world 9
+struct SentMesh {   // a FakeProgMesh whose record is in a ring, for world 9 (its texture sent too, unless asked)
     FakeProgMesh m;
     FakeMat mat{"ROCK", 0, 0};
+    FakeSurf surf = {{1, 2, 3, 4}};
     std::vector<uint8_t> ring = std::vector<uint8_t>(sizeof(TexRingHeader) + 8192);
-    SentMesh() {
+    std::vector<uint8_t> texRing = std::vector<uint8_t>(sizeof(TexRingHeader) + 4096);
+    explicit SentMesh(bool sendTexture = true) {
         G2TexRingInit(ring.data(), ring.size());
+        G2TexRingInit(texRing.data(), texRing.size());
+        FakePolyWorld::put<void*>(mat.tex, 0xD4, &surf);
         SetSubMaterial(m, mat.m);
+        TextureFeedReset();
+        TextureFeedSetReader(&FakeReader);
         MeshFeedReset(9);
         MeshFeedRequest(m.proto);
         MeshFeedFlushTo(ring.data());
+        if (sendTexture) SendTexture();
     }
+    void SendTexture() { TextureFeedFlushTo(texRing.data()); }
     uint32_t tex() const { return (uint32_t)(uintptr_t)mat.tex; }
 };
 struct FakeVobBuf { alignas(4) uint8_t b[0x120] = {}; };   // a zCVob: its own visual at +0xC8
@@ -1383,6 +1406,25 @@ static void test_covered_follows_commit() {
     CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
 }
 
+static void test_covered_only_once_texture_delivered() {
+    SentMesh sm(false);                      // mesh in the ring, its texture not yet (texture ring was full)
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));          // g2render would draw it white: keep the stream
+    CHECK(!VobFrameCoveredSurface(&vob, sm.m.proto, &sm.surf));
+    sm.SendTexture();
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    CHECK(VobFrameCoveredSurface(&vob, sm.m.proto, &sm.surf));
+}
+
 static void test_mesh_resent_when_visual_changes() {
     SentMesh sm;
     CHECK(MeshFeedRequest(sm.m.proto) != 0);
@@ -1408,6 +1450,7 @@ int main() {
     RUN(test_profile_line_averages_per_frame);
     RUN(test_code_return_candidates_keep_only_the_range);
     RUN(test_hang_report_timing);
+    RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);
     RUN(test_trace_counts_vtable_calls);
     RUN(test_hook_local_function);
@@ -1462,6 +1505,7 @@ int main() {
     RUN(test_instance_overflow_falls_back);
     RUN(test_instances_only_for_current_world_meshes);
     RUN(test_covered_follows_commit);
+    RUN(test_covered_only_once_texture_delivered);
     RUN(test_mesh_resent_when_visual_changes);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;

@@ -46,8 +46,15 @@ void LogProcessDetach(void* reserved) {
 }
 
 
-bool HangReportDue(unsigned sinceBeatMs, bool gameInFront, int reportsSoFar) {
-    return gameInFront && reportsSoFar < 3 && sinceBeatMs >= 5000u + 10000u * (unsigned)reportsSoFar;
+bool HangReportDue(unsigned sinceBeatMs, unsigned inFrontMs, int reportsSoFar) {
+    const unsigned due = 5000u + 10000u * (unsigned)reportsSoFar;
+    return reportsSoFar < 3 && sinceBeatMs >= due && inFrontMs >= due;
+}
+
+size_t StackWordsToCopy(uintptr_t sp, uintptr_t regionEnd, size_t max) {
+    if (sp >= regionEnd) return 0;
+    const size_t n = (regionEnd - sp) / sizeof(uintptr_t);
+    return n < max ? n : max;
 }
 
 namespace {
@@ -80,45 +87,63 @@ void ReportHang(DWORD tid, unsigned since) {
     if (!t) { Log("hang: no frame for %u ms (main thread not readable)", since); return; }
     char line[1024];
     int n = sprintf_s(line, "hang: no frame for %u ms; main thread", since);
+    // While the thread is suspended it may hold the loader lock, the heap lock or our log lock: take only its
+    // context and a bounded copy of its stack (never a fault, never a lock), resume it, then resolve and log.
+    static uintptr_t stack[4096];
+    size_t words = 0;
+    uintptr_t ip = 0;
+    bool haveContext = false;
     if (SuspendThread(t) != (DWORD)-1) {
         CONTEXT c = {};
         c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (GetThreadContext(t, &c)) {
 #ifdef _WIN64
-            const uintptr_t ip = c.Rip, sp = c.Rsp;
+            ip = c.Rip; const uintptr_t sp = c.Rsp;
 #else
-            const uintptr_t ip = c.Eip, sp = c.Esp;
+            ip = c.Eip; const uintptr_t sp = c.Esp;
 #endif
-            uintptr_t off;
-            const char* m = ModName((const void*)ip, &off);
-            n += sprintf_s(line + n, sizeof(line) - n, " at %s+0x%X; stack:", m ? m : "?", (unsigned)off);
-            int found = 0;
-            for (int i = 0; i < 512 && found < 14 && n < (int)sizeof(line) - 48; ++i) {
-                uintptr_t v = 0;
-                __try { v = ((const uintptr_t*)sp)[i]; } __except (EXCEPTION_EXECUTE_HANDLER) { break; }
-                if (v < 0x10000) continue;
-                const char* vm = ModName((const void*)v, &off);
-                if (!vm) continue;
-                n += sprintf_s(line + n, sizeof(line) - n, " %s+0x%X", vm, (unsigned)off);
-                ++found;
+            MEMORY_BASIC_INFORMATION mbi = {};
+            if (VirtualQuery((const void*)sp, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
+                !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                words = StackWordsToCopy(sp, (uintptr_t)mbi.BaseAddress + mbi.RegionSize, 4096);
+                memcpy(stack, (const void*)sp, words * sizeof(uintptr_t));
             }
-            // the game's and our own frames further up say who is waiting; system DLL frames alone do not
-            n = AppendModuleFrames(line, n, sizeof(line), (const uintptr_t*)sp, 4096, GetModuleHandleA(nullptr), "Gothic2.exe");
-            n = AppendModuleFrames(line, n, sizeof(line), (const uintptr_t*)sp, 4096, GetModuleHandleA("ddraw.dll"), "ddraw.dll");
+            haveContext = true;
         }
         ResumeThread(t);
     }
     CloseHandle(t);
+    if (haveContext) {
+        uintptr_t off;
+        const char* m = ModName((const void*)ip, &off);
+        n += sprintf_s(line + n, sizeof(line) - n, " at %s+0x%X; stack:", m ? m : "?", (unsigned)off);
+        int found = 0;
+        for (size_t i = 0; i < words && i < 512 && found < 14 && n < (int)sizeof(line) - 48; ++i) {
+            const uintptr_t v = stack[i];
+            if (v < 0x10000) continue;
+            const char* vm = ModName((const void*)v, &off);
+            if (!vm) continue;
+            n += sprintf_s(line + n, sizeof(line) - n, " %s+0x%X", vm, (unsigned)off);
+            ++found;
+        }
+        // the game's and our own frames further up say who is waiting; system DLL frames alone do not
+        n = AppendModuleFrames(line, n, sizeof(line), stack, (int)words, GetModuleHandleA(nullptr), "Gothic2.exe");
+        n = AppendModuleFrames(line, n, sizeof(line), stack, (int)words, GetModuleHandleA("ddraw.dll"), "ddraw.dll");
+    }
     Log("%s", line);
     // a modal dialog (an error message box) on the game's thread would explain a frozen game with music playing
     EnumThreadWindows(tid, [](HWND w, LPARAM) -> BOOL {
         if (!IsWindowVisible(w)) return TRUE;
-        char cls[64] = {}, title[160] = {};
+        // InternalGetWindowText reads the stored text: GetWindowText would send WM_GETTEXT to the hung thread
+        char cls[64] = {}, title[160] = {}, text[256] = {};
+        wchar_t wt[256] = {};
         GetClassNameA(w, cls, sizeof(cls));
-        GetWindowTextA(w, title, sizeof(title));
-        char text[256] = {};
+        if (InternalGetWindowText(w, wt, 160)) WideCharToMultiByte(CP_ACP, 0, wt, -1, title, sizeof(title), nullptr, nullptr);
         HWND st = FindWindowExA(w, nullptr, "Static", nullptr);
-        while (st && !text[0]) { GetWindowTextA(st, text, sizeof(text)); st = FindWindowExA(w, st, "Static", nullptr); }
+        while (st && !text[0]) {
+            if (InternalGetWindowText(st, wt, 256)) WideCharToMultiByte(CP_ACP, 0, wt, -1, text, sizeof(text), nullptr, nullptr);
+            st = FindWindowExA(w, st, "Static", nullptr);
+        }
         LogDistinct("hang: window on the game thread: class \"%s\" title \"%s\" text \"%s\"", cls, title, text);
         return TRUE;
     }, 0);
@@ -127,8 +152,11 @@ void ReportHang(DWORD tid, unsigned since) {
 DWORD WINAPI Watch(void*) {
     int reports = 0;
     LONG lastBeat = g_beat;
+    DWORD frontSince = 0;   // GetTickCount when the game last came to the front (0 = in the background)
     for (;;) {
         Sleep(500);
+        if (!InFront()) frontSince = 0;
+        else if (!frontSince) frontSince = GetTickCount() | 1;
         const LONG b = g_beat;
         if (b != lastBeat) {
             if (reports) Log("hang: frames again after %u ms", (unsigned)(b - lastBeat));
@@ -136,7 +164,7 @@ DWORD WINAPI Watch(void*) {
             continue;
         }
         const unsigned since = (unsigned)(GetTickCount() - (DWORD)b);
-        if (HangReportDue(since, InFront(), reports)) { ReportHang((DWORD)g_mainTid, since); ++reports; }
+        if (HangReportDue(since, frontSince ? (unsigned)(GetTickCount() - frontSince) | 1u : 0u, reports)) { ReportHang((DWORD)g_mainTid, since); ++reports; }
     }
 }
 }  // namespace

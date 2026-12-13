@@ -11,6 +11,7 @@
 #include "world_frame.h"
 #include "vob_frame.h"
 #include "vob_mesh.h"
+#include "texture_feed.h"
 #include "vob_probe.h"
 #include <string>
 #include <wchar.h>
@@ -586,6 +587,11 @@ static void test_repeated_misses_back_off() {
 
 // ---- Phase 1C Task 5: the stream's copies of g2render's vobs
 // A static-mesh visual (one submesh, one triangle) whose material's texture has the surface g_surfA, and vobs.
+static bool VobSceneReader(void*, TexRecord* r, std::vector<uint8_t>* bytes) {   // any 2x2 pixels
+    r->w = 2; r->h = 2; r->levels = 1; r->fmt = G2TEX_BGRA8;
+    bytes->assign(16, 0x80);
+    return true;
+}
 struct VobScene {
     alignas(4) uint8_t proto[0x100] = {}, sub[0x58] = {}, mat[0x100] = {}, tex[0x100] = {};
     float pos[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
@@ -595,6 +601,7 @@ struct VobScene {
     alignas(4) uint8_t vob[0x120] = {}, other[0x120] = {}, npc[0x120] = {};
     int surfA = 0, surfB = 0;   // stand-ins for the bound IDirectDrawSurface7*
     std::vector<uint8_t> ring = std::vector<uint8_t>(sizeof(TexRingHeader) + 4096);
+    std::vector<uint8_t> texRing = std::vector<uint8_t>(sizeof(TexRingHeader) + 4096);
     static void put(uint8_t* b, size_t off, const void* p) { const uint32_t v = (uint32_t)(uintptr_t)p; memcpy(b + off, &v, 4); }
     static void put32(uint8_t* b, size_t off, uint32_t v) { memcpy(b + off, &v, 4); }
     VobScene() {
@@ -607,9 +614,13 @@ struct VobScene {
         put(vob, 0xC8, proto); put(other, 0xC8, proto);      // zCVob::visual
         put32(npc, 0xC8, 0x12345678);                        // a model: the mesh is only something it holds
         G2TexRingInit(ring.data(), ring.size());
+        G2TexRingInit(texRing.data(), texRing.size());
+        TextureFeedReset();
+        TextureFeedSetReader(&VobSceneReader);
         MeshFeedReset(11);
         MeshFeedRequest(proto);
         MeshFeedFlushTo(ring.data());
+        TextureFeedFlushTo(texRing.data());                  // the texture reached g2render too
         VobFrameReset();
     }
     VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; d.worldPass = true; Identity(d.world); d.world[14] = 50; return d; }

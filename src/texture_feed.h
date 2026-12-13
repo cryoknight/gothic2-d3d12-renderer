@@ -12,6 +12,7 @@ void TextureFeedSetReader(TexReader reader);
 size_t TextureFeedTrackedCount();
 void TextureFeedReset();                     // forget tracked textures and what was sent
 void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses
+bool TextureFeedSent(uintptr_t texId);       // tracked, and its pixels are in the ring (g2render has or will have it)
 void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable
 void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)
 void TextureFeedFlushTo(uint8_t* ringRegion);   // writes pending records into the ring (TexRingHeader at the start)
