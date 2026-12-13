@@ -8,3 +8,8 @@ void LogProcessDetach(void* reserved);  // from DllMain: reserved != null means 
 // return-address candidates on its stack, as module+offset) when no frame came for a while and the game is in front.
 void HangWatchBeat();                   // from the game thread at every presented frame (starts the watchdog once)
 bool HangReportDue(unsigned sinceBeatMs, bool gameInFront, int reportsSoFar);
+
+// Values on a stack that fall inside [begin, end) - return-address candidates in one module - in stack order.
+int CodeReturnCandidates(const uintptr_t* stack, int n, uintptr_t begin, uintptr_t end, uintptr_t* out, int max);
+// Logs (once per distinct chain) the Gothic2.exe return-address candidates on the calling thread's stack.
+void LogGameCallers(const char* what);

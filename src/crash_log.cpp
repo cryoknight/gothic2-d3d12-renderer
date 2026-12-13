@@ -2,6 +2,9 @@
 #include <string.h>
 #include "crash_log.h"
 #include "common.h"
+#include <intrin.h>
+
+static int AppendModuleFrames(char* line, int n, int cap, const uintptr_t* sp, int words, HMODULE m, const char* name);
 
 namespace {
 volatile LONG g_logged = 0;
@@ -99,11 +102,26 @@ void ReportHang(DWORD tid, unsigned since) {
                 n += sprintf_s(line + n, sizeof(line) - n, " %s+0x%X", vm, (unsigned)off);
                 ++found;
             }
+            // the game's and our own frames further up say who is waiting; system DLL frames alone do not
+            n = AppendModuleFrames(line, n, sizeof(line), (const uintptr_t*)sp, 4096, GetModuleHandleA(nullptr), "Gothic2.exe");
+            n = AppendModuleFrames(line, n, sizeof(line), (const uintptr_t*)sp, 4096, GetModuleHandleA("ddraw.dll"), "ddraw.dll");
         }
         ResumeThread(t);
     }
     CloseHandle(t);
     Log("%s", line);
+    // a modal dialog (an error message box) on the game's thread would explain a frozen game with music playing
+    EnumThreadWindows(tid, [](HWND w, LPARAM) -> BOOL {
+        if (!IsWindowVisible(w)) return TRUE;
+        char cls[64] = {}, title[160] = {};
+        GetClassNameA(w, cls, sizeof(cls));
+        GetWindowTextA(w, title, sizeof(title));
+        char text[256] = {};
+        HWND st = FindWindowExA(w, nullptr, "Static", nullptr);
+        while (st && !text[0]) { GetWindowTextA(st, text, sizeof(text)); st = FindWindowExA(w, st, "Static", nullptr); }
+        LogDistinct("hang: window on the game thread: class \"%s\" title \"%s\" text \"%s\"", cls, title, text);
+        return TRUE;
+    }, 0);
 }
 
 DWORD WINAPI Watch(void*) {
@@ -129,4 +147,43 @@ void HangWatchBeat() {
         InterlockedExchange(&g_mainTid, (LONG)GetCurrentThreadId());
         if (HANDLE h = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(h);
     }
+}
+
+int CodeReturnCandidates(const uintptr_t* stack, int n, uintptr_t begin, uintptr_t end, uintptr_t* out, int max) {
+    int found = 0;
+    for (int i = 0; i < n && found < max; ++i)
+        if (stack[i] >= begin && stack[i] < end) out[found++] = stack[i];
+    return found;
+}
+
+static bool ModuleRange(HMODULE m, uintptr_t* begin, uintptr_t* end) {
+    if (!m) return false;
+    const BYTE* b = (const BYTE*)m;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(b + ((const IMAGE_DOS_HEADER*)b)->e_lfanew);
+    *begin = (uintptr_t)b; *end = (uintptr_t)b + nt->OptionalHeader.SizeOfImage;
+    return true;
+}
+
+// stack words of a module, as "+0x..." offsets, appended to line
+static int AppendModuleFrames(char* line, int n, int cap, const uintptr_t* sp, int words, HMODULE m, const char* name) {
+    uintptr_t b, e;
+    if (!ModuleRange(m, &b, &e)) return n;
+    uintptr_t c[16];
+    int k = 0;
+    __try { k = CodeReturnCandidates(sp, words, b, e, c, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    n += sprintf_s(line + n, cap - n, " | %s:", name);
+    for (int i = 0; i < k && n < cap - 16; ++i) n += sprintf_s(line + n, cap - n, " +0x%X", (unsigned)(c[i] - b));
+    return n;
+}
+
+void LogGameCallers(const char* what) {
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    const uintptr_t* sp = (const uintptr_t*)_AddressOfReturnAddress();
+    int words = (int)(((uintptr_t)hi - (uintptr_t)sp) / sizeof(uintptr_t));
+    if (words > 4096) words = 4096;
+    char line[512];
+    int n = sprintf_s(line, "callers of %s", what);
+    n = AppendModuleFrames(line, n, sizeof(line), sp, words, GetModuleHandleA(nullptr), "Gothic2.exe");
+    LogDistinct("%s", line);
 }

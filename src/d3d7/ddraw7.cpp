@@ -508,6 +508,7 @@ void DDraw::ModeFormat(DDPIXELFORMAT& pf) const {
 static void DesktopSize(DWORD& w, DWORD& h);
 HRESULT DDraw::SetCooperativeLevel(HWND h, DWORD f) {
     Log("SetCooperativeLevel hwnd=%p flags=0x%lX", h, f);
+    LogGameCallers(f & DDSCL_FULLSCREEN ? "SetCooperativeLevel(fullscreen)" : "SetCooperativeLevel(normal)");
     if (h) hwnd = h;
     coop = f;
     if ((f & DDSCL_FULLSCREEN) && hwnd) {   // exclusive mode is emulated with a borderless window

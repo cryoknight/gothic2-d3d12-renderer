@@ -134,6 +134,15 @@ static void RaiseHandledAccessViolation() {
 // Session 1C-5: the game hung at the end of a conversation (music kept playing) and left nothing in the log. A watchdog
 // reports where the main thread is when no frame was presented for 5 s, then every 10 s, at most 3 times, and only
 // while the game is the front window (in the background it is paused on purpose).
+static void test_code_return_candidates_keep_only_the_range() {
+    // session 1C-7: the hang stack showed only system DLLs; the game's own frames are what tell where it waits
+    const uintptr_t stack[] = {0x10, 0x00401000, 0x76001234, 0x0040FFFF, 0x00410000, 0x00405555, 0x00400FFF};
+    uintptr_t out[2] = {};
+    CHECK(CodeReturnCandidates(stack, 7, 0x00401000, 0x00410000, out, 2) == 2);
+    CHECK(out[0] == 0x00401000 && out[1] == 0x0040FFFF);   // in order, end exclusive, capped at max
+    CHECK(CodeReturnCandidates(stack, 7, 0x00500000, 0x00600000, out, 2) == 0);
+}
+
 static void test_hang_report_timing() {
     CHECK(!HangReportDue(4999, true, 0));
     CHECK(HangReportDue(5000, true, 0));
@@ -1386,6 +1395,7 @@ int main() {
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
+    RUN(test_code_return_candidates_keep_only_the_range);
     RUN(test_hang_report_timing);
     RUN(test_crash_log_records_access_violation);
     RUN(test_trace_counts_vtable_calls);
