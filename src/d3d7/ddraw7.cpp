@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "draw_origin.h"
+#include "crash_log.h"
 #include "d3d7/ddraw7.h"
 #include "d3d7/pixfmt.h"
 #include "d3d7/window.h"
@@ -45,6 +46,7 @@ static void PresentFrame() {
         if (pairHalf) s_pairStem.clear();
     }
     rd::Present();
+    HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
     VobFrameEndFrame();   // this frame's vob draws become the next packet's instances

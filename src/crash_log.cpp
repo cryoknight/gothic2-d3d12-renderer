@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <string.h>
 #include "crash_log.h"
 #include "common.h"
 
@@ -38,4 +40,93 @@ void InstallCrashLog() {
 
 void LogProcessDetach(void* reserved) {
     Log("process detach (%s)", reserved ? "process exiting" : "FreeLibrary");
+}
+
+
+bool HangReportDue(unsigned sinceBeatMs, bool gameInFront, int reportsSoFar) {
+    return gameInFront && reportsSoFar < 3 && sinceBeatMs >= 5000u + 10000u * (unsigned)reportsSoFar;
+}
+
+namespace {
+volatile LONG g_beat = 0;          // GetTickCount of the last presented frame
+volatile LONG g_mainTid = 0;
+
+const char* ModName(const void* at, uintptr_t* off) {
+    static char name[MAX_PATH];
+    HMODULE mod = nullptr;
+    strcpy_s(name, "?");
+    *off = (uintptr_t)at;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)at, &mod) && mod) {
+        GetModuleFileNameA(mod, name, MAX_PATH);
+        *off = (uintptr_t)at - (uintptr_t)mod;
+        const char* b = strrchr(name, '\\');
+        return b ? b + 1 : name;
+    }
+    return nullptr;
+}
+
+bool InFront() {
+    DWORD pid = 0;
+    HWND f = GetForegroundWindow();
+    return f && GetWindowThreadProcessId(f, &pid) && pid == GetCurrentProcessId();
+}
+
+void ReportHang(DWORD tid, unsigned since) {
+    HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
+    if (!t) { Log("hang: no frame for %u ms (main thread not readable)", since); return; }
+    char line[1024];
+    int n = sprintf_s(line, "hang: no frame for %u ms; main thread", since);
+    if (SuspendThread(t) != (DWORD)-1) {
+        CONTEXT c = {};
+        c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        if (GetThreadContext(t, &c)) {
+#ifdef _WIN64
+            const uintptr_t ip = c.Rip, sp = c.Rsp;
+#else
+            const uintptr_t ip = c.Eip, sp = c.Esp;
+#endif
+            uintptr_t off;
+            const char* m = ModName((const void*)ip, &off);
+            n += sprintf_s(line + n, sizeof(line) - n, " at %s+0x%X; stack:", m ? m : "?", (unsigned)off);
+            int found = 0;
+            for (int i = 0; i < 512 && found < 14 && n < (int)sizeof(line) - 48; ++i) {
+                uintptr_t v = 0;
+                __try { v = ((const uintptr_t*)sp)[i]; } __except (EXCEPTION_EXECUTE_HANDLER) { break; }
+                if (v < 0x10000) continue;
+                const char* vm = ModName((const void*)v, &off);
+                if (!vm) continue;
+                n += sprintf_s(line + n, sizeof(line) - n, " %s+0x%X", vm, (unsigned)off);
+                ++found;
+            }
+        }
+        ResumeThread(t);
+    }
+    CloseHandle(t);
+    Log("%s", line);
+}
+
+DWORD WINAPI Watch(void*) {
+    int reports = 0;
+    LONG lastBeat = g_beat;
+    for (;;) {
+        Sleep(500);
+        const LONG b = g_beat;
+        if (b != lastBeat) {
+            if (reports) Log("hang: frames again after %u ms", (unsigned)(b - lastBeat));
+            lastBeat = b; reports = 0;
+            continue;
+        }
+        const unsigned since = (unsigned)(GetTickCount() - (DWORD)b);
+        if (HangReportDue(since, InFront(), reports)) { ReportHang((DWORD)g_mainTid, since); ++reports; }
+    }
+}
+}  // namespace
+
+void HangWatchBeat() {
+    InterlockedExchange(&g_beat, (LONG)GetTickCount());
+    if (!g_mainTid) {
+        InterlockedExchange(&g_mainTid, (LONG)GetCurrentThreadId());
+        if (HANDLE h = CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr)) CloseHandle(h);
+    }
 }

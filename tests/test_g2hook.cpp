@@ -131,6 +131,18 @@ static void test_missing_exports_fail_cleanly() {
 static void RaiseHandledAccessViolation() {
     __try { *(volatile int*)8 = 1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
+// Session 1C-5: the game hung at the end of a conversation (music kept playing) and left nothing in the log. A watchdog
+// reports where the main thread is when no frame was presented for 5 s, then every 10 s, at most 3 times, and only
+// while the game is the front window (in the background it is paused on purpose).
+static void test_hang_report_timing() {
+    CHECK(!HangReportDue(4999, true, 0));
+    CHECK(HangReportDue(5000, true, 0));
+    CHECK(!HangReportDue(5000, false, 0));   // paused in the background
+    CHECK(!HangReportDue(14999, true, 1));
+    CHECK(HangReportDue(15000, true, 1));
+    CHECK(!HangReportDue(60000, true, 3));   // at most 3 reports
+}
+
 static void test_crash_log_records_access_violation() {
     InstallCrashLog();
     RaiseHandledAccessViolation();
@@ -738,6 +750,28 @@ static void test_texture_refill_resends() {
     }
 }
 
+// Session 1C-4: the game's texture cache rewrites textures with the same pixels as it cycles them; every rewrite
+// (an unlock) resent 256 KB, ~500 per 600 frames, and g2render fell behind for good. Identical pixels are not resent.
+static void test_texture_unlock_same_pixels_not_resent() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);
+    TextureFeedDirty(&s);                 // rewritten with the same pixels
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 0);
+    s.px[3] = 7;                          // a real change still goes
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);
+}
+
 static void test_texture_ring_full_defers() {
     alignas(4) uint8_t tex[0x100] = {};
     FakeSurf s = {{5, 6, 7, 8}};
@@ -748,6 +782,7 @@ static void test_texture_ring_full_defers() {
     TextureFeedSetReader(&FakeReader);
     TextureFeedTrack((uintptr_t)tex);
     TextureFeedFlushTo(region.data());
+    s.px[0] = 50;
     TextureFeedDirty(&s);
     TextureFeedFlushTo(region.data());   // ring full: stays pending
     CHECK(ReadRing(region.data()).size() == 1);
@@ -1351,6 +1386,7 @@ int main() {
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
+    RUN(test_hang_report_timing);
     RUN(test_crash_log_records_access_violation);
     RUN(test_trace_counts_vtable_calls);
     RUN(test_hook_local_function);
@@ -1378,6 +1414,7 @@ int main() {
     RUN(test_blob_too_small_fails_cleanly);
     RUN(test_world_change_replaces_blob);
     RUN(test_texture_refill_resends);
+    RUN(test_texture_unlock_same_pixels_not_resent);
     RUN(test_texture_ring_full_defers);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);

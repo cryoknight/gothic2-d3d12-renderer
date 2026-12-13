@@ -11,7 +11,17 @@
 namespace {
 constexpr size_t Tex_Surface = 0xD4;   // zCTexture -> IDirectDrawSurface7* (zCTex_D3D)
 
-struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; };
+struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; uint64_t hash; };
+// FNV-1a over the record header and pixels: the game's texture cache rewrites textures with identical pixels as it
+// cycles them (session 1C-4), and those are not resent.
+uint64_t Hash(const TexRecord& r, const std::vector<uint8_t>& b) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; } };
+    const uint32_t k[4] = {r.w, r.h, r.levels, r.fmt};
+    mix((const uint8_t*)k, sizeof(k));
+    mix(b.data(), b.size());
+    return h;
+}
 // Diagnostics (session 1C-4: ~280 textures resent every flush): why each resend happened, logged per 600 flushes.
 uint32_t g_flushes = 0, g_sendNew = 0, g_sendUnlocked = 0, g_sendFirst = 0;
 TexReader g_reader = nullptr;
@@ -61,7 +71,7 @@ void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 void TextureFeedTrack(uintptr_t id) {
     if (!id || g_index.count(id)) return;
     g_index[id] = g_tracked.size();
-    g_tracked.push_back({id, nullptr, false, 0, false, false});
+    g_tracked.push_back({id, nullptr, false, 0, false, false, 0});
 }
 
 void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirty.insert(surface); }
@@ -82,6 +92,12 @@ void TextureFeedFlushTo(uint8_t* region) {
         if (!g_reader(s, &r, &g_bytes) || g_bytes.empty()) continue;   // not filled yet: try next flush
         r.id = (uint32_t)t.id;
         r.bytes = (uint32_t)g_bytes.size();
+        const uint64_t hash = Hash(r, g_bytes);
+        if (t.sends && hash == t.hash) {   // same pixels as g2render already has
+            t.newSurface = t.unlocked = false;
+            t.sent = s; t.pending = false;
+            continue;
+        }
         if (G2TexRecordSize(r.bytes) > ((const TexRingHeader*)region)->cap) {   // can never fit: drop it
             LOG_ONCE("texture feed: %ux%u texture larger than the ring - not sent", r.w, r.h);
             t.sent = s; t.pending = false;
@@ -95,6 +111,7 @@ void TextureFeedFlushTo(uint8_t* region) {
             Log("texture feed: %08X (%ux%u fmt %u) resent 3 times: %s", (uint32_t)t.id, r.w, r.h, r.fmt,
                 t.newSurface ? "its surface changed" : "the game unlocked it");
         t.newSurface = t.unlocked = false;
+        t.hash = hash;
         t.sent = s;
         t.pending = false;
     }
