@@ -61,7 +61,7 @@ static void InitOnce() {
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
     char vobSource[16];
-    IniStr("Vobs", "Source", "stream", vobSource, sizeof(vobSource));
+    IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
     Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
