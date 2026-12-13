@@ -1,4 +1,6 @@
 // Tests for our DirectDraw 7 / Direct3D 7 objects on the rd backend (hidden window, nothing is shown or focused).
+#include <windows.h>
+#include <psapi.h>
 #include "common.h"
 #include "d3d7/ddraw7.h"
 #include "d3d7/d3d7.h"
@@ -855,6 +857,58 @@ static void test_primary_without_window_keeps_presenting() {
     dd->Release();
 }
 
+// Session 1C-7: while alt-tabbed, Gothic recreated its whole renderer ~44 times; Windows flagged a memory leak and
+// the game died. One cycle as the game does it, repeated: memory must not keep growing.
+static SIZE_T PrivateBytes() {
+    PROCESS_MEMORY_COUNTERS_EX pmc = {}; pmc.cb = sizeof(pmc);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc));
+    return pmc.PrivateUsage;
+}
+static void RecreateCycle() {
+    IDirectDraw7* dd = nullptr;
+    if (CreateDDraw7(&dd) != DD_OK || !dd) { CHECK(false); return; }
+    dd->SetCooperativeLevel(g_hwnd, DDSCL_NORMAL);
+    DDSURFACEDESC2 d = {}; d.dwSize = sizeof(d);
+    d.dwFlags = DDSD_CAPS; d.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
+    IDirectDrawSurface7* p = nullptr;
+    dd->CreateSurface(&d, &p, nullptr);
+    DDSURFACEDESC2 o = {}; o.dwSize = sizeof(o);
+    o.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT; o.dwWidth = 640; o.dwHeight = 480;
+    o.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE;
+    IDirectDrawSurface7* rt = nullptr;
+    dd->CreateSurface(&o, &rt, nullptr);
+    IDirect3D7* d3d = nullptr; IDirect3DDevice7* dev = nullptr;
+    dd->QueryInterface(IID_IDirect3D7, (void**)&d3d);
+    if (d3d && rt) d3d->CreateDevice(IID_IDirect3DTnLHalDevice, rt, &dev);
+    IDirectDrawSurface7* tex[20] = {};
+    for (int i = 0; i < 20; ++i) {
+        DDSURFACEDESC2 t = {}; t.dwSize = sizeof(t);
+        t.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT; t.dwWidth = 256; t.dwHeight = 256;
+        t.ddsCaps.dwCaps = DDSCAPS_TEXTURE;
+        t.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT); t.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+        t.ddpfPixelFormat.dwRGBBitCount = 32; t.ddpfPixelFormat.dwRBitMask = 0xFF0000; t.ddpfPixelFormat.dwGBitMask = 0xFF00;
+        t.ddpfPixelFormat.dwBBitMask = 0xFF; t.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
+        if (dd->CreateSurface(&t, &tex[i], nullptr) != DD_OK) continue;
+        DDSURFACEDESC2 l = {}; l.dwSize = sizeof(l);
+        if (tex[i]->Lock(nullptr, &l, DDLOCK_WAIT, nullptr) == DD_OK) { memset(l.lpSurface, i, 256 * 256 * 4); tex[i]->Unlock(nullptr); }
+        if (dev) { dev->SetTexture(0, tex[i]); dev->SetTexture(0, nullptr); }
+    }
+    for (IDirectDrawSurface7* t : tex) if (t) t->Release();
+    if (dev) dev->Release();
+    if (d3d) d3d->Release();
+    if (rt) rt->Release();
+    if (p) p->Release();
+    dd->Release();
+}
+static void test_renderer_recreate_does_not_leak() {
+    for (int i = 0; i < 5; ++i) RecreateCycle();
+    SIZE_T before = PrivateBytes();
+    for (int i = 0; i < 30; ++i) RecreateCycle();
+    SIZE_T grown = PrivateBytes() > before ? PrivateBytes() - before : 0;
+    printf("  private bytes grew %.1f MB over 30 cycles\n", grown / 1048576.0);
+    CHECK(grown < 8u * 1048576u);
+}
+
 // Final review: per-draw diagnostics filled LogDistinct's budget in half a minute, hiding later "focus:" and
 // "video:" lines. Ordinary blits and draws must not use it up.
 static void test_blits_do_not_use_up_the_log_budget() {
@@ -973,6 +1027,7 @@ int main() {
     RUN(test_focus_grab_policy);
     RUN(test_focus_guard_show_window_does_not_activate_when_refused);
     RUN(test_primary_without_window_keeps_presenting);
+    RUN(test_renderer_recreate_does_not_leak);
     RUN(test_blits_do_not_use_up_the_log_budget);
     RUN(test_focus_guard_switch);
     RUN(test_background_wait_returns_when_in_front);

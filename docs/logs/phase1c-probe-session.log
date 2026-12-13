@@ -1,0 +1,89 @@
+[      31] renderer: d3d12
+[      31] video: BinkCopyToBuffer hooked (scaleVideos=1)
+[      31] focus: guard installed on 5 of 5 imports
+[      63] link: g2render.exe started (pid 4988, blob 256 MB)
+[      63] origins: off, hooks installed
+[      63] vobprobe: zCProgMeshProto vtable 008329CC, render slot 4 (005C9470) hooked
+[      63] g2hook: exe checksum 0x008A3EA9 build g2_26fix_4gb
+[      63] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[      94] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] DirectDrawCreateEx(guid 00000000) -> 00000000 (d3d12 renderer)
+[     125] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     141] SetCooperativeLevel hwnd=00000000 flags=0x8
+[     141] SetCooperativeLevel hwnd=000601E2 flags=0x13
+[     156] window: borderless 1920x1080 at 0,0
+[     438] rd: adapter NVIDIA GeForce RTX 4060 Ti
+[     735] rd: swap chain 1920x1080
+[     735] rd: scene target 1920x1080
+[     735] rd: ready (tearing supported, vsync 1)
+[     735] primary 1920x1080 RGB32 FF0000/FF00/FF/0, back buffer yes
+[     750] CreateSurface 1920x1080 caps=0x10024000 mips=1 Z32
+[     750] CreateDevice F5049E78 rt=01697A20 1920x1080
+[     750] gamma ramp set (mid entry 30072)
+[     750] gamma ramp set (mid entry 34401)
+[    1125] CreateSurface 256x256 caps=0x10405008 mips=6 DXT1
+[    1172] video: Bink frame 640x480 copied to 240,0 (pitch 7680, height 1080, flags 3)
+[    7985] video: Bink frame 640x320 copied to 0,60 (pitch 7680, height 1080, flags 3)
+[    8344] CreateSurface 1024x1024 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[    8891] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[    8938] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[    8938] CreateSurface 64x64 caps=0x10405008 mips=1 DXT3
+[    8938] CreateSurface 1024x256 caps=0x10405008 mips=1 DXT3
+[    8938] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[    8938] CreateSurface 1024x512 caps=0x10405008 mips=1 DXT3
+[   37469] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   37469] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   37516] CreateSurface 512x512 caps=0x10405008 mips=1 DXT3
+[   37516] CreateSurface 512x256 caps=0x10405008 mips=1 DXT3
+[   38141] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   38188] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   38250] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   38344] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   39578] CreateSurface 256x256 caps=0x10405008 mips=1 RGB16 F800/7E0/1F/0
+[   40688] CreateSurface 1024x1024 caps=0x10405008 mips=1 DXT1
+[   40703] CreateSurface 512x64 caps=0x10405008 mips=1 DXT3
+[   43063] gamma ramp set (mid entry 34401)
+[   45610] world: extracted 711709 polygons (12 unreadable, 27975 skipped, 0 changed): 2155989 vertices, 2197713 indices, 1075 materials, 2596 groups, 107 MB
+[   45610] world: published world 1 in 110 ms
+[   45610] rd: shared world targets 1920x1080, generation 1
+[   45641] world: g2render missed the 20 ms deadline - the stream draws the world in such frames
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 c4d87763 (first chance; may be handled)
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 45130be4 (first chance; may be handled)
+[   45688] vobprobe: render(visual 035737F0) context: [0]00000000 [1]3BFC2080 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]45130BE4 [5]00000000 [6]00000000 [7]00000000 -> vob dword 1
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 c4094e04 (first chance; may be handled)
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 44db49ca (first chance; may be handled)
+[   45688] vobprobe: render(visual 035739A0) context: [0]00000000 [1]3BF790E0 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]44DB49CA [5]00000000 [6]00000000 [7]00000000 -> vob dword 1
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 26 (first chance; may be handled)
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 c4a6ef87 (first chance; may be handled)
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 44b0636c (first chance; may be handled)
+[   45688] vobprobe: render(visual 035739A0) context: [0]00000026 [1]3BFC1F58 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]44B0636C [5]00000000 [6]00000000 [7]00000000 -> vob dword 1
+[   45688] exception C0000005 at 78F14BC7 (DDRAW.dll+0x74BC7) thread 13656 info 0 6 (first chance; may be handled)
+[   45688] vobprobe: render(visual 03573A78) context: [0]00000006 [1]3BF75458 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]44F07232 [5]00000000 [6]00000000 [7]00000000 -> vob dword 1
+[   45703] vobprobe: render(visual 03573A78) context: [0]00000002 [1]3BE55C70 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]451D06E8 [5]00000000 [6]00000000 [7]00000000 -> vob dword 1
+[   45703] vobprobe: render(visual 03573B50) context: [0]00000001 [1]3BF6A498 zCVob [2]23349D68 oCWorld [3]40B931F0 [4]450B2815 [5]00000000 [6]00000000 [7]3C23D70A -> vob dword 1
+[   46281] world: late fence signal 2 arrived after about 0.0 ms
+[   46281] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   47922] world: 300 frames: 236 composited, 1 deadline misses, 0 late fence signals; g2render answer avg 0.3 max 0.8 ms, done avg 2.7 max 4.2 ms
+[   47922] light table 0 (vertex-lit): 18 levels learned; 0:FF000000 32:FF201F1D 64:FF403F3B 128:FF807D75 192:FFC0BCB1 255:FFFFFAEB
+[   47922] light table 1 (lightmapped): 0 levels learned; 0:00000000 32:00000000 64:00000000 128:00000000 192:00000000 255:00000000
+[   47922] light diag vertex-lit (142): stage0 op 4 a1 2 a2 0 tci 0 tex 1 aop 3 | stage1 op 1 a1 2 a2 1 tci 1 tex 0 | lighting 0 ambient 0033322F colorvertex 1 diffusesrc 1 tfactor 07FFFFFF alphatest 0 ref 176
+[   47922] light diag   pos (29873 4501 -20931): stream diffuse FF474642 uv (0.2347 2.1046) uv1 (0.0000 0.0000) | world lightStat FF474747 uv (0.2347 2.1046) lmuv (0.0000 0.0000) lut FF474642
+[   47922] light diag   pos (29875 4733 -20915): stream diffuse FF5A5853 uv (0.6306 -0.5158) uv1 (0.0000 0.0000) | world lightStat FF5A5A5A uv (0.6306 -0.5158) lmuv (0.0000 0.0000) lut FF5A5853
+[   47922] light diag   pos (29894 4638 -21012): stream diffuse FF55534E uv (0.6908 -0.1243) uv1 (0.0000 0.0000) | world lightStat FF555555 uv (0.6908 -0.1243) lmuv (0.0000 0.0000) lut FF55534E
+[   50000] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   54172] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   58344] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0020
+[   60266] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-103912-480-engine.bmp (1920x1080)
+[   60266] vobprobe: dumped 34 meshes (0 unreadable) to gothic_d3d12_vobmesh.bin
+[   60297] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-103912-480-stream.bmp (1920x1080)
+[   62578] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   62688] vobprobe: 3600 frames: 216143 static-visual renders; draws inside them: fvf 112: 336732 fvf 112 blended: 20425
+[   64406] world: late fence signal 5160 arrived after about 11.0 ms
+[   68563] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0000
+[   73750] world: 3600 frames: 3533 composited, 2 deadline misses, 0 late fence signals; g2render answer avg 0.7 max 16.5 ms, done avg 2.9 max 17.7 ms
+[   73750] light table 0 (vertex-lit): 74 levels learned; 0:FF000000 32:FF20201D 64:FF403F3B 128:FF7D7A73 192:FFC0BCB0 255:FFFFF9EA
+[   73750] light table 1 (lightmapped): 0 levels learned; 0:00000000 32:00000000 64:00000000 128:00000000 192:00000000 255:00000000
+[   73750] world: camera-vob view vs the draw's WORLD*VIEW: max difference 0.0001
+[   73860] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-103926-084-engine.bmp (1920x1080)
+[   73891] snapshot: C:\Games\GOG Galaxy\Games\Gothic 2 Gold\system\gothic_d3d12_snapshots\20261210-103926-084-stream.bmp (1920x1080)
+[   78016] gamma ramp set (mid entry 34401)

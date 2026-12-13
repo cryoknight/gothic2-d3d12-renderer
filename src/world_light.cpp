@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "world_light.h"
 #include <string.h>
 #include "common.h"
@@ -39,6 +40,10 @@ bool g_has[2][256];
 uint32_t g_frameMin[2][256];     // this frame's per-channel minimum (valid where g_seen)
 bool g_seen[2][256];
 uint32_t g_lut[2][256];
+// Set 0 (vertex-lit): the engine draws lightStat x the sky's light colour, so one per-channel scale (colour at level
+// 255, may exceed 255) describes every level - levels off screen follow the sky with the rest (session 1C-2).
+float g_scale[3];
+bool g_hasScale;
 
 Key MakeKey(const float p[3]) {
     Key k;
@@ -85,9 +90,41 @@ void BuildLut(int s) {
         g_lut[s][i] = Lerp(g_cur[s][prev], g_cur[s][next], i - prev, next - prev);
     }
 }
+
+// This frame's scale from the per-level minima: the median estimate per channel over levels >= 16 (low levels round
+// badly), skipping saturated samples, which hide how bright the sky is. A median, not the darkest: a few vertices
+// draw far below the sky (black, or stale per-frame light) and turned the whole world black (session 1C-3).
+bool FrameScale(float out[3]) {
+    const int sh[3] = {16, 8, 0};
+    float est[3][256];
+    int n = 0;
+    for (int pass = 0; pass < 2 && n == 0; ++pass) {
+        for (int i = 1; i < 256; ++i) {
+            if (!g_seen[0][i] || (pass == 0 && i < 16)) continue;
+            const uint32_t c = g_frameMin[0][i];
+            if (Ch(c, 16) == 255 || Ch(c, 8) == 255 || Ch(c, 0) == 255) continue;
+            for (int k = 0; k < 3; ++k) est[k][n] = Ch(c, sh[k]) * 255.0f / i;
+            ++n;
+        }
+    }
+    if (n == 0) return false;
+    for (int k = 0; k < 3; ++k) {
+        std::nth_element(est[k], est[k] + n / 2, est[k] + n);
+        out[k] = est[k][n / 2];
+    }
+    return true;
+}
+void BuildScaleLut() {
+    for (int i = 0; i < 256; ++i)
+        g_lut[0][i] = Rgb((int)(g_scale[0] * i / 255.0f + 0.5f), (int)(g_scale[1] * i / 255.0f + 0.5f),
+                          (int)(g_scale[2] * i / 255.0f + 0.5f));
+}
 }  // namespace
 
+size_t LightPosCount() { return g_pos.size(); }
+
 void LightReset() {
+    g_hasScale = false;
     g_pos.clear();
     memset(g_has, 0, sizeof(g_has));
     memset(g_seen, 0, sizeof(g_seen));
@@ -104,17 +141,16 @@ void LightDumpNextFrame(const wchar_t* path) { wcsncpy_s(g_dumpPath, path ? path
 
 void LightFrameEnd() {
     if (g_dump) { fclose(g_dump); g_dump = nullptr; }
-    for (int s = 0; s < 2; ++s) {
-        bool changed = false;
-        for (int i = 0; i < 256; ++i) {
-            if (!g_seen[s][i]) continue;
-            g_cur[s][i] = g_has[s][i] ? Follow(g_cur[s][i], g_frameMin[s][i]) : g_frameMin[s][i];
-            g_has[s][i] = true;
-            g_seen[s][i] = false;
-            changed = true;
-        }
-        if (changed) BuildLut(s);
+    float fs[3];
+    if (FrameScale(fs)) {
+        for (int k = 0; k < 3; ++k)   // darker at once, brighter 1/16 of the way (torch-lit samples barely move it)
+            g_scale[k] = !g_hasScale || fs[k] <= g_scale[k] ? fs[k] : g_scale[k] + (fs[k] - g_scale[k]) / 16.0f;
+        g_hasScale = true;
+        BuildScaleLut();
     }
+    for (int i = 0; i < 256; ++i) g_seen[0][i] = g_seen[1][i] = false;
+    // Lightmapped (set 1): the engine draws the vertex's static light unless a torch is near; the table stays
+    // empty, so g2render uses the vertex light itself (session 1C-3: torch-lit samples taught it orange).
 }
 
 const uint32_t* LightLut(int set) { return g_lut[set ? 1 : 0]; }
@@ -147,6 +183,11 @@ static void OpenPendingDump() {
 }
 
 bool LightDumpActive() { return g_dumpPath[0] != 0 || g_dump != nullptr; }
+
+void LightDumpLine(const char* line) {
+    OpenPendingDump();
+    if (g_dump && line) fprintf(g_dump, "%s\n", line);
+}
 
 void LightDumpDraw(const uint8_t* v, uint32_t stride, uint32_t count, const char* state) {
     OpenPendingDump();
@@ -216,6 +257,7 @@ void LightLogTables() {
     for (int s = 0; s < 2; ++s) {
         int n = 0;
         for (int i = 0; i < 256; ++i) n += g_has[s][i];
+        if (s == 0) n = g_hasScale ? 256 : 0;   // one sky scale covers every level
         Log("light table %d (%s): %d levels learned; 0:%08X 32:%08X 64:%08X 128:%08X 192:%08X 255:%08X", s, s ? "lightmapped" : "vertex-lit", n,
             g_lut[s][0], g_lut[s][32], g_lut[s][64], g_lut[s][128], g_lut[s][192], g_lut[s][255]);
     }

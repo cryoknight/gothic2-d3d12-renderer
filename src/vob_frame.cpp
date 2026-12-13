@@ -1,0 +1,150 @@
+#include "vob_frame.h"
+#include <math.h>
+#include <string.h>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include "common.h"
+#include "vob_mesh.h"
+
+namespace {
+struct Key {
+    const void* vob;
+    const void* visual;
+    bool operator==(const Key& o) const { return vob == o.vob && visual == o.visual; }
+};
+struct KeyHash {
+    size_t operator()(const Key& k) const { return (size_t)k.vob * 31 ^ (size_t)k.visual; }
+};
+
+std::vector<VobDraw> g_cur;                       // this frame's notes (camera space)
+std::unordered_set<Key, KeyHash> g_curKeys;
+float g_view[16];
+bool g_haveView = false;
+std::vector<std::pair<Key, VobInstance>> g_ready; // last frame's instances (world space), for the next packet
+std::unordered_set<Key, KeyHash> g_covered;       // committed with the current packet
+
+// General 4x4 inverse (Gauss-Jordan, partial pivoting); false if singular.
+bool Invert(const float* m, float* out) {
+    double a[4][8];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 8; ++j) a[i][j] = j < 4 ? m[4 * i + j] : (j - 4 == i ? 1.0 : 0.0);
+    for (int c = 0; c < 4; ++c) {
+        int p = c;
+        for (int r = c + 1; r < 4; ++r) if (fabs(a[r][c]) > fabs(a[p][c])) p = r;
+        if (fabs(a[p][c]) < 1e-12) return false;
+        if (p != c) for (int j = 0; j < 8; ++j) { const double t = a[c][j]; a[c][j] = a[p][j]; a[p][j] = t; }
+        const double d = a[c][c];
+        for (int j = 0; j < 8; ++j) a[c][j] /= d;
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c];
+            if (f != 0) for (int j = 0; j < 8; ++j) a[r][j] -= f * a[c][j];
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) out[4 * i + j] = (float)a[i][j + 4];
+    return true;
+}
+void Mul(const float* a, const float* b, float* o) {   // o = a * b, row-major
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float t = 0;
+            for (int k = 0; k < 4; ++k) t += a[4 * i + k] * b[4 * k + j];
+            o[4 * i + j] = t;
+        }
+}
+void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) * m
+    float t[3];
+    for (int j = 0; j < 3; ++j) t[j] = v[0] * m[j] + v[1] * m[4 + j] + v[2] * m[8 + j] + w * m[12 + j];
+    memcpy(o, t, sizeof(t));
+}
+}  // namespace
+
+namespace { bool g_enabled = true; }
+void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
+bool VobFrameEnabled() { return g_enabled; }
+
+void VobFrameReset() {
+    g_cur.clear(); g_curKeys.clear(); g_ready.clear(); g_covered.clear();
+    g_haveView = false;
+}
+
+void VobFrameSetView(const float view[16]) {
+    memcpy(g_view, view, sizeof(g_view));
+    g_haveView = true;
+}
+
+static bool OwnsVisual(const void* vob, const void* visual) {
+    if (!vob) return false;
+    __try { return *(const void* const*)((const uint8_t*)vob + kVobVisualOffset) == visual; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void VobFrameNote(const VobDraw& d) {
+    if (!g_enabled) return;
+    const Key k = {d.vob, d.visual};
+    if (g_curKeys.count(k)) return;
+    if (!d.worldPass) return;                   // an inventory / chest preview: not part of the world
+    if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
+    // WORLD = identity: the engine transformed the vertices itself (wind-animated trees); the mesh in g2render is in
+    // object space and cannot follow - the stream keeps drawing it
+    bool identity = true;
+    for (int i = 0; i < 16 && identity; ++i) identity = fabsf(d.world[i] - ((i % 5) == 0 ? 1.0f : 0.0f)) < 1e-6f;
+    if (identity) return;
+    if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
+    g_curKeys.insert(k);
+    g_cur.push_back(d);
+}
+
+void VobFrameEndFrame() {
+    g_ready.clear();
+    float inv[16];
+    if (g_haveView && Invert(g_view, inv)) {
+        g_ready.reserve(g_cur.size());
+        for (const VobDraw& d : g_cur) {
+            VobInstance in = {};
+            in.meshId = (uint32_t)(uintptr_t)d.visual;
+            in.ambient = d.ambient;
+            Mul(d.world, inv, in.world);   // object -> camera -> world
+            in.numLights = d.numLights < kG2MaxVobLights ? d.numLights : kG2MaxVobLights;
+            for (uint32_t i = 0; i < in.numLights; ++i) {
+                in.lights[i] = d.lights[i];
+                Xform(d.lights[i].pos, 1, inv, in.lights[i].pos);
+                Xform(d.lights[i].dir, 0, inv, in.lights[i].dir);
+            }
+            g_ready.push_back({{d.vob, d.visual}, in});
+        }
+    }
+    g_cur.clear();
+    g_curKeys.clear();
+    g_haveView = false;
+}
+
+uint32_t VobFrameCommit(VobInstance* slot, uint32_t cap) {
+    g_covered.clear();
+    uint32_t n = 0;
+    for (auto& r : g_ready) {
+        if (!MeshFeedRequest(r.first.visual)) continue;   // its world is gone: not drawn, not covered
+        if (n == cap) {
+            LOG_ONCE("vobs: more than %u objects in one frame - the stream draws the objects in such frames", cap);
+            g_covered.clear();
+            g_ready.clear();
+            return UINT32_MAX;
+        }
+        slot[n++] = r.second;
+        g_covered.insert(r.first);
+    }
+    g_ready.clear();
+    return n;
+}
+
+void VobFrameUncover() { g_covered.clear(); }
+
+bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId) {
+    return g_covered.count({vob, visual}) && MeshFeedCovers(visual, texId);
+}
+
+bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface) {
+    return g_covered.count({vob, visual}) && MeshFeedCoversSurface(visual, surface);
+}

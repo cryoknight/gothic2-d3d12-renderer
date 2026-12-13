@@ -21,6 +21,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
 | `[World]` | `Source` | `engine` (default), `stream` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh, falling back to the game's draws for any frame it cannot deliver in time; `stream`: the game's draws only (as Phase 1A) |
+| `[Vobs]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: g2render also draws static objects (rocks, trees, furniture, items; Phase 1C) from the engine's meshes; `stream` leaves every object to the game's own draws |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
 | `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
@@ -29,6 +30,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
 | `[Debug]` | `DrawOrigins` | `0` (default), `1` | log which engine code issues each draw, and write the level's world mesh to `gothic_d3d12_world.bin` (read it with `tools/world_dump.py`) |
+| `[Debug]` | `VobProbe` | `0` (default), `1` | Phase 1C probe: hook static-mesh rendering, log how objects are drawn and lit, write up to 300 object meshes to `gothic_d3d12_vobmesh.bin` (read it with `tools/vobmesh_dump.py`); snapshot pairs gain `#vob` rows in `-light.csv` |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ### Gothic's own settings that matter (`system\Gothic.ini`)

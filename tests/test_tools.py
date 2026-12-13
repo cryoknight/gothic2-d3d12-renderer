@@ -15,6 +15,7 @@ GAME_EXE = os.path.join(SYSTEM, "Gothic2.exe")
 import exeinfo  # noqa: E402
 import backup  # noqa: E402
 import laa  # noqa: E402
+import vobmesh_dump  # noqa: E402
 import verify_addresses  # noqa: E402
 import xp_patch  # noqa: E402
 import daedalus  # noqa: E402
@@ -489,6 +490,41 @@ class CliTests(unittest.TestCase):
             r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", tool + ".py")],
                                capture_output=True, text=True, cwd=os.environ.get("TEMP", HERE))
             self.assertNotIn("ModuleNotFoundError", r.stderr, tool)
+
+class VobMeshDumpTests(unittest.TestCase):
+    @staticmethod
+    def _write(path):
+        body = struct.pack("<2I", 0xABC0, 4)
+        body += struct.pack("<12f", 0, 0, 0, 100, 0, 0, 100, 100, 0, 0, 100, 0)
+        body += struct.pack("<12f", *([0, 0, 1] * 4))
+        body += struct.pack("<I", 1)
+        body += struct.pack("<I", 0x5150) + b"ROCK.TGA".ljust(64, b"\0")
+        body += struct.pack("<I", 2) + struct.pack("<6H", 0, 1, 2, 0, 2, 3)
+        body += struct.pack("<I", 4)
+        for i in range(4):
+            body += struct.pack("<5fHH", 0, 0, 1, float(i in (1, 2)), float(i >= 2), 3 - i, 0)
+        with open(path, "wb") as f:
+            f.write(b"G2VM" + struct.pack("<2I", 1, 1) + body)
+
+    def test_reads_header_and_mesh(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.bin")
+            self._write(path)
+            meshes = vobmesh_dump.read(path)
+            self.assertEqual(len(meshes), 1)
+            m = meshes[0]
+            self.assertEqual(m["visual"], 0xABC0)
+            self.assertEqual(len(m["pos"]), 4)
+            self.assertEqual(m["subs"][0]["texture"], "ROCK.TGA")
+            self.assertEqual(m["subs"][0]["tris"][1], (0, 2, 3))
+            self.assertEqual(m["subs"][0]["wedges"][1]["pos"], 2)
+            s = vobmesh_dump.summary(meshes)
+            self.assertIn("meshes 1", s)
+            self.assertIn("bad indices 0", s)
+            obj = os.path.join(d, "m.obj")
+            vobmesh_dump.write_obj(m, obj)
+            self.assertIn("f ", open(obj).read())
+
 
 class WorldDumpTests(unittest.TestCase):
     @staticmethod

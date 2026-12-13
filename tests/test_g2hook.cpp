@@ -14,12 +14,16 @@
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "frame_profile.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "world_dump.h"
 #include "world_extract.h"
 #include "texture_feed.h"
+#include "vob_probe.h"
+#include "vob_mesh.h"
+#include "vob_frame.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -128,6 +132,45 @@ static void test_missing_exports_fail_cleanly() {
 static void RaiseHandledAccessViolation() {
     __try { *(volatile int*)8 = 1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
+// Session 1C-5: the game hung at the end of a conversation (music kept playing) and left nothing in the log. A watchdog
+// reports where the main thread is when no frame was presented for 5 s, then every 10 s, at most 3 times, and only
+// while the game is the front window (in the background it is paused on purpose).
+static void test_profile_line_averages_per_frame() {
+    double sums[kProfStages] = {};
+    sums[kProfPresent] = 200; sums[kProfTexFeed] = 50;
+    const std::string l = ProfileLine(sums, 100, 1000, "tracked 7");
+    CHECK(l.find("profile: 100 frames, frame avg 10.00 ms") == 0);
+    CHECK(l.find("present 2.000") != std::string::npos && l.find("texfeed 0.500") != std::string::npos);
+    CHECK(l.find("| tracked 7") != std::string::npos);
+}
+
+static void test_code_return_candidates_keep_only_the_range() {
+    // session 1C-7: the hang stack showed only system DLLs; the game's own frames are what tell where it waits
+    const uintptr_t stack[] = {0x10, 0x00401000, 0x76001234, 0x0040FFFF, 0x00410000, 0x00405555, 0x00400FFF};
+    uintptr_t out[2] = {};
+    CHECK(CodeReturnCandidates(stack, 7, 0x00401000, 0x00410000, out, 2) == 2);
+    CHECK(out[0] == 0x00401000 && out[1] == 0x0040FFFF);   // in order, end exclusive, capped at max
+    CHECK(CodeReturnCandidates(stack, 7, 0x00500000, 0x00600000, out, 2) == 0);
+}
+
+static void test_hang_report_timing() {
+    // second argument: how long the game has been in front (0 = in the background)
+    CHECK(!HangReportDue(4999, 99999, 0));
+    CHECK(HangReportDue(5000, 99999, 0));
+    CHECK(!HangReportDue(5000, 0, 0));       // paused in the background
+    CHECK(!HangReportDue(14999, 99999, 1));
+    CHECK(HangReportDue(15000, 99999, 1));
+    CHECK(!HangReportDue(60000, 99999, 3));  // at most 3 reports
+    CHECK(!HangReportDue(30000, 1000, 0));   // back from alt-tab 1 s ago: the game has not had time to present
+    CHECK(HangReportDue(30000, 5000, 0));
+}
+
+static void test_hang_stack_copy_stays_in_the_stack_region() {
+    CHECK(StackWordsToCopy(0x1000, 0x2000, 4096) == 0x1000 / sizeof(uintptr_t));   // clamped to the region end
+    CHECK(StackWordsToCopy(0x1000, 0x100000, 512) == 512);                         // clamped to the buffer
+    CHECK(StackWordsToCopy(0x2000, 0x1000, 512) == 0);                             // sp outside the region
+}
+
 static void test_crash_log_records_access_violation() {
     InstallCrashLog();
     RaiseHandledAccessViolation();
@@ -735,6 +778,28 @@ static void test_texture_refill_resends() {
     }
 }
 
+// Session 1C-4: the game's texture cache rewrites textures with the same pixels as it cycles them; every rewrite
+// (an unlock) resent 256 KB, ~500 per 600 frames, and g2render fell behind for good. Identical pixels are not resent.
+static void test_texture_unlock_same_pixels_not_resent() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);
+    TextureFeedDirty(&s);                 // rewritten with the same pixels
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 0);
+    s.px[3] = 7;                          // a real change still goes
+    TextureFeedDirty(&s);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);
+}
+
 static void test_texture_ring_full_defers() {
     alignas(4) uint8_t tex[0x100] = {};
     FakeSurf s = {{5, 6, 7, 8}};
@@ -745,6 +810,7 @@ static void test_texture_ring_full_defers() {
     TextureFeedSetReader(&FakeReader);
     TextureFeedTrack((uintptr_t)tex);
     TextureFeedFlushTo(region.data());
+    s.px[0] = 50;
     TextureFeedDirty(&s);
     TextureFeedFlushTo(region.data());   // ring full: stays pending
     CHECK(ReadRing(region.data()).size() == 1);
@@ -795,6 +861,48 @@ static void test_light_learner_tracks_min_and_rises_slowly() {
     LightFrameEnd();
     CHECK(Chan(LightLut(0)[0x40], 16) < 0x50);
     CHECK(LightLut(1)[0x40] == 0);                         // the lightmapped table is separate
+}
+
+// Session 1C-2 (dusk): the engine draws vertex-lit world colour = lightStat x the sky's light colour. Levels not seen
+// since daytime kept their day colour (64 -> 403F3B next to 128 -> 141E64), so patches of ground stayed lit at night.
+// Levels must follow the sky together.
+static void test_light_unseen_levels_follow_the_sky() {
+    LightReset();
+    LightLearn(0, 0x40, 0xFF403F3B);                       // day
+    LightLearn(0, 0x80, 0xFF807D75);
+    LightFrameEnd();
+    for (int f = 0; f < 4; ++f) {                          // night: only level 0x80 is on screen
+        LightLearn(0, 0x80, 0xFF141E64);
+        LightFrameEnd();
+    }
+    const uint32_t c = LightLut(0)[0x40];
+    printf("  lut[0x40] %08X\n", c);
+    CHECK(Chan(c, 16) <= 0x0B && Chan(c, 8) <= 0x10 && Chan(c, 0) >= 0x30 && Chan(c, 0) <= 0x33);
+}
+
+// Session 1C-3: a few vertices draw far below the sky colour (pure black, or stale per-frame light: 2C drawn as 08).
+// The darkest estimate made those the sky - the whole world went black or dark. The scale must ignore them.
+static void test_light_scale_ignores_outlier_samples() {
+    LightReset();
+    LightLearn(0, 0x40, 0xFF403F3B);
+    LightLearn(0, 0x60, 0xFF605E58);
+    LightLearn(0, 0x80, 0xFF807D75);
+    LightLearn(0, 0x50, 0xFF000000);                       // black
+    LightLearn(0, 0x2C, 0xFF080808);                       // stale
+    LightFrameEnd();
+    const uint32_t c = LightLut(0)[0x80];
+    printf("  lut[0x80] %08X\n", c);
+    CHECK(Chan(c, 16) >= 0x7E && Chan(c, 8) >= 0x7B && Chan(c, 0) >= 0x73);
+}
+
+// Session 1C-3 (interior): lightmapped surfaces draw their static light unless a torch is near; torch-lit samples
+// (22 drawn as 703E22) taught the table orange. The lightmapped set uses the vertex's own light (passthrough).
+static void test_lightmapped_uses_static_light() {
+    LightReset();
+    LightLearn(1, 0x22, 0xFF703E22);
+    LightFrameEnd();
+    CHECK(LightLut(1)[0x22] == 0);
+    CHECK(LightLut(1)[0x80] == 0);
 }
 
 static void test_light_learner_fills_gaps() {
@@ -851,8 +959,7 @@ static void test_light_ignores_positions_shared_by_different_levels() {
     };
     CHECK(LightSampleStream((const uint8_t*)vb, sizeof(V), 3, 12, true) == 1);
     LightFrameEnd();
-    CHECK(LightLut(1)[0x80] == 0xFF808080);
-    printf("  lut[0x80] %08X\n", LightLut(1)[0x80]);
+    CHECK(LightLut(1)[0x80] == 0);   // lightmapped: passthrough (session 1C-3)
 }
 
 // Snapshot diagnostics: the frame after LightDumpNextFrame writes one CSV row per matched stream vertex with the
@@ -921,6 +1028,415 @@ static void test_light_dump_notes_draws_with_world_vertex_count() {
     printf("  %s", text);
 }
 
+// ---- Phase 1C Task 1
+static void test_visual_marker_nests() {
+    VisualMarkerReset();
+    int vobA, visA, vobB, visB;
+    CHECK(CurrentStaticVisual() == nullptr);
+    VisualMarkerPush(&vobA, &visA);
+    VisualMarkerPush(&vobB, &visB);
+    CHECK(CurrentStaticVisual() == &visB && CurrentStaticVob() == &vobB);
+    VisualMarkerPop();
+    CHECK(CurrentStaticVisual() == &visA && CurrentStaticVob() == &vobA);
+    VisualMarkerPop();
+    CHECK(CurrentStaticVisual() == nullptr);
+    VisualMarkerPop();   // unbalanced pop: stays empty
+    CHECK(CurrentStaticVisual() == nullptr);
+}
+
+struct FakeProgMesh {   // zCProgMeshProto with one submesh: a quad of 4 positions, 2 triangles, 4 wedges
+    alignas(4) uint8_t proto[0x100] = {};
+    alignas(4) uint8_t sub[pm::Sub_Size] = {};
+    float pos[4][3] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}};
+    float nrm[4][3] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    uint16_t tri[6] = {0, 1, 2, 0, 2, 3};
+    alignas(4) uint8_t wedge[4][pm::Wedge_Size] = {};
+    FakeProgMesh() {
+        auto put = [](uint8_t* b, size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
+        put(proto, pm::Proto_Positions, (uint32_t)(uintptr_t)pos); put(proto, pm::Proto_NumPositions, 4);
+        put(proto, pm::Proto_Normals, (uint32_t)(uintptr_t)nrm); put(proto, pm::Proto_NumNormals, 4);
+        put(proto, pm::Proto_Submeshes, (uint32_t)(uintptr_t)sub); put(proto, pm::Proto_NumSubmeshes, 1);
+        put(sub, pm::Sub_Material, 0x5150);
+        put(sub, pm::Sub_Tris, (uint32_t)(uintptr_t)tri); put(sub, pm::Sub_NumTris, 2);
+        put(sub, pm::Sub_Wedges, (uint32_t)(uintptr_t)wedge); put(sub, pm::Sub_NumWedges, 4);
+        for (int i = 0; i < 4; ++i) {
+            const float uv[2] = {(float)(i == 1 || i == 2), (float)(i >= 2)};
+            memcpy(wedge[i] + pm::Wedge_Normal, nrm[i], 12);
+            memcpy(wedge[i] + pm::Wedge_Uv, uv, 8);
+            const uint16_t p = (uint16_t)(3 - i);   // wedge i uses position 3-i
+            memcpy(wedge[i] + pm::Wedge_Pos, &p, 2);
+        }
+    }
+};
+
+static void test_progmesh_reads_fake_mesh() {
+    FakeProgMesh m;
+    ProgMeshView v;
+    CHECK(ReadProgMesh(m.proto, &v));
+    CHECK(v.numPos == 4 && v.numSub == 1);
+    CHECK(v.pos[3 * 2 + 0] == 100.0f && v.pos[3 * 2 + 1] == 100.0f);
+    CHECK(v.sub[0].material == 0x5150 && v.sub[0].numTri == 2 && v.sub[0].numWedge == 4);
+    CHECK(v.sub[0].tri[5] == 3);
+    uint16_t p;
+    memcpy(&p, v.sub[0].wedge + 1 * pm::Wedge_Size + pm::Wedge_Pos, 2);
+    CHECK(p == 2);
+    float uv[2];
+    memcpy(uv, v.sub[0].wedge + 2 * pm::Wedge_Size + pm::Wedge_Uv, 8);
+    CHECK(uv[0] == 1.0f && uv[1] == 1.0f);
+    m.tri[4] = 9;                                   // wedge 9 of 4
+    CHECK(!ReadProgMesh(m.proto, &v));
+    m.tri[4] = 2;
+    const uint16_t bad = 7;                         // position 7 of 4
+    memcpy(m.wedge[0] + pm::Wedge_Pos, &bad, 2);
+    CHECK(!ReadProgMesh(m.proto, &v));
+    CHECK(!ReadProgMesh(nullptr, &v));
+}
+
+static void test_vtable_rtti_name() {
+    // MSVC RTTI: vtable[-1] = complete object locator {sig 0, offset, cdOffset, type descriptor*};
+    // type descriptor = {vftable*, spare, ".?AV<class>@@"}
+    alignas(4) static uint8_t td[32] = {};
+    memcpy(td + 8, ".?AVzCProgMeshProto@@", 22);
+    alignas(4) static uint32_t col[5] = {0, 0, 0, 0, 0};
+    col[3] = (uint32_t)(uintptr_t)td;
+    alignas(4) static uint32_t mem[4] = {0, 0x11111111, 0x22222222, 0};
+    mem[0] = (uint32_t)(uintptr_t)col;
+    const void* vt = &mem[1];
+    char name[64];
+    CHECK(VtableRttiName(vt, name, sizeof(name)) && strcmp(name, ".?AVzCProgMeshProto@@") == 0);
+    col[0] = 1;                                     // not a locator signature
+    CHECK(!VtableRttiName(vt, name, sizeof(name)));
+    col[0] = 0;
+    CHECK(!VtableRttiName(nullptr, name, sizeof(name)));
+}
+
+// ---- Phase 1C Task 2: mesh records and the mesh ring
+static void SetSubMaterial(FakeProgMesh& m, const void* mat) {
+    const uint32_t p = (uint32_t)(uintptr_t)mat;
+    memcpy(m.sub + pm::Sub_Material, &p, 4);
+}
+static std::vector<MeshRecord> RingRecords(uint8_t* region) {   // every record between readPos and writePos
+    std::vector<MeshRecord> out;
+    const TexRingHeader* h = (const TexRingHeader*)region;
+    const uint8_t* data = region + sizeof(TexRingHeader);
+    for (uint64_t pos = h->readPos; pos < h->writePos;) {
+        MeshRecord rec;
+        memcpy(&rec, data + pos % h->cap, sizeof(rec));
+        if (rec.meshId == 0) { pos += h->cap - pos % h->cap; continue; }
+        out.push_back(rec);
+        pos += G2MeshRecordSize(rec.bytes);
+    }
+    return out;
+}
+
+static void test_mesh_record_from_fake_progmesh() {
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshRecord r;
+    std::vector<uint8_t> pay;
+    std::vector<uint32_t> tex;
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    CHECK(r.meshId == (uint32_t)(uintptr_t)m.proto && r.worldSeq == 7);
+    CHECK(r.vtxCount == 4 && r.idxCount == 6 && r.subCount == 1);
+    CHECK(r.bytes == 4 * sizeof(MeshVertex) + 6 * 4 + sizeof(MeshSub) && pay.size() == r.bytes);
+    const MeshVertex* v = (const MeshVertex*)pay.data();
+    CHECK(v[1].pos[0] == 100.0f && v[1].pos[1] == 100.0f);   // wedge 1 uses position 2 (100, 100, 0)
+    CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f && v[2].nrm[2] == 1.0f);
+    const uint32_t* ix = (const uint32_t*)(pay.data() + 4 * sizeof(MeshVertex));
+    CHECK(ix[3] == 0 && ix[4] == 2 && ix[5] == 3);
+    MeshSub sub;
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.texId == (uint32_t)(uintptr_t)mat.tex && sub.alphaMode == WORLD_OPAQUE && sub.firstIndex == 0 && sub.indexCount == 6);
+    CHECK(tex.size() == 1 && tex[0] == sub.texId);
+    FakeMat cut("LEAVES", 0, 1);                             // texture with alpha: alpha-tested
+    SetSubMaterial(m, cut.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_ALPHA_TEST);
+    FakeMat glass("GLASS", 2, 0);                            // blended: stays on the stream, nothing to send
+    SetSubMaterial(m, glass.m);
+    CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+}
+
+static void test_mesh_sent_once_per_world() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshFeedReset(3);
+    CHECK(MeshFeedRequest(m.proto) == 0);                    // queued, not in the ring yet
+    CHECK(!MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(m.proto) == (uint32_t)(uintptr_t)m.proto);
+    FakeSurf surf = {{1, 2, 3, 4}};                          // and its texture delivered
+    FakePolyWorld::put<void*>(mat.tex, 0xD4, &surf);
+    std::vector<uint8_t> texRing(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(texRing.data(), texRing.size());
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedFlushTo(texRing.data());
+    CHECK(MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    CHECK(!MeshFeedCovers(m.proto, 0x1234));                 // another texture of the same vob: not covered
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 1 && recs[0].worldSeq == 3);
+}
+
+static void test_mesh_id_reused_after_world_change_resends() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    MeshFeedReset(3);
+    MeshFeedRequest(m.proto);
+    MeshFeedFlushTo(region.data());
+    MeshFeedReset(4);                                        // new world: the same pointer may be another mesh now
+    CHECK(MeshFeedRequest(m.proto) == 0);
+    CHECK(!MeshFeedCovers(m.proto, (uint32_t)(uintptr_t)mat.tex));
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 2 && recs[1].worldSeq == 4);
+}
+
+static void test_mesh_waits_for_ring_room() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 256);   // room for one 32+184-byte record
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh a, b;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(a, mat.m);
+    SetSubMaterial(b, mat.m);
+    MeshFeedReset(5);
+    MeshFeedRequest(a.proto);
+    MeshFeedRequest(b.proto);
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(a.proto) != 0 && MeshFeedRequest(b.proto) == 0);   // b waits
+    ((TexRingHeader*)region.data())->readPos = ((TexRingHeader*)region.data())->writePos;   // g2render consumed a
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(b.proto) != 0);
+}
+
+// ---- Phase 1C Task 3: instances per frame
+static void Ident4(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
+static void Mul4(const float* a, const float* b, float* o) {   // o = a * b (row-major)
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) { float t = 0; for (int k = 0; k < 4; ++k) t += a[4 * i + k] * b[4 * k + j]; o[4 * i + j] = t; }
+}
+static void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) * m
+    for (int j = 0; j < 3; ++j) o[j] = v[0] * m[j] + v[1] * m[4 + j] + v[2] * m[8 + j] + w * m[12 + j];
+}
+static bool Close(float a, float b) { return fabsf(a - b) < 1e-3f; }
+// The camera at (10, 20, 30) turned 90 degrees about z: view = T(-10,-20,-30) * Rz(90).
+static void TestView(float* view) {
+    float t[16], rz[16];
+    Ident4(t); t[12] = -10; t[13] = -20; t[14] = -30;
+    Ident4(rz); rz[0] = 0; rz[1] = 1; rz[4] = -1; rz[5] = 0;
+    Mul4(t, rz, view);
+}
+struct SentMesh {   // a FakeProgMesh whose record is in a ring, for world 9 (its texture sent too, unless asked)
+    FakeProgMesh m;
+    FakeMat mat{"ROCK", 0, 0};
+    FakeSurf surf = {{1, 2, 3, 4}};
+    std::vector<uint8_t> ring = std::vector<uint8_t>(sizeof(TexRingHeader) + 8192);
+    std::vector<uint8_t> texRing = std::vector<uint8_t>(sizeof(TexRingHeader) + 4096);
+    explicit SentMesh(bool sendTexture = true) {
+        G2TexRingInit(ring.data(), ring.size());
+        G2TexRingInit(texRing.data(), texRing.size());
+        FakePolyWorld::put<void*>(mat.tex, 0xD4, &surf);
+        SetSubMaterial(m, mat.m);
+        TextureFeedReset();
+        TextureFeedSetReader(&FakeReader);
+        MeshFeedReset(9);
+        MeshFeedRequest(m.proto);
+        MeshFeedFlushTo(ring.data());
+        if (sendTexture) SendTexture();
+    }
+    void SendTexture() { TextureFeedFlushTo(texRing.data()); }
+    uint32_t tex() const { return (uint32_t)(uintptr_t)mat.tex; }
+};
+struct FakeVobBuf { alignas(4) uint8_t b[0x120] = {}; };   // a zCVob: its own visual at +0xC8
+static VobDraw DrawOf(FakeVobBuf* vob, const void* visual, const float* objToWorld, const float* view) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual;
+    memcpy(vob->b + kVobVisualOffset, &v, 4);
+    VobDraw d = {};
+    d.vob = vob; d.visual = visual; d.worldPass = true;
+    Mul4(objToWorld, view, d.world);
+    d.ambient = 0x00303030;
+    return d;
+}
+
+static void test_one_instance_per_vob_per_frame() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    for (int i = 0; i < 3; ++i) VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));   // three submesh draws
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 1);
+    CHECK(slot[0].meshId == (uint32_t)(uintptr_t)sm.m.proto && slot[0].ambient == 0x00303030);
+    CHECK(VobFrameCommit(slot, 4) == 0);                     // committed once; nothing noted since
+    VobDraw held = DrawOf(&vob, sm.m.proto, obj, view);      // the mesh rendered for a vob whose visual is a model
+    const uint32_t model = 0x12345678;
+    memcpy(vob.b + kVobVisualOffset, &model, 4);
+    VobFrameSetView(view);
+    VobFrameNote(held);
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 0);
+}
+
+static void test_instance_world_matrix_from_draw() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj); obj[12] = 100; obj[13] = 5;                 // object at (100, 5, 0)
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, obj, view);
+    d.numLights = 2;
+    const float lp[3] = {5, 6, 7}, ld[3] = {1, 0, 0};
+    d.lights[0].type = VOBLIGHT_POINT; d.lights[0].range = 200; Xform(lp, 1, view, d.lights[0].pos);
+    d.lights[1].type = VOBLIGHT_DIRECTIONAL; Xform(ld, 0, view, d.lights[1].dir);
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    for (int i = 0; i < 16; ++i) CHECK(Close(slot[0].world[i], obj[i]));
+    CHECK(slot[0].numLights == 2);
+    CHECK(Close(slot[0].lights[0].pos[0], 5) && Close(slot[0].lights[0].pos[1], 6) && Close(slot[0].lights[0].pos[2], 7));
+    CHECK(Close(slot[0].lights[0].range, 200));
+    CHECK(Close(slot[0].lights[1].dir[0], 1) && Close(slot[0].lights[1].dir[1], 0) && Close(slot[0].lights[1].dir[2], 0));
+}
+
+// Session 1C-1: the engine draws some meshes (wind-animated trees) with vertices it transformed itself and WORLD =
+// identity; WORLD x inverse(view) then put the mesh at the camera. Such draws stay on the stream.
+static void test_pretransformed_draw_not_instanced() {
+    SentMesh sm;
+    float view[16], ident[16];
+    TestView(view);
+    Ident4(ident);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, ident, view);
+    memcpy(d.world, ident, sizeof(d.world));                 // the draw's WORLD is identity
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
+// Session 1C-2: inventory and chest previews render item meshes outside the world pass, with WORLD = item -> preview
+// camera; instanced, they appeared in the world right behind the player. Only world-pass draws are instanced.
+static void test_inventory_preview_not_instanced() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj); obj[12] = 100; obj[13] = 20; obj[14] = 300;
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&vob, sm.m.proto, obj, view);
+    d.worldPass = false;
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
+static void test_instance_overflow_falls_back() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vobs[3];
+    VobFrameReset();
+    VobFrameSetView(view);
+    for (FakeVobBuf& v : vobs) VobFrameNote(DrawOf(&v, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == UINT32_MAX);
+    for (FakeVobBuf& v : vobs) CHECK(!VobFrameCovered(&v, sm.m.proto, sm.tex()));   // the stream keeps every vob
+}
+
+static void test_instances_only_for_current_world_meshes() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    MeshFeedReset(10);                                       // a new world between the frame and its commit
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));       // mesh not in the new world's ring yet: no instance
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 2) == 0);
+}
+
+static void test_covered_follows_commit() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vob, other;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));     // noted, not committed yet
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, 0x4444));       // a submesh texture g2render does not draw
+    CHECK(!VobFrameCovered(&other, sm.m.proto, sm.tex()));   // a vob that was not in the previous frame
+    VobFrameUncover();
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+}
+
+static void test_covered_only_once_texture_delivered() {
+    SentMesh sm(false);                      // mesh in the ring, its texture not yet (texture ring was full)
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    FakeVobBuf vob;
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&vob, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[2];
+    CHECK(VobFrameCommit(slot, 2) == 1);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));          // g2render would draw it white: keep the stream
+    CHECK(!VobFrameCoveredSurface(&vob, sm.m.proto, &sm.surf));
+    sm.SendTexture();
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    CHECK(VobFrameCoveredSurface(&vob, sm.m.proto, &sm.surf));
+}
+
+static void test_mesh_resent_when_visual_changes() {
+    SentMesh sm;
+    CHECK(MeshFeedRequest(sm.m.proto) != 0);
+    static float other[4][3] = {{0, 0, 0}, {50, 0, 0}, {50, 50, 0}, {0, 50, 0}};
+    const uint32_t p = (uint32_t)(uintptr_t)other;           // the address now holds another mesh
+    memcpy(sm.m.proto + pm::Proto_Positions, &p, 4);
+    CHECK(MeshFeedRequest(sm.m.proto) == 0);                 // queued again
+    MeshFeedFlushTo(sm.ring.data());
+    CHECK(MeshFeedRequest(sm.m.proto) != 0);
+    CHECK(RingRecords(sm.ring.data()).size() == 2);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
@@ -931,6 +1447,10 @@ int main() {
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
+    RUN(test_profile_line_averages_per_frame);
+    RUN(test_code_return_candidates_keep_only_the_range);
+    RUN(test_hang_report_timing);
+    RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);
     RUN(test_trace_counts_vtable_calls);
     RUN(test_hook_local_function);
@@ -958,15 +1478,35 @@ int main() {
     RUN(test_blob_too_small_fails_cleanly);
     RUN(test_world_change_replaces_blob);
     RUN(test_texture_refill_resends);
+    RUN(test_texture_unlock_same_pixels_not_resent);
     RUN(test_texture_ring_full_defers);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
+    RUN(test_light_unseen_levels_follow_the_sky);
+    RUN(test_light_scale_ignores_outlier_samples);
+    RUN(test_lightmapped_uses_static_light);
     RUN(test_light_learner_fills_gaps);
     RUN(test_light_samples_match_world_positions);
     RUN(test_light_ignores_positions_shared_by_different_levels);
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_visual_marker_nests);
+    RUN(test_progmesh_reads_fake_mesh);
+    RUN(test_vtable_rtti_name);
+    RUN(test_mesh_record_from_fake_progmesh);
+    RUN(test_mesh_sent_once_per_world);
+    RUN(test_mesh_id_reused_after_world_change_resends);
+    RUN(test_mesh_waits_for_ring_room);
+    RUN(test_one_instance_per_vob_per_frame);
+    RUN(test_instance_world_matrix_from_draw);
+    RUN(test_pretransformed_draw_not_instanced);
+    RUN(test_inventory_preview_not_instanced);
+    RUN(test_instance_overflow_falls_back);
+    RUN(test_instances_only_for_current_world_meshes);
+    RUN(test_covered_follows_commit);
+    RUN(test_covered_only_once_texture_delivered);
+    RUN(test_mesh_resent_when_visual_changes);
     printf(g_fail ? "%d FAILED\n" : "ALL PASSED\n", g_fail);
     return g_fail;
 }

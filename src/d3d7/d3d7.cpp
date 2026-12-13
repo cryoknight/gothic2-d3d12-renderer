@@ -2,6 +2,9 @@
 #include "draw_origin.h"
 #include "world_frame.h"
 #include "world_light.h"
+#include "vob_probe.h"
+#include "vob_frame.h"
+#include "frame_profile.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -475,6 +478,53 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
 // ---------------------------------------------------------------- draws
 HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
     if (DrawOriginsOn() && NoteDrawOrigin(fvf, (int)pt)) return D3D_OK;   // [Debug] DrawOrigins drop mode
+    if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
+        const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
+                            !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        VobProbeNoteDraw(fvf, blends);
+        if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
+            ProfileScope prof(kProfVobNote);
+            VobDraw vd = {};
+            vd.vob = CurrentStaticVob();
+            vd.visual = CurrentStaticVisual();
+            vd.worldPass = CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp();
+            memcpy(vd.world, &world, sizeof(vd.world));
+            vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
+            for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {
+                if (!lights[i].on) continue;
+                const D3DLIGHT7& l = lights[i].l;
+                VobLight& o = vd.lights[vd.numLights++];
+                o.type = (uint32_t)l.dltType;
+                o.color[0] = l.dcvDiffuse.r; o.color[1] = l.dcvDiffuse.g; o.color[2] = l.dcvDiffuse.b;
+                o.pos[0] = l.dvPosition.x; o.pos[1] = l.dvPosition.y; o.pos[2] = l.dvPosition.z;
+                o.dir[0] = l.dvDirection.x; o.dir[1] = l.dvDirection.y; o.dir[2] = l.dvDirection.z;
+                o.range = l.dvRange;
+                o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
+            }
+            VobFrameNote(vd);
+            // g2render drew this vob (last frame's instance) into this frame's world: the stream must not draw it again
+            if (WorldFrameDropVobDraw(vd.vob, vd.visual, tex[0] ? (const void*)tex[0]->S7() : nullptr)) return D3D_OK;
+        }
+        if (LightDumpActive()) {
+            char row[1024];
+            int n = snprintf(row, sizeof(row),
+                             "#vob,%p,%p,fvf %lX,verts %lu,blend %d,alphatest %lu ref %lu,lighting %lu,ambient %08lX,"
+                             "mat diffuse %.3f %.3f %.3f ambient %.3f %.3f %.3f emissive %.3f %.3f %.3f,world row3 %.1f %.1f %.1f,tex %p",
+                             CurrentStaticVob(), CurrentStaticVisual(), fvf, nv, blends ? 1 : 0, rs[D3DRENDERSTATE_ALPHATESTENABLE],
+                             rs[D3DRENDERSTATE_ALPHAREF], rs[D3DRENDERSTATE_LIGHTING], rs[D3DRENDERSTATE_AMBIENT], material.diffuse.r,
+                             material.diffuse.g, material.diffuse.b, material.ambient.r, material.ambient.g, material.ambient.b,
+                             material.emissive.r, material.emissive.g, material.emissive.b, world._41, world._42, world._43, (void*)tex[0]);
+            for (size_t i = 0; i < lights.size() && n > 0 && n < (int)sizeof(row) - 160; ++i) {
+                if (!lights[i].on) continue;
+                const D3DLIGHT7& l = lights[i].l;
+                n += snprintf(row + n, sizeof(row) - n, ",light %u type %d diffuse %.3f %.3f %.3f pos %.1f %.1f %.1f dir %.2f %.2f %.2f range %.1f att %.4f %.6f %.8f",
+                              (unsigned)i, (int)l.dltType, l.dcvDiffuse.r, l.dcvDiffuse.g, l.dcvDiffuse.b, l.dvPosition.x, l.dvPosition.y,
+                              l.dvPosition.z, l.dvDirection.x, l.dvDirection.y, l.dvDirection.z, l.dvRange, l.dvAttenuation0,
+                              l.dvAttenuation1, l.dvAttenuation2);
+            }
+            LightDumpLine(row);
+        }
+    }
     if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
         // [World] Source=engine: the static world comes from g2render (composited at the first such draw)
         WorldDrawInfo wd = {};
@@ -525,7 +575,9 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                      rs[D3DRENDERSTATE_ZFUNC], rs[D3DRENDERSTATE_ZWRITEENABLE], (void*)tex[0]);
             LightDumpDraw(v, fvf == 0x242 ? 32 : 24, nv, st);
         }
-        if (WorldFrameOnDraw(wd)) return D3D_OK;
+        bool taken;
+        { ProfileScope prof(kProfWorldDraw); taken = WorldFrameOnDraw(wd); }
+        if (taken) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;
     FvfLayout l;

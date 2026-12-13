@@ -20,3 +20,6 @@ bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, in
 bool WorldOnBspRender(void* bspTree);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
+// A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
+// test when the texture has alpha. False when unreadable.
+bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip);

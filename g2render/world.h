@@ -22,9 +22,14 @@ uint32_t LoadedWorldSeq();
 void ConsumeTextures(uint8_t* ringRegion);
 bool HasTexture(uint32_t id);
 uint32_t TextureSlotsInUse();   // descriptor slots held by textures (diagnostics, tests)
+// Creates/replaces meshes from the mesh ring's records (all of them) and advances readPos. LoadWorld drops meshes of
+// other worlds and keeps the textures the remaining meshes use.
+void ConsumeMeshes(uint8_t* meshRingRegion);
+bool HasMesh(uint32_t id);
 // Waits for p.fenceWait (if a fence is open and it is non-zero), clears (colour = p.clearColor, depth 1), draws
 // the world if it is p.worldSeq, signals p.fenceSignal. False without targets (the fence is still waited and signalled).
-bool RenderFrame(const FramePacket& p);
+// Then the vob instances (p.instanceCount of them at instances; meshes of p.worldSeq only) with Classic lighting.
+bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr);
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
 void ShutdownWorld();

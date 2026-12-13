@@ -1,0 +1,22 @@
+// Phase 1C: static-mesh visuals (zCProgMeshProto) to g2render through the blob's mesh ring (src/ipc/g2ipc.h).
+// A mesh is identified by its visual pointer and sent once per world. Blended or skipped submeshes are left out:
+// their draws stay on the stream.
+#pragma once
+#include <stdint.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+
+// Builds the record of a visual: wedges become vertices, triangles indices, one MeshSub per drawn submesh;
+// coveredTex receives the texture ids of those submeshes. False when the mesh is unreadable or nothing is drawn.
+bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                     std::vector<uint32_t>* coveredTex);
+
+void MeshFeedReset(uint32_t worldSeq);          // a new world: forget every mesh; new records carry worldSeq
+// The mesh id (the visual pointer) once its record is in the ring; 0 while it waits for room or if it cannot be sent.
+// The first request builds and queues the record and tracks its textures.
+uint32_t MeshFeedRequest(const void* visual);
+bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
+bool MeshFeedCoversSurface(const void* visual, const void* surface);   // same, by the texture's bound surface
+void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
+size_t MeshFeedCount();
+void MeshFeedFlush();                           // MeshFeedFlushTo the link's mesh ring; nothing while the link is down

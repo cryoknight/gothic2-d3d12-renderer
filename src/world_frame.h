@@ -15,6 +15,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     FramePacket* (*nextPacket)();
     void (*send)();
     bool (*waitAck)(DWORD ms);
+    VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
 };
 
 struct WorldDrawInfo {
@@ -34,10 +35,15 @@ struct WorldDrawInfo {
 // ops null: the real link. deadlineMs <= 0 turns the driver off.
 void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
 bool WorldFrameEnabled();
+// Phase 1C: a static-mesh vob draw (fvf 0x112, not blended) whose pixels g2render drew this frame - the stream
+// must not draw it again. True only in a composited frame of the published world, for a (vob, visual) committed with
+// this frame's packet whose sent submeshes include one textured with surface.
+bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
 // not extract): this render's draws all stay on the stream.
 void WorldFrameBspBegin(bool publishedWorld = true);
 void WorldFrameBspEnd();
+bool WorldFrameInWorldBsp();   // inside the published world's zCBspTree::Render now
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
 uint32_t WorldFrameComposites();

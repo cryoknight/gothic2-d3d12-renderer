@@ -14,6 +14,8 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "render_link.h"
+#include "vob_probe.h"
+#include "vob_frame.h"
 #include "world_frame.h"
 #include <string.h>
 #include <wchar.h>
@@ -58,7 +60,13 @@ static void InitOnce() {
         engineWorld = false;
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
+    char vobSource[16];
+    IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
+    VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
+    Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
+    const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);
 }
 

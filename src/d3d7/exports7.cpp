@@ -1,5 +1,6 @@
 #include "d3d7/exports7.h"
 #include "d3d7/ddraw7.h"
+#include "crash_log.h"
 
 static HRESULT WINAPI OurDirectDrawCreateEx(GUID* guid, LPVOID* out, REFIID iid, IUnknown* outer) {
     if (!out) return DDERR_INVALIDPARAMS;
@@ -9,6 +10,7 @@ static HRESULT WINAPI OurDirectDrawCreateEx(GUID* guid, LPVOID* out, REFIID iid,
     IDirectDraw7* dd = nullptr;
     HRESULT hr = CreateDDraw7(&dd);
     Log("DirectDrawCreateEx(guid %p) -> %08lX (d3d12 renderer)", guid, hr);
+    LogGameCallers("DirectDrawCreateEx");   // session 1C-7: which game code rebuilds the renderer while alt-tabbed
     *out = dd;
     return hr;
 }
