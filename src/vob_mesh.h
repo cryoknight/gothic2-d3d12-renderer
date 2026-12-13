@@ -18,4 +18,5 @@ uint32_t MeshFeedRequest(const void* visual);
 bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
 bool MeshFeedCoversSurface(const void* visual, const void* surface);   // same, by the texture's bound surface
 void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
+size_t MeshFeedCount();
 void MeshFeedFlush();                           // MeshFeedFlushTo the link's mesh ring; nothing while the link is down

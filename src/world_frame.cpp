@@ -3,6 +3,7 @@
 #include "rd/renderer.h"
 #include "world_light.h"
 #include "vob_frame.h"
+#include "frame_profile.h"
 #include "common.h"
 #include "g2_addresses.h"
 #include <math.h>
@@ -218,6 +219,7 @@ void WorldFrameBspEnd() {
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
     g_lastComposited = g_frame == Frame::Composited;
     g_frame = Frame::Idle;
+    ProfileScope prof(kProfWorldEnd);
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }

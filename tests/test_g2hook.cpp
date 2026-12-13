@@ -14,6 +14,7 @@
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "frame_profile.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
 #include "draw_origin.h"
@@ -134,6 +135,15 @@ static void RaiseHandledAccessViolation() {
 // Session 1C-5: the game hung at the end of a conversation (music kept playing) and left nothing in the log. A watchdog
 // reports where the main thread is when no frame was presented for 5 s, then every 10 s, at most 3 times, and only
 // while the game is the front window (in the background it is paused on purpose).
+static void test_profile_line_averages_per_frame() {
+    double sums[kProfStages] = {};
+    sums[kProfPresent] = 200; sums[kProfTexFeed] = 50;
+    const std::string l = ProfileLine(sums, 100, 1000, "tracked 7");
+    CHECK(l.find("profile: 100 frames, frame avg 10.00 ms") == 0);
+    CHECK(l.find("present 2.000") != std::string::npos && l.find("texfeed 0.500") != std::string::npos);
+    CHECK(l.find("| tracked 7") != std::string::npos);
+}
+
 static void test_code_return_candidates_keep_only_the_range() {
     // session 1C-7: the hang stack showed only system DLLs; the game's own frames are what tell where it waits
     const uintptr_t stack[] = {0x10, 0x00401000, 0x76001234, 0x0040FFFF, 0x00410000, 0x00405555, 0x00400FFF};
@@ -1395,6 +1405,7 @@ int main() {
     RUN(test_unsupported_checksum_passthrough);
     RUN(test_forwarding_resolves_all_exports);
     RUN(test_missing_exports_fail_cleanly);
+    RUN(test_profile_line_averages_per_frame);
     RUN(test_code_return_candidates_keep_only_the_range);
     RUN(test_hang_report_timing);
     RUN(test_crash_log_records_access_violation);

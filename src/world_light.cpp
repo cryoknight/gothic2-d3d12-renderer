@@ -121,6 +121,8 @@ void BuildScaleLut() {
 }
 }  // namespace
 
+size_t LightPosCount() { return g_pos.size(); }
+
 void LightReset() {
     g_hasScale = false;
     g_pos.clear();

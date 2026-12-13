@@ -66,6 +66,8 @@ void* TextureSurface(uintptr_t texId) {
     return texId && SurfaceOf(texId, &s) ? s : nullptr;
 }
 
+size_t TextureFeedTrackedCount() { return g_tracked.size(); }
+
 void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 
 void TextureFeedTrack(uintptr_t id) {

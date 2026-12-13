@@ -4,6 +4,7 @@
 #include "world_light.h"
 #include "vob_probe.h"
 #include "vob_frame.h"
+#include "frame_profile.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
 #include <algorithm>
@@ -482,6 +483,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
         VobProbeNoteDraw(fvf, blends);
         if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
+            ProfileScope prof(kProfVobNote);
             VobDraw vd = {};
             vd.vob = CurrentStaticVob();
             vd.visual = CurrentStaticVisual();
@@ -573,7 +575,9 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                      rs[D3DRENDERSTATE_ZFUNC], rs[D3DRENDERSTATE_ZWRITEENABLE], (void*)tex[0]);
             LightDumpDraw(v, fvf == 0x242 ? 32 : 24, nv, st);
         }
-        if (WorldFrameOnDraw(wd)) return D3D_OK;
+        bool taken;
+        { ProfileScope prof(kProfWorldDraw); taken = WorldFrameOnDraw(wd); }
+        if (taken) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;
     FvfLayout l;

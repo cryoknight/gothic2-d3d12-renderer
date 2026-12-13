@@ -13,6 +13,7 @@
 #include "vob_probe.h"
 #include "vob_mesh.h"
 #include "vob_frame.h"
+#include "frame_profile.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -23,6 +24,7 @@ DDraw* g_mainDD = nullptr;
 // Every present goes through here: Ctrl+Shift+F12 saves the frame. With [World] Source=engine a frame whose world
 // came from g2render is saved as <time>-engine.bmp and the next frame, forced to the stream's world, as
 // <time>-stream.bmp: the same camera within a frame, for tools/imgdiff.py.
+static size_t LiveTextureCount();
 static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
@@ -45,14 +47,20 @@ static void PresentFrame() {
         }
         if (pairHalf) s_pairStem.clear();
     }
-    rd::Present();
+    { ProfileScope p(kProfPresent); rd::Present(); }
     HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
-    TextureFeedFlush();   // [World] Source=engine: re-filled world textures go to g2render
-    VobFrameEndFrame();   // this frame's vob draws become the next packet's instances
-    MeshFeedFlush();      // and vob meshes requested this frame
-    DrawOriginOnFrame();
-    VobProbeOnFrame();
+    { ProfileScope p(kProfTexFeed); TextureFeedFlush(); }   // [World] Source=engine: re-filled world textures go to g2render
+    { ProfileScope p(kProfVobEnd); VobFrameEndFrame(); }    // this frame's vob draws become the next packet's instances
+    { ProfileScope p(kProfMeshFeed); MeshFeedFlush(); }     // and vob meshes requested this frame
+    { ProfileScope p(kProfDrawOrigin); DrawOriginOnFrame(); }
+    { ProfileScope p(kProfVobProbe); VobProbeOnFrame(); }
+    {   // session 1C-8: frame time grew over half an hour; which stage, and which container grows with it
+        char extra[160];
+        sprintf_s(extra, "textures %zu live %zu, meshes %zu, light positions %zu", TextureFeedTrackedCount(),
+                  LiveTextureCount(), MeshFeedCount(), LightPosCount());
+        ProfileFrame(extra);
+    }
     NoteForeground();   // after the frame is out: may wait (pause in the background) and dispatch the game's messages
 }
 
@@ -69,6 +77,7 @@ static void IdentityGamma(WORD g[3][256]) { for (int i = 0; i < 256; i++) g[0][i
 
 // Texture roots that hold pixels: the texture feed only reads surfaces still in this set.
 static std::unordered_set<Surface*> g_liveTextures;
+static size_t LiveTextureCount() { return g_liveTextures.size(); }
 
 // TexReader for the texture feed: all levels of a texture surface (the IDirectDrawSurface7* a zCTexture holds),
 // BC blocks as stored, other formats as D3DCOLOR.

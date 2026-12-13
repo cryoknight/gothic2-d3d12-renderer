@@ -9,6 +9,7 @@
 // Fills r->w/h/levels/fmt and *bytes (all levels, packed) from a surface; false if it holds no pixels yet.
 using TexReader = bool (*)(void* surface, TexRecord* r, std::vector<uint8_t>* bytes);
 void TextureFeedSetReader(TexReader reader);
+size_t TextureFeedTrackedCount();
 void TextureFeedReset();                     // forget tracked textures and what was sent
 void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses
 void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable

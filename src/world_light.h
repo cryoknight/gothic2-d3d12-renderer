@@ -7,6 +7,7 @@
 #pragma once
 #include <stdint.h>
 
+size_t LightPosCount();
 void LightReset();                                           // a new world: forget positions and tables
 void LightLearn(int set, int level, uint32_t argb);          // one sample for this frame
 void LightFrameEnd();                                        // fold this frame's samples into the tables

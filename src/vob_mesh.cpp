@@ -183,6 +183,8 @@ void MeshFeedFlushTo(uint8_t* region) {
     g_queue.erase(g_queue.begin(), g_queue.begin() + done);
 }
 
+size_t MeshFeedCount() { return g_meshes.size() + g_queue.size(); }
+
 void MeshFeedFlush() {
     size_t size = 0;
     uint8_t* blob = LinkBlob(&size);
