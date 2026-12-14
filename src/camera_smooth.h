@@ -5,10 +5,11 @@
 #pragma once
 #include <stdint.h>
 
-// Two-stage low-pass that never falls more than catchUp behind raw and snaps (restarts) on a jump > snap or a
-// pause (dt > 0.25 s). Removes ~90% of a 2.5 Hz step bounce at tau 0.2 s.
+// Elastic two-stage low-pass: follows at rate * (1 + (distance / scale)^3) per second, so differences the size of
+// the step bounce (~scale) are smoothed and anything larger is pulled back fast (mouse look, slopes, stopping).
+// Snaps (restarts) on a jump > snap or a pause (dt > 0.25 s); holds when dt == 0.
 struct Smooth2 { bool init; float a, b; };
-float Smooth2Step(Smooth2* s, float raw, float dt, float tau, float catchUp, float snap);
+float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap);
 
 // zMAT4 (row-major, column vectors: col 0 right, col 1 up, col 2 at, col 3 position). Pitch = asin(at.y), degrees.
 float CamPitchDeg(const float m[16]);

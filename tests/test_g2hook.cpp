@@ -209,26 +209,34 @@ static float HeightBob(float t) { return 150 + 1.0f * sinf(6.2831853f * 2.5f * t
 static void test_cam_smooth_removes_step_bob() {
     Smooth2 s = {};
     float pp = 0;
-    RunSmooth(&s, PitchBob, 6, 3, &pp, nullptr, 0.2f, 2, 10);
+    RunSmooth(&s, PitchBob, 6, 3, &pp, nullptr, 4, 0.5f, 10);
     printf("  pitch bounce 0.600 deg -> %.3f\n", pp);
     CHECK(pp <= 0.6f * 0.12f);
     Smooth2 h = {};
-    RunSmooth(&h, HeightBob, 6, 3, &pp, nullptr, 0.2f, 15, 150);
+    RunSmooth(&h, HeightBob, 6, 3, &pp, nullptr, 4, 1.5f, 150);
     CHECK(pp <= 2.0f * 0.12f);
 }
+static float MouseTilt(float t) { return t < 1 ? 0.0f : t < 2 ? 30 * (t - 1) : 30.0f; }   // 30 deg/s mouse look
 static void test_cam_smooth_catches_up() {
+    // session CB-3: the camera stayed tilted after slopes and lagged mouse look (up to 4 deg behind) - elastic now
     Smooth2 s = {};
     float worst = 0;
-    const float out = RunSmooth(&s, PitchStop, 2.5f, 9, nullptr, &worst, 0.2f, 2, 10);
-    CHECK(worst <= 4.0001f);                 // never more than 2 x catchUp behind
-    CHECK(fabsf(out - -14) <= 0.1f);         // settled 1.5 s after the change
+    RunSmooth(&s, MouseTilt, 2.5f, 9, nullptr, &worst, 4, 0.5f, 10);
+    printf("  30 deg/s mouse tilt: worst lag %.2f deg\n", worst);
+    CHECK(worst <= 1.2f);
+    Smooth2 t = {};
+    const float dt = 1.0f / 144;
+    for (int i = 0; i < 144; ++i) Smooth2Step(&t, -8, dt, 4, 0.5f, 10);
+    float out = 0;
+    for (int i = 0; i < 15; ++i) out = Smooth2Step(&t, -14, dt, 4, 0.5f, 10);   // a 6 deg change (stopping)
+    CHECK(fabsf(out - -14) <= 0.1f);         // back in place within ~0.1 s
 }
 static void test_cam_smooth_snaps() {
     Smooth2 s = {};
-    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 0.2f, 2, 10);
-    CHECK(Smooth2Step(&s, 30, 1.0f / 144, 0.2f, 2, 10) == 30);    // camera cut
-    CHECK(Smooth2Step(&s, 31, 1.0f / 144, 0.2f, 2, 10) != 31);    // smoothing again
-    CHECK(Smooth2Step(&s, -5, 1.0f, 0.2f, 2, 10) == -5);          // pause / alt-tab
+    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 4, 0.5f, 10);
+    CHECK(Smooth2Step(&s, 30, 1.0f / 144, 4, 0.5f, 10) == 30);    // camera cut
+    CHECK(Smooth2Step(&s, 31, 1.0f / 144, 4, 0.5f, 10) != 31);    // smoothing again
+    CHECK(Smooth2Step(&s, -5, 1.0f, 4, 0.5f, 10) == -5);          // pause / alt-tab
 }
 static float TiltDuringClimb(float t) { return t < 1 ? -8.0f : -8 + 20 * (t - 1); }   // 20 deg/s for 0.5 s
 static void test_cam_smooth_no_jolt_when_lagging() {
@@ -237,20 +245,20 @@ static void test_cam_smooth_no_jolt_when_lagging() {
     const float dt = 1.0f / 144;
     float prev = 0, prevV = 0, worstChange = 0;
     for (int i = 0; i < 144 * 2; ++i) {
-        const float t = i * dt, out = Smooth2Step(&s, t < 1.5f ? TiltDuringClimb(t) : 2.0f, dt, 0.2f, 2, 10);
+        const float t = i * dt, out = Smooth2Step(&s, t < 1.5f ? TiltDuringClimb(t) : 2.0f, dt, 4, 0.5f, 10);
         const float v = out - prev;
         if (i > 1 && fabsf(v - prevV) > worstChange) worstChange = fabsf(v - prevV);
         prev = out; prevV = v;
     }
     printf("  worst frame-to-frame change of tilt speed %.4f deg (raw 0.139)\n", worstChange);
-    CHECK(worstChange <= 0.03f);
+    CHECK(worstChange <= 0.139f / 2);         // smoother than the game's own camera at the start and end of the climb
 }
 static void test_cam_smooth_holds_when_no_time_passed() {
     // session CB-2: a frame with dt = 0 (coarse clock) was treated as a cut and jumped to the raw value
     Smooth2 s = {};
-    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 0.2f, 2, 10);
-    const float held = Smooth2Step(&s, -7, 1.0f / 144, 0.2f, 2, 10);
-    CHECK(Smooth2Step(&s, -6, 0, 0.2f, 2, 10) == held);
+    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 4, 0.5f, 10);
+    const float held = Smooth2Step(&s, -7, 1.0f / 144, 4, 0.5f, 10);
+    CHECK(Smooth2Step(&s, -6, 0, 4, 0.5f, 10) == held);
 }
 static void Yaw(float m[16], float yawDeg, float pitchDeg) {   // a camera pose: yaw about Y, then pitch
     const float y = yawDeg * 0.0174533f, p = pitchDeg * 0.0174533f;
