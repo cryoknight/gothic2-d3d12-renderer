@@ -6,16 +6,21 @@
 #include "g2_addresses.h"
 
 float Smooth2Step(Smooth2* s, float raw, float dt, float tau, float catchUp, float snap) {
-    if (!s->init || dt <= 0 || dt > 0.25f || fabsf(raw - s->b) > snap) {
+    if (!s->init || dt > 0.25f || fabsf(raw - s->b) > snap) {
         s->init = true;
         s->a = s->b = raw;
         return raw;
     }
-    const float k = 1 - expf(-dt / tau);
+    if (dt <= 0) return s->b;   // no time passed (two renders in one clock step): hold, never a cut
+    // The further behind, the faster it follows (soft catch-up): a hard clamp switches the follow speed on and
+    // off within one frame, which reads as choppy on climbs and slopes (session CB-2). 2 x catchUp stays a limit.
+    const float e = fabsf(raw - s->b) / catchUp;
+    const float k = 1 - expf(-dt / tau * (1 + e * e));
     s->a += (raw - s->a) * k;
     s->b += (s->a - s->b) * k;
-    if (fabsf(raw - s->a) > catchUp) s->a = raw - copysignf(catchUp, raw - s->a);
-    if (fabsf(raw - s->b) > catchUp) s->b = raw - copysignf(catchUp, raw - s->b);
+    const float lim = 2 * catchUp;
+    if (fabsf(raw - s->a) > lim) s->a = raw - copysignf(lim, raw - s->a);
+    if (fabsf(raw - s->b) > lim) s->b = raw - copysignf(lim, raw - s->b);
     return s->b;
 }
 
@@ -56,7 +61,7 @@ namespace {
 const float kTau = 0.2f;                 // s; removes ~90% of a 2.5 Hz step bounce
 const float kPitchCatch = 2, kPitchSnap = 10;     // degrees
 const float kHeightCatch = 15, kHeightSnap = 150; // cm
-struct Slot { uintptr_t vob; Smooth2 y, pitch; double last; };
+struct Slot { uintptr_t vob; Smooth2 y, pitch; long long last; };
 Slot g_slots[4];
 bool g_on = false;
 uint8_t* g_vob = nullptr;   // the vob changed by the current Before (null: nothing to restore)
@@ -92,15 +97,16 @@ void CameraSmoothEnable(bool on) {
 }
 bool CameraSmoothEnabled() { return g_on; }
 
-void CameraSmoothBefore(void* camera, double seconds) {
+void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
     if (!g_on || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
     Slot* s = SlotFor((uintptr_t)vob);
-    const float dt = s->last > 0 ? (float)(seconds - s->last) : 0;
-    s->last = seconds;
+    // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
+    const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
+    s->last = ticks;
     const float y = Smooth2Step(&s->y, m[7], dt, kTau, kHeightCatch, kHeightSnap);
     const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kTau, kPitchCatch, kPitchSnap);
     memcpy(g_raw, m, sizeof(m));

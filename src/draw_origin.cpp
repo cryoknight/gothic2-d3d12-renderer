@@ -37,9 +37,14 @@ bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void __fastcall D_WorldRender(void* self, void*, void* cam) {
-    const double now = ProfileNowMs() / 1000.0;
+    static LARGE_INTEGER freq = {}, start = {};
+    LARGE_INTEGER ticks;
+    QueryPerformanceCounter(&ticks);
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); start = ticks; }
+    // seconds since the first render, from an integer tick difference (D3D7 runs the FPU at 24-bit precision)
+    const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
     CameraTraceSample(cam, *(void* const*)g2::Var_Player, now);   // the game's own camera (snapshot CSV)
-    CameraSmoothBefore(cam, now);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
+    CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
     g_flag[(int)DrawPhase::World] = true;
     ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
     g_flag[(int)DrawPhase::World] = false;

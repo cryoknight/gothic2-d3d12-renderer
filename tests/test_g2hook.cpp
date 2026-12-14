@@ -220,7 +220,7 @@ static void test_cam_smooth_catches_up() {
     Smooth2 s = {};
     float worst = 0;
     const float out = RunSmooth(&s, PitchStop, 2.5f, 9, nullptr, &worst, 0.2f, 2, 10);
-    CHECK(worst <= 2.0001f);                 // never more than catchUp behind
+    CHECK(worst <= 4.0001f);                 // never more than 2 x catchUp behind
     CHECK(fabsf(out - -14) <= 0.1f);         // settled 1.5 s after the change
 }
 static void test_cam_smooth_snaps() {
@@ -229,6 +229,28 @@ static void test_cam_smooth_snaps() {
     CHECK(Smooth2Step(&s, 30, 1.0f / 144, 0.2f, 2, 10) == 30);    // camera cut
     CHECK(Smooth2Step(&s, 31, 1.0f / 144, 0.2f, 2, 10) != 31);    // smoothing again
     CHECK(Smooth2Step(&s, -5, 1.0f, 0.2f, 2, 10) == -5);          // pause / alt-tab
+}
+static float TiltDuringClimb(float t) { return t < 1 ? -8.0f : -8 + 20 * (t - 1); }   // 20 deg/s for 0.5 s
+static void test_cam_smooth_no_jolt_when_lagging() {
+    // session CB-2: climbing felt choppy - a hard clamp turns the follow speed on and off in one frame
+    Smooth2 s = {};
+    const float dt = 1.0f / 144;
+    float prev = 0, prevV = 0, worstChange = 0;
+    for (int i = 0; i < 144 * 2; ++i) {
+        const float t = i * dt, out = Smooth2Step(&s, t < 1.5f ? TiltDuringClimb(t) : 2.0f, dt, 0.2f, 2, 10);
+        const float v = out - prev;
+        if (i > 1 && fabsf(v - prevV) > worstChange) worstChange = fabsf(v - prevV);
+        prev = out; prevV = v;
+    }
+    printf("  worst frame-to-frame change of tilt speed %.4f deg (raw 0.139)\n", worstChange);
+    CHECK(worstChange <= 0.03f);
+}
+static void test_cam_smooth_holds_when_no_time_passed() {
+    // session CB-2: a frame with dt = 0 (coarse clock) was treated as a cut and jumped to the raw value
+    Smooth2 s = {};
+    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 0.2f, 2, 10);
+    const float held = Smooth2Step(&s, -7, 1.0f / 144, 0.2f, 2, 10);
+    CHECK(Smooth2Step(&s, -6, 0, 0.2f, 2, 10) == held);
 }
 static void Yaw(float m[16], float yawDeg, float pitchDeg) {   // a camera pose: yaw about Y, then pitch
     const float y = yawDeg * 0.0174533f, p = pitchDeg * 0.0174533f;
@@ -260,18 +282,19 @@ static void test_camera_smooth_restores_the_vob() {
     Yaw(m, 20, -8);
     memcpy(c.vob + 0x3C, m, sizeof(m));
     CameraSmoothEnable(true);
-    CameraSmoothBefore(c.cam, 1.0);          // first frame: snaps, unchanged
+    const long long f = 1000000;             // ticks per second
+    CameraSmoothBefore(c.cam, 5000000000LL, f);   // first frame: snaps, unchanged (a large tick count, as in game)
     CameraSmoothAfter();
     Yaw(m, 20, -8.3f); m[7] = 151;           // the head bounced
     memcpy(c.vob + 0x3C, m, sizeof(m));
-    CameraSmoothBefore(c.cam, 1.0 + 1.0 / 144);
+    CameraSmoothBefore(c.cam, 5000000000LL + f / 144, f);
     float seen[16];
     memcpy(seen, c.vob + 0x3C, sizeof(seen));
     CHECK(fabsf(seen[7] - 151) > 0.5f);                          // the render sees a smoothed height ...
     CHECK(fabsf(CamPitchDeg(seen) - -8.3f) > 0.1f);              // ... and pitch
     CameraSmoothAfter();
     CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);              // restored exactly afterwards
-    CameraSmoothBefore(c.cam, 1.0 + 2.0 / 144);
+    CameraSmoothBefore(c.cam, 5000000000LL + 2 * f / 144, f);
     float moved[16];
     Yaw(moved, 90, 0); moved[7] = 400;                           // the engine moved the camera during the render
     memcpy(c.vob + 0x3C, moved, sizeof(moved));
@@ -1581,6 +1604,8 @@ int main() {
     RUN(test_cam_smooth_removes_step_bob);
     RUN(test_cam_smooth_catches_up);
     RUN(test_cam_smooth_snaps);
+    RUN(test_cam_smooth_no_jolt_when_lagging);
+    RUN(test_cam_smooth_holds_when_no_time_passed);
     RUN(test_cam_set_pitch_keeps_right_and_position);
     RUN(test_camera_smooth_restores_the_vob);
     RUN(test_hang_report_timing);

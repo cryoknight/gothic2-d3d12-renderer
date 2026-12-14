@@ -18,6 +18,7 @@ void CamSetPitch(float m[16], float pitchDeg);
 void CameraSmoothEnable(bool on);
 bool CameraSmoothEnabled();
 // Around the original zCWorld::Render: Before smooths the camera vob, After restores it (only if the engine did not
-// write it in between). seconds = a steady clock.
-void CameraSmoothBefore(void* camera, double seconds);
+// write it in between). ticks = QueryPerformanceCounter: frame times are taken as integer tick differences, because
+// D3D7 runs the x87 FPU at 24-bit precision, where seconds-since-boot only move in 7.8 ms steps (session CB-2).
+void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond);
 void CameraSmoothAfter();
