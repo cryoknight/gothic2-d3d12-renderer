@@ -7,7 +7,15 @@
 enum class DrawPhase { Outside = 0, World = 1, Bsp = 2, Flush = 3 };   // innermost active phase wins (Flush > Bsp > World)
 constexpr int kDropModes = 7;
 
-void DrawOriginInstall(bool engineWorld, bool cameraSmooth);   // hooks the engine phases when [Debug] DrawOrigins or engineWorld                        // reads [Debug] DrawOrigins; hooks zCWorld::Render, zCBspTree::Render, the poly flush
+// Hooks zCBspTree::Render, the poly flush and (unless [Debug] EngineProbe owns it) zCWorld::Render when
+// [Debug] DrawOrigins, engineWorld or cameraSmooth ([Camera] SmoothVertical) asks for them.
+void DrawOriginInstall(bool engineWorld, bool cameraSmooth);
+// Whether the camera smoothing can run: some detour of zCWorld::Render calls WorldRenderCameraBegin/End -
+// the engine probe's when it owns the hook, ours when our hooks installed.
+bool CameraSmoothUsable(bool want, bool probeOwnsWorldRender, bool ownHooksOk);
+// Called around the original zCWorld::Render by whichever detour owns it: camera trace + smoothing.
+void WorldRenderCameraBegin(void* camera);
+void WorldRenderCameraEnd();
 bool DrawOriginsOn();
 bool NoteDrawOrigin(uint32_t fvf, int prim);     // counts the draw; true = drop it (current drop mode)
 void NoteDrawOriginFor(uint32_t fvf, int prim);  // the counting part (tests)

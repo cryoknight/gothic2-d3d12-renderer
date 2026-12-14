@@ -1,12 +1,14 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <math.h>
+#include <float.h>
 #include <string.h>
 #include "camera_smooth.h"
 #include "g2_addresses.h"
 
 float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap) {
-    if (!s->init || dt > 0.25f || fabsf(raw - s->b) > snap) {
+    if (!_finite(raw)) { s->init = false; return raw; }   // never store a NaN/inf: the next finite value snaps
+    if (!s->init || dt > 0.25f || !(fabsf(raw - s->b) <= snap)) {
         s->init = true;
         s->a = s->b = raw;
         return raw;
@@ -100,12 +102,15 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
+    for (float v : m)
+        if (!_finite(v)) return;   // a broken camera matrix: leave it to the engine this frame
     Slot* s = SlotFor((uintptr_t)vob);
     // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
     const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
     s->last = ticks;
     const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
     const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
+    if (!_finite(y) || !_finite(p)) return;
     memcpy(g_raw, m, sizeof(m));
     m[7] = y;
     CamSetPitch(m, p);

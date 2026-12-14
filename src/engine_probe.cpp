@@ -1,3 +1,4 @@
+#include "draw_origin.h"
 #include "engine_probe.h"
 #include "common.h"
 #include "g2_addresses.h"
@@ -196,7 +197,9 @@ void* t_render = nullptr; void* t_load = nullptr; void* t_dispose = nullptr;
 void* t_added = nullptr; void* t_removed = nullptr; void* t_anis = nullptr;
 
 void __fastcall D_Render(void* self, void*, void* cam) {
+    WorldRenderCameraBegin(cam);   // camera trace + [Camera] SmoothVertical (this detour owns zCWorld::Render)
     ((void(__thiscall*)(void*, void*))t_render)(self, cam);
+    WorldRenderCameraEnd();
     ProbeOnFrame(self);
 }
 int __fastcall D_LoadWorld(void* self, void*, void* name, int mode) {
