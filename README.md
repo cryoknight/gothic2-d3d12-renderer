@@ -30,6 +30,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
 | `[Debug]` | `InputTrace` | `1` (default), `0` | record the keys and mouse movement the game reads (snapshot `-camera.csv`); read-only |
+| `[Movement]` | `Diagonal` | `1` (default), `0` | holding forward (or back) together with strafe left/right runs diagonally: the hero turns 45 deg toward the combined direction with the normal run animation, and the camera keeps facing where you aim; also with a weapon drawn. Strafe alone still side-steps. Bindings are read from Gothic.ini `[KEYS]`. Needs the d3d12 mode and the 2.6 fix exe |
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
 | `[Debug]` | `DrawOrigins` | `0` (default), `1` | log which engine code issues each draw, and write the level's world mesh to `gothic_d3d12_world.bin` (read it with `tools/world_dump.py`) |
 | `[Debug]` | `VobProbe` | `0` (default), `1` | Phase 1C probe: hook static-mesh rendering, log how objects are drawn and lit, write up to 300 object meshes to `gothic_d3d12_vobmesh.bin` (read it with `tools/vobmesh_dump.py`); snapshot pairs gain `#vob` rows in `-light.csv` |

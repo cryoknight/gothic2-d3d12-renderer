@@ -23,3 +23,6 @@ bool CameraSmoothEnabled();
 // D3D7 runs the x87 FPU at 24-bit precision, where seconds-since-boot only move in 7.8 ms steps (session CB-2).
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond);
 void CameraSmoothAfter();
+// Diagonal running: the next CameraSmoothBefore also turns the camera by deg about the vertical line through
+// (pivotX, pivotZ) - the hero - so it faces the aim; restored by CameraSmoothAfter. Lasts one render.
+void CameraSetYawCorrection(float deg, float pivotX, float pivotZ);

@@ -21,6 +21,7 @@
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "input_trace.h"
+#include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
 #include "texture_feed.h"
@@ -432,6 +433,24 @@ static void test_camera_smooth_leaves_a_nan_camera_alone() {
     CameraSmoothEnable(false);
 }
 
+static void test_camera_yaw_correction_for_one_render() {
+    // diagonal running: the rendered camera is turned about the hero, then given back to the game
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};   // 300 behind (0, 0), facing +z
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);                     // works without [Camera] SmoothVertical too
+    CameraSetYawCorrection(-45, 0, 0);
+    CameraSmoothBefore(c.cam, 5000000000LL, 1000000);
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(fabsf(VobYawDeg(seen) + 45) < 0.01f);
+    CHECK(fabsf(sqrtf(seen[3] * seen[3] + seen[11] * seen[11]) - 300) < 0.01f && seen[7] == 150);
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);   // restored
+    CameraSmoothBefore(c.cam, 5000000000LL + 10000, 1000000);   // the correction lasts one render only
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
+    CameraSmoothAfter();
+}
 static void test_camera_smooth_usable_with_the_engine_probe() {
     // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
     CHECK(CameraSmoothUsable(true, true, true));
@@ -451,6 +470,156 @@ static void test_camera_smooth_only_in_the_hero_world() {
     CHECK(!WorldIsHeroWorld(&mainWorld, nullptr));     // no hero yet (menu): leave the camera alone
     CHECK(!WorldIsHeroWorld(nullptr, hero));
     CHECK(!WorldIsHeroWorld(&mainWorld, (void*)0x10)); // a bad hero pointer never faults
+}
+static void test_key_binding_parses_gothic_ini_codes() {
+    const KeyBinding up = ParseKeyBinding("16020d02");    // 0x0216 (not a key/button: ignored), 0x020D right mouse
+    CHECK(up.nDik == 0 && up.mouseMask == 2);
+    const KeyBinding sr = ParseKeyBinding("1d022000");    // 0x021D ignored, 0x0020 D
+    CHECK(sr.nDik == 1 && sr.dik[0] == 0x20 && sr.mouseMask == 0);
+    const KeyBinding w = ParseKeyBinding("c8001100");     // arrow up + W
+    CHECK(w.nDik == 2 && w.dik[0] == 0xC8 && w.dik[1] == 0x11);
+    CHECK(ParseKeyBinding("").nDik == 0 && ParseKeyBinding(nullptr).nDik == 0 && ParseKeyBinding("zz").nDik == 0);
+    bool down[256] = {};
+    CHECK(!KeyBindingHeld(sr, down, 0));
+    down[0x20] = true;
+    CHECK(KeyBindingHeld(sr, down, 0));
+    CHECK(KeyBindingHeld(up, down, 2) && !KeyBindingHeld(up, down, 1));
+}
+static void test_diagonal_target_offsets() {
+    CHECK(DiagonalTargetOffset({true, false, false, true}) == 45);
+    CHECK(DiagonalTargetOffset({true, false, true, false}) == -45);
+    CHECK(DiagonalTargetOffset({false, true, false, true}) == -45);
+    CHECK(DiagonalTargetOffset({false, true, true, false}) == 45);
+    CHECK(DiagonalTargetOffset({true, false, false, false}) == 0);
+    CHECK(DiagonalTargetOffset({false, false, false, true}) == 0);
+    CHECK(DiagonalTargetOffset({true, false, true, true}) == 0);    // both strafes: no direction
+    CHECK(DiagonalTargetOffset({true, true, false, true}) == 0);    // forward and back
+}
+// runs the controller like the game does: the hero turns by heroTurn, moves along his yaw, the camera trails
+static void RunDiag(DiagState* s, DiagIn* in, int frames, float* lastCorr, bool* hide) {
+    for (int i = 0; i < frames; ++i) {
+        const DiagOut o = DiagonalUpdate(s, *in);
+        in->heroYaw += o.heroTurn;
+        in->camYaw = in->heroYaw;   // the game's camera settles behind the hero
+        if (lastCorr) *lastCorr = o.camYawCorrection;
+        if (hide) *hide = o.hideStrafe;
+        const float r = in->heroYaw / 57.2957795f;
+        in->heroX += sinf(r) * 300 * in->dt;
+        in->heroZ += cosf(r) * 300 * in->dt;
+    }
+}
+static void test_diagonal_turns_hero_and_keeps_camera_on_aim() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144};
+    float corr = 0; bool hide = false;
+    RunDiag(&s, &in, 144, &corr, &hide);
+    CHECK(hide);
+    CHECK(fabsf(in.heroYaw - 55) < 0.5f);            // aim 10 + 45
+    CHECK(fabsf(in.camYaw + corr - 10) < 0.5f);       // rendered camera faces the aim
+    in.keys = {true, false, false, false};            // strafe released
+    RunDiag(&s, &in, 144, &corr, &hide);
+    CHECK(!hide);
+    CHECK(fabsf(in.heroYaw - 10) < 0.5f);
+    CHECK(fabsf(corr) < 0.5f);
+}
+static void test_diagonal_turn_is_smooth() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144};
+    RunDiag(&s, &in, 2, nullptr, nullptr);
+    float maxStep = 0;
+    for (int i = 0; i < 144; ++i) {
+        const float before = in.heroYaw;
+        RunDiag(&s, &in, 1, nullptr, nullptr);
+        maxStep = fmaxf(maxStep, fabsf(in.heroYaw - before));
+    }
+    CHECK(maxStep < 45.0f / 20);                       // spread over at least ~20 frames (0.14 s)
+    CHECK(maxStep > 0);
+}
+static void test_diagonal_off_with_weapon_or_standing() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, false, 0, 0, 0, 0, 1.0f / 144};   // weapon readied
+    bool hide = true;
+    RunDiag(&s, &in, 144, nullptr, &hide);
+    CHECK(!hide && fabsf(in.heroYaw) < 0.01f);
+    DiagState t = {};
+    DiagIn st = {{true, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144};
+    for (int i = 0; i < 30; ++i) {   // standing still (e.g. in a dialog): strafe hidden, but no turn until moving
+        const DiagOut o = DiagonalUpdate(&t, st);
+        CHECK(o.hideStrafe && o.heroTurn == 0);
+    }
+}
+static void test_diagonal_ignores_bad_frames() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144};
+    RunDiag(&s, &in, 144, nullptr, nullptr);
+    DiagIn bad = in; bad.dt = 0;
+    CHECK(DiagonalUpdate(&s, bad).heroTurn == 0);
+    bad = in; bad.heroYaw = NAN;
+    const DiagOut o = DiagonalUpdate(&s, bad);
+    CHECK(o.heroTurn == 0 && o.camYawCorrection == 0 && _finite(s.offset));
+}
+static void PutRec(uint8_t* r, uint32_t ofs, uint32_t data) { memset(r, 0, 16); memcpy(r, &ofs, 4); memcpy(r + 4, &data, 4); }
+static void test_strafe_filter_hides_and_restores_key() {
+    StrafeFilter f = {};
+    bool strafe[256] = {};
+    strafe[0x20] = true;
+    uint8_t buf[8 * 16];
+    PutRec(buf, 0x20, 0x80); PutRec(buf + 16, 0x11, 0x80);   // D down, W down
+    unsigned n = StrafeFilterEvents(&f, buf, 16, 2, 8, strafe, false);
+    CHECK(n == 2);   // not hidden: D passes (re-synthesised at the end)
+    bool sawD = false, sawW = false;
+    for (unsigned i = 0; i < n; ++i) { uint32_t o; memcpy(&o, buf + i * 16, 4); sawD |= o == 0x20; sawW |= o == 0x11; }
+    CHECK(sawD && sawW);
+    n = StrafeFilterEvents(&f, buf, 16, 0, 8, strafe, true);   // now hidden: the game gets D up
+    CHECK(n == 1);
+    uint32_t o, d; memcpy(&o, buf, 4); memcpy(&d, buf + 4, 4);
+    CHECK(o == 0x20 && (d & 0x80) == 0);
+    PutRec(buf, 0x20, 0x80);   // a repeat D down while hidden: dropped
+    CHECK(StrafeFilterEvents(&f, buf, 16, 1, 8, strafe, true) == 0);
+    n = StrafeFilterEvents(&f, buf, 16, 0, 8, strafe, false);  // shown again, D still really down: D down
+    memcpy(&o, buf, 4); memcpy(&d, buf + 4, 4);
+    CHECK(n == 1 && o == 0x20 && (d & 0x80));
+    PutRec(buf, 0x20, 0x00);   // D released while hidden: game had it down -> up passes once
+    StrafeFilterEvents(&f, buf, 16, 0, 8, strafe, true);
+    n = StrafeFilterEvents(&f, buf, 16, 1, 8, strafe, true);
+    CHECK(n == 0);   // the game already saw D up when it was hidden
+    CHECK(StrafeFilterEvents(&f, buf, 16, 0, 0, strafe, false) == 0);   // no room: nothing written
+    CHECK(StrafeFilterEvents(&f, nullptr, 16, 0, 8, strafe, true) == 0);
+}
+static void test_strafe_filter_passes_taps() {
+    // a quick side-step: D down and up inside one read, not hidden -> the game must see both
+    StrafeFilter f = {};
+    bool strafe[256] = {};
+    strafe[0x20] = true;
+    uint8_t buf[4 * 16];
+    PutRec(buf, 0x20, 0x80); PutRec(buf + 16, 0x20, 0x00);
+    CHECK(StrafeFilterEvents(&f, buf, 16, 2, 4, strafe, false) == 2);
+    uint32_t d0, d1; memcpy(&d0, buf + 4, 4); memcpy(&d1, buf + 20, 4);
+    CHECK((d0 & 0x80) && !(d1 & 0x80));
+}
+static void test_strafe_filter_waits_for_room() {
+    StrafeFilter f = {};
+    bool strafe[256] = {};
+    strafe[0x20] = true;
+    uint8_t buf[2 * 16];
+    PutRec(buf, 0x20, 0x80);
+    StrafeFilterEvents(&f, buf, 16, 1, 2, strafe, false);
+    PutRec(buf, 0x11, 0x80); PutRec(buf + 16, 0x12, 0x80);   // full buffer: the D up must wait
+    CHECK(StrafeFilterEvents(&f, buf, 16, 2, 2, strafe, true) == 2);
+    CHECK(StrafeFilterEvents(&f, buf, 16, 0, 2, strafe, true) == 1);
+    uint32_t o; memcpy(&o, buf, 4);
+    CHECK(o == 0x20);
+}
+static void test_yaw_rotation_helpers() {
+    float m[16] = {1, 0, 0, 100, 0, 1, 0, 50, 0, 0, 1, 200, 0, 0, 0, 1};   // facing +z: yaw 0
+    CHECK(fabsf(VobYawDeg(m)) < 1e-4f);
+    RotateYawDeg(m, 90);
+    CHECK(fabsf(VobYawDeg(m) - 90) < 1e-3f);           // now facing +x
+    CHECK(fabsf(m[2] - 1) < 1e-5f && m[3] == 100 && m[11] == 200);
+    float c[16] = {1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1, -100, 0, 0, 0, 1};    // 100 behind the pivot (0, 0), facing it
+    RotateAboutPivotYDeg(c, 90, 0, 0);
+    CHECK(fabsf(VobYawDeg(c) - 90) < 1e-3f);
+    CHECK(fabsf(c[3] + 100) < 1e-3f && fabsf(c[11]) < 1e-3f && c[7] == 5);   // still 100 behind, still facing it
 }
 static void test_hang_report_timing() {
     // second argument: how long the game has been in front (0 = in the background)
@@ -1767,7 +1936,18 @@ int main() {
     RUN(test_cam_smooth_recovers_from_nan);
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
     RUN(test_camera_smooth_usable_with_the_engine_probe);
+    RUN(test_camera_yaw_correction_for_one_render);
     RUN(test_camera_smooth_only_in_the_hero_world);
+    RUN(test_key_binding_parses_gothic_ini_codes);
+    RUN(test_diagonal_target_offsets);
+    RUN(test_diagonal_turns_hero_and_keeps_camera_on_aim);
+    RUN(test_diagonal_turn_is_smooth);
+    RUN(test_diagonal_off_with_weapon_or_standing);
+    RUN(test_diagonal_ignores_bad_frames);
+    RUN(test_strafe_filter_hides_and_restores_key);
+    RUN(test_strafe_filter_passes_taps);
+    RUN(test_strafe_filter_waits_for_room);
+    RUN(test_yaw_rotation_helpers);
     RUN(test_hang_report_timing);
     RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);

@@ -16,3 +16,6 @@ void InputNoteKeyboardEvents(const void* data, unsigned objSize, unsigned count)
 void InputNoteMouseState(const void* state, unsigned size);                     // DIMOUSESTATE / DIMOUSESTATE2
 void InputNoteMouseEvents(const void* data, unsigned objSize, unsigned count);
 InputFrame InputTake();
+// The real state now (before any filtering): keys by DIK code, mouse buttons (bit n = button n).
+const bool* InputKeysDown();
+uint8_t InputMouseButtons();

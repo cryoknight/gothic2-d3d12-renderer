@@ -16,6 +16,7 @@
 #include "world_frame.h"
 #include "camera_trace.h"
 #include "camera_smooth.h"
+#include "diagonal.h"
 #include "frame_profile.h"
 
 namespace {
@@ -79,6 +80,55 @@ bool WorldIsHeroWorld(const void* world, const void* hero) {
     __try { home = *(const void* const*)((const uint8_t*)hero + g2::Vob_HomeWorld); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     return home == world;
 }
+static bool s_diagOn = false;
+static KeyBinding s_kFwd, s_kBack, s_kLeft, s_kRight;
+static DiagState s_diag;
+void DiagonalRunEnable(bool on) {
+    s_diagOn = on;
+    if (!on) return;
+    const wchar_t* names[4] = {L"keyUp", L"keyDown", L"keyStrafeLeft", L"keyStrafeRight"};
+    KeyBinding* out[4] = {&s_kFwd, &s_kBack, &s_kLeft, &s_kRight};
+    const std::wstring ini = std::wstring(ModuleDir()) + L"Gothic.ini";
+    bool strafe[256] = {};
+    for (int i = 0; i < 4; ++i) {
+        wchar_t w[64] = {};
+        GetPrivateProfileStringW(L"KEYS", names[i], L"", w, 64, ini.c_str());
+        char a[64] = {};
+        for (int k = 0; k < 63 && w[k]; ++k) a[k] = (char)w[k];
+        *out[i] = ParseKeyBinding(a);
+        Log("movement: %ls = %s (%d keys, mouse buttons %02X)", names[i], a, out[i]->nDik, out[i]->mouseMask);
+    }
+    for (const KeyBinding* b : {&s_kLeft, &s_kRight})
+        for (int k = 0; k < b->nDik; ++k) strafe[b->dik[k]] = true;
+    InputHookSetStrafeKeys(strafe);
+    Log("movement: diagonal running on");
+}
+// One hero-world frame: hide strafe while forward/back + strafe are held, turn the hero toward the summed direction,
+// turn the rendered camera back to the aim (applied by CameraSmoothBefore).
+static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq) {
+    static long long last = 0;
+    const float dt = last > 0 && freq > 0 ? (float)(ticks - last) / (float)freq : 0.0f;
+    last = ticks;
+    float h[16], c[16];
+    __try {
+        memcpy(h, (const uint8_t*)hero + g2::Vob_TrafoObjToWorld, sizeof(h));
+        const uint8_t* cv = *(const uint8_t* const*)((const uint8_t*)cam + g2::Cam_ConnectedVob);
+        if (!cv) return;
+        memcpy(c, cv + g2::Vob_TrafoObjToWorld, sizeof(c));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    const bool* keys = InputKeysDown();
+    const uint8_t mb = InputMouseButtons();
+    DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
+                  KeyBindingHeld(s_kRight, keys, mb)},
+                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt};
+    const DiagOut o = DiagonalUpdate(&s_diag, in);
+    InputHookHideStrafe(o.hideStrafe);
+    if (o.heroTurn != 0) {
+        RotateYawDeg(h, o.heroTurn);
+        __try { memcpy((uint8_t*)hero + g2::Vob_TrafoObjToWorld, h, sizeof(h)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    if (o.camYawCorrection != 0) CameraSetYawCorrection(o.camYawCorrection, h[3], h[11]);
+}
 static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
 void WorldRenderCameraBegin(void* world, void* cam) {
     void* hero = nullptr;
@@ -94,16 +144,17 @@ void WorldRenderCameraBegin(void* world, void* cam) {
     InputHookPoll();
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
     CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
+    if (s_diagOn && hero && cam) DiagonalFrame(hero, cam, ticks.QuadPart, freq.QuadPart);   // [Movement] Diagonal
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
 void WorldRenderCameraEnd() {
     if (s_camOn) CameraSmoothAfter();
     s_camOn = false;
 }
-void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
+void DrawOriginInstall(bool engineWorld, bool cameraSmooth, bool diagonal) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     g_engineWorld = engineWorld;
-    if (!g_on && !engineWorld && !cameraSmooth) return;
+    if (!g_on && !engineWorld && !cameraSmooth && !diagonal) return;
     bool probe = IniInt("Debug", "EngineProbe", 1) != 0;   // the probe owns the zCWorld::Render hook
     HookSpec hooks[] = {
         {g2::zCBspTree_Render, (void*)&D_BspRender, g2::zCBspTree_Render_prologue, sizeof(g2::zCBspTree_Render_prologue), &t_bsp, "zCBspTree::Render"},
@@ -112,6 +163,7 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
     };
     bool ok = InstallHookSet(hooks, probe ? 2 : 3);
     CameraSmoothEnable(CameraSmoothUsable(cameraSmooth, probe, ok));
+    if (diagonal) DiagonalRunEnable(CameraSmoothUsable(true, probe, ok));   // same zCWorld::Render detours
     if (cameraSmooth) Log("camera: step bounce smoothing %s%s", CameraSmoothEnabled() ? "on" : "OFF (hooks not installed)",
                           CameraSmoothEnabled() && probe ? " (via the engine probe's zCWorld::Render)" : "");
     Log("origins: %s, hooks %s%s%s", g_on ? "on" : "off", ok ? "installed" : "NOT installed",

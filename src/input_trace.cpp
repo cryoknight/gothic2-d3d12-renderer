@@ -63,3 +63,6 @@ InputFrame InputTake() {
     g_dx = g_dy = 0;
     return f;
 }
+
+const bool* InputKeysDown() { return g_down; }
+uint8_t InputMouseButtons() { return g_buttons; }

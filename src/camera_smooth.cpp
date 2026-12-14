@@ -5,6 +5,7 @@
 #include <string.h>
 #include "camera_smooth.h"
 #include "g2_addresses.h"
+#include "diagonal.h"
 
 float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap) {
     if (!_finite(raw)) { s->init = false; return raw; }   // never store a NaN/inf: the next finite value snaps
@@ -96,24 +97,34 @@ void CameraSmoothEnable(bool on) {
 }
 bool CameraSmoothEnabled() { return g_on; }
 
+namespace { float g_yawDeg = 0, g_yawPx = 0, g_yawPz = 0; }
+void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
+    if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
+    g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
+}
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
-    if (!g_on || !camera) return;
+    const float yaw = g_yawDeg;
+    g_yawDeg = 0;   // one render only
+    if ((!g_on && yaw == 0) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
     for (float v : m)
         if (!_finite(v)) return;   // a broken camera matrix: leave it to the engine this frame
-    Slot* s = SlotFor((uintptr_t)vob);
-    // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
-    const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
-    s->last = ticks;
-    const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
-    const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
-    if (!_finite(y) || !_finite(p)) return;
     memcpy(g_raw, m, sizeof(m));
-    m[7] = y;
-    CamSetPitch(m, p);
+    if (g_on) {
+        Slot* s = SlotFor((uintptr_t)vob);
+        // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
+        const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
+        s->last = ticks;
+        const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
+        const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
+        if (!_finite(y) || !_finite(p)) return;
+        m[7] = y;
+        CamSetPitch(m, p);
+    }
+    if (yaw != 0) RotateAboutPivotYDeg(m, yaw, g_yawPx, g_yawPz);   // diagonal running: face the aim
     if (memcmp(m, g_raw, sizeof(m)) == 0) return;
     memcpy(g_set, m, sizeof(m));
     if (WriteVob(vob, m)) g_vob = vob;
