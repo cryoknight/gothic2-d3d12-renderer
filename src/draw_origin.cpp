@@ -12,6 +12,8 @@
 #include "world_dump.h"
 #include "world_extract.h"
 #include "world_frame.h"
+#include "camera_trace.h"
+#include "frame_profile.h"
 
 namespace {
 struct Key {
@@ -34,6 +36,7 @@ bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void __fastcall D_WorldRender(void* self, void*, void* cam) {
+    CameraTraceSample(cam, *(void* const*)g2::Var_Player, ProfileNowMs() / 1000.0);   // camera bob work (snapshot CSV)
     g_flag[(int)DrawPhase::World] = true;
     ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
     g_flag[(int)DrawPhase::World] = false;

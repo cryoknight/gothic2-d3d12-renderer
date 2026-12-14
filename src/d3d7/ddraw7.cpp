@@ -14,6 +14,7 @@
 #include "vob_mesh.h"
 #include "vob_frame.h"
 #include "frame_profile.h"
+#include "camera_trace.h"
 #include <unordered_set>
 #include <algorithm>
 #include <set>
@@ -39,11 +40,16 @@ static void PresentFrame() {
             else if (engine) {
                 s_pairStem = SnapshotStem();
                 const std::wstring engineBmp = SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
-                if (!engineBmp.empty())   // the stream frame that follows also dumps how the engine lit each sampled vertex
+                if (!engineBmp.empty()) {   // the stream frame that follows also dumps how the engine lit each sampled vertex
                     LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
+                    CameraTraceWrite((engineBmp.substr(0, engineBmp.size() - 11) + L"-camera.csv").c_str());
+                }
                 VobProbeDumpMeshes();   // [Debug] VobProbe: the meshes seen so far (once)
                 WorldFrameForceStreamOnce();
-            } else SaveSnapshot(px.data(), w, h);
+            } else {
+                const std::wstring bmp = SaveSnapshot(px.data(), w, h);
+                if (!bmp.empty()) CameraTraceWrite((bmp.substr(0, bmp.size() - 4) + L"-camera.csv").c_str());
+            }
         }
         if (pairHalf) s_pairStem.clear();
     }

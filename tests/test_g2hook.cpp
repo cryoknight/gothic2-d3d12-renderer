@@ -14,6 +14,7 @@
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
+#include "camera_trace.h"
 #include "frame_profile.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
@@ -151,6 +152,40 @@ static void test_code_return_candidates_keep_only_the_range() {
     CHECK(CodeReturnCandidates(stack, 7, 0x00401000, 0x00410000, out, 2) == 2);
     CHECK(out[0] == 0x00401000 && out[1] == 0x0040FFFF);   // in order, end exclusive, capped at max
     CHECK(CodeReturnCandidates(stack, 7, 0x00500000, 0x00600000, out, 2) == 0);
+}
+
+// ---- camera trace (camera bob work: what the camera really does while walking)
+struct FakeCamera {
+    alignas(4) uint8_t cam[0x930] = {};
+    alignas(4) uint8_t vob[0x120] = {};
+    FakeCamera() { const uint32_t v = (uint32_t)(uintptr_t)vob; memcpy(cam + 0x920, &v, 4); }
+    void Pose(float x, float y, float z, float atY) {
+        float t[16] = {1, 0, 0, x,  0, 1, atY, y,  0, 0, 1, z,  0, 0, 0, 1};
+        memcpy(vob + 0x3C, t, sizeof(t));
+    }
+};
+static void test_camera_trace_reads_camera_vob() {
+    FakeCamera c;
+    c.Pose(10, 175.5f, -30, -0.25f);
+    CameraTraceReset();
+    CHECK(CameraTraceSample(c.cam, nullptr, 1.5));
+    std::string csv = CameraTraceCsv();
+    CHECK(csv.find("t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob") == 0);
+    CHECK(csv.find("1.50000,10.00,175.50,-30.00,0.0000,-0.2500,1.0000,0.0000,1.0000,0.0000,,") != std::string::npos);
+    uint8_t* none[1] = {nullptr};   // a camera without a connected vob is skipped
+    alignas(4) uint8_t empty[0x930] = {};
+    CHECK(!CameraTraceSample(empty, nullptr, 2.0));
+    (void)none;
+}
+static void test_camera_trace_keeps_last_samples() {
+    FakeCamera c;
+    CameraTraceReset();
+    for (int i = 0; i < kCameraTraceSamples + 100; ++i) { c.Pose(0, (float)i, 0, 0); CameraTraceSample(c.cam, nullptr, i * 0.01); }
+    std::string csv = CameraTraceCsv();
+    size_t rows = 0;
+    for (char ch : csv) rows += ch == '\n';
+    CHECK(rows == (size_t)kCameraTraceSamples + 1);              // header + the last samples
+    CHECK(csv.find(",100.00,") != std::string::npos && csv.find(",99.00,") == std::string::npos);
 }
 
 static void test_hang_report_timing() {
@@ -1449,6 +1484,8 @@ int main() {
     RUN(test_missing_exports_fail_cleanly);
     RUN(test_profile_line_averages_per_frame);
     RUN(test_code_return_candidates_keep_only_the_range);
+    RUN(test_camera_trace_reads_camera_vob);
+    RUN(test_camera_trace_keeps_last_samples);
     RUN(test_hang_report_timing);
     RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);
