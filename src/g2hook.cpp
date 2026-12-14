@@ -64,7 +64,7 @@ static void InitOnce() {
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
     Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
-    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld);   // [Debug] DrawOrigins
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0);   // [Debug] DrawOrigins
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);

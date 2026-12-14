@@ -15,6 +15,7 @@
 #include "exports_resolve.h"
 #include "crash_log.h"
 #include "camera_trace.h"
+#include "camera_smooth.h"
 #include "frame_profile.h"
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
@@ -186,6 +187,97 @@ static void test_camera_trace_keeps_last_samples() {
     for (char ch : csv) rows += ch == '\n';
     CHECK(rows == (size_t)kCameraTraceSamples + 1);              // header + the last samples
     CHECK(csv.find(",100.00,") != std::string::npos && csv.find(",99.00,") == std::string::npos);
+}
+
+// ---- camera bob removal (camera_smooth)
+static float RunSmooth(Smooth2* s, float (*raw)(float), float seconds, float settle, float* pp, float* worst,
+                       float tau, float catchUp, float snap) {
+    const float dt = 1.0f / 144;
+    float lo = 1e9f, hi = -1e9f, out = 0;
+    for (float t = 0; t < seconds; t += dt) {
+        out = Smooth2Step(s, raw(t), dt, tau, catchUp, snap);
+        if (worst && fabsf(out - raw(t)) > *worst) *worst = fabsf(out - raw(t));
+        if (t >= settle) { lo = out < lo ? out : lo; hi = out > hi ? out : hi; }
+    }
+    if (pp) *pp = hi - lo;
+    return out;
+}
+static float PitchBob(float t) { return -8 + 0.3f * sinf(6.2831853f * 2.5f * t); }
+static float PitchStop(float t) { return t < 1 ? -8.0f : -14.0f; }
+static float HeightBob(float t) { return 150 + 1.0f * sinf(6.2831853f * 2.5f * t); }
+
+static void test_cam_smooth_removes_step_bob() {
+    Smooth2 s = {};
+    float pp = 0;
+    RunSmooth(&s, PitchBob, 6, 3, &pp, nullptr, 0.2f, 2, 10);
+    printf("  pitch bounce 0.600 deg -> %.3f\n", pp);
+    CHECK(pp <= 0.6f * 0.12f);
+    Smooth2 h = {};
+    RunSmooth(&h, HeightBob, 6, 3, &pp, nullptr, 0.2f, 15, 150);
+    CHECK(pp <= 2.0f * 0.12f);
+}
+static void test_cam_smooth_catches_up() {
+    Smooth2 s = {};
+    float worst = 0;
+    const float out = RunSmooth(&s, PitchStop, 2.5f, 9, nullptr, &worst, 0.2f, 2, 10);
+    CHECK(worst <= 2.0001f);                 // never more than catchUp behind
+    CHECK(fabsf(out - -14) <= 0.1f);         // settled 1.5 s after the change
+}
+static void test_cam_smooth_snaps() {
+    Smooth2 s = {};
+    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 0.2f, 2, 10);
+    CHECK(Smooth2Step(&s, 30, 1.0f / 144, 0.2f, 2, 10) == 30);    // camera cut
+    CHECK(Smooth2Step(&s, 31, 1.0f / 144, 0.2f, 2, 10) != 31);    // smoothing again
+    CHECK(Smooth2Step(&s, -5, 1.0f, 0.2f, 2, 10) == -5);          // pause / alt-tab
+}
+static void Yaw(float m[16], float yawDeg, float pitchDeg) {   // a camera pose: yaw about Y, then pitch
+    const float y = yawDeg * 0.0174533f, p = pitchDeg * 0.0174533f;
+    const float at[3] = {sinf(y) * cosf(p), sinf(p), cosf(y) * cosf(p)};
+    const float right[3] = {cosf(y), 0, -sinf(y)};
+    const float up[3] = {at[1] * right[2] - at[2] * right[1], at[2] * right[0] - at[0] * right[2], at[0] * right[1] - at[1] * right[0]};
+    for (int k = 0; k < 3; ++k) { m[k * 4 + 0] = right[k]; m[k * 4 + 1] = up[k]; m[k * 4 + 2] = at[k]; }
+    m[3] = 10; m[7] = 150; m[11] = -20; m[12] = m[13] = m[14] = 0; m[15] = 1;
+}
+static void test_cam_set_pitch_keeps_right_and_position() {
+    float m[16], o[16];
+    Yaw(m, 35, -8);
+    memcpy(o, m, sizeof(m));
+    CHECK(fabsf(CamPitchDeg(m) - -8) < 0.01f);
+    CamSetPitch(m, -11.5f);
+    CHECK(fabsf(CamPitchDeg(m) - -11.5f) < 0.01f);
+    for (int k = 0; k < 3; ++k) { CHECK(fabsf(m[k * 4] - o[k * 4]) < 1e-5f); CHECK(m[k * 4 + 3] == o[k * 4 + 3]); }
+    float dot = 0, la = 0, lu = 0;
+    for (int k = 0; k < 3; ++k) { dot += m[k * 4 + 1] * m[k * 4 + 2]; la += m[k * 4 + 2] * m[k * 4 + 2]; lu += m[k * 4 + 1] * m[k * 4 + 1]; }
+    CHECK(fabsf(dot) < 1e-4f && fabsf(la - 1) < 1e-4f && fabsf(lu - 1) < 1e-4f);
+    Yaw(m, 35, -8);
+    float a = 0;
+    for (int k = 0; k < 3; ++k) a += m[k * 4 + 2] * o[k * 4 + 2];
+    CHECK(fabsf(a - 1) < 1e-5f);             // yaw untouched: same at as the original pose
+}
+static void test_camera_smooth_restores_the_vob() {
+    FakeCamera c;
+    float m[16];
+    Yaw(m, 20, -8);
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(true);
+    CameraSmoothBefore(c.cam, 1.0);          // first frame: snaps, unchanged
+    CameraSmoothAfter();
+    Yaw(m, 20, -8.3f); m[7] = 151;           // the head bounced
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothBefore(c.cam, 1.0 + 1.0 / 144);
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(fabsf(seen[7] - 151) > 0.5f);                          // the render sees a smoothed height ...
+    CHECK(fabsf(CamPitchDeg(seen) - -8.3f) > 0.1f);              // ... and pitch
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);              // restored exactly afterwards
+    CameraSmoothBefore(c.cam, 1.0 + 2.0 / 144);
+    float moved[16];
+    Yaw(moved, 90, 0); moved[7] = 400;                           // the engine moved the camera during the render
+    memcpy(c.vob + 0x3C, moved, sizeof(moved));
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);      // its write is kept
+    CameraSmoothEnable(false);
 }
 
 static void test_hang_report_timing() {
@@ -1486,6 +1578,11 @@ int main() {
     RUN(test_code_return_candidates_keep_only_the_range);
     RUN(test_camera_trace_reads_camera_vob);
     RUN(test_camera_trace_keeps_last_samples);
+    RUN(test_cam_smooth_removes_step_bob);
+    RUN(test_cam_smooth_catches_up);
+    RUN(test_cam_smooth_snaps);
+    RUN(test_cam_set_pitch_keeps_right_and_position);
+    RUN(test_camera_smooth_restores_the_vob);
     RUN(test_hang_report_timing);
     RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);
