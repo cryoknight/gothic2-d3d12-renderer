@@ -1,0 +1,25 @@
+// Camera bob removal ([Camera] SmoothVertical, default 1). The game's camera aims at the player's head, which
+// bounces ~3 cm per step, so the view tilts ~0.2 deg per step (camera trace, 2026-12-13). For the duration of
+// zCWorld::Render (which builds the view from the camera vob) the vob's height and pitch are replaced by smoothed
+// values and restored afterwards, so game logic, AI and sound never see them.
+#pragma once
+#include <stdint.h>
+
+// Elastic two-stage low-pass: follows at rate * (1 + (distance / scale)^3) per second, so differences the size of
+// the step bounce (~scale) are smoothed and anything larger is pulled back fast (mouse look, slopes, stopping).
+// Snaps (restarts) on a jump > snap or a pause (dt > 0.25 s); holds when dt == 0.
+struct Smooth2 { bool init; float a, b; };
+float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap);
+
+// zMAT4 (row-major, column vectors: col 0 right, col 1 up, col 2 at, col 3 position). Pitch = asin(at.y), degrees.
+float CamPitchDeg(const float m[16]);
+// Rotates up and at about the right axis so the pitch becomes pitchDeg; right and position unchanged.
+void CamSetPitch(float m[16], float pitchDeg);
+
+void CameraSmoothEnable(bool on);
+bool CameraSmoothEnabled();
+// Around the original zCWorld::Render: Before smooths the camera vob, After restores it (only if the engine did not
+// write it in between). ticks = QueryPerformanceCounter: frame times are taken as integer tick differences, because
+// D3D7 runs the x87 FPU at 24-bit precision, where seconds-since-boot only move in 7.8 ms steps (session CB-2).
+void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond);
+void CameraSmoothAfter();

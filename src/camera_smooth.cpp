@@ -1,0 +1,124 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <math.h>
+#include <string.h>
+#include "camera_smooth.h"
+#include "g2_addresses.h"
+
+float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap) {
+    if (!s->init || dt > 0.25f || fabsf(raw - s->b) > snap) {
+        s->init = true;
+        s->a = s->b = raw;
+        return raw;
+    }
+    if (dt <= 0) return s->b;   // no time passed (two renders in one clock step): hold, never a cut
+    // Elastic (session CB-3): the further behind, the faster it follows, continuously - no clamp that switches the
+    // follow speed within one frame (CB-2: choppy climbs), no slow tail after slopes or mouse look (CB-3).
+    const float e = fabsf(raw - s->b) / scale;
+    const float k = 1 - expf(-dt * rate * (1 + e * e * e));
+    s->a += (raw - s->a) * k;
+    s->b += (s->a - s->b) * k;
+    return s->b;
+}
+
+static const float kDeg = 57.2957795f;
+
+float CamPitchDeg(const float m[16]) {
+    float y = m[6];
+    y = y > 1 ? 1 : y < -1 ? -1 : y;
+    return asinf(y) * kDeg;
+}
+
+// Rodrigues about the (unit) right axis; up and at are perpendicular to it, so v' = v cos d + (r x v) sin d.
+static void RotateAboutRight(float m[16], float d) {
+    const float r[3] = {m[0], m[4], m[8]};
+    const float c = cosf(d), s = sinf(d);
+    for (int col = 1; col <= 2; ++col) {
+        const float v[3] = {m[col], m[4 + col], m[8 + col]};
+        const float x[3] = {r[1] * v[2] - r[2] * v[1], r[2] * v[0] - r[0] * v[2], r[0] * v[1] - r[1] * v[0]};
+        for (int k = 0; k < 3; ++k) m[k * 4 + col] = v[k] * c + x[k] * s;
+    }
+}
+
+void CamSetPitch(float m[16], float pitchDeg) {
+    const float d = (pitchDeg - CamPitchDeg(m)) / kDeg;
+    if (fabsf(d) < 1e-7f) return;
+    float t[16];
+    memcpy(t, m, sizeof(t));
+    RotateAboutRight(t, d);
+    // the sign of the rotation depends on the matrix handedness: keep whichever direction reaches the target
+    if (fabsf(CamPitchDeg(t) - pitchDeg) > fabsf(CamPitchDeg(m) - pitchDeg)) {
+        memcpy(t, m, sizeof(t));
+        RotateAboutRight(t, -d);
+    }
+    memcpy(m, t, sizeof(t));
+}
+
+namespace {
+const float kRate = 4;                            // per second, for differences the size of the step bounce
+const float kPitchScale = 0.5f, kPitchSnap = 10;  // degrees (step bounce ~0.15-0.3)
+const float kHeightScale = 1.5f, kHeightSnap = 150; // cm (step bounce < 1)
+struct Slot { uintptr_t vob; Smooth2 y, pitch; long long last; };
+Slot g_slots[4];
+bool g_on = false;
+uint8_t* g_vob = nullptr;   // the vob changed by the current Before (null: nothing to restore)
+float g_raw[16], g_set[16];
+
+bool ReadVob(void* camera, uint8_t** vob, float m[16]) {
+    __try {
+        *vob = *(uint8_t* const*)((const uint8_t*)camera + g2::Cam_ConnectedVob);
+        if (!*vob) return false;
+        memcpy(m, *vob + g2::Vob_TrafoObjToWorld, 16 * sizeof(float));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool WriteVob(uint8_t* vob, const float m[16]) {
+    __try { memcpy(vob + g2::Vob_TrafoObjToWorld, m, 16 * sizeof(float)); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+Slot* SlotFor(uintptr_t vob) {
+    Slot* oldest = &g_slots[0];
+    for (Slot& s : g_slots) {
+        if (s.vob == vob) return &s;
+        if (s.last < oldest->last) oldest = &s;
+    }
+    *oldest = Slot{vob, {}, {}, 0};
+    return oldest;
+}
+}  // namespace
+
+void CameraSmoothEnable(bool on) {
+    g_on = on;
+    g_vob = nullptr;
+    for (Slot& s : g_slots) s = Slot{};
+}
+bool CameraSmoothEnabled() { return g_on; }
+
+void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
+    g_vob = nullptr;
+    if (!g_on || !camera) return;
+    uint8_t* vob = nullptr;
+    float m[16];
+    if (!ReadVob(camera, &vob, m)) return;
+    Slot* s = SlotFor((uintptr_t)vob);
+    // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
+    const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
+    s->last = ticks;
+    const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
+    const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
+    memcpy(g_raw, m, sizeof(m));
+    m[7] = y;
+    CamSetPitch(m, p);
+    if (memcmp(m, g_raw, sizeof(m)) == 0) return;
+    memcpy(g_set, m, sizeof(m));
+    if (WriteVob(vob, m)) g_vob = vob;
+}
+
+void CameraSmoothAfter() {
+    if (!g_vob) return;
+    uint8_t* vob = g_vob;
+    g_vob = nullptr;
+    float now[16];
+    __try { memcpy(now, vob + g2::Vob_TrafoObjToWorld, sizeof(now)); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (memcmp(now, g_set, sizeof(now)) == 0) WriteVob(vob, g_raw);   // untouched by the engine: give it back
+}
