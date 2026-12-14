@@ -311,6 +311,47 @@ static void test_camera_smooth_restores_the_vob() {
     CameraSmoothEnable(false);
 }
 
+static void test_cam_smooth_recovers_from_nan() {
+    // final review I2: a NaN from the engine must not stick in the filter (NaN never compares > snap)
+    Smooth2 s = {};
+    RunSmooth(&s, PitchBob, 1, 9, nullptr, nullptr, 4, 0.5f, 10);
+    const float nan = sqrtf(-1.0f);
+    CHECK(isnan(Smooth2Step(&s, nan, 1.0f / 144, 4, 0.5f, 10)));    // passed through, not stored
+    CHECK(Smooth2Step(&s, 12, 1.0f / 144, 4, 0.5f, 10) == 12);      // next finite value: snaps, filter is clean
+    CHECK(Smooth2Step(&s, 12.2f, 1.0f / 144, 4, 0.5f, 10) != 12.2f); // and smooths again
+}
+static void test_camera_smooth_leaves_a_nan_camera_alone() {
+    FakeCamera c;
+    float m[16];
+    Yaw(m, 20, -8);
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(true);
+    const long long f = 1000000;
+    CameraSmoothBefore(c.cam, 5000000000LL, f);
+    CameraSmoothAfter();
+    m[7] = sqrtf(-1.0f);                                          // the engine handed us a broken camera
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothBefore(c.cam, 5000000000LL + f / 144, f);
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);              // not written
+    CameraSmoothAfter();
+    Yaw(m, 20, -8.3f); m[7] = 151;
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothBefore(c.cam, 5000000000LL + 2 * f / 144, f);
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(seen[7] == seen[7] && fabsf(seen[7] - 151) < 200);    // finite afterwards
+    CameraSmoothAfter();
+    CameraSmoothEnable(false);
+}
+
+static void test_camera_smooth_usable_with_the_engine_probe() {
+    // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
+    CHECK(CameraSmoothUsable(true, true, true));
+    CHECK(CameraSmoothUsable(true, true, false));   // the probe's detour still calls the smoothing
+    CHECK(CameraSmoothUsable(true, false, true));
+    CHECK(!CameraSmoothUsable(true, false, false));
+    CHECK(!CameraSmoothUsable(false, true, true));
+}
 static void test_hang_report_timing() {
     // second argument: how long the game has been in front (0 = in the background)
     CHECK(!HangReportDue(4999, 99999, 0));
@@ -1616,6 +1657,9 @@ int main() {
     RUN(test_cam_smooth_holds_when_no_time_passed);
     RUN(test_cam_set_pitch_keeps_right_and_position);
     RUN(test_camera_smooth_restores_the_vob);
+    RUN(test_cam_smooth_recovers_from_nan);
+    RUN(test_camera_smooth_leaves_a_nan_camera_alone);
+    RUN(test_camera_smooth_usable_with_the_engine_probe);
     RUN(test_hang_report_timing);
     RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);

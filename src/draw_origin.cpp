@@ -37,18 +37,11 @@ bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void __fastcall D_WorldRender(void* self, void*, void* cam) {
-    static LARGE_INTEGER freq = {}, start = {};
-    LARGE_INTEGER ticks;
-    QueryPerformanceCounter(&ticks);
-    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); start = ticks; }
-    // seconds since the first render, from an integer tick difference (D3D7 runs the FPU at 24-bit precision)
-    const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
-    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now);   // the game's own camera (snapshot CSV)
-    CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
+    WorldRenderCameraBegin(cam);
     g_flag[(int)DrawPhase::World] = true;
     ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
     g_flag[(int)DrawPhase::World] = false;
-    CameraSmoothAfter();
+    WorldRenderCameraEnd();
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
 void __fastcall D_BspRender(void* self, void*) {
@@ -75,6 +68,20 @@ const char* kDropNames[kDropModes] = {"none", "all draws in the poly flush", "fv
                                       "all draws in zCBspTree::Render", "fvf 142 in the world render", "fvf 112 anywhere"};
 }  // namespace
 
+bool CameraSmoothUsable(bool want, bool probeOwnsWorldRender, bool ownHooksOk) {
+    return want && (probeOwnsWorldRender || ownHooksOk);
+}
+void WorldRenderCameraBegin(void* cam) {
+    static LARGE_INTEGER freq = {}, start = {};
+    LARGE_INTEGER ticks;
+    QueryPerformanceCounter(&ticks);
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); start = ticks; }
+    // seconds since the first render, from an integer tick difference (D3D7 runs the FPU at 24-bit precision)
+    const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
+    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now);   // the game's own camera (snapshot CSV)
+    CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
+}
+void WorldRenderCameraEnd() { CameraSmoothAfter(); }
 void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     g_engineWorld = engineWorld;
@@ -86,8 +93,9 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
         {g2::zCWorld_Render, (void*)&D_WorldRender, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_world, "zCWorld::Render"},
     };
     bool ok = InstallHookSet(hooks, probe ? 2 : 3);
-    CameraSmoothEnable(cameraSmooth && ok && !probe);
-    if (cameraSmooth) Log("camera: step bounce smoothing %s", CameraSmoothEnabled() ? "on" : "OFF (needs the zCWorld::Render hook; [Debug] EngineProbe owns it)");
+    CameraSmoothEnable(CameraSmoothUsable(cameraSmooth, probe, ok));
+    if (cameraSmooth) Log("camera: step bounce smoothing %s%s", CameraSmoothEnabled() ? "on" : "OFF (hooks not installed)",
+                          CameraSmoothEnabled() && probe ? " (via the engine probe's zCWorld::Render)" : "");
     Log("origins: %s, hooks %s%s%s", g_on ? "on" : "off", ok ? "installed" : "NOT installed",
         probe ? " (zCWorld::Render left to the engine probe)" : "", g_on ? "; Ctrl+Shift+F11 cycles drop modes" : "");
 }
