@@ -39,7 +39,7 @@ bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void __fastcall D_WorldRender(void* self, void*, void* cam) {
-    WorldRenderCameraBegin(cam);
+    WorldRenderCameraBegin(self, cam);
     g_flag[(int)DrawPhase::World] = true;
     ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
     g_flag[(int)DrawPhase::World] = false;
@@ -73,7 +73,18 @@ const char* kDropNames[kDropModes] = {"none", "all draws in the poly flush", "fv
 bool CameraSmoothUsable(bool want, bool probeOwnsWorldRender, bool ownHooksOk) {
     return want && (probeOwnsWorldRender || ownHooksOk);
 }
-void WorldRenderCameraBegin(void* cam) {
+bool WorldIsHeroWorld(const void* world, const void* hero) {
+    if (!world || !hero) return false;
+    const void* home = nullptr;
+    __try { home = *(const void* const*)((const uint8_t*)hero + g2::Vob_HomeWorld); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return home == world;
+}
+static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
+void WorldRenderCameraBegin(void* world, void* cam) {
+    void* hero = nullptr;
+    __try { hero = *(void* const*)g2::Var_Player; } __except (EXCEPTION_EXECUTE_HANDLER) { hero = nullptr; }
+    s_camOn = WorldIsHeroWorld(world, hero);   // inventory / chest item previews render their own worlds: leave them alone
+    if (!s_camOn) return;
     static LARGE_INTEGER freq = {}, start = {};
     LARGE_INTEGER ticks;
     QueryPerformanceCounter(&ticks);
@@ -82,10 +93,13 @@ void WorldRenderCameraBegin(void* cam) {
     const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
     InputHookPoll();
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
-    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now, &input);   // the game's own camera (snapshot CSV)
+    CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
-void WorldRenderCameraEnd() { CameraSmoothAfter(); }
+void WorldRenderCameraEnd() {
+    if (s_camOn) CameraSmoothAfter();
+    s_camOn = false;
+}
 void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     g_engineWorld = engineWorld;

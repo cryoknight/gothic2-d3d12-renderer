@@ -14,7 +14,9 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth);
 // the engine probe's when it owns the hook, ours when our hooks installed.
 bool CameraSmoothUsable(bool want, bool probeOwnsWorldRender, bool ownHooksOk);
 // Called around the original zCWorld::Render by whichever detour owns it: camera trace + smoothing.
-void WorldRenderCameraBegin(void* camera);
+// Whether world is the hero's home world (the game world, not an inventory / chest item preview); SEH-guarded.
+bool WorldIsHeroWorld(const void* world, const void* hero);
+void WorldRenderCameraBegin(void* world, void* camera);
 void WorldRenderCameraEnd();
 bool DrawOriginsOn();
 bool NoteDrawOrigin(uint32_t fvf, int prim);     // counts the draw; true = drop it (current drop mode)

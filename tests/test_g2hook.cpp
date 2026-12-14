@@ -440,6 +440,18 @@ static void test_camera_smooth_usable_with_the_engine_probe() {
     CHECK(!CameraSmoothUsable(true, false, false));
     CHECK(!CameraSmoothUsable(false, true, true));
 }
+static void test_camera_smooth_only_in_the_hero_world() {
+    // the inventory and chest previews render each item through zCWorld::Render with their own world: no smoothing there
+    alignas(16) uint8_t hero[0x200] = {};
+    int mainWorld = 0, previewWorld = 0;
+    void* hw = &mainWorld;
+    memcpy(hero + 0xB8, &hw, sizeof(hw));
+    CHECK(WorldIsHeroWorld(&mainWorld, hero));
+    CHECK(!WorldIsHeroWorld(&previewWorld, hero));
+    CHECK(!WorldIsHeroWorld(&mainWorld, nullptr));     // no hero yet (menu): leave the camera alone
+    CHECK(!WorldIsHeroWorld(nullptr, hero));
+    CHECK(!WorldIsHeroWorld(&mainWorld, (void*)0x10)); // a bad hero pointer never faults
+}
 static void test_hang_report_timing() {
     // second argument: how long the game has been in front (0 = in the background)
     CHECK(!HangReportDue(4999, 99999, 0));
@@ -1755,6 +1767,7 @@ int main() {
     RUN(test_cam_smooth_recovers_from_nan);
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
     RUN(test_camera_smooth_usable_with_the_engine_probe);
+    RUN(test_camera_smooth_only_in_the_hero_world);
     RUN(test_hang_report_timing);
     RUN(test_hang_stack_copy_stays_in_the_stack_region);
     RUN(test_crash_log_records_access_violation);
