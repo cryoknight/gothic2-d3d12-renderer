@@ -4,6 +4,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "input_hook.h"
+#include "input_trace.h"
 #include "draw_origin.h"
 #include "common.h"
 #include "hook.h"
@@ -78,7 +80,9 @@ void WorldRenderCameraBegin(void* cam) {
     if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); start = ticks; }
     // seconds since the first render, from an integer tick difference (D3D7 runs the FPU at 24-bit precision)
     const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
-    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now);   // the game's own camera (snapshot CSV)
+    InputHookPoll();
+    const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
+    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now, &input);   // the game's own camera (snapshot CSV)
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
 void WorldRenderCameraEnd() { CameraSmoothAfter(); }

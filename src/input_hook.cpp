@@ -1,0 +1,88 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include "input_hook.h"
+#include "input_trace.h"
+#include "g2_addresses.h"
+#include "common.h"
+
+namespace {
+// IDirectInputDevice7A vtable: 9 GetDeviceState(this, cb, data), 10 GetDeviceData(this, cbObj, rgdod, pdwInOut, flags)
+const int kGetDeviceState = 9, kGetDeviceData = 10;
+const DWORD kPeek = 1;   // DIGDD_PEEK: events stay in the buffer, the next call returns them again
+typedef HRESULT(WINAPI* GetState_t)(void*, DWORD, void*);
+typedef HRESULT(WINAPI* GetData_t)(void*, DWORD, void*, DWORD*, DWORD);
+struct Patched { void** vtbl; GetState_t state; GetData_t data; };
+Patched g_patched[4];
+int g_nPatched = 0;
+bool g_on = false;
+bool g_seenState[2], g_seenData[2];
+
+void* Device(uintptr_t var) {
+    __try { return *(void* const*)var; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+const Patched* Find(void* self) {
+    void** vtbl = *(void***)self;
+    for (int i = 0; i < g_nPatched; ++i)
+        if (g_patched[i].vtbl == vtbl) return &g_patched[i];
+    return nullptr;
+}
+int Which(void* self) {   // 0 keyboard, 1 mouse, -1 another device
+    if (self == Device(g2::Var_DInputKeyboard)) return 0;
+    if (self == Device(g2::Var_DInputMouse)) return 1;
+    return -1;
+}
+HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
+    const Patched* p = Find(self);
+    if (!p) return E_FAIL;
+    const HRESULT r = p->state(self, cb, data);
+    const int w = Which(self);
+    if (SUCCEEDED(r) && w >= 0) {
+        if (!g_seenState[w]) { g_seenState[w] = true; Log("input: %s read with GetDeviceState (%u bytes)", w ? "mouse" : "keyboard", (unsigned)cb); }
+        if (w == 0) InputNoteKeyboardState(data, cb); else InputNoteMouseState(data, cb);
+    }
+    return r;
+}
+HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOut, DWORD flags) {
+    const Patched* p = Find(self);
+    if (!p) return E_FAIL;
+    const HRESULT r = p->data(self, cbObj, rgdod, inOut, flags);
+    const int w = Which(self);
+    if (SUCCEEDED(r) && w >= 0 && inOut && !(flags & kPeek)) {
+        if (!g_seenData[w]) { g_seenData[w] = true; Log("input: %s read with GetDeviceData (buffered, %u-byte records)", w ? "mouse" : "keyboard", (unsigned)cbObj); }
+        if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);
+    }
+    return r;
+}
+bool PatchDevice(void* dev) {
+    void** vtbl = nullptr;
+    __try { vtbl = *(void***)dev; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    for (int i = 0; i < g_nPatched; ++i)
+        if (g_patched[i].vtbl == vtbl) return true;
+    if (g_nPatched == 4) return false;
+    DWORD old;
+    if (!VirtualProtect(&vtbl[kGetDeviceState], 2 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return false;
+    Patched& p = g_patched[g_nPatched];
+    p.vtbl = vtbl;
+    p.state = (GetState_t)vtbl[kGetDeviceState];
+    p.data = (GetData_t)vtbl[kGetDeviceData];
+    ++g_nPatched;   // visible before the entries change: a call racing the patch finds its originals
+    vtbl[kGetDeviceState] = (void*)&H_GetDeviceState;
+    vtbl[kGetDeviceData] = (void*)&H_GetDeviceData;
+    VirtualProtect(&vtbl[kGetDeviceState], 2 * sizeof(void*), old, &old);
+    Log("input: device %p vtable %p patched", dev, (void*)vtbl);
+    return true;
+}
+}  // namespace
+
+void InputHookEnable(bool on) { g_on = on; }
+
+void InputHookPoll() {
+    if (!g_on) return;
+    static void* done[2] = {};
+    const uintptr_t vars[2] = {g2::Var_DInputKeyboard, g2::Var_DInputMouse};
+    for (int i = 0; i < 2; ++i) {
+        void* d = Device(vars[i]);
+        if (d && d != done[i] && PatchDevice(d)) done[i] = d;
+    }
+}

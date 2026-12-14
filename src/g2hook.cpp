@@ -1,6 +1,7 @@
 // g2hook ddraw.dll: forwards every DirectDraw export to GOG's wrapper (ddraw_gog.dll next to us; the system
 // ddraw.dll if that is missing) and runs G2HookInit on the first call (never inside DllMain/loader lock).
 // With [Renderer] Mode=d3d12 on the supported exe, DirectDrawCreateEx and DirectDrawEnumerate* are ours instead.
+#include "input_hook.h"
 #include "common.h"
 #include "build_id.h"
 #include "g2hook_init.h"
@@ -64,6 +65,7 @@ static void InitOnce() {
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
     Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
+    InputHookEnable(mode == RendererMode::D3D12 && build != ExeBuild::Unknown && IniInt("Debug", "InputTrace", 1) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0);   // [Debug] DrawOrigins
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);

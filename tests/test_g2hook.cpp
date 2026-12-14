@@ -20,6 +20,7 @@
 #include "d3d7_trace.h"
 #include "renderer_mode.h"
 #include "draw_origin.h"
+#include "input_trace.h"
 #include "world_dump.h"
 #include "world_extract.h"
 #include "texture_feed.h"
@@ -169,24 +170,93 @@ static void test_camera_trace_reads_camera_vob() {
     FakeCamera c;
     c.Pose(10, 175.5f, -30, -0.25f);
     CameraTraceReset();
-    CHECK(CameraTraceSample(c.cam, nullptr, 1.5));
+    CHECK(CameraTraceSample(c.cam, nullptr, 1.5, nullptr));
     std::string csv = CameraTraceCsv();
     CHECK(csv.find("t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob") == 0);
     CHECK(csv.find("1.50000,10.00,175.50,-30.00,0.0000,-0.2500,1.0000,0.0000,1.0000,0.0000,,") != std::string::npos);
     uint8_t* none[1] = {nullptr};   // a camera without a connected vob is skipped
     alignas(4) uint8_t empty[0x930] = {};
-    CHECK(!CameraTraceSample(empty, nullptr, 2.0));
+    CHECK(!CameraTraceSample(empty, nullptr, 2.0, nullptr));
     (void)none;
 }
 static void test_camera_trace_keeps_last_samples() {
     FakeCamera c;
     CameraTraceReset();
-    for (int i = 0; i < kCameraTraceSamples + 100; ++i) { c.Pose(0, (float)i, 0, 0); CameraTraceSample(c.cam, nullptr, i * 0.01); }
+    for (int i = 0; i < kCameraTraceSamples + 100; ++i) { c.Pose(0, (float)i, 0, 0); CameraTraceSample(c.cam, nullptr, i * 0.01, nullptr); }
     std::string csv = CameraTraceCsv();
     size_t rows = 0;
     for (char ch : csv) rows += ch == '\n';
     CHECK(rows == (size_t)kCameraTraceSamples + 1);              // header + the last samples
     CHECK(csv.find(",100.00,") != std::string::npos && csv.find(",99.00,") == std::string::npos);
+}
+
+// ---- diagonal movement probe (input_trace)
+struct DiEvent { uint32_t ofs, data, time, seq; };   // DIDEVICEOBJECTDATA (DirectInput 7, 16 bytes)
+static void test_input_keyboard_state_lists_held_keys() {
+    InputTraceReset();
+    uint8_t k[256] = {};
+    k[0x11] = 0x80; k[0x20] = 0x80; k[0x30] = 0x01;   // W, D held; low bit alone is not "down"
+    InputNoteKeyboardState(k, sizeof(k));
+    InputFrame f = InputTake();
+    CHECK(f.nHeld == 2 && f.held[0] == 0x11 && f.held[1] == 0x20);
+    InputNoteKeyboardState(k, 16);                     // wrong size: ignored, state kept
+    CHECK(InputTake().nHeld == 2);
+}
+static void test_input_keyboard_events_track_down_up() {
+    InputTraceReset();
+    DiEvent e[3] = {{0x11, 0x80, 0, 1}, {0x1E, 0x80, 0, 2}, {0x11, 0x00, 0, 3}};   // W down, A down, W up
+    InputNoteKeyboardEvents(e, sizeof(DiEvent), 3);
+    InputFrame f = InputTake();
+    CHECK(f.nHeld == 1 && f.held[0] == 0x1E);
+    uint8_t big[20 * 2] = {};                          // DirectInput 8 sized records (20 bytes) also read
+    DiEvent d = {0x20, 0x80, 0, 4};
+    memcpy(big, &d, sizeof(d));
+    InputNoteKeyboardEvents(big, 20, 1);
+    CHECK(InputTake().nHeld == 2);
+}
+static void test_input_mouse_state_sums_deltas() {
+    InputTraceReset();
+    int32_t m[4] = {5, -2, 0, 0};
+    ((uint8_t*)&m[3])[0] = 0x80;                       // button 0
+    InputNoteMouseState(m, 16);
+    int32_t m2[5] = {7, 1, 0, 0, 0};
+    ((uint8_t*)&m2[3])[1] = 0x80;                      // DIMOUSESTATE2: button 1
+    InputNoteMouseState(m2, 20);
+    InputFrame f = InputTake();
+    CHECK(f.dx == 12 && f.dy == -1 && f.buttons == 2);
+    CHECK(InputTake().dx == 0);                        // summed since the last take
+}
+static void test_input_mouse_events_sum_deltas() {
+    InputTraceReset();
+    DiEvent e[3] = {{0, (uint32_t)-3, 0, 1}, {4, 2, 0, 2}, {12, 0x80, 0, 3}};   // X -3, Y +2, button 0 down
+    InputNoteMouseEvents(e, sizeof(DiEvent), 3);
+    InputFrame f = InputTake();
+    CHECK(f.dx == -3 && f.dy == 2 && f.buttons == 1);
+}
+static void test_input_ignores_null_buffers() {
+    InputTraceReset();
+    InputNoteKeyboardEvents(nullptr, sizeof(DiEvent), 5);   // a peek/flush call
+    InputNoteMouseEvents(nullptr, sizeof(DiEvent), 5);
+    InputNoteKeyboardState(nullptr, 256);
+    InputNoteMouseState(nullptr, 16);
+    InputFrame f = InputTake();
+    CHECK(f.nHeld == 0 && f.dx == 0 && f.buttons == 0);
+}
+static void test_camera_trace_records_hero_and_input() {
+    FakeCamera c;
+    c.Pose(10, 175.5f, -30, -0.25f);
+    alignas(4) uint8_t hero[0x120] = {};
+    float t[16] = {};
+    t[3] = 100; t[7] = 20; t[11] = -50;               // position
+    t[2] = 0.6f; t[10] = 0.8f;                        // at (forward) x, z
+    memcpy(hero + 0x3C, t, sizeof(t));
+    InputFrame in = {};
+    in.held[0] = 0x11; in.held[1] = 0x20; in.nHeld = 2; in.dx = -7; in.dy = 3; in.buttons = 1;
+    CameraTraceReset();
+    CHECK(CameraTraceSample(c.cam, hero, 1.5, &in));
+    std::string csv = CameraTraceCsv();
+    CHECK(csv.find("playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn\n") != std::string::npos);
+    CHECK(csv.find(",100.00,-50.00,0.6000,0.8000,11 20,-7,3,1\n") != std::string::npos);
 }
 
 // ---- camera bob removal (camera_smooth)
@@ -1650,6 +1720,12 @@ int main() {
     RUN(test_code_return_candidates_keep_only_the_range);
     RUN(test_camera_trace_reads_camera_vob);
     RUN(test_camera_trace_keeps_last_samples);
+    RUN(test_input_keyboard_state_lists_held_keys);
+    RUN(test_input_keyboard_events_track_down_up);
+    RUN(test_input_mouse_state_sums_deltas);
+    RUN(test_input_mouse_events_sum_deltas);
+    RUN(test_input_ignores_null_buffers);
+    RUN(test_camera_trace_records_hero_and_input);
     RUN(test_cam_smooth_removes_step_bob);
     RUN(test_cam_smooth_catches_up);
     RUN(test_cam_smooth_snaps);

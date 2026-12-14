@@ -17,6 +17,8 @@ constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly 
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
+constexpr uintptr_t Var_DInputKeyboard = 0x008D1D64;       // IDirectInputDevice7A* (zCInput_Win32 keyboard)
+constexpr uintptr_t Var_DInputMouse = 0x008D1D70;          // IDirectInputDevice7A* (mouse)
 constexpr uintptr_t OBJ_ActiveSkyController = 0x0099AC8C;  // zCSkyControler*
 constexpr uintptr_t ClassDef_zCVobLight = 0x009A3810;
 constexpr uintptr_t ClassDef_oCNpc = 0x00AB1E20;
