@@ -43,12 +43,16 @@ static void PresentFrame() {
                 if (!engineBmp.empty()) {   // the stream frame that follows also dumps how the engine lit each sampled vertex
                     LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
                     CameraTraceWrite((engineBmp.substr(0, engineBmp.size() - 11) + L"-camera.csv").c_str());
+                    HeroDumpWriteCurrent((engineBmp.substr(0, engineBmp.size() - 11) + L"-hero.bin").c_str());
                 }
                 VobProbeDumpMeshes();   // [Debug] VobProbe: the meshes seen so far (once)
                 WorldFrameForceStreamOnce();
             } else {
                 const std::wstring bmp = SaveSnapshot(px.data(), w, h);
-                if (!bmp.empty()) CameraTraceWrite((bmp.substr(0, bmp.size() - 4) + L"-camera.csv").c_str());
+                if (!bmp.empty()) {
+                    CameraTraceWrite((bmp.substr(0, bmp.size() - 4) + L"-camera.csv").c_str());
+                    HeroDumpWriteCurrent((bmp.substr(0, bmp.size() - 4) + L"-hero.bin").c_str());
+                }
             }
         }
         if (pairHalf) s_pairStem.clear();

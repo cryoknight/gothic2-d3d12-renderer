@@ -81,6 +81,30 @@ std::string CameraTraceCsv() {
     return out;
 }
 
+namespace {
+bool CopyChunk(uint8_t* dst, const uint8_t* src, unsigned n) {
+    __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+}  // namespace
+bool HeroDumpWrite(const void* hero, const wchar_t* path) {
+    if (!hero || !path) return false;
+    static uint8_t buf[kHeroDumpBytes];
+    const unsigned chunk = 16;   // an unreadable page past the object only zeroes its own chunks
+    for (unsigned i = 0; i < kHeroDumpBytes; i += chunk)
+        if (!CopyChunk(buf + i, (const uint8_t*)hero + i, chunk)) memset(buf + i, 0, chunk);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"wb") || !f) return false;
+    const bool ok = fwrite(buf, 1, sizeof(buf), f) == sizeof(buf);
+    fclose(f);
+    return ok;
+}
+
+bool HeroDumpWriteCurrent(const wchar_t* path) {
+    const void* hero = nullptr;
+    __try { hero = *(const void* const*)g2::Var_Player; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return HeroDumpWrite(hero, path);
+}
+
 bool CameraTraceWrite(const wchar_t* path) {
     FILE* f = nullptr;
     if (!path || _wfopen_s(&f, path, L"wb") || !f) return false;

@@ -11,3 +11,8 @@ void CameraTraceReset();
 bool CameraTraceSample(const void* camera, const void* player, double seconds, const InputFrame* input);
 std::string CameraTraceCsv();               // header + samples, oldest first
 bool CameraTraceWrite(const wchar_t* path);
+// Diagonal movement probe: the hero's first kHeroDumpBytes bytes (unreadable parts zero), for finding fields by diffing
+// snapshots taken in different states (weapon drawn or not).
+constexpr unsigned kHeroDumpBytes = 0x1000;
+bool HeroDumpWrite(const void* hero, const wchar_t* path);
+bool HeroDumpWriteCurrent(const wchar_t* path);   // the game's hero (oCGame player global), if any

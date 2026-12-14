@@ -259,6 +259,24 @@ static void test_camera_trace_records_hero_and_input() {
     CHECK(csv.find(",100.00,-50.00,0.6000,0.8000,11 20,-7,3,1\n") != std::string::npos);
 }
 
+static void test_hero_dump_writes_hero_bytes() {
+    static uint8_t hero[kHeroDumpBytes];
+    for (unsigned i = 0; i < kHeroDumpBytes; ++i) hero[i] = (uint8_t)(i * 7);
+    wchar_t path[MAX_PATH];
+    GetTempPathW(MAX_PATH, path);
+    wcscat_s(path, L"g2hook_hero_test.bin");
+    CHECK(HeroDumpWrite(hero, path));
+    FILE* f = nullptr;
+    _wfopen_s(&f, path, L"rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    static uint8_t back[kHeroDumpBytes + 1];
+    const size_t n = fread(back, 1, sizeof(back), f);
+    fclose(f);
+    DeleteFileW(path);
+    CHECK(n == kHeroDumpBytes && memcmp(back, hero, kHeroDumpBytes) == 0);
+    CHECK(!HeroDumpWrite(nullptr, path));
+}
 // ---- camera bob removal (camera_smooth)
 static float RunSmooth(Smooth2* s, float (*raw)(float), float seconds, float settle, float* pp, float* worst,
                        float tau, float catchUp, float snap) {
@@ -1726,6 +1744,7 @@ int main() {
     RUN(test_input_mouse_events_sum_deltas);
     RUN(test_input_ignores_null_buffers);
     RUN(test_camera_trace_records_hero_and_input);
+    RUN(test_hero_dump_writes_hero_bytes);
     RUN(test_cam_smooth_removes_step_bob);
     RUN(test_cam_smooth_catches_up);
     RUN(test_cam_smooth_snaps);
