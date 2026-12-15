@@ -5,6 +5,7 @@
 // moves along yaw + 90 (probe DM-1).
 #pragma once
 #include <stdint.h>
+#include "camera_smooth.h"
 
 // Gothic.ini key binding: hex, two little-endian 16-bit codes ("1d022000" = 0x021D, 0x0020). Codes < 0x100 are
 // DIK keyboard codes, 0x20C + n is mouse button n; other codes are ignored.
@@ -16,13 +17,24 @@ struct DiagKeys { bool fwd, back, left, right; };
 // +45 forward-right / back-left, -45 forward-left / back-right, 0 otherwise.
 float DiagonalTargetOffset(DiagKeys k);
 
-struct DiagState { bool init; float offset, mid, camW, lastX, lastZ, ex, ez, pitchC, lastPitch; };
-struct DiagIn { DiagKeys keys; bool allowed; float heroX, heroZ, heroYaw, camYaw, dt, camPitch; };
-// camDX/camDZ: world offset to add to the rendered camera position, so it trails the hero as it would if he ran
-// straight along the aim (the game camera trails along his real, turned velocity: off-centre, closer; DM-5).
-// camPitchCorrection: degrees to add to the rendered pitch; the game camera dips ~4 deg while he turns into or out
-// of a diagonal and recovers over ~1 s, so pitch changes during the turn are held and released slowly (DM-5).
-struct DiagOut { bool hideStrafe; float heroTurn, camYawCorrection, camDX, camDZ, camPitchCorrection; };
+// camMode: 0 the rendered camera is the game's; 1 held; 2 handing back. r*: the held camera relative to the hero
+// (along / lateral in the aim frame, cm; up above the hero's average height, cm; pitch, deg). g*: last game camera.
+struct DiagState {
+    bool init; float offset, mid, camW, lastX, lastZ;
+    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT; Smooth2 avgY;
+};
+// camX/Y/Z: the game camera's position; mouseDy: vertical mouse counts the game read this frame.
+struct DiagIn {
+    DiagKeys keys; bool allowed; float heroX, heroZ, heroYaw, camYaw, dt, camPitch;
+    float heroY, camX, camY, camZ; int mouseDy;
+};
+// Held camera (DM-7; user: "it needs to not move at all, or tilt"): while the hero runs diagonally, the rendered
+// camera keeps the distance, side offset, height and pitch it had when the diagonal began, relative to the hero
+// and the aim; its height follows the hero's average height (the run bob removed). Mouse look up/down still
+// applies; a camera cut (dialog) drops the hold; afterwards it eases back to the game camera (~0.4 s).
+// camDX/DY/DZ: world offset to add to the game camera's position, and camPitchCorrection degrees to its pitch,
+// before the yaw correction (which turns the camera about the hero).
+struct DiagOut { bool hideStrafe; float heroTurn, camYawCorrection, camDX, camDY, camDZ, camPitchCorrection; };
 // One frame. heroTurn: degrees to add to the hero's yaw now. camYawCorrection: degrees to add to the rendered
 // camera's yaw (about the hero) so it faces the aim (hero yaw minus the diagonal offset).
 DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in);

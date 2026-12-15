@@ -105,7 +105,7 @@ void DiagonalRunEnable(bool on) {
 }
 // One hero-world frame: hide strafe while forward/back + strafe are held, turn the hero toward the summed direction,
 // turn the rendered camera back to the aim (applied by CameraSmoothBefore).
-static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq) {
+static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq, int mouseDy) {
     static long long last = 0;
     const float dt = last > 0 && freq > 0 ? (float)(ticks - last) / (float)freq : 0.0f;
     last = ticks;
@@ -120,7 +120,7 @@ static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq
     const uint8_t mb = InputMouseButtons();
     DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
                   KeyBindingHeld(s_kRight, keys, mb)},
-                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c)};
+                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c), h[7], c[3], c[7], c[11], mouseDy};
     const DiagOut o = DiagonalUpdate(&s_diag, in);
     InputHookHideStrafe(o.hideStrafe);
     if (o.heroTurn != 0) {
@@ -128,7 +128,8 @@ static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq
         __try { memcpy((uint8_t*)hero + g2::Vob_TrafoObjToWorld, h, sizeof(h)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     if (o.camYawCorrection != 0) CameraSetYawCorrection(o.camYawCorrection, h[3], h[11]);
-    if (o.camDX != 0 || o.camDZ != 0 || o.camPitchCorrection != 0) CameraSetDiagonalOffset(o.camDX, o.camDZ, o.camPitchCorrection);
+    if (o.camDX != 0 || o.camDY != 0 || o.camDZ != 0 || o.camPitchCorrection != 0)
+        CameraSetDiagonalOffset(o.camDX, o.camDY, o.camDZ, o.camPitchCorrection);
 }
 static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
 void WorldRenderCameraBegin(void* world, void* cam) {
@@ -145,7 +146,7 @@ void WorldRenderCameraBegin(void* world, void* cam) {
     InputHookPoll();
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
     CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
-    if (s_diagOn && hero && cam) DiagonalFrame(hero, cam, ticks.QuadPart, freq.QuadPart);   // [Movement] Diagonal
+    if (s_diagOn && hero && cam) DiagonalFrame(hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
 void WorldRenderCameraEnd() {

@@ -37,6 +37,8 @@ float DiagonalTargetOffset(DiagKeys k) {
     return (k.fwd == k.right) ? 45.0f : -45.0f;
 }
 
+static void RotY(float& x, float& z, float c, float s);
+
 static float Wrap(float d) {   // to (-180, 180]
     d = fmodf(d, 360.0f);
     if (d > 180) d -= 360;
@@ -51,7 +53,8 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (!(in.dt > 0) || in.dt > 0.25f || !_finite(in.heroYaw) || !_finite(in.camYaw) || !_finite(in.heroX) ||
         !_finite(in.heroZ) || !_finite(in.camPitch)) {
         s->init = false;   // a pause or a broken frame: speed is unknown, nothing turns; camera corrections restart
-        s->ex = s->ez = s->pitchC = 0;
+        s->camMode = 0;
+        s->avgY.init = false;
         return o;
     }
     const bool had = s->init;
@@ -77,30 +80,52 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (s->camW < 0.01f) s->camW = 0;
     const float aim = in.heroYaw + step - s->offset;
     o.camYawCorrection = -Wrap(in.camYaw - aim) * s->camW;
-    // The game camera trails a point that follows the hero (first order, ~0.4 s; DM-5). Keep the difference between
-    // that trail and the trail of a hero running unturned (his velocity rotated back by the offset): adding it puts
-    // the rendered camera behind the hero along the aim, at the forward-running distance. Zero when not turned.
-    {
-        const float tau = 0.4f, c = cosf(-s->offset / kDeg), sn = sinf(-s->offset / kDeg);
-        const float hx = vx * c + vz * sn, hz = vz * c - vx * sn;   // RotY by -offset
-        const float k2 = 1 - expf(-in.dt / tau);
-        s->ex += ((vx - hx) * tau - s->ex) * k2;
-        s->ez += ((vz - hz) * tau - s->ez) * k2;
-        const float len = sqrtf(s->ex * s->ex + s->ez * s->ez);
-        if (len > 200) { s->ex *= 200 / len; s->ez *= 200 / len; }
-        if (len < 0.01f && fabsf(s->offset) < 0.01f) s->ex = s->ez = 0;
+    // Held camera (DM-7). The game camera, relative to the hero, in the aim frame (after the yaw correction turns it
+    // about the hero): along / lateral, height above the hero's average height, pitch.
+    const float corr = o.camYawCorrection, cc = cosf(corr / kDeg), cs = sinf(corr / kDeg);
+    const float aimR = (in.camYaw + corr) / kDeg, fx = sinf(aimR), fz = cosf(aimR);
+    float ox = in.camX - in.heroX, oz = in.camZ - in.heroZ;
+    RotY(ox, oz, cc, cs);
+    const float avgY = Smooth2Step(&s->avgY, in.heroY, in.dt, 4, 6, 200);   // the run bob (~8 cm) removed
+    const float gA = ox * fx + oz * fz, gL = ox * fz - oz * fx, gU = in.camY - avgY, gP = in.camPitch;
+    if (!_finite(gA) || !_finite(gL) || !_finite(gU) || !_finite(gP)) { s->camMode = 0; return o; }
+    if (!had) s->camMode = 0;
+    const bool cut = had && (fabsf(gA - s->gA) > 150 || fabsf(gL - s->gL) > 150 || fabsf(gU - s->gU) > 150 ||
+                             fabsf(gP - s->gP) > 20);
+    if (cut) s->camMode = 0;   // a camera cut (dialog, teleport): the game's camera, held again from there
+    const bool turned = hide || fabsf(s->offset) > 0.5f;
+    if (turned) {
+        if (s->camMode == 0) {   // hold what was last shown (this frame's game camera has already started to move)
+            const bool prev = had && !cut;
+            s->rA = prev ? s->gA : gA; s->rL = prev ? s->gL : gL; s->rU = prev ? s->gU : gU; s->rP = prev ? s->gP : gP;
+        }
+        s->camMode = 1;
+    } else if (s->camMode == 1) {
+        s->camMode = 2;
     }
-    // pitch: while the hero is turning, cancel the game camera's pitch changes; afterwards hand back over ~0.7 s
-    if (had) {
-        if (fabsf(step) > 20 * in.dt) s->pitchC -= in.camPitch - s->lastPitch;
-        else s->pitchC *= expf(-in.dt / 0.7f);
-        s->pitchC = s->pitchC > 10 ? 10 : s->pitchC < -10 ? -10 : s->pitchC;
-        if (fabsf(s->pitchC) < 0.001f) s->pitchC = 0;
+    s->mouseT = in.mouseDy != 0 ? 0.6f : (s->mouseT > in.dt ? s->mouseT - in.dt : 0);
+    if (s->camMode == 1 && s->mouseT > 0) {   // mouse look up/down: the game's own change passes (it lags the mouse)
+        s->rA += gA - s->gA;
+        s->rU += gU - s->gU;
+        s->rP += gP - s->gP;
+    } else if (s->camMode == 2) {
+        const float k = 1 - expf(-in.dt / 0.4f);
+        s->rA += (gA - s->rA) * k; s->rL += (gL - s->rL) * k; s->rU += (gU - s->rU) * k; s->rP += (gP - s->rP) * k;
+        if (fabsf(gA - s->rA) < 0.5f && fabsf(gL - s->rL) < 0.5f && fabsf(gU - s->rU) < 0.5f && fabsf(gP - s->rP) < 0.05f)
+            s->camMode = 0;
     }
-    s->lastPitch = in.camPitch;
-    o.camDX = s->ex;
-    o.camDZ = s->ez;
-    o.camPitchCorrection = s->pitchC;
+    s->gA = gA; s->gL = gL; s->gU = gU; s->gP = gP;
+    if (s->camMode == 0) return o;
+    float x = s->rA * fx + s->rL * fz, z = s->rA * fz - s->rL * fx;   // wanted offset, aim frame -> world
+    RotY(x, z, cc, -cs);                                               // before the yaw correction
+    o.camDX = in.heroX + x - in.camX;
+    o.camDZ = in.heroZ + z - in.camZ;
+    o.camDY = avgY + s->rU - in.camY;
+    o.camPitchCorrection = s->rP - gP;
+    if (!_finite(o.camDX) || !_finite(o.camDY) || !_finite(o.camDZ) || !_finite(o.camPitchCorrection)) {
+        o.camDX = o.camDY = o.camDZ = o.camPitchCorrection = 0;
+        s->camMode = 0;
+    }
     return o;
 }
 
