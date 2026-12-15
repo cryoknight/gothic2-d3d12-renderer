@@ -93,9 +93,9 @@ static size_t LiveTextureCount() { return g_liveTextures.size(); }
 // BC blocks as stored, other formats as D3DCOLOR.
 static bool SurfaceTexels(void* s7, TexRecord* r, std::vector<uint8_t>* out) {
     Surface* s = Surface::From((IDirectDrawSurface7*)s7);
-    if (!g_liveTextures.count(s)) return false;
+    if (!g_liveTextures.count(s)) { TextureFeedNoteReadFailure("not a live texture surface"); return false; }
     s = s->root;
-    if (s->IsRT() || s->IsZ()) return false;
+    if (s->IsRT() || s->IsZ()) { TextureFeedNoteReadFailure("a render target or depth surface"); return false; }
     const DWORD bb = DxtBlockBytes(s->pf);
     r->w = s->w; r->h = s->h; r->levels = 1 + (uint32_t)s->chain.size();
     r->fmt = !bb ? G2TEX_BGRA8 : s->pf.dwFourCC == MAKEFOURCC('D', 'X', 'T', '1') ? G2TEX_BC1
@@ -103,13 +103,15 @@ static bool SurfaceTexels(void* s7, TexRecord* r, std::vector<uint8_t>* out) {
     out->clear();
     for (uint32_t l = 0; l < r->levels; ++l) {
         Surface* lv = l == 0 ? s : s->chain[l - 1];
-        if (lv->mem.empty()) return false;
+        if (lv->mem.empty()) { TextureFeedNoteReadFailure(l ? "a mip level has no CPU copy" : "the top level has no CPU copy"); return false; }
         if (bb) { out->insert(out->end(), lv->mem.begin(), lv->mem.begin() + lv->RowBytes() * lv->Rows()); continue; }
         const size_t at = out->size();
         out->resize(at + (size_t)lv->w * lv->h * 4);
         if (!ToD3DColor(lv->pf, lv->mem.data(), lv->pitch, lv->w, lv->h, s->hasCK, s->ck.dwColorSpaceLowValue,
-                        s->ck.dwColorSpaceHighValue, (uint32_t*)(out->data() + at)))
+                        s->ck.dwColorSpaceHighValue, (uint32_t*)(out->data() + at))) {
+            TextureFeedNoteReadFailure("its pixel format cannot be converted");
             return false;
+        }
     }
     return true;
 }

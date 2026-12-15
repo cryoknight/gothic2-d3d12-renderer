@@ -5,6 +5,22 @@
 
 static const float kDeg = 57.2957795f;
 
+void DiagonalDolly(float m[16], float heroX, float heroZ, float rest, float w) {
+    if (!(w > 0)) return;
+    if (w > 1) w = 1;
+    const float ax = m[2], ay = m[6], az = m[10];
+    const float ah = sqrtf(ax * ax + az * az);
+    if (!(ah > 0.2f) || !_finite(rest)) return;   // looking (almost) straight up or down: leave it
+    const float ux = ax / ah, uz = az / ah;        // horizontal view direction; n = (uz, -ux) points right
+    const float vx = heroX - m[3], vz = heroZ - m[11];
+    const float along = vx * ux + vz * uz, lat = vx * uz - vz * ux;
+    const float lag = along - rest;
+    const float want = rest + sqrtf(lag * lag + lat * lat);
+    const float s = (want - along) / ah * w;       // back along the 3D view direction: aim and tilt kept
+    m[3] -= ax * s; m[7] -= ay * s; m[11] -= az * s;
+    m[3] += uz * lat * w; m[11] -= ux * lat * w;   // sideways: the hero straight ahead
+}
+
 static int Hex(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -48,13 +64,28 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     DiagOut o = {};
     const bool hide = in.allowed && DiagonalTargetOffset(in.keys) != 0;
     o.hideStrafe = hide;
+    o.rest = s->restKnown ? s->rest : 200.0f;   // session DM-3: ~197 cm until learned
+    o.dollyW = s->dollyW;
     if (!(in.dt > 0) || in.dt > 0.25f || !_finite(in.heroYaw) || !_finite(in.camYaw) || !_finite(in.heroX) ||
         !_finite(in.heroZ)) {
         s->init = false;   // a pause or a broken frame: speed is unknown, nothing turns
+        s->still = 0;
         return o;
     }
     float speed = 0;
     if (s->init) speed = sqrtf((in.heroX - s->lastX) * (in.heroX - s->lastX) + (in.heroZ - s->lastZ) * (in.heroZ - s->lastZ)) / in.dt;
+    // the camera's rest distance: where it settles behind the standing hero (not in a dialog: it is behind him)
+    const float cah = sqrtf(in.camAtX * in.camAtX + in.camAtZ * in.camAtZ);
+    s->still = speed < 10 ? s->still + in.dt : 0;
+    if (cah > 0.2f && _finite(in.camX) && _finite(in.camZ) && s->still >= 0.3f) {
+        const float ux = in.camAtX / cah, uz = in.camAtZ / cah, vx = in.heroX - in.camX, vz = in.heroZ - in.camZ;
+        const float along = vx * ux + vz * uz, lat = vx * uz - vz * ux;
+        if (along > 80 && along < 800 && fabsf(lat) < 0.2f * along) {
+            if (!s->restKnown) { s->rest = along; s->restKnown = true; }
+            else s->rest += (along - s->rest) * (1 - expf(-in.dt / 0.5f));
+            o.rest = s->rest;
+        }
+    }
     s->init = true;
     s->lastX = in.heroX;
     s->lastZ = in.heroZ;
@@ -73,6 +104,11 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (hide || fabsf(s->offset) > 0.5f) s->camW = 1;
     else s->camW *= expf(-in.dt / 0.15f);
     if (s->camW < 0.01f) s->camW = 0;
+    // the camera keeps its forward-running distance while running diagonally; fades over ~0.2 s
+    s->dollyW += ((hide ? 1.0f : 0.0f) - s->dollyW) * (1 - expf(-in.dt / 0.2f));
+    if (s->dollyW < 0.01f) s->dollyW = 0;
+    if (s->dollyW > 0.99f) s->dollyW = 1;
+    o.dollyW = s->dollyW;
     const float aim = in.heroYaw + step - s->offset;
     o.camYawCorrection = -Wrap(in.camYaw - aim) * s->camW;
     return o;

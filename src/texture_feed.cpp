@@ -7,11 +7,12 @@
 #include "texture_feed.h"
 #include "render_link.h"
 #include "common.h"
+#include "world_dump.h"
 
 namespace {
 constexpr size_t Tex_Surface = 0xD4;   // zCTexture -> IDirectDrawSurface7* (zCTex_D3D)
 
-struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; uint64_t hash; };
+struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; uint64_t hash; uint32_t waits; const char* why; };
 // FNV-1a over the record header and pixels: the game's texture cache rewrites textures with identical pixels as it
 // cycles them (session 1C-4), and those are not resent.
 uint64_t Hash(const TexRecord& r, const std::vector<uint8_t>& b) {
@@ -25,6 +26,7 @@ uint64_t Hash(const TexRecord& r, const std::vector<uint8_t>& b) {
 // Diagnostics (session 1C-4: ~280 textures resent every flush): why each resend happened, logged per 600 flushes.
 uint32_t g_flushes = 0, g_sendNew = 0, g_sendUnlocked = 0, g_sendFirst = 0;
 TexReader g_reader = nullptr;
+const char* g_readWhy = nullptr;
 std::vector<Tracked> g_tracked;
 std::unordered_map<uintptr_t, size_t> g_index;
 std::unordered_set<void*> g_dirty;
@@ -60,6 +62,16 @@ bool Put(uint8_t* region, const TexRecord& r, const std::vector<uint8_t>& payloa
 }  // namespace
 
 void TextureFeedSetReader(TexReader reader) { g_reader = reader; }
+void TextureFeedNoteReadFailure(const char* why) { g_readWhy = why; }
+TexFeedUnsent TextureFeedUnsent(uint32_t minFlushes) {
+    TexFeedUnsent u = {};
+    for (const Tracked& t : g_tracked) {
+        if (t.sends || t.waits < minFlushes) continue;
+        if (t.why) ++u.unreadable; else ++u.noSurface;
+        if (u.n < 8) { u.id[u.n] = (uint32_t)t.id; u.why[u.n] = t.why; ++u.n; }
+    }
+    return u;
+}
 
 void* TextureSurface(uintptr_t texId) {
     void* s = nullptr;
@@ -73,7 +85,7 @@ void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 void TextureFeedTrack(uintptr_t id) {
     if (!id || g_index.count(id)) return;
     g_index[id] = g_tracked.size();
-    g_tracked.push_back({id, nullptr, false, 0, false, false, 0});
+    g_tracked.push_back({id, nullptr, false, 0, false, false, 0, 0, nullptr});
 }
 
 bool TextureFeedSent(uintptr_t id) {
@@ -88,7 +100,10 @@ void TextureFeedFlushTo(uint8_t* region) {
     bool full = false;
     for (Tracked& t : g_tracked) {
         void* s = nullptr;
-        if (!SurfaceOf(t.id, &s) || !s) continue;
+        if (!SurfaceOf(t.id, &s) || !s) {
+            if (!t.sends) { ++t.waits; t.why = nullptr; }
+            continue;
+        }
         if (s != t.sent || g_dirty.count(s)) {
             t.pending = true;
             if (t.sent && s != t.sent) t.newSurface = true;
@@ -96,7 +111,11 @@ void TextureFeedFlushTo(uint8_t* region) {
         }
         if (!t.pending || full) continue;
         TexRecord r = {};
-        if (!g_reader(s, &r, &g_bytes) || g_bytes.empty()) continue;   // not filled yet: try next flush
+        g_readWhy = nullptr;
+        if (!g_reader(s, &r, &g_bytes) || g_bytes.empty()) {   // not filled yet: try next flush
+            if (!t.sends) { ++t.waits; t.why = g_readWhy ? g_readWhy : "no pixels"; }
+            continue;
+        }
         r.id = (uint32_t)t.id;
         r.bytes = (uint32_t)g_bytes.size();
         const uint64_t hash = Hash(r, g_bytes);
@@ -123,6 +142,18 @@ void TextureFeedFlushTo(uint8_t* region) {
         t.pending = false;
     }
     g_dirty.clear();
+    if ((g_flushes + 1) % 3600 == 0) {   // session DM-3: textured polygons drawn white - which textures never went, why
+        const TexFeedUnsent u = TextureFeedUnsent(600);
+        if (u.n) {
+            Log("texture feed: %u tracked textures never sent after 600+ flushes: %u without a surface, %u unreadable",
+                u.noSurface + u.unreadable, u.noSurface, u.unreadable);
+            for (int i = 0; i < u.n; ++i) {
+                char name[64] = "?";
+                ReadZString((const uint8_t*)(uintptr_t)u.id[i] + 0x10, name, sizeof(name));
+                Log("  %08X %s: %s", u.id[i], name, u.why[i] ? u.why[i] : "no surface (the game has not loaded it)");
+            }
+        }
+    }
     if (++g_flushes % 600 == 0 && (g_sendNew || g_sendUnlocked)) {
         Log("texture feed: 600 flushes: %u first sends, %u resends after a surface change, %u after an unlock",
             g_sendFirst, g_sendNew, g_sendUnlocked);
