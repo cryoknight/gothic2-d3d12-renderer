@@ -12,6 +12,7 @@ constexpr uintptr_t zCWorld_VobAddedToWorld = 0x00624830;     // void zCWorld::V
 constexpr uintptr_t zCWorld_VobRemovedFromWorld = 0x00624970; // void zCWorld::VobRemovedFromWorld(zCVob*)
 constexpr uintptr_t zCModel_AdvanceAnis = 0x0057CA90;         // void zCModel::AdvanceAnis()
 constexpr uintptr_t zCBspTree_Render = 0x00530080;            // void zCBspTree::Render() (world polygons + vob collection)
+constexpr uintptr_t zCCamera_Activate = 0x0054A700;           // void zCCamera::Activate() (thiscall): view matrices from the connected vob
 constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190), thiscall, no args
 
 // ---- globals

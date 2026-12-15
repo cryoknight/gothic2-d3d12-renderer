@@ -34,7 +34,13 @@ bool g_flag[4] = {};
 int g_dropMode = 0;
 uint32_t g_frames = 0;
 const void* g_dumpedTree = nullptr;
-void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr;
+void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr, *t_activate = nullptr;
+// zCCamera::Activate (thiscall, no arguments): builds the view from the camera vob; our camera only for that moment
+void __fastcall D_CamActivate(void* self, void*) {
+    CameraActivateBegin(self);
+    ((void(__fastcall*)(void*, void*))t_activate)(self, nullptr);
+    CameraActivateEnd();
+}
 
 bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -164,6 +170,11 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth, bool diagonal) {
         {g2::zCWorld_Render, (void*)&D_WorldRender, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_world, "zCWorld::Render"},
     };
     bool ok = InstallHookSet(hooks, probe ? 2 : 3);
+    if (ok && (cameraSmooth || diagonal)) {   // the rendered camera is swapped in only while the view is built (DM-7)
+        HookSpec act = {g2::zCCamera_Activate, (void*)&D_CamActivate, g2::zCCamera_Activate_prologue,
+                        sizeof(g2::zCCamera_Activate_prologue), &t_activate, "zCCamera::Activate"};
+        if (!InstallHookSet(&act, 1)) { ok = false; Log("camera: zCCamera::Activate hook NOT installed - camera changes off"); }
+    }
     CameraSmoothEnable(CameraSmoothUsable(cameraSmooth, probe, ok));
     if (diagonal) DiagonalRunEnable(CameraSmoothUsable(true, probe, ok));   // same zCWorld::Render detours
     if (cameraSmooth) Log("camera: step bounce smoothing %s%s", CameraSmoothEnabled() ? "on" : "OFF (hooks not installed)",

@@ -102,7 +102,7 @@ void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
     if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
     g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
 }
-namespace { float g_offX = 0, g_offY = 0, g_offZ = 0, g_offPitch = 0, g_undoX = 0, g_undoY = 0, g_undoZ = 0, g_undoPitch = 0; }
+namespace { float g_offX = 0, g_offY = 0, g_offZ = 0, g_offPitch = 0; bool g_swapped = false; float g_save[16]; }
 void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch) {
     if (!_finite(dx) || !_finite(dy) || !_finite(dz) || !_finite(dPitch)) dx = dy = dz = dPitch = 0;
     g_offX = dx; g_offY = dy; g_offZ = dz; g_offPitch = dPitch;
@@ -112,7 +112,6 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
     const float yaw = g_yawDeg, offX = g_offX, offY = g_offY, offZ = g_offZ, offPitch = g_offPitch;
     g_yawDeg = g_offX = g_offY = g_offZ = g_offPitch = 0;   // one render only
     const bool diag = yaw != 0 || offX != 0 || offY != 0 || offZ != 0 || offPitch != 0;
-    g_undoX = g_undoY = g_undoZ = g_undoPitch = 0;
     if ((!g_on && !diag) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
@@ -138,28 +137,28 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
     }
     if (yaw != 0) RotateAboutPivotYDeg(m, yaw, g_yawPx, g_yawPz);   // diagonal running: face the aim
     if (memcmp(m, g_raw, sizeof(m)) == 0) return;
+    for (float v : m)
+        if (!_finite(v)) return;
     memcpy(g_set, m, sizeof(m));
-    if (WriteVob(vob, m)) {
-        g_vob = vob;
-        g_undoX = offX; g_undoY = offY; g_undoZ = offZ; g_undoPitch = offPitch;
-    }
+    g_vob = vob;   // swapped in only while zCCamera::Activate builds the view (CameraActivateBegin)
+}
+
+void CameraActivateBegin(void* camera) {
+    g_swapped = false;
+    if (!g_vob || !camera) return;
+    uint8_t* vob = nullptr;
+    __try { vob = *(uint8_t* const*)((const uint8_t*)camera + g2::Cam_ConnectedVob); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (vob != g_vob) return;   // another camera (an item preview)
+    __try { memcpy(g_save, vob + g2::Vob_TrafoObjToWorld, sizeof(g_save)); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    g_swapped = WriteVob(vob, g_set);
+}
+void CameraActivateEnd() {
+    if (!g_swapped) return;
+    g_swapped = false;
+    WriteVob(g_vob, g_save);   // exactly what the engine had: its camera logic never starts from ours
 }
 
 void CameraSmoothAfter() {
-    if (!g_vob) return;
-    uint8_t* vob = g_vob;
     g_vob = nullptr;
-    float now[16];
-    __try { memcpy(now, vob + g2::Vob_TrafoObjToWorld, sizeof(now)); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
-    if (memcmp(now, g_set, sizeof(now)) == 0) { WriteVob(vob, g_raw); return; }   // untouched by the engine: give it back
-    // The engine moved the camera during the render, starting from ours (DM-6). Take the diagonal offset back out of
-    // what it wrote, or it is added again every frame and the camera runs away.
-    if (g_undoX == 0 && g_undoY == 0 && g_undoZ == 0 && g_undoPitch == 0) return;
-    now[3] -= g_undoX;
-    now[7] -= g_undoY;
-    now[11] -= g_undoZ;
-    if (g_undoPitch != 0) CamSetPitch(now, CamPitchDeg(now) - g_undoPitch);
-    for (float v : now)
-        if (!_finite(v)) return;
-    WriteVob(vob, now);
+    g_swapped = false;
 }

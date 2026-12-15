@@ -373,6 +373,53 @@ static void test_cam_set_pitch_keeps_right_and_position() {
     for (int k = 0; k < 3; ++k) a += m[k * 4 + 2] * o[k * 4 + 2];
     CHECK(fabsf(a - 1) < 1e-5f);             // yaw untouched: same at as the original pose
 }
+// What the view is built from: the camera vob as zCCamera::Activate sees it (DM-7).
+static void ViewSeen(FakeCamera& c, float out[16]) {
+    CameraActivateBegin(c.cam);
+    memcpy(out, c.vob + 0x3C, 16 * sizeof(float));
+    CameraActivateEnd();
+}
+static void test_camera_view_swapped_only_during_activate() {
+    // DM-7: inside zCWorld::Render the engine draws with the first Activate's view, then moves its camera from the vob
+    // and activates again. Our camera must be in the vob only during Activate, never when the engine moves it.
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);
+    CameraSetDiagonalOffset(-70, 12, -30, 3);
+    CameraSmoothBefore(c.cam, 8000000000LL, 1000000);
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);          // not written before the view is built
+    float seen[16];
+    CameraActivateBegin(c.cam);
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CameraActivateEnd();
+    CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[7] - 162) < 0.01f && fabsf(CamPitchDeg(seen) - 3) < 0.01f);
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);          // the engine's camera again, before its camera logic
+    float moved[16];
+    memcpy(moved, m, sizeof(m));
+    moved[11] += 5;                                          // the engine's camera logic moves it
+    memcpy(c.vob + 0x3C, moved, sizeof(moved));
+    CameraActivateBegin(c.cam);                              // second Activate: still our view
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CameraActivateEnd();
+    CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[7] - 162) < 0.01f);
+    CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);  // the engine's move is kept as it made it
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);
+    CameraActivateBegin(c.cam);                              // outside a world render: nothing
+    CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);
+    CameraActivateEnd();
+    FakeCamera other;
+    other.Pose(1, 2, 3, 0);
+    float o0[16];
+    memcpy(o0, other.vob + 0x3C, sizeof(o0));
+    CameraSetDiagonalOffset(-70, 12, -30, 3);
+    CameraSmoothBefore(c.cam, 8000000000LL + 10000, 1000000);
+    CameraActivateBegin(other.cam);                          // another camera (an item preview): untouched
+    CHECK(memcmp(other.vob + 0x3C, o0, sizeof(o0)) == 0);
+    CameraActivateEnd();
+    CameraSmoothAfter();
+}
 static void test_camera_smooth_restores_the_vob() {
     FakeCamera c;
     float m[16];
@@ -386,7 +433,7 @@ static void test_camera_smooth_restores_the_vob() {
     memcpy(c.vob + 0x3C, m, sizeof(m));
     CameraSmoothBefore(c.cam, 5000000000LL + f / 144, f);
     float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    ViewSeen(c, seen);
     CHECK(fabsf(seen[7] - 151) > 0.5f);                          // the render sees a smoothed height ...
     CHECK(fabsf(CamPitchDeg(seen) - -8.3f) > 0.1f);              // ... and pitch
     CameraSmoothAfter();
@@ -427,7 +474,7 @@ static void test_camera_smooth_leaves_a_nan_camera_alone() {
     memcpy(c.vob + 0x3C, m, sizeof(m));
     CameraSmoothBefore(c.cam, 5000000000LL + 2 * f / 144, f);
     float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    ViewSeen(c, seen);
     CHECK(seen[7] == seen[7] && fabsf(seen[7] - 151) < 200);    // finite afterwards
     CameraSmoothAfter();
     CameraSmoothEnable(false);
@@ -442,7 +489,7 @@ static void test_camera_yaw_correction_for_one_render() {
     CameraSetYawCorrection(-45, 0, 0);
     CameraSmoothBefore(c.cam, 5000000000LL, 1000000);
     float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    ViewSeen(c, seen);
     CHECK(fabsf(VobYawDeg(seen) + 45) < 0.01f);
     CHECK(fabsf(sqrtf(seen[3] * seen[3] + seen[11] * seen[11]) - 300) < 0.01f && seen[7] == 150);
     CameraSmoothAfter();
@@ -460,7 +507,7 @@ static void test_camera_diagonal_offset_for_one_render() {
     CameraSetDiagonalOffset(-70, 12, -30, 3);
     CameraSmoothBefore(c.cam, 6000000000LL, 1000000);
     float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    ViewSeen(c, seen);
     CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[11] + 330) < 0.01f && fabsf(seen[7] - 162) < 0.01f);
     CHECK(fabsf(CamPitchDeg(seen) - 3) < 0.01f);
     CameraSmoothAfter();
@@ -490,7 +537,7 @@ static void test_camera_diagonal_offset_never_reaches_the_game_camera() {
         CameraSmoothAfter();
     }
     float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    ViewSeen(c, seen);
     CHECK(fabsf(seen[3]) < 0.1f);                       // no sideways drift kept
     CHECK(fabsf(seen[11] - (-300 + 100)) < 0.1f);       // only the engine's 50 steps of 2 cm
     CHECK(fabsf(seen[7] - 150) < 0.1f);                 // no height kept
@@ -2155,6 +2202,7 @@ int main() {
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
     RUN(test_camera_smooth_usable_with_the_engine_probe);
     RUN(test_camera_yaw_correction_for_one_render);
+    RUN(test_camera_view_swapped_only_during_activate);
     RUN(test_camera_diagonal_offset_for_one_render);
     RUN(test_camera_diagonal_offset_never_reaches_the_game_camera);
     RUN(test_camera_smooth_only_in_the_hero_world);
