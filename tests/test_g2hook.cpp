@@ -473,6 +473,28 @@ static void test_camera_diagonal_offset_for_one_render() {
     CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
     CameraSmoothAfter();
 }
+static void test_camera_diagonal_offset_never_reaches_the_game_camera() {
+    // DM-6: the engine moves the camera during the render, starting from the corrected one. The correction must be
+    // taken back out of what it wrote, or it is added again every frame (camera 23 m behind, looking up 20 deg).
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);
+    for (int frame = 0; frame < 50; ++frame) {
+        CameraSetDiagonalOffset(-70, -30, 3);
+        CameraSmoothBefore(c.cam, 7000000000LL + frame * 7000, 1000000);
+        float w[16];
+        memcpy(w, c.vob + 0x3C, sizeof(w));
+        w[11] += 2;                                     // the engine's own camera step during the render
+        memcpy(c.vob + 0x3C, w, sizeof(w));
+        CameraSmoothAfter();
+    }
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(fabsf(seen[3]) < 0.1f);                       // no sideways drift kept
+    CHECK(fabsf(seen[11] - (-300 + 100)) < 0.1f);       // only the engine's 50 steps of 2 cm
+    CHECK(fabsf(CamPitchDeg(seen)) < 0.05f);            // no pitch kept
+}
 static void test_camera_smooth_usable_with_the_engine_probe() {
     // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
     CHECK(CameraSmoothUsable(true, true, true));
@@ -2056,6 +2078,7 @@ int main() {
     RUN(test_camera_smooth_usable_with_the_engine_probe);
     RUN(test_camera_yaw_correction_for_one_render);
     RUN(test_camera_diagonal_offset_for_one_render);
+    RUN(test_camera_diagonal_offset_never_reaches_the_game_camera);
     RUN(test_camera_smooth_only_in_the_hero_world);
     RUN(test_key_binding_parses_gothic_ini_codes);
     RUN(test_diagonal_target_offsets);
