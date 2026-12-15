@@ -451,6 +451,28 @@ static void test_camera_yaw_correction_for_one_render() {
     CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
     CameraSmoothAfter();
 }
+static void test_camera_diagonal_offset_for_one_render() {
+    // diagonal running: the rendered camera is moved by (dx, dz) and its pitch changed, then given back to the game
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);
+    CameraSetDiagonalOffset(-70, -30, 3);
+    CameraSmoothBefore(c.cam, 6000000000LL, 1000000);
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[11] + 330) < 0.01f && seen[7] == 150);
+    CHECK(fabsf(CamPitchDeg(seen) - 3) < 0.01f);
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);   // restored
+    CameraSmoothBefore(c.cam, 6000000000LL + 10000, 1000000);   // one render only
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
+    CameraSmoothAfter();
+    CameraSetDiagonalOffset(NAN, 0, 0);               // never writes a broken value
+    CameraSmoothBefore(c.cam, 6000000000LL + 20000, 1000000);
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
+    CameraSmoothAfter();
+}
 static void test_camera_smooth_usable_with_the_engine_probe() {
     // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
     CHECK(CameraSmoothUsable(true, true, true));
@@ -557,6 +579,74 @@ static void test_diagonal_ignores_bad_frames() {
     bad = in; bad.heroYaw = NAN;
     const DiagOut o = DiagonalUpdate(&s, bad);
     CHECK(o.heroTurn == 0 && o.camYawCorrection == 0 && _finite(s.offset));
+}
+// The game camera, as recorded (DM-5): a point trailing the hero (first order, ~0.4 s), the camera behind it along
+// the aim. Rendered = game camera + (camDX, camDZ). It must sit where it would if the hero ran straight along the aim.
+static void test_diagonal_camera_trails_like_forward_run() {
+    DiagState s = {};
+    const float dt = 1.0f / 144, kAim = 10 / 57.2957795f;
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, dt, -11};
+    float tx = 0, tz = 0;            // game: trailing point of the real hero
+    float fx = 0, fz = 0, ftx = 0, ftz = 0;   // hypothetical hero running along the aim, and its trailing point
+    float worst = 0, worstLat = 0;
+    for (int i = 0; i < 144 * 3; ++i) {
+        if (i == 144 * 2) in.keys = {true, false, false, false};   // strafe released after 2 s
+        const DiagOut o = DiagonalUpdate(&s, in);
+        in.heroYaw += o.heroTurn;
+        const float r = in.heroYaw / 57.2957795f;
+        in.heroX += sinf(r) * 350 * dt; in.heroZ += cosf(r) * 350 * dt;
+        fx += sinf(kAim) * 350 * dt;     fz += cosf(kAim) * 350 * dt;
+        const float k = 1 - expf(-dt / 0.4f);
+        tx += (in.heroX - tx) * k; tz += (in.heroZ - tz) * k;
+        ftx += (fx - ftx) * k;     ftz += (fz - ftz) * k;
+        const float rx = tx + o.camDX - in.heroX, rz = tz + o.camDZ - in.heroZ;   // rendered camera rel. hero
+        const float wx = ftx - fx, wz = ftz - fz;                                   // wanted
+        const float d = sqrtf((rx - wx) * (rx - wx) + (rz - wz) * (rz - wz));
+        const float gameLat = fabsf((tx - in.heroX) * cosf(kAim) - (tz - in.heroZ) * sinf(kAim));
+        if (i > 10) worst = fmaxf(worst, d), worstLat = fmaxf(worstLat, gameLat);
+    }
+    CHECK(worstLat > 60);    // the uncorrected game camera drifts sideways
+    CHECK(worst < 15);       // the rendered one stays where a forward run puts it
+}
+static void test_diagonal_no_camera_offset_when_strafing_alone() {
+    DiagState s = {};
+    DiagIn in = {{false, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144, -11};
+    float most = 0;
+    for (int i = 0; i < 288; ++i) {
+        const DiagOut o = DiagonalUpdate(&s, in);
+        in.heroX += 300.0f / 144;   // strafing right, facing along +Z
+        most = fmaxf(most, fabsf(o.camDX) + fabsf(o.camDZ) + fabsf(o.camPitchCorrection));
+    }
+    CHECK(most < 0.01f);
+}
+// recorded (DM-5): pitch -11, dips to -15.5 during the 0.25 s turn, recovers to -11 over ~1 s
+static void test_diagonal_holds_pitch_through_the_turn() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144, -11};
+    float worst = 0, t = 0;
+    for (int i = 0; i < 144 * 4; ++i, t += in.dt) {
+        in.camPitch = t < 0.25f ? -11 - 4.5f * t / 0.25f : -11 - 4.5f * expf(-(t - 0.25f) / 0.6f);
+        const DiagOut o = DiagonalUpdate(&s, in);
+        in.heroYaw += o.heroTurn; in.camYaw = 0;
+        const float r = in.heroYaw / 57.2957795f;
+        in.heroX += sinf(r) * 350 * in.dt; in.heroZ += cosf(r) * 350 * in.dt;
+        worst = fmaxf(worst, fabsf(in.camPitch + o.camPitchCorrection + 11));
+        if (i == 144 * 4 - 1) CHECK(fabsf(o.camPitchCorrection) < 0.1f);   // fully handed back
+    }
+    CHECK(worst < 1.2f);   // uncorrected: 4.5 deg
+}
+static void test_diagonal_camera_outputs_finite_on_bad_frames() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 0, 0, 1.0f / 144, -11};
+    RunDiag(&s, &in, 100, nullptr, nullptr);
+    DiagIn bad = in; bad.camPitch = NAN;
+    DiagOut o = DiagonalUpdate(&s, bad);
+    CHECK(_finite(o.camDX) && _finite(o.camDZ) && _finite(o.camPitchCorrection));
+    bad = in; bad.heroX = INFINITY;
+    o = DiagonalUpdate(&s, bad);
+    CHECK(o.camDX == 0 && o.camDZ == 0 && o.camPitchCorrection == 0);
+    o = DiagonalUpdate(&s, in);
+    CHECK(_finite(s.ex) && _finite(s.ez) && _finite(s.pitchC));
 }
 static void PutRec(uint8_t* r, uint32_t ofs, uint32_t data) { memset(r, 0, 16); memcpy(r, &ofs, 4); memcpy(r + 4, &data, 4); }
 static void test_strafe_filter_hides_and_restores_key() {
@@ -1965,6 +2055,7 @@ int main() {
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
     RUN(test_camera_smooth_usable_with_the_engine_probe);
     RUN(test_camera_yaw_correction_for_one_render);
+    RUN(test_camera_diagonal_offset_for_one_render);
     RUN(test_camera_smooth_only_in_the_hero_world);
     RUN(test_key_binding_parses_gothic_ini_codes);
     RUN(test_diagonal_target_offsets);
@@ -1972,6 +2063,10 @@ int main() {
     RUN(test_diagonal_turn_is_smooth);
     RUN(test_diagonal_off_with_weapon_or_standing);
     RUN(test_diagonal_ignores_bad_frames);
+    RUN(test_diagonal_camera_trails_like_forward_run);
+    RUN(test_diagonal_no_camera_offset_when_strafing_alone);
+    RUN(test_diagonal_holds_pitch_through_the_turn);
+    RUN(test_diagonal_camera_outputs_finite_on_bad_frames);
     RUN(test_strafe_filter_hides_and_restores_key);
     RUN(test_strafe_filter_passes_taps);
     RUN(test_strafe_filter_waits_for_room);

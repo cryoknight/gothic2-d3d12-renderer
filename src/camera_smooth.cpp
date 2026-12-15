@@ -102,17 +102,27 @@ void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
     if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
     g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
 }
+namespace { float g_offX = 0, g_offZ = 0, g_offPitch = 0; }
+void CameraSetDiagonalOffset(float dx, float dz, float dPitch) {
+    if (!_finite(dx) || !_finite(dz) || !_finite(dPitch)) dx = dz = dPitch = 0;
+    g_offX = dx; g_offZ = dz; g_offPitch = dPitch;
+}
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
-    const float yaw = g_yawDeg;
-    g_yawDeg = 0;   // one render only
-    if ((!g_on && yaw == 0) || !camera) return;
+    const float yaw = g_yawDeg, offX = g_offX, offZ = g_offZ, offPitch = g_offPitch;
+    g_yawDeg = g_offX = g_offZ = g_offPitch = 0;   // one render only
+    const bool diag = yaw != 0 || offX != 0 || offZ != 0 || offPitch != 0;
+    if ((!g_on && !diag) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
     for (float v : m)
         if (!_finite(v)) return;   // a broken camera matrix: leave it to the engine this frame
     memcpy(g_raw, m, sizeof(m));
+    // diagonal running (before smoothing, so the smoother sees a camera that never left the forward-run path)
+    m[3] += offX;
+    m[11] += offZ;
+    if (offPitch != 0) CamSetPitch(m, CamPitchDeg(m) + offPitch);
     if (g_on) {
         Slot* s = SlotFor((uintptr_t)vob);
         // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU

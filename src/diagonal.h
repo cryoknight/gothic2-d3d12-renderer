@@ -16,9 +16,13 @@ struct DiagKeys { bool fwd, back, left, right; };
 // +45 forward-right / back-left, -45 forward-left / back-right, 0 otherwise.
 float DiagonalTargetOffset(DiagKeys k);
 
-struct DiagState { bool init; float offset, mid, camW, lastX, lastZ; };
-struct DiagIn { DiagKeys keys; bool allowed; float heroX, heroZ, heroYaw, camYaw, dt; };
-struct DiagOut { bool hideStrafe; float heroTurn, camYawCorrection; };
+struct DiagState { bool init; float offset, mid, camW, lastX, lastZ, ex, ez, pitchC, lastPitch; };
+struct DiagIn { DiagKeys keys; bool allowed; float heroX, heroZ, heroYaw, camYaw, dt, camPitch; };
+// camDX/camDZ: world offset to add to the rendered camera position, so it trails the hero as it would if he ran
+// straight along the aim (the game camera trails along his real, turned velocity: off-centre, closer; DM-5).
+// camPitchCorrection: degrees to add to the rendered pitch; the game camera dips ~4 deg while he turns into or out
+// of a diagonal and recovers over ~1 s, so pitch changes during the turn are held and released slowly (DM-5).
+struct DiagOut { bool hideStrafe; float heroTurn, camYawCorrection, camDX, camDZ, camPitchCorrection; };
 // One frame. heroTurn: degrees to add to the hero's yaw now. camYawCorrection: degrees to add to the rendered
 // camera's yaw (about the hero) so it faces the aim (hero yaw minus the diagonal offset).
 DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in);

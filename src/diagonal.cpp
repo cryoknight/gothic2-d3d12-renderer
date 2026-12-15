@@ -49,12 +49,14 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     const bool hide = in.allowed && DiagonalTargetOffset(in.keys) != 0;
     o.hideStrafe = hide;
     if (!(in.dt > 0) || in.dt > 0.25f || !_finite(in.heroYaw) || !_finite(in.camYaw) || !_finite(in.heroX) ||
-        !_finite(in.heroZ)) {
-        s->init = false;   // a pause or a broken frame: speed is unknown, nothing turns
+        !_finite(in.heroZ) || !_finite(in.camPitch)) {
+        s->init = false;   // a pause or a broken frame: speed is unknown, nothing turns; camera corrections restart
+        s->ex = s->ez = s->pitchC = 0;
         return o;
     }
-    float speed = 0;
-    if (s->init) speed = sqrtf((in.heroX - s->lastX) * (in.heroX - s->lastX) + (in.heroZ - s->lastZ) * (in.heroZ - s->lastZ)) / in.dt;
+    const bool had = s->init;
+    const float vx = had ? (in.heroX - s->lastX) / in.dt : 0, vz = had ? (in.heroZ - s->lastZ) / in.dt : 0;
+    const float speed = sqrtf(vx * vx + vz * vz);
     s->init = true;
     s->lastX = in.heroX;
     s->lastZ = in.heroZ;
@@ -75,6 +77,30 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (s->camW < 0.01f) s->camW = 0;
     const float aim = in.heroYaw + step - s->offset;
     o.camYawCorrection = -Wrap(in.camYaw - aim) * s->camW;
+    // The game camera trails a point that follows the hero (first order, ~0.4 s; DM-5). Keep the difference between
+    // that trail and the trail of a hero running unturned (his velocity rotated back by the offset): adding it puts
+    // the rendered camera behind the hero along the aim, at the forward-running distance. Zero when not turned.
+    {
+        const float tau = 0.4f, c = cosf(-s->offset / kDeg), sn = sinf(-s->offset / kDeg);
+        const float hx = vx * c + vz * sn, hz = vz * c - vx * sn;   // RotY by -offset
+        const float k2 = 1 - expf(-in.dt / tau);
+        s->ex += ((vx - hx) * tau - s->ex) * k2;
+        s->ez += ((vz - hz) * tau - s->ez) * k2;
+        const float len = sqrtf(s->ex * s->ex + s->ez * s->ez);
+        if (len > 200) { s->ex *= 200 / len; s->ez *= 200 / len; }
+        if (len < 0.01f && fabsf(s->offset) < 0.01f) s->ex = s->ez = 0;
+    }
+    // pitch: while the hero is turning, cancel the game camera's pitch changes; afterwards hand back over ~0.7 s
+    if (had) {
+        if (fabsf(step) > 20 * in.dt) s->pitchC -= in.camPitch - s->lastPitch;
+        else s->pitchC *= expf(-in.dt / 0.7f);
+        s->pitchC = s->pitchC > 10 ? 10 : s->pitchC < -10 ? -10 : s->pitchC;
+        if (fabsf(s->pitchC) < 0.001f) s->pitchC = 0;
+    }
+    s->lastPitch = in.camPitch;
+    o.camDX = s->ex;
+    o.camDZ = s->ez;
+    o.camPitchCorrection = s->pitchC;
     return o;
 }
 
