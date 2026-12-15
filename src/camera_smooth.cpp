@@ -102,16 +102,11 @@ void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
     if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
     g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
 }
-namespace { float g_dRest = 0, g_dW = 0, g_dPx = 0, g_dPz = 0; }
-void CameraSetDolly(float rest, float w, float pivotX, float pivotZ) {
-    if (!_finite(rest) || !_finite(w) || !_finite(pivotX) || !_finite(pivotZ)) w = 0;
-    g_dRest = rest; g_dW = w; g_dPx = pivotX; g_dPz = pivotZ;
-}
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
-    const float yaw = g_yawDeg, dollyW = g_dW;
-    g_yawDeg = 0; g_dW = 0;   // one render only
-    if ((!g_on && yaw == 0 && dollyW == 0) || !camera) return;
+    const float yaw = g_yawDeg;
+    g_yawDeg = 0;   // one render only
+    if ((!g_on && yaw == 0) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
@@ -130,7 +125,6 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
         CamSetPitch(m, p);
     }
     if (yaw != 0) RotateAboutPivotYDeg(m, yaw, g_yawPx, g_yawPz);   // diagonal running: face the aim
-    if (dollyW > 0) DiagonalDolly(m, g_dPx, g_dPz, g_dRest, dollyW);   // ... at the forward-running distance
     if (memcmp(m, g_raw, sizeof(m)) == 0) return;
     memcpy(g_set, m, sizeof(m));
     if (WriteVob(vob, m)) g_vob = vob;

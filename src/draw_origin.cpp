@@ -120,7 +120,7 @@ static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq
     const uint8_t mb = InputMouseButtons();
     DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
                   KeyBindingHeld(s_kRight, keys, mb)},
-                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, c[3], c[11], c[2], c[10]};
+                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt};
     const DiagOut o = DiagonalUpdate(&s_diag, in);
     InputHookHideStrafe(o.hideStrafe);
     if (o.heroTurn != 0) {
@@ -128,7 +128,6 @@ static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq
         __try { memcpy((uint8_t*)hero + g2::Vob_TrafoObjToWorld, h, sizeof(h)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     if (o.camYawCorrection != 0) CameraSetYawCorrection(o.camYawCorrection, h[3], h[11]);
-    if (o.dollyW > 0) CameraSetDolly(o.rest, o.dollyW, h[3], h[11]);
 }
 static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
 void WorldRenderCameraBegin(void* world, void* cam) {

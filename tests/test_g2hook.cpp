@@ -451,26 +451,6 @@ static void test_camera_yaw_correction_for_one_render() {
     CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
     CameraSmoothAfter();
 }
-static void DollyCam(float m[16], float x, float y, float z);
-static void test_camera_dolly_for_one_render() {
-    FakeCamera c;
-    float m[16], want[16];
-    DollyCam(m, -102.5f, 150, -299.5f);
-    memcpy(c.vob + 0x3C, m, sizeof(m));
-    memcpy(want, m, sizeof(m));
-    DiagonalDolly(want, 0, 0, 197, 1);
-    CameraSmoothEnable(false);
-    CameraSetDolly(197, 1, 0, 0);
-    CameraSmoothBefore(c.cam, 6000000000LL, 1000000);
-    float seen[16];
-    memcpy(seen, c.vob + 0x3C, sizeof(seen));
-    for (int i = 0; i < 16; ++i) CHECK(fabsf(seen[i] - want[i]) < 0.01f);
-    CameraSmoothAfter();
-    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);   // restored
-    CameraSmoothBefore(c.cam, 6000000000LL + 10000, 1000000);   // one render only
-    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
-    CameraSmoothAfter();
-}
 static void test_camera_smooth_usable_with_the_engine_probe() {
     // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
     CHECK(CameraSmoothUsable(true, true, true));
@@ -567,63 +547,6 @@ static void test_diagonal_off_with_weapon_or_standing() {
         const DiagOut o = DiagonalUpdate(&t, st);
         CHECK(o.hideStrafe && o.heroTurn == 0);
     }
-}
-// Session DM-3: the game's camera trails the hero by a lag along his movement (~145 cm at a run) on top of its
-// rest distance (~197 cm). Running diagonally half the lag went sideways and the camera came ~50 cm closer.
-static void DollyCam(float m[16], float x, float y, float z) {
-    const float at[3] = {0, -0.38f, 0.925f}, up[3] = {0, 0.925f, 0.38f};
-    float r[16] = {1, up[0], at[0], x, 0, up[1], at[1], y, 0, up[2], at[2], z, 0, 0, 0, 1};
-    memcpy(m, r, sizeof(r));
-}
-static void test_diagonal_dolly_keeps_the_forward_distance() {
-    float m[16], m0[16];
-    DollyCam(m, -102.5f, 150, -299.5f);   // hero at (0, 0): rest 197 behind + a 145 lag at 45 deg
-    memcpy(m0, m, sizeof(m));
-    DiagonalDolly(m, 0, 0, 197, 1);
-    CHECK(fabsf(-m[11] - 342) < 0.5f);    // as far back as running forward
-    CHECK(fabsf(m[3]) < 0.5f);            // straight behind him
-    CHECK(fabsf(m[7] - (150 + 0.38f / 0.925f * 42.5f)) < 0.5f);   // moved back along the view: same aim and tilt
-    for (int i : {0, 1, 2, 4, 5, 6, 8, 9, 10}) CHECK(m[i] == m0[i]);
-    memcpy(m, m0, sizeof(m));
-    DiagonalDolly(m, 0, 0, 197, 0);
-    CHECK(memcmp(m, m0, sizeof(m)) == 0);
-    DiagonalDolly(m, 0, 0, 197, 0.5f);
-    CHECK(fabsf(-m[11] - 320.75f) < 0.5f && fabsf(m[3] + 51.25f) < 0.5f);
-}
-static void test_diagonal_learns_the_camera_rest_distance() {
-    DiagState s = {};
-    DiagIn in = {};
-    in.allowed = true; in.dt = 1 / 60.0f; in.camAtX = 0; in.camAtZ = 1; in.camZ = -250;
-    DiagOut o = DiagonalUpdate(&s, in);
-    CHECK(o.rest == 200);                 // nothing learned yet
-    for (int i = 0; i < 60; ++i) o = DiagonalUpdate(&s, in);   // standing 1 s, camera 250 behind
-    CHECK(fabsf(o.rest - 250) < 10);
-    for (int i = 0; i < 60; ++i) {        // running: the camera trails further, that is not the rest
-        in.heroZ += 6; in.camZ = in.heroZ - 400;
-        o = DiagonalUpdate(&s, in);
-    }
-    CHECK(fabsf(o.rest - 250) < 10);
-}
-static void test_diagonal_dolly_weight_fades() {
-    DiagState s = {};
-    DiagIn in = {};
-    in.allowed = true; in.dt = 1 / 60.0f; in.keys = {true, false, false, true};
-    float last = 0, maxStep = 0;
-    DiagOut o = {};
-    for (int i = 0; i < 30; ++i) {
-        in.heroZ += 6;
-        o = DiagonalUpdate(&s, in);
-        maxStep = fmaxf(maxStep, fabsf(o.dollyW - last)); last = o.dollyW;
-    }
-    CHECK(o.dollyW > 0.9f);
-    in.keys.right = false;
-    for (int i = 0; i < 90; ++i) {
-        in.heroZ += 6;
-        o = DiagonalUpdate(&s, in);
-        maxStep = fmaxf(maxStep, fabsf(o.dollyW - last)); last = o.dollyW;
-    }
-    CHECK(o.dollyW == 0);
-    CHECK(maxStep < 0.15f);
 }
 static void test_diagonal_ignores_bad_frames() {
     DiagState s = {};
@@ -1220,9 +1143,10 @@ static void test_materials_grouped() {
 }
 
 static void test_blended_and_portal_polys_skipped() {
-    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), portal("P:HUT_", 2, 0);
+    // session DM-3: GHOSTOCCLUDER polygons are invisible occluders the game never draws (blue walls at night)
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), portal("P:HUT_", 2, 0), ghost("GHOSTOCCLUDER", 1, 0);
     FakeMesh mesh;
-    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(portal, 4);
+    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(portal, 4); mesh.Add(ghost, 4);
     std::vector<uint8_t> blob(1 << 16);
     WorldHeader h = {};
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
@@ -2048,10 +1972,6 @@ int main() {
     RUN(test_diagonal_turn_is_smooth);
     RUN(test_diagonal_off_with_weapon_or_standing);
     RUN(test_diagonal_ignores_bad_frames);
-    RUN(test_diagonal_dolly_keeps_the_forward_distance);
-    RUN(test_diagonal_learns_the_camera_rest_distance);
-    RUN(test_diagonal_dolly_weight_fades);
-    RUN(test_camera_dolly_for_one_render);
     RUN(test_strafe_filter_hides_and_restores_key);
     RUN(test_strafe_filter_passes_taps);
     RUN(test_strafe_filter_waits_for_room);
