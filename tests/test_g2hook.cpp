@@ -33,6 +33,8 @@
 #include "world_light.h"
 #include <array>
 #include <vector>
+#include <deque>
+#include <array>
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -1504,10 +1506,19 @@ struct FakeMesh {
     std::vector<std::vector<uint8_t>> polys;
     std::vector<void*> list;
     alignas(4) uint8_t tree[0x60] = {};
+    std::deque<std::array<FakeVertex, 4>> moved;      // quads placed at an x offset (own vertices)
+    std::deque<std::array<void*, 4>> movedPtr;
     FakeMesh() { for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; } }
-    void Add(FakeMat& mat, uint8_t n) {
+    void Add(FakeMat& mat, uint8_t n, float dx = 0) {
+        void** verts = vp;
+        if (dx != 0) {
+            moved.emplace_back();
+            movedPtr.emplace_back();
+            for (int i = 0; i < 4; ++i) { moved.back()[i] = v[i]; moved.back()[i].p[0] += dx; movedPtr.back()[i] = &moved.back()[i]; }
+            verts = movedPtr.back().data();
+        }
         polys.emplace_back(0x40, 0);
-        FakePolyWorld::put<void*>(polys.back().data(), 0x00, vp);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x00, verts);
         FakePolyWorld::put<void*>(polys.back().data(), 0x18, mat.m);
         FakePolyWorld::put<void*>(polys.back().data(), 0x2C, fp);
         FakePolyWorld::put<uint8_t>(polys.back().data(), 0x30, n);
@@ -1577,6 +1588,58 @@ static void test_blended_and_portal_polys_skipped() {
     CHECK(h.vtxCount == 3 && h.matCount == 1);
 }
 
+static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
+static const WaterBody* Bodies(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WaterBody*)(b.data() + h.waterBodyOffset); }
+
+static void test_only_water_materials_extracted() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), glass("GLASS", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(glass, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);                    // the world itself is unchanged
+    CHECK(h.waterBodyCount == 1 && h.waterVtxCount == 4 && h.waterIdxCount == 6);
+    const WaterBody& b = Bodies(blob, h)[0];
+    CHECK(b.texId == (uint32_t)(uintptr_t)water.tex && b.firstIndex == 0 && b.indexCount == 6);
+    CHECK(b.level == 0 && b.waveAmp == 30.0f && b.kind == WATER_POND);   // 1 m across: a pond
+    const WaterVertex* wv = (const WaterVertex*)(blob.data() + h.waterVtxOffset);
+    const uint32_t* wi = (const uint32_t*)(blob.data() + h.waterIdxOffset);
+    for (int i = 0; i < 6; ++i) CHECK(wi[i] < 4);
+    CHECK(wv[2].pos[0] == 100 && wv[2].pos[2] == 100);
+}
+
+static void test_water_bodies_split_by_connectivity() {
+    FakeMat water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(water, 4); mesh.Add(water, 4, 100); mesh.Add(water, 4, 5000);   // two touching quads, one far away
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.waterBodyCount == 2);
+    if (h.waterBodyCount == 2) {
+        const WaterBody* b = Bodies(blob, h);
+        CHECK(b[0].indexCount + b[1].indexCount == 18);
+        CHECK((b[0].indexCount == 12) != (b[1].indexCount == 12));
+        CHECK(b[0].firstIndex + b[0].indexCount <= h.waterIdxCount && b[1].firstIndex + b[1].indexCount <= h.waterIdxCount);
+    }
+}
+
+static void test_water_region_tied_to_world_seq() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(a, 4); mesh.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    // the water lives inside the world blob, after the world's arrays, under the same header and worldSeq
+    CHECK(h.waterVtxOffset >= h.groupOffset && h.waterIdxOffset > h.waterVtxOffset && h.waterBodyOffset > h.waterIdxOffset);
+    CHECK(!memcmp(blob.data(), &h, sizeof(h)) && h.worldSeq != 0);
+}
+
 static void test_blob_too_small_fails_cleanly() {
     FakeMat a("A", 1, 0);
     FakeMesh mesh;
@@ -1621,6 +1684,19 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+static void test_water_textures_tracked_at_publish() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh w;
+    w.Add(a, 4); w.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(TextureFeedTrackedCount() == 2);   // the world's texture and the water's
+    WorldForget();
 }
 
 struct FakeSurf { uint32_t px[4]; };
@@ -2445,6 +2521,9 @@ int main() {
     RUN(test_quad_becomes_two_triangles);
     RUN(test_materials_grouped);
     RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_only_water_materials_extracted);
+    RUN(test_water_bodies_split_by_connectivity);
+    RUN(test_water_region_tied_to_world_seq);
     RUN(test_blob_too_small_fails_cleanly);
     RUN(test_world_change_replaces_blob);
     RUN(test_texture_refill_resends);
@@ -2462,6 +2541,7 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);
     RUN(test_vtable_rtti_name);

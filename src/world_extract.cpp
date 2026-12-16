@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
+#include <math.h>
 #include <unordered_map>
 #include <vector>
 #include "world_extract.h"
@@ -41,12 +42,15 @@ bool ReadPtr(uintptr_t list, int i, uintptr_t* out) {
     __try { *out = ((const uintptr_t*)list)[i]; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-struct MatInfo { bool skip; WorldMaterial m; };
+constexpr size_t Mat_Group = 0x40;
+constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
+struct MatInfo { bool skip, water; WorldMaterial m; };
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
     if (!mat) { out->skip = true; return true; }
-    uint32_t alphaFunc = 0, texFlags = 0;
+    uint32_t alphaFunc = 0, texFlags = 0, group = 0;
     __try {
+        group = At<uint32_t>((void*)mat, Mat_Group);
         out->m.texId = At<uint32_t>((void*)mat, Mat_Texture);
         out->m.color = At<uint32_t>((void*)mat, Mat_Color);
         out->m.flags = At<uint32_t>((void*)mat, Mat_Flags);
@@ -58,11 +62,77 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
+    out->water = out->skip && alphaFunc > 1 && group == MatGroup_Water;   // drawn by g2render's water pass
     out->m.alphaMode = (texFlags & TexFlag_HasAlpha) ? WORLD_ALPHA_TEST : WORLD_OPAQUE;
     return true;
 }
 
 size_t Align16(size_t x) { return (x + 15) & ~(size_t)15; }
+
+// Water polygons, gathered in pass 1 and grouped into bodies: polygons of one material that share a vertex position.
+struct WaterPoly { uintptr_t mat; uint8_t n; WaterVertex v[kMaxPolyVerts]; };
+struct WaterBuild {
+    std::vector<WaterPoly> polys;
+    std::vector<uint32_t> order;            // polygon indices, body by body
+    std::vector<WaterBody> bodies;
+    uint32_t vtx = 0, idx = 0;
+};
+uint32_t Find(std::vector<uint32_t>& p, uint32_t x) { while (p[x] != x) x = p[x] = p[p[x]]; return x; }
+uint64_t PosKey(uintptr_t mat, const float* q) {
+    const int64_t x = (int64_t)floorf(q[0] + 0.5f), y = (int64_t)floorf(q[1] + 0.5f), z = (int64_t)floorf(q[2] + 0.5f);
+    return ((uint64_t)mat * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)(x & 0x1FFFFF) << 42) ^ ((uint64_t)(y & 0x1FFFFF) << 21) ^ (uint64_t)(z & 0x1FFFFF);
+}
+void BuildWaterBodies(WaterBuild* w) {
+    const uint32_t n = (uint32_t)w->polys.size();
+    std::vector<uint32_t> parent(n);
+    for (uint32_t i = 0; i < n; ++i) parent[i] = i;
+    std::unordered_map<uint64_t, uint32_t> at;
+    for (uint32_t i = 0; i < n; ++i)
+        for (int k = 0; k < w->polys[i].n; ++k) {
+            auto r = at.emplace(PosKey(w->polys[i].mat, w->polys[i].v[k].pos), i);
+            if (!r.second) { uint32_t a = Find(parent, i), b = Find(parent, r.first->second); if (a != b) parent[a] = b; }
+        }
+    std::unordered_map<uint32_t, uint32_t> bodyOf;   // root -> body
+    std::vector<std::vector<uint32_t>> members;
+    for (uint32_t i = 0; i < n; ++i) {
+        auto r = bodyOf.emplace(Find(parent, i), (uint32_t)members.size());
+        if (r.second) members.emplace_back();
+        members[r.first->second].push_back(i);
+    }
+    for (auto& m : members) {
+        WaterBody b = {};
+        MaterialWaterInfo mi = {};
+        ReadMaterialWaterInfo((const void*)w->polys[m[0]].mat, &mi);
+        WorldMaterial wm; bool skip;
+        b.texId = ReadWorldMaterial(w->polys[m[0]].mat, &wm, &skip) ? wm.texId : 0;
+        b.firstIndex = w->idx;
+        b.flow[0] = mi.flow[0]; b.flow[1] = mi.flow[1];
+        b.waveSpeed = mi.waveSpeed; b.waveAmp = mi.waveMaxAmp; b.waveGrid = mi.waveGrid;
+        for (int k = 0; k < 3; ++k) { b.boundsMin[k] = 3e38f; b.boundsMax[k] = -3e38f; }
+        double ySum = 0; uint32_t yN = 0;
+        for (uint32_t i : m) {
+            const WaterPoly& p = w->polys[i];
+            for (int v = 0; v < p.n; ++v) {
+                for (int k = 0; k < 3; ++k) {
+                    if (p.v[v].pos[k] < b.boundsMin[k]) b.boundsMin[k] = p.v[v].pos[k];
+                    if (p.v[v].pos[k] > b.boundsMax[k]) b.boundsMax[k] = p.v[v].pos[k];
+                }
+                ySum += p.v[v].pos[1]; ++yN;
+            }
+            w->order.push_back(i);
+            w->vtx += p.n;
+            w->idx += 3u * (p.n - 2u);
+        }
+        b.indexCount = w->idx - b.firstIndex;
+        b.level = yN ? (float)(ySum / yN) : 0.0f;
+        const float extent = fmaxf(b.boundsMax[0] - b.boundsMin[0], b.boundsMax[2] - b.boundsMin[2]);
+        // Phase 1F rulings (b) and kind: flowing -> river; engine waves or wider than 100 m -> sea; under 20 m -> pond
+        b.kind = (b.flow[0] != 0 || b.flow[1] != 0) ? WATER_RIVER
+               : (mi.waveMode != 0 || extent > 10000.0f) ? WATER_SEA
+               : extent < 2000.0f ? WATER_POND : WATER_LAKE;
+        w->bodies.push_back(b);
+    }
+}
 }  // namespace
 
 bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip) {
@@ -88,6 +158,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
+    WaterBuild water;
     struct Blend { uint32_t polys = 0; float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f}; };
     std::unordered_map<uintptr_t, Blend> blended;   // [Debug] WaterProbe: skipped blended materials
     WorldPoly wp;
@@ -101,9 +172,21 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         else {
             MatInfo mi;
             if (!ReadMatInfo(wp.material, &mi)) mi.skip = true;
-            slot = mi.skip ? -1 : (int)mats.size();
+            slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
             if (!mi.skip) mats.push_back(mi.m);
             matSlot[wp.material] = slot;
+        }
+        if (slot == -2) {
+            WaterPoly p = {};
+            p.mat = wp.material;
+            p.n = wp.n;
+            for (int v = 0; v < wp.n; ++v) {
+                memcpy(p.v[v].pos, wp.pos[v], 12);
+                p.v[v].uv[0] = wp.uv[v][0]; p.v[v].uv[1] = wp.uv[v][1];
+                p.v[v].color = wp.lightStat[v];
+            }
+            water.polys.push_back(p);
+            continue;
         }
         if (slot < 0) {
             ++skipped;
@@ -142,7 +225,14 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     h.vtxOffset = at; at = Align16(at + (size_t)vtxCount * sizeof(WorldVertex));
     h.idxOffset = at; at = Align16(at + (size_t)idxCount * 4);
     h.matOffset = at; at = Align16(at + mats.size() * sizeof(WorldMaterial));
-    h.groupOffset = at; at += groups.size() * sizeof(WorldGroup);
+    h.groupOffset = at; at = Align16(at + groups.size() * sizeof(WorldGroup));
+    BuildWaterBodies(&water);
+    h.waterVtxCount = water.vtx;
+    h.waterIdxCount = water.idx;
+    h.waterBodyCount = (uint32_t)water.bodies.size();
+    h.waterVtxOffset = at; at = Align16(at + (size_t)water.vtx * sizeof(WaterVertex));
+    h.waterIdxOffset = at; at = Align16(at + (size_t)water.idx * 4);
+    h.waterBodyOffset = at; at += water.bodies.size() * sizeof(WaterBody);
     if (vtxCount > 0xFFFFFFF0ull || at > cap) {
         Log("world: blob too small (%llu MB needed, %llu MB available) - the world stays on the stream",
             (unsigned long long)(at >> 20) + 1, (unsigned long long)(cap >> 20));
@@ -199,6 +289,18 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         }
         vtxAt[g] += nv;
     }
+    {   // water: body by body, fanned like the world (already read in pass 1)
+        WaterVertex* wv = (WaterVertex*)(blob + h.waterVtxOffset);
+        uint32_t* wi = (uint32_t*)(blob + h.waterIdxOffset);
+        uint32_t v = 0, ix = 0;
+        for (uint32_t i : water.order) {
+            const WaterPoly& p = water.polys[i];
+            memcpy(wv + v, p.v, p.n * sizeof(WaterVertex));
+            for (uint32_t t = 1; t + 1 < p.n; ++t) { wi[ix++] = v; wi[ix++] = v + t; wi[ix++] = v + t + 1; }
+            v += p.n;
+        }
+        memcpy(blob + h.waterBodyOffset, water.bodies.data(), water.bodies.size() * sizeof(WaterBody));
+    }
     memcpy(h.boundsMin, bmin, sizeof(bmin));
     memcpy(h.boundsMax, bmax, sizeof(bmax));
     h.worldSeq = ++g_seq;
@@ -233,6 +335,8 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     const WorldGroup* groups = (const WorldGroup*)(world + h.groupOffset);
     for (uint32_t i = 0; i < h.matCount; ++i) if (mats[i].texId) TextureFeedTrack(mats[i].texId);
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
+    const WaterBody* bodies = (const WaterBody*)(world + h.waterBodyOffset);
+    for (uint32_t i = 0; i < h.waterBodyCount; ++i) if (bodies[i].texId) TextureFeedTrack(bodies[i].texId);
     MemoryBarrier();
     c->worldSeq = h.worldSeq;
     g_published = k;

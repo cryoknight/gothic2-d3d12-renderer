@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 2u   // 2: mesh ring (Phase 1C)
+#define G2IPC_VERSION 3u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F)
 
 #pragma pack(push, 8)
 
@@ -67,6 +67,23 @@ struct WorldHeader {
     uint32_t worldSeq;            // 0 while being written
     uint32_t vtxCount, idxCount, matCount, groupCount;
     uint64_t vtxOffset, idxOffset, matOffset, groupOffset;
+    float boundsMin[3], boundsMax[3];
+    // Phase 1F: water (matGroup 5 materials), drawn by g2render's water pass, not the world pass
+    uint32_t waterVtxCount, waterIdxCount, waterBodyCount, pad0;
+    uint64_t waterVtxOffset, waterIdxOffset, waterBodyOffset;
+};
+
+struct WaterVertex {
+    float pos[3];
+    float uv[2];
+    uint32_t color;               // static vertex light (lightStat, D3DCOLOR)
+};
+enum : uint32_t { WATER_SEA = 0, WATER_LAKE = 1, WATER_RIVER = 2, WATER_POND = 3 };
+struct WaterBody {                // one connected surface of one material
+    uint32_t texId, firstIndex, indexCount, kind;
+    float flow[2];                // texture flow (uv per ms), 0 when none
+    float waveSpeed, waveAmp, waveGrid;   // material wave fields (amp and grid in cm)
+    float level;                  // mean surface height (cm)
     float boundsMin[3], boundsMax[3];
 };
 
@@ -166,7 +183,9 @@ static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
-static_assert(sizeof(WorldHeader) == 80, "layout differs between builds");
+static_assert(sizeof(WorldHeader) == 120, "layout differs between builds");
+static_assert(sizeof(WaterVertex) == 24, "layout differs between builds");
+static_assert(sizeof(WaterBody) == 64, "layout differs between builds");
 static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
 
 inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + (uint64_t)payload + 15) & ~15ull; }
