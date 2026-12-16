@@ -19,3 +19,5 @@ InputFrame InputTake();
 // The real state now (before any filtering): keys by DIK code, mouse buttons (bit n = button n).
 const bool* InputKeysDown();
 uint8_t InputMouseButtons();
+// Focus lost / device lost: key-ups are never delivered then, so what was held is forgotten (re-learned on the next read).
+void InputForgetHeld();

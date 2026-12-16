@@ -22,6 +22,13 @@ bool g_seenState[2], g_seenData[2];
 StrafeFilter g_filter;
 bool g_strafe[256], g_filterOn = false, g_hide = false;
 DiagKeys (*g_moveQuery)() = nullptr;
+// No key-ups arrive while the device is lost or the game is in the background: forget what was held.
+void ForgetIfLost(int w, HRESULT r) {
+    const HRESULT kInputLost = (HRESULT)0x8007001EL, kNotAcquired = (HRESULT)0x8007000CL;
+    if (r != kInputLost && r != kNotAcquired && ForegroundIsOurs()) return;
+    InputForgetHeld();
+    if (w == 0) StrafeFilterForgetReal(&g_filter);
+}
 bool HideNow() { return g_moveQuery ? StrafeHideNow(g_hide, g_moveQuery()) : g_hide; }
 
 void* Device(uintptr_t var) {
@@ -43,9 +50,13 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
     if (!p) return E_FAIL;
     const HRESULT r = p->state(self, cb, data);
     const int w = Which(self);
+    if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0) {
         if (!g_seenState[w]) { g_seenState[w] = true; Log("input: %s read with GetDeviceState (%u bytes)", w ? "mouse" : "keyboard", (unsigned)cb); }
         if (w == 0) InputNoteKeyboardState(data, cb); else InputNoteMouseState(data, cb);
+        if (w == 0 && data && cb == 256)   // the buffered filter learns the real strafe keys from full reads too
+            for (int k = 0; k < 256; ++k)
+                if (g_strafe[k]) g_filter.real[k] = (((const uint8_t*)data)[k] & 0x80) != 0;
         if (w == 0 && g_filterOn && data && cb == 256 && HideNow())   // diagonal running: strafe keys read as up
             for (int k = 0; k < 256; ++k)
                 if (g_strafe[k]) ((uint8_t*)data)[k] = 0;
@@ -58,6 +69,7 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
     const DWORD capacity = inOut ? *inOut : 0;
     const HRESULT r = p->data(self, cbObj, rgdod, inOut, flags);
     const int w = Which(self);
+    if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0 && inOut && !(flags & kPeek)) {
         if (!g_seenData[w]) { g_seenData[w] = true; Log("input: %s read with GetDeviceData (buffered, %u-byte records)", w ? "mouse" : "keyboard", (unsigned)cbObj); }
         if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);

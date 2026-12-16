@@ -918,6 +918,53 @@ static void test_strafe_hidden_from_the_first_read() {
     CHECK(!StrafeHideNow(false, {true, false, true, true}));    // both strafes: no diagonal
     CHECK(StrafeHideNow(true, {false, false, false, true}));    // the frame's decision still holds
 }
+static void test_strafe_filter_forgets_keys_after_focus_loss() {
+    // final review I1: no key-up arrives while unfocused; a strafe the game never saw must not be made up later
+    StrafeFilter f = {};
+    bool strafe[256] = {};
+    strafe[0x20] = true;
+    uint32_t rec[4] = {0x20, 0x80, 0, 0};
+    StrafeFilterEvents(&f, rec, 16, 1, 1, strafe, true);   // D pressed during a diagonal: hidden
+    CHECK(f.real[0x20] && !f.game[0x20]);
+    StrafeFilterForgetReal(&f);                            // alt-tab, D released elsewhere
+    uint32_t out[4] = {};
+    CHECK(StrafeFilterEvents(&f, out, 16, 0, 1, strafe, false) == 0);   // diagonal over: no phantom D-down
+    f.game[0x20] = true;                                   // the game still thinks D is down
+    StrafeFilterForgetReal(&f);
+    CHECK(StrafeFilterEvents(&f, out, 16, 0, 1, strafe, false) == 1 && out[0] == 0x20 && out[1] == 0);   // released
+}
+static void test_input_forgets_held_keys() {
+    InputTraceReset();
+    uint32_t rec[4] = {0x20, 0x80, 0, 0};
+    InputNoteKeyboardEvents(rec, 16, 1);
+    uint32_t m[4] = {0, 0, 0, 0};
+    InputNoteMouseState(m, 16);
+    uint8_t ms[16] = {};
+    ms[13] = 0x80;   // right button
+    InputNoteMouseState(ms, 16);
+    CHECK(InputKeysDown()[0x20] && InputMouseButtons() == 2);
+    InputForgetHeld();
+    CHECK(!InputKeysDown()[0x20] && InputMouseButtons() == 0);
+}
+static void test_diagonal_starts_fresh_for_a_new_hero() {
+    // final review I2: a quickload mid-diagonal must not turn the loaded hero back by 45 deg
+    DiagState s = {};
+    int heroA, heroB, world;
+    CHECK(DiagonalNoteOwner(&s, &heroA, &world));
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+    for (int i = 0; i < 144; ++i) {
+        const DiagOut o = DiagonalUpdate(&s, in);
+        in.heroYaw += o.heroTurn;
+        in.heroZ += 2.4f;
+    }
+    CHECK(s.offset > 40);
+    CHECK(!DiagonalNoteOwner(&s, &heroA, &world));   // same hero: kept
+    CHECK(DiagonalNoteOwner(&s, &heroB, &world));    // loaded
+    CHECK(s.offset == 0);
+    in.keys = {false, false, false, false};
+    const DiagOut o = DiagonalUpdate(&s, in);
+    CHECK(o.heroTurn == 0);
+}
 static void test_strafe_filter_hides_and_restores_key() {
     StrafeFilter f = {};
     bool strafe[256] = {};
@@ -2346,6 +2393,9 @@ int main() {
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);
     RUN(test_diagonal_camera_outputs_finite_on_bad_frames);
     RUN(test_strafe_hidden_from_the_first_read);
+    RUN(test_strafe_filter_forgets_keys_after_focus_loss);
+    RUN(test_input_forgets_held_keys);
+    RUN(test_diagonal_starts_fresh_for_a_new_hero);
     RUN(test_strafe_filter_hides_and_restores_key);
     RUN(test_strafe_filter_passes_taps);
     RUN(test_strafe_filter_waits_for_room);

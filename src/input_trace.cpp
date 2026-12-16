@@ -65,4 +65,8 @@ InputFrame InputTake() {
 }
 
 const bool* InputKeysDown() { return g_down; }
+void InputForgetHeld() {
+    memset(g_down, 0, sizeof(g_down));
+    g_buttons = 0;
+}
 uint8_t InputMouseButtons() { return g_buttons; }

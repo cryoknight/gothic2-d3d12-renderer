@@ -26,6 +26,7 @@ struct DiagState {
     bool init; float offset, mid, camW, lastX, lastZ;
     int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT; Smooth2 avgY;
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
+    const void* hero; const void* world;   // whose state this is (DiagonalNoteOwner)
     float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset
     float wallB;   // blocked part of the way out to the held camera (our own wall test), 0 clear .. 1
 };
@@ -53,6 +54,11 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in);
 // record is synthesised, so the game sees each such key down only while it is really down and not hidden. Synthesised records are appended while count < capacity (the rest wait for the
 // next call). Returns the new count.
 struct StrafeFilter { bool real[256], game[256]; };
+// Focus or device lost: the real keys are unknown, taken as up (what the game still holds is released on the next read).
+void StrafeFilterForgetReal(StrafeFilter* f);
+// Note the hero and world this frame is for; a new hero or world (load, level change) starts from scratch, without
+// turning the loaded hero. True when it reset.
+bool DiagonalNoteOwner(DiagState* s, const void* hero, const void* world);
 unsigned StrafeFilterEvents(StrafeFilter* f, void* recs, unsigned objSize, unsigned count, unsigned capacity,
                             const bool strafe[256], bool hide);
 

@@ -190,6 +190,7 @@ static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, l
     DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
                   KeyBindingHeld(s_kRight, keys, mb)},
                  true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c), h[7], c[3], c[7], c[11], mouseDy};
+    if (DiagonalNoteOwner(&s_diag, hero, world)) Log("movement: diagonal state reset (new hero or world)");
     TraceCtx tc = {world, hero};
     if (TraceUsable()) { in.trace = &EngineTrace; in.traceCtx = &tc; }
     const DiagOut o = DiagonalUpdate(&s_diag, in);

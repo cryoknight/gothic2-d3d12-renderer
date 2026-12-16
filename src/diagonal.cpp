@@ -32,6 +32,14 @@ bool KeyBindingHeld(const KeyBinding& b, const bool keyDown[256], uint8_t mouseB
     return (b.mouseMask & mouseButtons) != 0;
 }
 
+void StrafeFilterForgetReal(StrafeFilter* f) { memset(f->real, 0, sizeof(f->real)); }
+bool DiagonalNoteOwner(DiagState* s, const void* hero, const void* world) {
+    if (s->hero == hero && s->world == world) return false;
+    *s = DiagState{};   // nothing turns: the new hero keeps the heading he was loaded with
+    s->hero = hero;
+    s->world = world;
+    return true;
+}
 bool StrafeHideNow(bool drawHide, DiagKeys keysNow) { return drawHide || DiagonalTargetOffset(keysNow) != 0; }
 float DiagonalTargetOffset(DiagKeys k) {
     if (k.fwd == k.back || k.left == k.right) return 0;
