@@ -17,6 +17,7 @@
 #include "render_link.h"
 #include "vob_probe.h"
 #include "water_probe.h"
+#include "model_probe.h"
 #include "vob_frame.h"
 #include "world_frame.h"
 #include <string.h>
@@ -78,6 +79,7 @@ static void InitOnce() {
     if (known) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0, diagonal);   // [Debug] DrawOrigins
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
     WaterProbeEnable(IniInt("Debug", "WaterProbe", 0) != 0);
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && IniInt("Debug", "ModelProbe", 0) != 0) ModelProbeInstall(true);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);
 }

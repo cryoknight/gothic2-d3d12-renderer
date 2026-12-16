@@ -22,6 +22,7 @@
 #include "draw_origin.h"
 #include "input_trace.h"
 #include "water_probe.h"
+#include "model_probe.h"
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
@@ -1498,6 +1499,24 @@ static void test_material_water_info_reads_fake_material() {
     CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
     CHECK(!ReadMaterialWaterInfo(nullptr, &w));
 }
+static void test_model_header_reads_fake_model() {
+    alignas(4) uint8_t model[0x200] = {}, vob[16] = {};
+    void* nodes[3] = {vob, vob, vob};
+    void* skins[1] = {vob};
+    FakePolyWorld::put<void*>(model, 0x60, vob);
+    FakePolyWorld::put<void*>(model, 0x70, nodes);  FakePolyWorld::put<int>(model, 0x74, 4); FakePolyWorld::put<int>(model, 0x78, 3);
+    FakePolyWorld::put<void*>(model, 0x7C, skins);  FakePolyWorld::put<int>(model, 0x80, 1); FakePolyWorld::put<int>(model, 0x84, 1);
+    FakePolyWorld::put<int>(model, 0xA0, 2);   // attached vobs: zCList-like count at the array's third dword
+    FakePolyWorld::put<float>(model, 0x128, 0.5f);
+    FakePolyWorld::put<float>(model, 0x12C, 1.1f);
+    ModelHeaderInfo h;
+    CHECK(ReadModelHeader(model, &h));
+    CHECK(h.homeVob == vob && h.nodeCount == 3 && h.softSkinCount == 1 && h.attachedCount == 2);
+    CHECK(h.nodes == (uintptr_t)nodes && h.softSkins == (uintptr_t)skins);
+    CHECK(h.fatness == 0.5f && h.scale == 1.1f);
+    CHECK(!ReadModelHeader(nullptr, &h));
+}
+
 struct FakeMesh {
     FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
     FakeFeature f[4] = {{{0, 1, 0}, 0xFF101010, 0, 0, 0}, {{0, 1, 0}, 0xFF202020, 0, 1, 0},
@@ -2437,6 +2456,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
     // and may fault the camera item 3 times (disabled) depending on memory layout
+    RUN(test_model_header_reads_fake_model);
     RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
