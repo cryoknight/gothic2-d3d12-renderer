@@ -21,6 +21,7 @@
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "input_trace.h"
+#include "water_probe.h"
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
@@ -1478,6 +1479,23 @@ struct FakeMat {
         FakePolyWorld::put<uint32_t>(tex, 0x88, texFlags);
     }
 };
+static void test_material_water_info_reads_fake_material() {
+    FakeMat m("WATER_SEA", 2, 0);
+    FakePolyWorld::put<uint32_t>(m.m, 0x40, 5);        // matGroup WATER
+    FakePolyWorld::put<uint32_t>(m.m, 0x70, 0x4);      // texAniMap on
+    FakePolyWorld::put<uint32_t>(m.m, 0x7C, 2);        // wave mode
+    FakePolyWorld::put<float>(m.m, 0x80, 1.5f);
+    FakePolyWorld::put<float>(m.m, 0x84, 30.0f);
+    FakePolyWorld::put<float>(m.m, 0x88, 100.0f);
+    FakePolyWorld::put<float>(m.m, 0x94, 0.01f);
+    FakePolyWorld::put<float>(m.m, 0x98, -0.02f);
+    MaterialWaterInfo w;
+    CHECK(ReadMaterialWaterInfo(m.m, &w));
+    CHECK(w.matGroup == 5 && w.alphaFunc == 2 && w.flags == 0x4 && w.waveMode == 2);
+    CHECK(w.waveSpeed == 1.5f && w.waveMaxAmp == 30.0f && w.waveGrid == 100.0f);
+    CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
+    CHECK(!ReadMaterialWaterInfo(nullptr, &w));
+}
 struct FakeMesh {
     FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
     FakeFeature f[4] = {{{0, 1, 0}, 0xFF101010, 0, 0, 0}, {{0, 1, 0}, 0xFF202020, 0, 1, 0},
@@ -2343,6 +2361,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
     // and may fault the camera item 3 times (disabled) depending on memory layout
+    RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);

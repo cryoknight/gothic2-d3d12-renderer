@@ -10,6 +10,7 @@
 #include "vob_mesh.h"
 #include "render_link.h"
 #include "common.h"
+#include "water_probe.h"
 
 namespace {
 constexpr size_t Tree_PolyArray = 0x10, Tree_NumPolys = 0x24;
@@ -87,6 +88,8 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
+    struct Blend { uint32_t polys = 0; float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f}; };
+    std::unordered_map<uintptr_t, Blend> blended;   // [Debug] WaterProbe: skipped blended materials
     WorldPoly wp;
     for (int i = 0; i < n; ++i) {
         uintptr_t pp = 0;
@@ -102,7 +105,19 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             if (!mi.skip) mats.push_back(mi.m);
             matSlot[wp.material] = slot;
         }
-        if (slot < 0) { ++skipped; continue; }
+        if (slot < 0) {
+            ++skipped;
+            if (WaterProbeEnabled()) {
+                Blend& b = blended[wp.material];
+                ++b.polys;
+                for (int v = 0; v < wp.n; ++v)
+                    for (int k = 0; k < 3; ++k) {
+                        if (wp.pos[v][k] < b.bmin[k]) b.bmin[k] = wp.pos[v][k];
+                        if (wp.pos[v][k] > b.bmax[k]) b.bmax[k] = wp.pos[v][k];
+                    }
+            }
+            continue;
+        }
         const uint32_t lm = (uint32_t)wp.lmTexture;
         const uint64_t key = ((uint64_t)(uint32_t)slot << 32) | lm;
         auto gi = groupOf.find(key);
@@ -113,6 +128,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         groups[g].idx += 3u * (wp.n - 2u);
         polys.push_back({pp, g, wp.n});
     }
+    for (auto& kv : blended) WaterProbeNoteMaterial((const void*)kv.first, kv.second.polys, kv.second.bmin, kv.second.bmax);
     uint64_t vtxCount = 0, idxCount = 0;
     for (auto& g : groups) { vtxCount += g.vtx; idxCount += g.idx; }
 
