@@ -143,14 +143,15 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
     g_vob = vob;   // swapped in only while zCCamera::Activate builds the view (CameraActivateBegin)
 }
 
-void CameraActivateBegin(void* camera) {
+bool CameraActivateBegin(void* camera) {
     g_swapped = false;
-    if (!g_vob || !camera) return;
+    if (!g_vob || !camera) return false;
     uint8_t* vob = nullptr;
-    __try { vob = *(uint8_t* const*)((const uint8_t*)camera + g2::Cam_ConnectedVob); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
-    if (vob != g_vob) return;   // another camera (an item preview)
-    __try { memcpy(g_save, vob + g2::Vob_TrafoObjToWorld, sizeof(g_save)); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    __try { vob = *(uint8_t* const*)((const uint8_t*)camera + g2::Cam_ConnectedVob); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (vob != g_vob) return false;   // another camera (an item preview)
+    __try { memcpy(g_save, vob + g2::Vob_TrafoObjToWorld, sizeof(g_save)); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     g_swapped = WriteVob(vob, g_set);
+    return g_swapped;
 }
 void CameraActivateEnd() {
     if (!g_swapped) return;
@@ -159,6 +160,7 @@ void CameraActivateEnd() {
 }
 
 void CameraSmoothAfter() {
-    g_vob = nullptr;
+    // g_vob stays until the next Before: activations after the world render (focus names, effects) get this frame's
+    // view too. Only the Activate window ever holds our camera in the vob.
     g_swapped = false;
 }

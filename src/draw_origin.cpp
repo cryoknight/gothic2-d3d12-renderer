@@ -1,4 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
+#include <intrin.h>
 #include <windows.h>
 #include <algorithm>
 #include <string>
@@ -37,7 +38,17 @@ const void* g_dumpedTree = nullptr;
 void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr, *t_activate = nullptr;
 // zCCamera::Activate (thiscall, no arguments): builds the view from the camera vob; our camera only for that moment
 void __fastcall D_CamActivate(void* self, void*) {
-    CameraActivateBegin(self);
+    const bool swapped = CameraActivateBegin(self);
+    static uintptr_t seen[32];   // diagnostic: each game call site, once, and whether it got our view
+    static int nSeen = 0;
+    const uintptr_t ret = (uintptr_t)_ReturnAddress() | (swapped ? 1u : 0u);
+    bool known = false;
+    for (int i = 0; i < nSeen; ++i) known |= seen[i] == ret;
+    if (!known && nSeen < 32) {
+        seen[nSeen++] = ret;
+        Log("camera: Activate from %08X %s%s", (unsigned)(ret & ~1u), swapped ? "our view" : "game view",
+            g_flag[(int)DrawPhase::World] ? " (in world render)" : "");
+    }
     ((void(__fastcall*)(void*, void*))t_activate)(self, nullptr);
     CameraActivateEnd();
 }

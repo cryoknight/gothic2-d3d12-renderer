@@ -27,7 +27,7 @@ void CameraSmoothAfter();
 // CameraSmoothBefore into the vob, End puts back exactly what the engine had. Inside zCWorld::Render the engine
 // draws with the first Activate's view, then runs its camera logic from the vob and activates again (DM-7), so the
 // engine's camera never starts from ours. No-op outside a prepared world render or for another camera.
-void CameraActivateBegin(void* camera);
+bool CameraActivateBegin(void* camera);   // true: our view swapped in
 void CameraActivateEnd();
 // Diagonal running: the next CameraSmoothBefore also turns the camera by deg about the vertical line through
 // (pivotX, pivotZ) - the hero - so it faces the aim; restored by CameraSmoothAfter. Lasts one render.

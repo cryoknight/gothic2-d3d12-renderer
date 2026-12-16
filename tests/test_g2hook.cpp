@@ -406,9 +406,18 @@ static void test_camera_view_swapped_only_during_activate() {
     CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);  // the engine's move is kept as it made it
     CameraSmoothAfter();
     CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);
-    CameraActivateBegin(c.cam);                              // outside a world render: nothing
+    // after the world render (focus names, effects re-activate the camera): still this frame's view, so labels and
+    // particles line up with the world; the engine's camera restored straight after
+    CameraActivateBegin(c.cam);
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CameraActivateEnd();
+    CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[7] - 162) < 0.01f);
+    CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);
+    CameraSmoothBefore(c.cam, 8000000000LL + 5000, 1000000);   // next frame, nothing to change: no swap any more
+    CameraActivateBegin(c.cam);
     CHECK(memcmp(c.vob + 0x3C, moved, sizeof(moved)) == 0);
     CameraActivateEnd();
+    CameraSmoothAfter();
     FakeCamera other;
     other.Pose(1, 2, 3, 0);
     float o0[16];
@@ -536,12 +545,14 @@ static void test_camera_diagonal_offset_never_reaches_the_game_camera() {
         memcpy(c.vob + 0x3C, w, sizeof(w));
         CameraSmoothAfter();
     }
-    float seen[16];
-    ViewSeen(c, seen);
-    CHECK(fabsf(seen[3]) < 0.1f);                       // no sideways drift kept
-    CHECK(fabsf(seen[11] - (-300 + 100)) < 0.1f);       // only the engine's 50 steps of 2 cm
-    CHECK(fabsf(seen[7] - 150) < 0.1f);                 // no height kept
-    CHECK(fabsf(CamPitchDeg(seen)) < 0.05f);            // no pitch kept
+    float g[16], seen[16];
+    memcpy(g, c.vob + 0x3C, sizeof(g));                // the game's own camera
+    CHECK(fabsf(g[3]) < 0.1f);                          // no sideways drift kept
+    CHECK(fabsf(g[11] - (-300 + 100)) < 0.1f);          // only the engine's 50 steps of 2 cm
+    CHECK(fabsf(g[7] - 150) < 0.1f);                    // no height kept
+    CHECK(fabsf(CamPitchDeg(g)) < 0.05f);               // no pitch kept
+    ViewSeen(c, seen);                                  // a later Activate this frame: one offset, never summed
+    CHECK(fabsf(seen[3] + 70) < 0.1f && fabsf(seen[7] - 162) < 0.1f);
 }
 static void test_camera_smooth_usable_with_the_engine_probe() {
     // final review I1: a default install has [Debug] EngineProbe=1, which owns zCWorld::Render
