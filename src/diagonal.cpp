@@ -32,6 +32,7 @@ bool KeyBindingHeld(const KeyBinding& b, const bool keyDown[256], uint8_t mouseB
     return (b.mouseMask & mouseButtons) != 0;
 }
 
+bool StrafeHideNow(bool drawHide, DiagKeys keysNow) { return drawHide || DiagonalTargetOffset(keysNow) != 0; }
 float DiagonalTargetOffset(DiagKeys k) {
     if (k.fwd == k.back || k.left == k.right) return 0;
     return (k.fwd == k.right) ? 45.0f : -45.0f;

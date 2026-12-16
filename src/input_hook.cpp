@@ -21,6 +21,8 @@ bool g_on = false;
 bool g_seenState[2], g_seenData[2];
 StrafeFilter g_filter;
 bool g_strafe[256], g_filterOn = false, g_hide = false;
+DiagKeys (*g_moveQuery)() = nullptr;
+bool HideNow() { return g_moveQuery ? StrafeHideNow(g_hide, g_moveQuery()) : g_hide; }
 
 void* Device(uintptr_t var) {
     __try { return *(void* const*)var; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
@@ -44,7 +46,7 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
     if (SUCCEEDED(r) && w >= 0) {
         if (!g_seenState[w]) { g_seenState[w] = true; Log("input: %s read with GetDeviceState (%u bytes)", w ? "mouse" : "keyboard", (unsigned)cb); }
         if (w == 0) InputNoteKeyboardState(data, cb); else InputNoteMouseState(data, cb);
-        if (w == 0 && g_filterOn && g_hide && data && cb == 256)   // diagonal running: strafe keys read as up
+        if (w == 0 && g_filterOn && data && cb == 256 && HideNow())   // diagonal running: strafe keys read as up
             for (int k = 0; k < 256; ++k)
                 if (g_strafe[k]) ((uint8_t*)data)[k] = 0;
     }
@@ -60,7 +62,7 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
         if (!g_seenData[w]) { g_seenData[w] = true; Log("input: %s read with GetDeviceData (buffered, %u-byte records)", w ? "mouse" : "keyboard", (unsigned)cbObj); }
         if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);
         if (w == 0 && g_filterOn && rgdod)   // diagonal running: the game sees strafe up while it is hidden
-            *inOut = StrafeFilterEvents(&g_filter, rgdod, cbObj, *inOut, capacity, g_strafe, g_hide);
+            *inOut = StrafeFilterEvents(&g_filter, rgdod, cbObj, *inOut, capacity, g_strafe, HideNow());
     }
     return r;
 }
@@ -102,3 +104,4 @@ void InputHookSetStrafeKeys(const bool strafe[256]) {
     g_filterOn = true;
 }
 void InputHookHideStrafe(bool hide) { g_hide = hide; }
+void InputHookSetMoveQuery(DiagKeys (*query)()) { g_moveQuery = query; }

@@ -822,6 +822,13 @@ static void test_diagonal_camera_outputs_finite_on_bad_frames() {
     CHECK(_finite(o.camDX) && _finite(o.camDY) && _finite(o.camDZ) && _finite(o.camPitchCorrection));
 }
 static void PutRec(uint8_t* r, uint32_t ofs, uint32_t data) { memset(r, 0, 16); memcpy(r, &ofs, 4); memcpy(r + 4, &data, 4); }
+static void test_strafe_hidden_from_the_first_read() {
+    CHECK(StrafeHideNow(false, {true, false, false, true}));    // forward held, strafe right just pressed
+    CHECK(StrafeHideNow(false, {false, true, true, false}));    // back + left
+    CHECK(!StrafeHideNow(false, {false, false, false, true}));  // strafing alone passes
+    CHECK(!StrafeHideNow(false, {true, false, true, true}));    // both strafes: no diagonal
+    CHECK(StrafeHideNow(true, {false, false, false, true}));    // the frame's decision still holds
+}
 static void test_strafe_filter_hides_and_restores_key() {
     StrafeFilter f = {};
     bool strafe[256] = {};
@@ -2246,6 +2253,7 @@ int main() {
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);
     RUN(test_diagonal_camera_outputs_finite_on_bad_frames);
+    RUN(test_strafe_hidden_from_the_first_read);
     RUN(test_strafe_filter_hides_and_restores_key);
     RUN(test_strafe_filter_passes_taps);
     RUN(test_strafe_filter_waits_for_room);

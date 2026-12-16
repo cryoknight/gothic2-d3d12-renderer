@@ -16,6 +16,9 @@ bool KeyBindingHeld(const KeyBinding& b, const bool keyDown[256], uint8_t mouseB
 struct DiagKeys { bool fwd, back, left, right; };
 // +45 forward-right / back-left, -45 forward-left / back-right, 0 otherwise.
 float DiagonalTargetOffset(DiagKeys k);
+// Decided at each keyboard read, with the keys as of that read: a strafe press that starts a diagonal never reaches the
+// game (it would start the strafe animation for a frame, and the hero shuffles before running on).
+bool StrafeHideNow(bool drawHide, DiagKeys keysNow);
 
 // camMode: 0 the rendered camera is the game's; 1 held; 2 handing back. r*: the held camera relative to the hero
 // (along / lateral in the aim frame, cm; up above the hero's average height, cm; pitch, deg). g*: last game camera.

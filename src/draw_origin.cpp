@@ -88,6 +88,12 @@ bool WorldIsHeroWorld(const void* world, const void* hero) {
 }
 static bool s_diagOn = false;
 static KeyBinding s_kFwd, s_kBack, s_kLeft, s_kRight;
+static DiagKeys MoveKeysNow() {
+    const bool* keys = InputKeysDown();
+    const uint8_t mb = InputMouseButtons();
+    return {KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
+            KeyBindingHeld(s_kRight, keys, mb)};
+}
 static DiagState s_diag;
 void DiagonalRunEnable(bool on) {
     s_diagOn = on;
@@ -107,6 +113,7 @@ void DiagonalRunEnable(bool on) {
     for (const KeyBinding* b : {&s_kLeft, &s_kRight})
         for (int k = 0; k < b->nDik; ++k) strafe[b->dik[k]] = true;
     InputHookSetStrafeKeys(strafe);
+    InputHookSetMoveQuery(&MoveKeysNow);
     Log("movement: diagonal running on");
 }
 // One hero-world frame: hide strafe while forward/back + strafe are held, turn the hero toward the summed direction,

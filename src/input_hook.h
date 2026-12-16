@@ -8,4 +8,7 @@ void InputHookPoll();   // once per frame: patches the devices once they exist (
 // Diagonal running: which DIK keys are strafe keys, and whether the game should currently see them as up.
 // Filtering is active once a strafe set is given.
 void InputHookSetStrafeKeys(const bool strafe[256]);
+#include "diagonal.h"
 void InputHookHideStrafe(bool hide);
+// Called at each keyboard read (after the read is noted): the movement keys held right now.
+void InputHookSetMoveQuery(DiagKeys (*query)());
