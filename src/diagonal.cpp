@@ -75,8 +75,9 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     s->offset += step;
     o.heroTurn = step;
     // the camera follows the aim while the hero is turned; afterwards it hands back to the game over ~0.15 s
-    if (hide || fabsf(s->offset) > 0.5f) s->camW = 1;
-    else s->camW *= expf(-in.dt / 0.15f);
+    // held at full weight while the game camera is still swinging back after a diagonal (camMode 2)
+    if (hide || fabsf(s->offset) > 0.5f || s->camMode == 2) s->camW = 1;
+    else s->camW *= expf(-in.dt / 0.4f);
     if (s->camW < 0.01f) s->camW = 0;
     const float aim = in.heroYaw + step - s->offset;
     o.camYawCorrection = -Wrap(in.camYaw - aim) * s->camW;
@@ -101,14 +102,25 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
         }
         s->camMode = 1;
     } else if (s->camMode == 1) {
-        s->camMode = 2;
+        s->camMode = 2;   // keep holding until the game camera has stopped swinging back
+        s->holdT = s->settleT = 0;
     }
+    const float yd = Wrap(in.camYaw - aim);
+    if (s->camMode == 2) {
+        const float inv = 1 / in.dt;
+        const bool still = fabsf(yd) < 2 && fabsf(yd - s->lastYd) * inv < 10 && fabsf(gA - s->gA) * inv < 30 &&
+                           fabsf(gL - s->gL) * inv < 30 && fabsf(gU - s->gU) * inv < 30 && fabsf(gP - s->gP) * inv < 3;
+        s->holdT += in.dt;
+        s->settleT = still ? s->settleT + in.dt : 0;
+        if (s->settleT >= 0.1f || s->holdT > 2.5f) s->camMode = 3;   // then ease the small rest
+    }
+    s->lastYd = yd;
     s->mouseT = in.mouseDy != 0 ? 0.6f : (s->mouseT > in.dt ? s->mouseT - in.dt : 0);
-    if (s->camMode == 1 && s->mouseT > 0) {   // mouse look up/down: the game's own change passes (it lags the mouse)
+    if ((s->camMode == 1 || s->camMode == 2) && s->mouseT > 0) {   // mouse look up/down: the game's own change passes (it lags the mouse)
         s->rA += gA - s->gA;
         s->rU += gU - s->gU;
         s->rP += gP - s->gP;
-    } else if (s->camMode == 2) {
+    } else if (s->camMode == 3) {
         const float k = 1 - expf(-in.dt / 0.4f);
         s->rA += (gA - s->rA) * k; s->rL += (gL - s->rL) * k; s->rU += (gU - s->rU) * k; s->rP += (gP - s->rP) * k;
         if (fabsf(gA - s->rA) < 0.5f && fabsf(gL - s->rL) < 0.5f && fabsf(gU - s->rU) < 0.5f && fabsf(gP - s->rP) < 0.05f)

@@ -748,6 +748,32 @@ static void test_diagonal_camera_eases_back_after_diagonal() {
     const DiagOut o = DiagonalUpdate(&s, in);   // handed back: the game camera again, untouched
     CHECK(o.camDX == 0 && o.camDY == 0 && o.camDZ == 0 && o.camPitchCorrection == 0);
 }
+static void test_diagonal_camera_holds_until_game_camera_settles() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, false}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+    GameCam g = {-340, 0, 150, -11, 0};
+    float t = 0;
+    Seen r = {};
+    for (int i = 0; i < 144; ++i, t += in.dt) r = DiagStep(&s, &in, &g, g, t);   // running forward
+    const Seen rig = r;
+    in.keys.right = true;
+    for (int i = 0; i < 288; ++i, t += in.dt) DiagStep(&s, &in, &g, {-290, 100, 155, -15, 0}, t);
+    in.keys.right = false;   // back to forward only: the game camera swings back over the next second
+    float most[3] = {};
+    for (int i = 0; i < 72; ++i, t += in.dt) {   // 0.5 s
+        r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+        most[0] = fmaxf(most[0], fabsf(r.along - rig.along) + fabsf(r.lat - rig.lat));
+        most[1] = fmaxf(most[1], fabsf(r.pitch - rig.pitch));
+        most[2] = fmaxf(most[2], fabsf(r.yaw - 10));
+    }
+    CHECK(fabsf(g.lat) > 15);   // the game camera is still swung
+    CHECK(most[0] < 3);         // no swing shown: held where it was
+    CHECK(most[1] < 0.3f);
+    CHECK(most[2] < 0.5f);
+    for (int i = 0; i < 144 * 4; ++i, t += in.dt) DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+    const DiagOut o = DiagonalUpdate(&s, in);   // handed back once settled
+    CHECK(o.camDX == 0 && o.camDY == 0 && o.camDZ == 0 && o.camPitchCorrection == 0 && o.camYawCorrection == 0);
+}
 static void test_diagonal_camera_follows_slopes() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -2215,6 +2241,7 @@ int main() {
     RUN(test_diagonal_camera_holds_still_when_diagonal_starts);
     RUN(test_diagonal_camera_follows_mouse_pitch_while_held);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
+    RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_follows_slopes);
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);
