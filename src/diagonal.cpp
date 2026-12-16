@@ -92,8 +92,11 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     const float gA = ox * fx + oz * fz, gL = ox * fz - oz * fx, gU = in.camY - avgY, gP = in.camPitch;
     if (!_finite(gA) || !_finite(gL) || !_finite(gU) || !_finite(gP)) { s->camMode = 0; return o; }
     if (!had) s->camMode = 0;
-    const bool cut = had && (fabsf(gA - s->gA) > 150 || fabsf(gL - s->gL) > 150 || fabsf(gU - s->gU) > 150 ||
-                             fabsf(gP - s->gP) > 20);
+    // a wall: the game's camera much closer than the held one, still behind the hero in about the same direction
+    const float dG = sqrtf(gA * gA + gL * gL), dR = sqrtf(s->rA * s->rA + s->rL * s->rL);
+    const bool wall = s->camMode != 0 && dR > 1 && dG < 0.8f * dR && gA * s->rA + gL * s->rL > 0.7f * dG * dR;
+    const bool jump = fabsf(gA - s->gA) > 150 || fabsf(gL - s->gL) > 150 || fabsf(gU - s->gU) > 150;
+    const bool cut = had && ((jump && !wall) || fabsf(gP - s->gP) > 20);   // a pull-in at a wall is not a cut
     if (cut) s->camMode = 0;   // a camera cut (dialog, teleport): the game's camera, held again from there
     const bool turned = hide || fabsf(s->offset) > 0.5f;
     if (turned) {
@@ -128,8 +131,16 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
             s->camMode = 0;
     }
     s->gA = gA; s->gL = gL; s->gU = gU; s->gP = gP;
-    if (s->camMode == 0) return o;
-    float x = s->rA * fx + s->rL * fz, z = s->rA * fz - s->rL * fx;   // wanted offset, aim frame -> world
+    if (s->camMode == 0) { s->lim = 0; return o; }
+    // in at once where the game's camera meets a wall, back out gently once it is clear
+    const float dHeld = sqrtf(s->rA * s->rA + s->rL * s->rL);
+    const bool wallNow = dHeld > 1 && dG < 0.8f * dHeld && gA * s->rA + gL * s->rL > 0.7f * dG * dHeld;
+    const float want = wallNow ? dG : dHeld;
+    if (!(s->lim > 0)) s->lim = dHeld;
+    s->lim += (want - s->lim) * (1 - expf(-in.dt / (want < s->lim ? 0.04f : 0.35f)));
+    if (s->lim > dHeld) s->lim = dHeld;
+    const float sc = dHeld > 1 ? s->lim / dHeld : 1;
+    float x = (s->rA * fx + s->rL * fz) * sc, z = (s->rA * fz - s->rL * fx) * sc;   // wanted offset, aim frame -> world
     RotY(x, z, cc, -cs);                                               // before the yaw correction
     o.camDX = in.heroX + x - in.camX;
     o.camDZ = in.heroZ + z - in.camZ;

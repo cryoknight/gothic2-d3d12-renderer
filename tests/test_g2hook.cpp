@@ -804,6 +804,32 @@ static void test_diagonal_camera_holds_until_game_camera_settles() {
     const DiagOut o = DiagonalUpdate(&s, in);   // handed back once settled
     CHECK(o.camDX == 0 && o.camDY == 0 && o.camDZ == 0 && o.camPitchCorrection == 0 && o.camYawCorrection == 0);
 }
+static void test_diagonal_camera_comes_in_at_walls() {
+    // DM-13: the game pulls its camera in at walls; the held camera must not stay out (it shows through the wall),
+    // and a pull-in is not a camera cut (the hold is kept, not re-taken at the pulled-in pose).
+    DiagState s = {};
+    DiagIn in = {{true, false, false, false}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+    GameCam g = {-340, 0, 150, -11, 0};
+    float t = 0;
+    for (int i = 0; i < 144; ++i, t += in.dt) DiagStep(&s, &in, &g, g, t);
+    in.keys.right = true;
+    for (int i = 0; i < 288; ++i, t += in.dt) DiagStep(&s, &in, &g, {-290, 100, 155, -11, 0}, t);
+    g = {-110, 40, 150, -11, 0};   // a wall: the game's camera snaps in
+    Seen r = {};
+    for (int i = 0; i < 43; ++i, t += in.dt) r = DiagStep(&s, &in, &g, {-110, 40, 150, -11, 0}, t);   // 0.3 s
+    const float gameD = sqrtf(g.along * g.along + g.lat * g.lat);
+    CHECK(sqrtf(r.along * r.along + r.lat * r.lat) < gameD + 5);   // in front of the wall
+    CHECK(fabsf(r.lat) < 0.2f * fabsf(r.along) + 2);                // still behind the hero, on the aim
+    float most = 0;
+    Seen prev = r;
+    for (int i = 0; i < 288; ++i, t += in.dt) {   // the wall is passed
+        r = DiagStep(&s, &in, &g, {-290, 100, 155, -11, 0}, t);
+        most = fmaxf(most, fabsf(r.along - prev.along));
+        prev = r;
+    }
+    CHECK(fabsf(r.along + 340) < 5 && fabsf(r.lat) < 3);   // back out to the held distance (the hold was kept)
+    CHECK(most < 6);                                       // eased out, no jump
+}
 static void test_diagonal_camera_follows_slopes() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -2280,6 +2306,7 @@ int main() {
     RUN(test_diagonal_camera_follows_mouse_pitch_while_held);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
+    RUN(test_diagonal_camera_comes_in_at_walls);
     RUN(test_diagonal_camera_follows_slopes);
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);

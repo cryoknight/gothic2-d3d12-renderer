@@ -26,6 +26,7 @@ struct DiagState {
     bool init; float offset, mid, camW, lastX, lastZ;
     int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT; Smooth2 avgY;
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
+    float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset
 };
 // camX/Y/Z: the game camera's position; mouseDy: vertical mouse counts the game read this frame.
 struct DiagIn {
