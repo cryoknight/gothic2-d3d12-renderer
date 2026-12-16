@@ -48,6 +48,14 @@ After 1H, no 3D draw reaches the screen from the game: the D3D7 path carries onl
 - Settings screen for the upscalers (Phase 2) uses the game's own menu graphics (art style of Gothic's menus), not a
   generic overlay look.
 - Order as in §2.
+- Sky: **fully modern** (computed atmosphere, sun/moon, clouds), tuned so day and night still feel like Gothic; it does
+  not keep Gothic's sky colours or cloud textures as its base. (Builder check answer.)
+- **HDR rendering with filmic tonemapping comes in now** (step 1F at the latest, before the modern water/sky/effects
+  are tuned), for the whole frame: the world and characters move to the new tonemapped look in this stage, slightly
+  richer contrast and softer highlights, ahead of RT lighting. Output stays SDR (no HDR monitor). (Builder check
+  answer.)
+- **Frame rate during this stage may dip toward 72 fps** at native 1080p; effects are built at full quality now and
+  DLSS/FSR + frame generation in Phase 2 bring it back to 144 fps. (Builder check answer.)
 
 ## 4. Water (1F)
 
@@ -102,7 +110,8 @@ Water/sky/particles:
 - Anti-goals of the main design: keep the Gothic look (no oversaturated, plastic, generic look); the game must stay
   playable at every step; menus, inventory, dialogue, cutscenes and videos keep working; no game-logic changes.
 - Performance target unchanged: 1080p, ~72 fps real on the RTX 4060 Ti before frame generation (so 144 fps with 2x).
-  The takeover steps must not push the game below 144 fps today (current: 144 fps flat, g2render ~3.8 ms).
+  During this stage (before Phase 2) the game may dip toward 72 fps at native 1080p (user, 2026-12-16); 1D and 1E,
+  which add no new effects, should still hold today's 144 fps (current: 144 fps flat, g2render ~3.8 ms).
 - Each step has its own `[Section] Source=engine|stream` switch, default `engine` once accepted, and a fallback to the
   game's draws for any frame g2render cannot deliver in time (as Phases 1B/1C).
 - Every new ini key goes in the README. Snapshot key: Keypad minus. Install only while the game is closed.
