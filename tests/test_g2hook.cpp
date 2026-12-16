@@ -379,6 +379,25 @@ static void ViewSeen(FakeCamera& c, float out[16]) {
     memcpy(out, c.vob + 0x3C, 16 * sizeof(float));
     CameraActivateEnd();
 }
+static void test_camera_view_swap_nests() {
+    // DM-12: the whole zCBspTree::Render holds our view (effects read the camera vob while drawn); the Activates
+    // inside it must not undo that, and the end restores exactly the engine's camera.
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);
+    CameraSetDiagonalOffset(-70, 12, -30, 3);
+    CameraSmoothBefore(c.cam, 9000000000LL, 1000000);
+    CHECK(CameraActivateBegin(c.cam));          // draw phase
+    CameraActivateBegin(c.cam);                 // an Activate inside it
+    CameraActivateEnd();
+    float seen[16];
+    memcpy(seen, c.vob + 0x3C, sizeof(seen));
+    CHECK(fabsf(seen[3] + 70) < 0.01f && fabsf(seen[7] - 162) < 0.01f);   // still our view
+    CameraActivateEnd();
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);                       // the engine's camera
+    CameraSmoothAfter();
+}
 static void test_camera_view_swapped_only_during_activate() {
     // DM-7: inside zCWorld::Render the engine draws with the first Activate's view, then moves its camera from the vob
     // and activates again. Our camera must be in the vob only during Activate, never when the engine moves it.
@@ -2246,6 +2265,7 @@ int main() {
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
     RUN(test_camera_smooth_usable_with_the_engine_probe);
     RUN(test_camera_yaw_correction_for_one_render);
+    RUN(test_camera_view_swap_nests);
     RUN(test_camera_view_swapped_only_during_activate);
     RUN(test_camera_diagonal_offset_for_one_render);
     RUN(test_camera_diagonal_offset_never_reaches_the_game_camera);

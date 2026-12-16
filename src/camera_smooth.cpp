@@ -102,7 +102,7 @@ void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
     if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
     g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
 }
-namespace { float g_offX = 0, g_offY = 0, g_offZ = 0, g_offPitch = 0; bool g_swapped = false; float g_save[16]; }
+namespace { float g_offX = 0, g_offY = 0, g_offZ = 0, g_offPitch = 0; bool g_swapped = false; float g_save[16]; int g_depth = 0; }
 void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch) {
     if (!_finite(dx) || !_finite(dy) || !_finite(dz) || !_finite(dPitch)) dx = dy = dz = dPitch = 0;
     g_offX = dx; g_offY = dy; g_offZ = dz; g_offPitch = dPitch;
@@ -144,6 +144,7 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
 }
 
 bool CameraActivateBegin(void* camera) {
+    if (g_depth++ > 0) return g_swapped;   // nested (an Activate inside the draw phase): already our view
     g_swapped = false;
     if (!g_vob || !camera) return false;
     uint8_t* vob = nullptr;
@@ -154,6 +155,7 @@ bool CameraActivateBegin(void* camera) {
     return g_swapped;
 }
 void CameraActivateEnd() {
+    if (g_depth > 0 && --g_depth > 0) return;   // the outer swap restores
     if (!g_swapped) return;
     g_swapped = false;
     WriteVob(g_vob, g_save);   // exactly what the engine had: its camera logic never starts from ours
@@ -162,5 +164,7 @@ void CameraActivateEnd() {
 void CameraSmoothAfter() {
     // g_vob stays until the next Before: activations after the world render (focus names, effects) get this frame's
     // view too. Only the Activate window ever holds our camera in the vob.
+    if (g_swapped) WriteVob(g_vob, g_save);   // never left in (an unbalanced swap)
     g_swapped = false;
+    g_depth = 0;
 }

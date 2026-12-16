@@ -64,7 +64,14 @@ void __fastcall D_WorldRender(void* self, void*, void* cam) {
     WorldRenderCameraEnd();
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
+void* ActiveCamera() {
+    __try { return *(void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
 void __fastcall D_BspRender(void* self, void*) {
+    // the draw phase holds our camera in the vob too: effects (smoke) read it while drawn; the engine's camera logic
+    // runs after this call, from its own matrix
+    CameraActivateBegin(ActiveCamera());
+    struct End { ~End() { CameraActivateEnd(); } } end;
     if (g_engineWorld) WorldFrameBspBegin(WorldOnBspRender(self));
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {

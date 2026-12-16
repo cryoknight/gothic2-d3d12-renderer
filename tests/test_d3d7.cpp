@@ -986,9 +986,17 @@ static void test_background_wait_handles_sent_messages_promptly() {
     DestroyWindow(g_sentWnd);
 }
 
+static void test_snapshot_keys() {
+    CHECK(SnapshotChordDown(true, false, false, false));    // Keypad minus alone
+    CHECK(SnapshotChordDown(true, false, false, true));     // also while running with Shift held
+    CHECK(SnapshotChordDown(false, true, true, true));      // Ctrl+Shift+F12 still works
+    CHECK(!SnapshotChordDown(false, true, false, true));
+    CHECK(!SnapshotChordDown(false, false, false, false));
+}
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     g_hwnd = MakeWindow();
+    RUN(test_snapshot_keys);
     RUN(test_flip_chain);
     if (!g_back) { printf("no back buffer - stopping\nFAILED\n"); return 1; }
     RUN(test_offscreen_lock_unlock_roundtrip);
