@@ -830,6 +830,39 @@ static void test_diagonal_camera_comes_in_at_walls() {
     CHECK(fabsf(r.along + 340) < 5 && fabsf(r.lat) < 3);   // back out to the held distance (the hold was kept)
     CHECK(most < 6);                                       // eased out, no jump
 }
+static float g_wallAt = 0;   // fake wall: a plane at this distance behind the hero's start point (0: none)
+static float FakeWall(void*, const float s[3], const float e[3]) {
+    const float dx = e[0] - s[0], dz = e[2] - s[2], d = sqrtf(dx * dx + dz * dz);
+    return g_wallAt > 0 && d > g_wallAt ? g_wallAt / d : 1.0f;
+}
+static void test_diagonal_camera_stops_at_walls_it_tests_itself() {
+    // DM-14: the game's camera, swung to the other side, can stay clear of a wall the held camera is in; the held
+    // camera tests its own line from the hero and stays in front of the wall.
+    DiagState s = {};
+    DiagIn in = {{true, false, false, false}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+    in.trace = &FakeWall;
+    GameCam g = {-340, 0, 150, -11, 0};
+    float t = 0;
+    g_wallAt = 0;
+    for (int i = 0; i < 144; ++i, t += in.dt) DiagStep(&s, &in, &g, g, t);
+    in.keys.right = true;
+    for (int i = 0; i < 144; ++i, t += in.dt) DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+    g_wallAt = 150;   // a wall 1.5 m behind (the game's camera does not see it)
+    Seen r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+    t += in.dt;
+    CHECK(sqrtf(r.along * r.along + r.lat * r.lat) < 150);   // in front of the wall at once
+    g_wallAt = 0;
+    float most = 0;
+    Seen prev = r;
+    for (int i = 0; i < 288; ++i, t += in.dt) {
+        r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+        most = fmaxf(most, fabsf(r.along - prev.along));
+        prev = r;
+    }
+    CHECK(fabsf(r.along + 340) < 5);   // back out once clear
+    CHECK(most < 6);                   // eased out
+    g_wallAt = 0;
+}
 static void test_diagonal_camera_follows_slopes() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -2307,6 +2340,7 @@ int main() {
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_comes_in_at_walls);
+    RUN(test_diagonal_camera_stops_at_walls_it_tests_itself);
     RUN(test_diagonal_camera_follows_slopes);
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);

@@ -131,7 +131,7 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
             s->camMode = 0;
     }
     s->gA = gA; s->gL = gL; s->gU = gU; s->gP = gP;
-    if (s->camMode == 0) { s->lim = 0; return o; }
+    if (s->camMode == 0) { s->lim = 0; s->wallB = 0; return o; }
     // in at once where the game's camera meets a wall, back out gently once it is clear
     const float dHeld = sqrtf(s->rA * s->rA + s->rL * s->rL);
     const bool wallNow = dHeld > 1 && dG < 0.8f * dHeld && gA * s->rA + gL * s->rL > 0.7f * dG * dHeld;
@@ -141,10 +141,23 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (s->lim > dHeld) s->lim = dHeld;
     const float sc = dHeld > 1 ? s->lim / dHeld : 1;
     float x = (s->rA * fx + s->rL * fz) * sc, z = (s->rA * fz - s->rL * fx) * sc;   // wanted offset, aim frame -> world
+    float y = avgY + s->rU;
+    if (in.trace) {   // our own wall test on the line the shown camera is on: from the hero's chest out to it
+        const float st[3] = {in.heroX, in.heroY + 60, in.heroZ}, en[3] = {in.heroX + x, y, in.heroZ + z};
+        const float dy = y - st[1], len = sqrtf(x * x + dy * dy + z * z);
+        const float f = len > 1 ? in.trace(in.traceCtx, st, en) : 1;
+        float clear = f < 1 ? f - 25 / len : 1;   // 25 cm in front of the wall
+        clear = clear < 0 ? 0 : clear > 1 ? 1 : clear;
+        const float want = _finite(clear) ? 1 - clear : 0;
+        if (want > s->wallB) s->wallB = want;                                   // in at once
+        else s->wallB += (want - s->wallB) * (1 - expf(-in.dt / 0.35f));      // out gently
+        const float k = 1 - s->wallB;
+        x *= k; z *= k; y = st[1] + dy * k;
+    }
     RotY(x, z, cc, -cs);                                               // before the yaw correction
     o.camDX = in.heroX + x - in.camX;
     o.camDZ = in.heroZ + z - in.camZ;
-    o.camDY = avgY + s->rU - in.camY;
+    o.camDY = y - in.camY;
     o.camPitchCorrection = s->rP - gP;
     if (!_finite(o.camDX) || !_finite(o.camDY) || !_finite(o.camDZ) || !_finite(o.camPitchCorrection)) {
         o.camDX = o.camDY = o.camDZ = o.camPitchCorrection = 0;

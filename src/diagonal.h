@@ -27,11 +27,15 @@ struct DiagState {
     int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT; Smooth2 avgY;
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
     float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset
+    float wallB;   // blocked part of the way out to the held camera (our own wall test), 0 clear .. 1
 };
 // camX/Y/Z: the game camera's position; mouseDy: vertical mouse counts the game read this frame.
 struct DiagIn {
     DiagKeys keys; bool allowed; float heroX, heroZ, heroYaw, camYaw, dt, camPitch;
     float heroY, camX, camY, camZ; int mouseDy;
+    // wall test from start to end (world cm): the clear fraction of the way, 1 when nothing is hit. Null: none.
+    float (*trace)(void* ctx, const float start[3], const float end[3]);
+    void* traceCtx;
 };
 // Held camera (DM-7; user: "it needs to not move at all, or tilt"): while the hero runs diagonally, the rendered
 // camera keeps the distance, side offset, height and pitch it had when the diagonal began, relative to the hero

@@ -136,7 +136,45 @@ void DiagonalRunEnable(bool on) {
 }
 // One hero-world frame: hide strafe while forward/back + strafe are held, turn the hero toward the summed direction,
 // turn the rendered camera back to the aim (applied by CameraSmoothBefore).
-static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq, int mouseDy) {
+// The game's own wall test (the one its camera uses), checked byte for byte before the first call.
+struct TraceCtx { void* world; void* hero; };
+static int CallTraceRay(void* world, const float* start, const float* ray, void* ignore, int flags) {
+    int r;
+    const uintptr_t fn = g2::zCWorld_TraceRayNearestHit;
+    __asm {
+        push flags
+        push ignore
+        push ray
+        mov edx, start
+        mov ecx, world
+        call fn
+        mov r, eax
+    }
+    return r;
+}
+static float EngineTrace(void* ctx, const float s[3], const float e[3]) {
+    const TraceCtx* c = (const TraceCtx*)ctx;
+    const float ray[3] = {e[0] - s[0], e[1] - s[1], e[2] - s[2]};
+    const float rr = ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2];
+    if (!c->world || !(rr > 1)) return 1;
+    float hit[3];
+    __try {
+        if (!CallTraceRay(c->world, s, ray, c->hero, 0x901)) return 1;
+        memcpy(hit, (const uint8_t*)c->world + g2::World_FoundIntersection, sizeof(hit));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
+    const float f = ((hit[0] - s[0]) * ray[0] + (hit[1] - s[1]) * ray[1] + (hit[2] - s[2]) * ray[2]) / rr;
+    return _finite(f) ? (f < 0 ? 0 : f > 1 ? 1 : f) : 1;
+}
+static bool TraceUsable() {
+    static int ok = -1;
+    if (ok < 0) {
+        ok = memcmp((const void*)g2::zCWorld_TraceRayNearestHit, g2::zCWorld_TraceRayNearestHit_prologue,
+                    sizeof(g2::zCWorld_TraceRayNearestHit_prologue)) == 0;
+        Log("camera: wall test zCWorld::TraceRayNearestHit %s", ok ? "found" : "NOT found (bytes differ) - off");
+    }
+    return ok == 1;
+}
+static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, long long freq, int mouseDy) {
     static long long last = 0;
     const float dt = last > 0 && freq > 0 ? (float)(ticks - last) / (float)freq : 0.0f;
     last = ticks;
@@ -152,6 +190,8 @@ static void DiagonalFrame(void* hero, void* cam, long long ticks, long long freq
     DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
                   KeyBindingHeld(s_kRight, keys, mb)},
                  true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c), h[7], c[3], c[7], c[11], mouseDy};
+    TraceCtx tc = {world, hero};
+    if (TraceUsable()) { in.trace = &EngineTrace; in.traceCtx = &tc; }
     const DiagOut o = DiagonalUpdate(&s_diag, in);
     InputHookHideStrafe(o.hideStrafe);
     if (o.heroTurn != 0) {
@@ -177,7 +217,7 @@ void WorldRenderCameraBegin(void* world, void* cam) {
     InputHookPoll();
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
     CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
-    if (s_diagOn && hero && cam) DiagonalFrame(hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
+    if (s_diagOn && hero && cam) DiagonalFrame(world, hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
 void WorldRenderCameraEnd() {
