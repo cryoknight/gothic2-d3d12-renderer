@@ -37,6 +37,8 @@ uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
 uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
+uint32_t g_look = 1;                // [Look] Tonemap (FramePacket::look bit 0)
+float g_exposure = 1.0f;            // [Look] Exposure
 uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
 bool g_inWorldBsp = false;          // between BspBegin(published) and its BspEnd
 bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
@@ -131,6 +133,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     memcpy(p->texSrc, g_texSrc, sizeof(p->texSrc));
     p->alphaRef = g_alphaRef;
+    p->look = g_look;
+    p->exposure = g_exposure;
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
@@ -250,4 +254,5 @@ void WorldFrameOnPresent() {
     g_released = rd::ReleaseWorldTargets();
 }
 
+void WorldFrameSetLook(bool filmic, float exposure) { g_look = filmic ? 1u : 0u; g_exposure = exposure > 0 ? exposure : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

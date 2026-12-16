@@ -432,6 +432,26 @@ static void test_unpublished_tree_does_not_composite() {
     CHECK(!WorldFrameLastComposited());
 }
 
+// Phase 1F: the packet carries the [Look] settings (filmic tone curve on by default, exposure 1).
+static void test_packet_carries_look() {
+    ResetFake(7, 7);
+    Clear(0xFF000000);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    const FramePacket& a = g_fp[g_fc.frameSeq % 3];
+    CHECK(a.look == 1 && a.exposure == 1.0f);
+    WorldFrameOnPresent();
+    WorldFrameSetLook(false, 1.5f);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    const FramePacket& b = g_fp[g_fc.frameSeq % 3];
+    CHECK(b.look == 0 && b.exposure == 1.5f);
+    WorldFrameOnPresent();
+    WorldFrameSetLook(true, 1.0f);
+}
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -726,6 +746,7 @@ int main() {
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
+    RUN(test_packet_carries_look);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);

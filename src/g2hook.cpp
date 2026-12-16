@@ -62,6 +62,12 @@ static void InitOnce() {
         engineWorld = false;
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
+    {   // [Look] (Phase 1F): Tonemap=filmic|off, Exposure (float, default 1.0)
+        char tm[16] = {}, ex[16] = {};
+        IniStr("Look", "Tonemap", "filmic", tm, sizeof(tm));
+        IniStr("Look", "Exposure", "1.0", ex, sizeof(ex));
+        WorldFrameSetLook(_stricmp(tm, "off") != 0, (float)atof(ex));
+    }
     char vobSource[16];
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects

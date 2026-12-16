@@ -53,7 +53,8 @@ struct FramePacket {
                                   // 0 = default (stage 0 material, stage 1 lightmap)
     uint32_t alphaRef;            // alpha-tested world texels below this (0..255) are cut; 0 = 128
     uint32_t instanceCount;       // vob instances in slot frameSeq % kG2FramePackets of the instance region (Phase 1C)
-    uint32_t pad[2];
+    uint32_t look;                // Phase 1F: bit 0 = filmic tonemap ([Look] Tonemap=filmic); 0 = clamp only
+    float exposure;               // [Look] Exposure, multiplies the HDR scene before the tone curve (0 = 1.0)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next

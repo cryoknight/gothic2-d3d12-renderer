@@ -11,6 +11,8 @@
 #include "world_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
+#include "post_vs.h"
+#include "post_ps.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -57,6 +59,12 @@ ComPtr<ID3D12Resource> g_lightCB;    // kFrames slots of kLightCB bytes
 uint8_t* g_lightCpu = nullptr;
 
 ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
+// Phase 1F: the world and objects render into an HDR scene target; the post pass tonemaps it into g_color.
+constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+ComPtr<ID3D12Resource> g_scene;
+ComPtr<ID3D12RootSignature> g_postRoot;
+ComPtr<ID3D12PipelineState> g_postPso;
+ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene
 uint32_t g_w = 0, g_h = 0;
 ComPtr<ID3D12Fence> g_shared;
 
@@ -176,7 +184,7 @@ bool Setup() {
     pd.InputLayout = {il, (UINT)(sizeof(il) / sizeof(il[0]))};
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 2;
-    pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    pd.RTVFormats[0] = kSceneFormat;
     pd.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
@@ -191,8 +199,40 @@ bool Setup() {
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
 
+    {   // post pass: 4 root constants (look, exposure), t0 = scene
+        D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
+        D3D12_ROOT_PARAMETER pp[2] = {};
+        pp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        pp[0].Constants.Num32BitValues = 4;
+        pp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        pp[1].DescriptorTable = {1, &r};
+        pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC prs = {2, pp, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> pb, pe;
+        if (FAILED(D3D12SerializeRootSignature(&prs, D3D_ROOT_SIGNATURE_VERSION_1, &pb, &pe)) ||
+            FAILED(dev->CreateRootSignature(0, pb->GetBufferPointer(), pb->GetBufferSize(), IID_PPV_ARGS(&g_postRoot)))) {
+            RLog("post root signature failed");
+            return false;
+        }
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
+        q.pRootSignature = g_postRoot.Get();
+        q.VS = {g_postVS, sizeof(g_postVS)};
+        q.PS = {g_postPS, sizeof(g_postPS)};
+        q.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        q.SampleMask = UINT_MAX;
+        q.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        q.NumRenderTargets = 1;
+        q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        q.SampleDesc.Count = 1;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_postPso)))) { RLog("post PSO failed"); return false; }
+        D3D12_DESCRIPTOR_HEAP_DESC ph = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
+    }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
@@ -358,7 +398,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -382,8 +422,16 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
         g_color.Reset(); g_depthRT.Reset();
         return false;
     }
+    d.Format = kSceneFormat; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE sv = {kSceneFormat};
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, &sv, IID_PPV_ARGS(&g_scene)))) {
+        g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset();
+        return false;
+    }
     Device()->CreateRenderTargetView(g_color.Get(), nullptr, Rtv(0));
     Device()->CreateRenderTargetView(g_depthRT.Get(), nullptr, Rtv(1));
+    Device()->CreateRenderTargetView(g_scene.Get(), nullptr, Rtv(2));
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, g_postHeap->GetCPUDescriptorHandleForHeapStart());
     Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
     g_w = w; g_h = h;
     RLog("targets: generation %u, %ux%u", gen, w, h);
@@ -557,17 +605,41 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     }
 }
 
+// Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
+static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
+    Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(0);
+    cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    D3D12_VIEWPORT vp = {0, 0, (float)g_w, (float)g_h, 0, 1};
+    D3D12_RECT sc = {0, 0, (LONG)g_w, (LONG)g_h};
+    cl->RSSetViewports(1, &vp);
+    cl->RSSetScissorRects(1, &sc);
+    ID3D12DescriptorHeap* heaps[] = {g_postHeap.Get()};
+    cl->SetDescriptorHeaps(1, heaps);
+    cl->SetGraphicsRootSignature(g_postRoot.Get());
+    cl->SetPipelineState(g_postPso.Get());
+    const float exposure = p.exposure > 0 ? p.exposure : 1.0f;
+    uint32_t k[4] = {p.look, 0, 0, 0};
+    memcpy(&k[1], &exposure, 4);
+    cl->SetGraphicsRoot32BitConstants(0, 4, k, 0);
+    cl->SetGraphicsRootDescriptorTable(1, g_postHeap->GetGPUDescriptorHandleForHeapStart());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cl->DrawInstanced(3, 1, 0, 0);
+    Barrier(g_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+}
+
 bool RenderFrame(const FramePacket& p, const VobInstance* instances) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
-    const bool targets = g_color && g_depthRT && g_dsv;
+    const bool targets = g_color && g_depthRT && g_dsv && g_scene;
     if (targets) {
-        Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
                                 (p.clearColor >> 24) / 255.0f};
         const float one[4] = {1, 1, 1, 1};
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {Rtv(0), Rtv(1)}, dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {Rtv(2), Rtv(1)}, dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
         cl->ClearRenderTargetView(rtv[0], clear, 0, nullptr);
         cl->ClearRenderTargetView(rtv[1], one, 0, nullptr);
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
@@ -617,7 +689,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances) {
             }
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
         }
-        Barrier(g_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
     }
     if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
@@ -661,7 +733,8 @@ void ShutdownWorld() {
     g_tex.clear();
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
+    g_postPso.Reset(); g_postRoot.Reset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }

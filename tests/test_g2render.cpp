@@ -10,6 +10,7 @@
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
+#include "../g2render/tonemap.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -95,6 +96,24 @@ static void test_triangle_world_renders() {
     printf("  centre %08X depth %.6f (want %.6f)\n", c, d, want);
     CHECK(g2r::ReadBack(0, 0, &c, &d));
     CHECK(Ch(c, 3) == 0 && d == 1.0f);
+}
+
+// Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
+static void test_tonemap_applied_by_post() {
+    FramePacket p = Packet(64, 64, 1);   // world 1 from test_triangle_world_renders: full red
+    p.look = 1;
+    p.exposure = 1.0f;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    const float x[3] = {1, 0, 0};
+    float want[3];
+    TonemapRef(x, 1.0f, true, want);
+    CHECK(Near(Ch(c, 0), (int)(want[0] * 255 + 0.5f), 1) && Ch(c, 1) == 0 && Ch(c, 3) == 255);
+    printf("  centre %08X (want R %d)\n", c, (int)(want[0] * 255 + 0.5f));
+    p.exposure = 2.0f;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) > (int)(want[0] * 255 + 0.5f));   // brighter exposure: brighter result
 }
 
 static void test_vertex_colour_modulates() {
@@ -470,10 +489,28 @@ static void test_vobs_occluded_by_world_depth() {
     CHECK(d == 1.0f);
 }
 
+static float Tm(float x, float exposure = 1.0f, bool filmic = true) { float i[3] = {x, x, x}, o[3]; TonemapRef(i, exposure, filmic, o); return o[0]; }
+static void test_tonemap_midtones_near_identity() {
+    for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
+}
+static void test_tonemap_highlights_compress() {
+    CHECK(Tm(4.0f) < 1.0f && Tm(4.0f) > 0.9f);
+    float prev = -1;
+    for (float x = 0; x <= 16.0f; x += 0.01f) { const float y = Tm(x); CHECK(y >= prev && y <= 1.0f); prev = y; if (y < prev) break; }
+    CHECK(Tm(2.0f, 0.5f) == Tm(1.0f));   // exposure scales the input
+}
+static void test_tonemap_off_is_identity_clamped() {
+    CHECK(Tm(0.3f, 1, false) == 0.3f && Tm(1.0f, 1, false) == 1.0f && Tm(4.0f, 1, false) == 1.0f && Tm(-1.0f, 1, false) == 0.0f);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
+    RUN(test_tonemap_midtones_near_identity);
+    RUN(test_tonemap_highlights_compress);
+    RUN(test_tonemap_off_is_identity_clamped);
     RUN(test_triangle_world_renders);
+    RUN(test_tonemap_applied_by_post);
     RUN(test_vertex_colour_modulates);
     RUN(test_fog_linear);
     RUN(test_generation_reopen);

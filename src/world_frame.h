@@ -46,6 +46,8 @@ void WorldFrameBspEnd();
 bool WorldFrameInWorldBsp();   // inside the published world's zCBspTree::Render now
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
+// Phase 1F [Look]: filmic tone curve on/off and exposure, sent with every packet (defaults: on, 1.0).
+void WorldFrameSetLook(bool filmic, float exposure);
 uint32_t WorldFrameComposites();
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
