@@ -1,9 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
+#include <intrin.h>
 #include <windows.h>
 #include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "input_hook.h"
+#include "input_trace.h"
 #include "draw_origin.h"
 #include "common.h"
 #include "hook.h"
@@ -14,6 +17,7 @@
 #include "world_frame.h"
 #include "camera_trace.h"
 #include "camera_smooth.h"
+#include "diagonal.h"
 #include "frame_profile.h"
 
 namespace {
@@ -31,20 +35,43 @@ bool g_flag[4] = {};
 int g_dropMode = 0;
 uint32_t g_frames = 0;
 const void* g_dumpedTree = nullptr;
-void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr;
+void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr, *t_activate = nullptr;
+// zCCamera::Activate (thiscall, no arguments): builds the view from the camera vob; our camera only for that moment
+void __fastcall D_CamActivate(void* self, void*) {
+    const bool swapped = CameraActivateBegin(self);
+    static uintptr_t seen[32];   // diagnostic: each game call site, once, and whether it got our view
+    static int nSeen = 0;
+    const uintptr_t ret = (uintptr_t)_ReturnAddress() | (swapped ? 1u : 0u);
+    bool known = false;
+    for (int i = 0; i < nSeen; ++i) known |= seen[i] == ret;
+    if (!known && nSeen < 32) {
+        seen[nSeen++] = ret;
+        Log("camera: Activate from %08X %s%s", (unsigned)(ret & ~1u), swapped ? "our view" : "game view",
+            g_flag[(int)DrawPhase::World] ? " (in world render)" : "");
+    }
+    ((void(__fastcall*)(void*, void*))t_activate)(self, nullptr);
+    CameraActivateEnd();
+}
 
 bool NumPolys(const void* tree, int* n) {
     __try { *n = *(const int*)((const uint8_t*)tree + 0x24); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void __fastcall D_WorldRender(void* self, void*, void* cam) {
-    WorldRenderCameraBegin(cam);
+    WorldRenderCameraBegin(self, cam);
     g_flag[(int)DrawPhase::World] = true;
     ((void(__fastcall*)(void*, void*, void*))t_world)(self, nullptr, cam);
     g_flag[(int)DrawPhase::World] = false;
     WorldRenderCameraEnd();
 }
 // zCBspTree::Render (thiscall, no arguments): marks its draws; dumps each new level's world mesh once.
+void* ActiveCamera() {
+    __try { return *(void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
 void __fastcall D_BspRender(void* self, void*) {
+    // the draw phase holds our camera in the vob too: effects (smoke) read it while drawn; the engine's camera logic
+    // runs after this call, from its own matrix
+    CameraActivateBegin(ActiveCamera());
+    struct End { ~End() { CameraActivateEnd(); } } end;
     if (g_engineWorld) WorldFrameBspBegin(WorldOnBspRender(self));
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
@@ -71,21 +98,137 @@ const char* kDropNames[kDropModes] = {"none", "all draws in the poly flush", "fv
 bool CameraSmoothUsable(bool want, bool probeOwnsWorldRender, bool ownHooksOk) {
     return want && (probeOwnsWorldRender || ownHooksOk);
 }
-void WorldRenderCameraBegin(void* cam) {
+bool WorldIsHeroWorld(const void* world, const void* hero) {
+    if (!world || !hero) return false;
+    const void* home = nullptr;
+    __try { home = *(const void* const*)((const uint8_t*)hero + g2::Vob_HomeWorld); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return home == world;
+}
+static bool s_diagOn = false;
+static KeyBinding s_kFwd, s_kBack, s_kLeft, s_kRight;
+static DiagKeys MoveKeysNow() {
+    const bool* keys = InputKeysDown();
+    const uint8_t mb = InputMouseButtons();
+    return {KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
+            KeyBindingHeld(s_kRight, keys, mb)};
+}
+static DiagState s_diag;
+void DiagonalRunEnable(bool on) {
+    s_diagOn = on;
+    if (!on) return;
+    const wchar_t* names[4] = {L"keyUp", L"keyDown", L"keyStrafeLeft", L"keyStrafeRight"};
+    KeyBinding* out[4] = {&s_kFwd, &s_kBack, &s_kLeft, &s_kRight};
+    const std::wstring ini = std::wstring(ModuleDir()) + L"Gothic.ini";
+    bool strafe[256] = {};
+    for (int i = 0; i < 4; ++i) {
+        wchar_t w[64] = {};
+        GetPrivateProfileStringW(L"KEYS", names[i], L"", w, 64, ini.c_str());
+        char a[64] = {};
+        for (int k = 0; k < 63 && w[k]; ++k) a[k] = (char)w[k];
+        *out[i] = ParseKeyBinding(a);
+        Log("movement: %ls = %s (%d keys, mouse buttons %02X)", names[i], a, out[i]->nDik, out[i]->mouseMask);
+    }
+    for (const KeyBinding* b : {&s_kLeft, &s_kRight})
+        for (int k = 0; k < b->nDik; ++k) strafe[b->dik[k]] = true;
+    InputHookSetStrafeKeys(strafe);
+    InputHookSetMoveQuery(&MoveKeysNow);
+    Log("movement: diagonal running on");
+}
+// One hero-world frame: hide strafe while forward/back + strafe are held, turn the hero toward the summed direction,
+// turn the rendered camera back to the aim (applied by CameraSmoothBefore).
+// The game's own wall test (the one its camera uses), checked byte for byte before the first call.
+struct TraceCtx { void* world; void* hero; };
+static int CallTraceRay(void* world, const float* start, const float* ray, void* ignore, int flags) {
+    int r;
+    const uintptr_t fn = g2::zCWorld_TraceRayNearestHit;
+    __asm {
+        push flags
+        push ignore
+        push ray
+        mov edx, start
+        mov ecx, world
+        call fn
+        mov r, eax
+    }
+    return r;
+}
+static float EngineTrace(void* ctx, const float s[3], const float e[3]) {
+    const TraceCtx* c = (const TraceCtx*)ctx;
+    const float ray[3] = {e[0] - s[0], e[1] - s[1], e[2] - s[2]};
+    const float rr = ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2];
+    if (!c->world || !(rr > 1)) return 1;
+    float hit[3];
+    __try {
+        if (!CallTraceRay(c->world, s, ray, c->hero, 0x901)) return 1;
+        memcpy(hit, (const uint8_t*)c->world + g2::World_FoundIntersection, sizeof(hit));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
+    const float f = ((hit[0] - s[0]) * ray[0] + (hit[1] - s[1]) * ray[1] + (hit[2] - s[2]) * ray[2]) / rr;
+    return _finite(f) ? (f < 0 ? 0 : f > 1 ? 1 : f) : 1;
+}
+static bool TraceUsable() {
+    static int ok = -1;
+    if (ok < 0) {
+        ok = memcmp((const void*)g2::zCWorld_TraceRayNearestHit, g2::zCWorld_TraceRayNearestHit_prologue,
+                    sizeof(g2::zCWorld_TraceRayNearestHit_prologue)) == 0;
+        Log("camera: wall test zCWorld::TraceRayNearestHit %s", ok ? "found" : "NOT found (bytes differ) - off");
+    }
+    return ok == 1;
+}
+static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, long long freq, int mouseDy) {
+    static long long last = 0;
+    const float dt = last > 0 && freq > 0 ? (float)(ticks - last) / (float)freq : 0.0f;
+    last = ticks;
+    float h[16], c[16];
+    __try {
+        memcpy(h, (const uint8_t*)hero + g2::Vob_TrafoObjToWorld, sizeof(h));
+        const uint8_t* cv = *(const uint8_t* const*)((const uint8_t*)cam + g2::Cam_ConnectedVob);
+        if (!cv) return;
+        memcpy(c, cv + g2::Vob_TrafoObjToWorld, sizeof(c));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    const bool* keys = InputKeysDown();
+    const uint8_t mb = InputMouseButtons();
+    DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
+                  KeyBindingHeld(s_kRight, keys, mb)},
+                 true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c), h[7], c[3], c[7], c[11], mouseDy};
+    if (DiagonalNoteOwner(&s_diag, hero, world)) Log("movement: diagonal state reset (new hero or world)");
+    TraceCtx tc = {world, hero};
+    if (TraceUsable()) { in.trace = &EngineTrace; in.traceCtx = &tc; }
+    const DiagOut o = DiagonalUpdate(&s_diag, in);
+    InputHookHideStrafe(o.hideStrafe);
+    if (o.heroTurn != 0) {
+        RotateYawDeg(h, o.heroTurn);
+        __try { memcpy((uint8_t*)hero + g2::Vob_TrafoObjToWorld, h, sizeof(h)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    if (o.camYawCorrection != 0) CameraSetYawCorrection(o.camYawCorrection, h[3], h[11]);
+    if (o.camDX != 0 || o.camDY != 0 || o.camDZ != 0 || o.camPitchCorrection != 0)
+        CameraSetDiagonalOffset(o.camDX, o.camDY, o.camDZ, o.camPitchCorrection);
+}
+static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
+void WorldRenderCameraBegin(void* world, void* cam) {
+    void* hero = nullptr;
+    __try { hero = *(void* const*)g2::Var_Player; } __except (EXCEPTION_EXECUTE_HANDLER) { hero = nullptr; }
+    s_camOn = WorldIsHeroWorld(world, hero);   // inventory / chest item previews render their own worlds: leave them alone
+    if (!s_camOn) return;
     static LARGE_INTEGER freq = {}, start = {};
     LARGE_INTEGER ticks;
     QueryPerformanceCounter(&ticks);
     if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); start = ticks; }
     // seconds since the first render, from an integer tick difference (D3D7 runs the FPU at 24-bit precision)
     const double now = (double)(ticks.QuadPart - start.QuadPart) / (double)freq.QuadPart;
-    CameraTraceSample(cam, *(void* const*)g2::Var_Player, now);   // the game's own camera (snapshot CSV)
+    InputHookPoll();
+    const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
+    CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
+    if (s_diagOn && hero && cam) DiagonalFrame(world, hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
-void WorldRenderCameraEnd() { CameraSmoothAfter(); }
-void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
+void WorldRenderCameraEnd() {
+    if (s_camOn) CameraSmoothAfter();
+    s_camOn = false;
+}
+void DrawOriginInstall(bool engineWorld, bool cameraSmooth, bool diagonal) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     g_engineWorld = engineWorld;
-    if (!g_on && !engineWorld && !cameraSmooth) return;
+    if (!g_on && !engineWorld && !cameraSmooth && !diagonal) return;
     bool probe = IniInt("Debug", "EngineProbe", 1) != 0;   // the probe owns the zCWorld::Render hook
     HookSpec hooks[] = {
         {g2::zCBspTree_Render, (void*)&D_BspRender, g2::zCBspTree_Render_prologue, sizeof(g2::zCBspTree_Render_prologue), &t_bsp, "zCBspTree::Render"},
@@ -93,7 +236,13 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth) {
         {g2::zCWorld_Render, (void*)&D_WorldRender, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_world, "zCWorld::Render"},
     };
     bool ok = InstallHookSet(hooks, probe ? 2 : 3);
+    if (ok && (cameraSmooth || diagonal)) {   // the rendered camera is swapped in only while the view is built (DM-7)
+        HookSpec act = {g2::zCCamera_Activate, (void*)&D_CamActivate, g2::zCCamera_Activate_prologue,
+                        sizeof(g2::zCCamera_Activate_prologue), &t_activate, "zCCamera::Activate"};
+        if (!InstallHookSet(&act, 1)) { ok = false; Log("camera: zCCamera::Activate hook NOT installed - camera changes off"); }
+    }
     CameraSmoothEnable(CameraSmoothUsable(cameraSmooth, probe, ok));
+    if (diagonal) DiagonalRunEnable(CameraSmoothUsable(true, probe, ok));   // same zCWorld::Render detours
     if (cameraSmooth) Log("camera: step bounce smoothing %s%s", CameraSmoothEnabled() ? "on" : "OFF (hooks not installed)",
                           CameraSmoothEnabled() && probe ? " (via the engine probe's zCWorld::Render)" : "");
     Log("origins: %s, hooks %s%s%s", g_on ? "on" : "off", ok ? "installed" : "NOT installed",

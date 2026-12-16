@@ -5,6 +5,7 @@
 #include <string.h>
 #include "camera_smooth.h"
 #include "g2_addresses.h"
+#include "diagonal.h"
 
 float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, float snap) {
     if (!_finite(raw)) { s->init = false; return raw; }   // never store a NaN/inf: the next finite value snaps
@@ -96,34 +97,74 @@ void CameraSmoothEnable(bool on) {
 }
 bool CameraSmoothEnabled() { return g_on; }
 
+namespace { float g_yawDeg = 0, g_yawPx = 0, g_yawPz = 0; }
+void CameraSetYawCorrection(float deg, float pivotX, float pivotZ) {
+    if (!_finite(deg) || !_finite(pivotX) || !_finite(pivotZ)) deg = 0;
+    g_yawDeg = deg; g_yawPx = pivotX; g_yawPz = pivotZ;
+}
+namespace { float g_offX = 0, g_offY = 0, g_offZ = 0, g_offPitch = 0; bool g_swapped = false; float g_save[16]; int g_depth = 0; }
+void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch) {
+    if (!_finite(dx) || !_finite(dy) || !_finite(dz) || !_finite(dPitch)) dx = dy = dz = dPitch = 0;
+    g_offX = dx; g_offY = dy; g_offZ = dz; g_offPitch = dPitch;
+}
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
-    if (!g_on || !camera) return;
+    const float yaw = g_yawDeg, offX = g_offX, offY = g_offY, offZ = g_offZ, offPitch = g_offPitch;
+    g_yawDeg = g_offX = g_offY = g_offZ = g_offPitch = 0;   // one render only
+    const bool diag = yaw != 0 || offX != 0 || offY != 0 || offZ != 0 || offPitch != 0;
+    if ((!g_on && !diag) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
     if (!ReadVob(camera, &vob, m)) return;
     for (float v : m)
         if (!_finite(v)) return;   // a broken camera matrix: leave it to the engine this frame
-    Slot* s = SlotFor((uintptr_t)vob);
-    // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
-    const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
-    s->last = ticks;
-    const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
-    const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
-    if (!_finite(y) || !_finite(p)) return;
     memcpy(g_raw, m, sizeof(m));
-    m[7] = y;
-    CamSetPitch(m, p);
+    // diagonal running (before smoothing, so the smoother sees a camera that never left the forward-run path)
+    m[3] += offX;
+    m[7] += offY;
+    m[11] += offZ;
+    if (offPitch != 0) CamSetPitch(m, CamPitchDeg(m) + offPitch);
+    if (g_on) {
+        Slot* s = SlotFor((uintptr_t)vob);
+        // integer tick difference first: only the small result goes through the (24-bit under D3D7) FPU
+        const float dt = s->last > 0 && ticksPerSecond > 0 ? (float)(ticks - s->last) / (float)ticksPerSecond : 1.0f;
+        s->last = ticks;
+        const float y = Smooth2Step(&s->y, m[7], dt, kRate, kHeightScale, kHeightSnap);
+        const float p = Smooth2Step(&s->pitch, CamPitchDeg(m), dt, kRate, kPitchScale, kPitchSnap);
+        if (!_finite(y) || !_finite(p)) return;
+        m[7] = y;
+        CamSetPitch(m, p);
+    }
+    if (yaw != 0) RotateAboutPivotYDeg(m, yaw, g_yawPx, g_yawPz);   // diagonal running: face the aim
     if (memcmp(m, g_raw, sizeof(m)) == 0) return;
+    for (float v : m)
+        if (!_finite(v)) return;
     memcpy(g_set, m, sizeof(m));
-    if (WriteVob(vob, m)) g_vob = vob;
+    g_vob = vob;   // swapped in only while zCCamera::Activate builds the view (CameraActivateBegin)
+}
+
+bool CameraActivateBegin(void* camera) {
+    if (g_depth++ > 0) return g_swapped;   // nested (an Activate inside the draw phase): already our view
+    g_swapped = false;
+    if (!g_vob || !camera) return false;
+    uint8_t* vob = nullptr;
+    __try { vob = *(uint8_t* const*)((const uint8_t*)camera + g2::Cam_ConnectedVob); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (vob != g_vob) return false;   // another camera (an item preview)
+    __try { memcpy(g_save, vob + g2::Vob_TrafoObjToWorld, sizeof(g_save)); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    g_swapped = WriteVob(vob, g_set);
+    return g_swapped;
+}
+void CameraActivateEnd() {
+    if (g_depth > 0 && --g_depth > 0) return;   // the outer swap restores
+    if (!g_swapped) return;
+    g_swapped = false;
+    WriteVob(g_vob, g_save);   // exactly what the engine had: its camera logic never starts from ours
 }
 
 void CameraSmoothAfter() {
-    if (!g_vob) return;
-    uint8_t* vob = g_vob;
-    g_vob = nullptr;
-    float now[16];
-    __try { memcpy(now, vob + g2::Vob_TrafoObjToWorld, sizeof(now)); } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
-    if (memcmp(now, g_set, sizeof(now)) == 0) WriteVob(vob, g_raw);   // untouched by the engine: give it back
+    // g_vob stays until the next Before: activations after the world render (focus names, effects) get this frame's
+    // view too. Only the Activate window ever holds our camera in the vob.
+    if (g_swapped) WriteVob(g_vob, g_save);   // never left in (an unbalanced swap)
+    g_swapped = false;
+    g_depth = 0;
 }

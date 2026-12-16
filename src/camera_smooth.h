@@ -23,3 +23,15 @@ bool CameraSmoothEnabled();
 // D3D7 runs the x87 FPU at 24-bit precision, where seconds-since-boot only move in 7.8 ms steps (session CB-2).
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond);
 void CameraSmoothAfter();
+// Around zCCamera::Activate (the view is built from the camera vob there): Begin swaps the camera prepared by
+// CameraSmoothBefore into the vob, End puts back exactly what the engine had. Inside zCWorld::Render the engine
+// draws with the first Activate's view, then runs its camera logic from the vob and activates again (DM-7), so the
+// engine's camera never starts from ours. No-op outside a prepared world render or for another camera.
+bool CameraActivateBegin(void* camera);   // true: our view swapped in
+void CameraActivateEnd();
+// Diagonal running: the next CameraSmoothBefore also turns the camera by deg about the vertical line through
+// (pivotX, pivotZ) - the hero - so it faces the aim; restored by CameraSmoothAfter. Lasts one render.
+void CameraSetYawCorrection(float deg, float pivotX, float pivotZ);
+// Diagonal running: the next CameraSmoothBefore also moves the camera by (dx, dy, dz) and adds dPitch degrees to its
+// pitch (before smoothing; DiagOut camDX/DY/DZ/camPitchCorrection). A non-finite value cancels it. Lasts one render.
+void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch);

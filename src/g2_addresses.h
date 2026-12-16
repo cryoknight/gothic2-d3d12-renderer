@@ -12,11 +12,21 @@ constexpr uintptr_t zCWorld_VobAddedToWorld = 0x00624830;     // void zCWorld::V
 constexpr uintptr_t zCWorld_VobRemovedFromWorld = 0x00624970; // void zCWorld::VobRemovedFromWorld(zCVob*)
 constexpr uintptr_t zCModel_AdvanceAnis = 0x0057CA90;         // void zCModel::AdvanceAnis()
 constexpr uintptr_t zCBspTree_Render = 0x00530080;            // void zCBspTree::Render() (world polygons + vob collection)
+// int zCWorld::TraceRayNearestHit(const zVEC3& start, const zVEC3& ray, zCVob* ignore, int flags): ecx = world,
+// edx = &start, stack &ray, ignore, flags (callee pops 12; the camera's own collision code at 0x4AFDDA calls it the
+// same way, through 0x621FA0). Hit point: world + 0x44 (x, y, z). Flags 0x901 as the camera code: no-collision
+// dynamic vobs, transparent polygons and characters ignored.
+constexpr uintptr_t zCWorld_TraceRayNearestHit = 0x00621B80;
+constexpr uint8_t zCWorld_TraceRayNearestHit_prologue[8] = {0x83, 0xEC, 0x74, 0x53, 0x55, 0x8B, 0xE9, 0x8B};
+constexpr uintptr_t World_FoundIntersection = 0x44;
+constexpr uintptr_t zCCamera_Activate = 0x0054A700;           // void zCCamera::Activate() (thiscall): view matrices from the connected vob
 constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190), thiscall, no args
 
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
+constexpr uintptr_t Var_DInputKeyboard = 0x008D1D64;       // IDirectInputDevice7A* (zCInput_Win32 keyboard)
+constexpr uintptr_t Var_DInputMouse = 0x008D1D70;          // IDirectInputDevice7A* (mouse)
 constexpr uintptr_t OBJ_ActiveSkyController = 0x0099AC8C;  // zCSkyControler*
 constexpr uintptr_t ClassDef_zCVobLight = 0x009A3810;
 constexpr uintptr_t ClassDef_oCNpc = 0x00AB1E20;

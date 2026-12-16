@@ -16,4 +16,9 @@ bool TextureFeedSent(uintptr_t texId);       // tracked, and its pixels are in t
 void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable
 void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)
 void TextureFeedFlushTo(uint8_t* ringRegion);   // writes pending records into the ring (TexRingHeader at the start)
-void TextureFeedFlush();                     // TextureFeedFlushTo the link's ring; nothing while the link is down
+void TextureFeedFlush();
+// Diagnostics: the reader names why a surface had no readable pixels (a static string).
+void TextureFeedNoteReadFailure(const char* why);
+// Tracked textures never sent after waiting >= minFlushes flushes: counts by reason, and the first 8 of them.
+struct TexFeedUnsent { uint32_t noSurface, unreadable; int n; uint32_t id[8]; const char* why[8]; };
+TexFeedUnsent TextureFeedUnsent(uint32_t minFlushes);                     // TextureFeedFlushTo the link's ring; nothing while the link is down

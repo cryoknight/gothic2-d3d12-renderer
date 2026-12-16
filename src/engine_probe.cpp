@@ -197,7 +197,7 @@ void* t_render = nullptr; void* t_load = nullptr; void* t_dispose = nullptr;
 void* t_added = nullptr; void* t_removed = nullptr; void* t_anis = nullptr;
 
 void __fastcall D_Render(void* self, void*, void* cam) {
-    WorldRenderCameraBegin(cam);   // camera trace + [Camera] SmoothVertical (this detour owns zCWorld::Render)
+    WorldRenderCameraBegin(self, cam);   // camera trace + [Camera] SmoothVertical (this detour owns zCWorld::Render)
     ((void(__thiscall*)(void*, void*))t_render)(self, cam);
     WorldRenderCameraEnd();
     ProbeOnFrame(self);

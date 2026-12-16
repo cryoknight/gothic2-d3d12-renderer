@@ -55,7 +55,7 @@ Anti-goals (would be failure even if it technically works):
 - GOG ships its own `system/ddraw.dll` (1.6 MB) wrapper configured by `dxcfg.ini`. Back it up as `ddraw.dll.gog-backup`; `uninstall.bat` restores it.
 - Hardware: RTX 4060 Ti (8 GB class, Ada: DLSS SR, RR and 2x FG supported; no MFG), driver 621.01, display 144 Hz at 1080p, SDR (confirmed 2026-12-08). Toolchain: Visual Studio 18, Windows SDK 10.0.26100.
 - DLSS/NGX, Streamline and DXR are 64-bit only; the game is 32-bit.
-- The user drives the game. Never send input or steal focus. Install only while `Gothic2.exe` is closed. Logs are overwritten per launch: read before relaunching. Snapshot = Ctrl+Shift+F12.
+- The user drives the game. Never send input or steal focus. Install only while `Gothic2.exe` is closed. Logs are overwritten per launch: read before relaunching. Snapshot = Keypad minus (or Ctrl+Shift+F12).
 - Reusable code from the user's earlier projects: `C:\Games\Drakan\d3d12wrapper` (helper process, shared-texture IPC, DLSS SDK 310.9.16 with preset M, DLSS-G/FSR3 frame generation in `helper/framegen.cpp`, F10 overlay pattern, snapshot tooling) and `C:\Games\GOG Galaxy\Games\KotOR2Redux\d3d12wrapper`.
 - Engine reference: GD3D11 (github.com/kirides/GD3D11) hooks this engine generation for world, vobs, skeletal meshes, lights, sky and water, and its sources name the structures and addresses for the G2 NotR exe. Use it as a **map only**; license unchecked, so copy no code from it. Verify every address against our exe before use.
 

@@ -52,10 +52,11 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
         alphaFunc = At<uint32_t>((void*)mat, Mat_AlphaFunc);
         if (out->m.texId) texFlags = At<uint32_t>((void*)(uintptr_t)out->m.texId, Tex_Flags);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    char name[8];
+    char name[32];
     ReadZString((const uint8_t*)mat + Obj_Name, name, sizeof(name));
-    // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream
-    out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':');
+    // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
+    // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
+    out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
     out->m.alphaMode = (texFlags & TexFlag_HasAlpha) ? WORLD_ALPHA_TEST : WORLD_OPAQUE;
     return true;
 }

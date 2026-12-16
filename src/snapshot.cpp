@@ -41,9 +41,11 @@ std::wstring SaveSnapshot(const uint32_t* px, UINT w, UINT h, const std::wstring
     return path;
 }
 
+bool SnapshotChordDown(bool keypadMinus, bool f12, bool ctrl, bool shift) { return keypadMinus || (f12 && ctrl && shift); }
 bool SnapshotKeyPressed() {
     static bool wasDown = false;
-    bool down = (GetAsyncKeyState(VK_F12) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    const bool down = SnapshotChordDown((GetAsyncKeyState(VK_SUBTRACT) & 0x8000) != 0, (GetAsyncKeyState(VK_F12) & 0x8000) != 0,
+                                        (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
     bool pressed = down && !wasDown;
     wasDown = down;
     return pressed && ForegroundIsOurs();

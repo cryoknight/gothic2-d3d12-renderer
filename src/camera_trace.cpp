@@ -5,9 +5,14 @@
 #include <stdint.h>
 #include "camera_trace.h"
 #include "g2_addresses.h"
+#include "input_trace.h"
 
 namespace {
-struct Sample { double t; float pos[3], at[3], up[3]; float playerY; bool hasPlayer; uintptr_t vob; };
+struct Sample {
+    double t; float pos[3], at[3], up[3]; float playerY; bool hasPlayer; uintptr_t vob;
+    float heroX, heroZ, heroAtX, heroAtZ; bool hasHero;   // the hero's trafo (position, forward axis)
+    InputFrame in; bool hasInput;
+};
 Sample g_ring[kCameraTraceSamples];
 int g_next = 0, g_count = 0;
 
@@ -28,16 +33,27 @@ bool ReadPlayerY(const void* player, float* y) {
     __try { *y = *(const float*)((const uint8_t*)player + g2::Vob_WorldPosY); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool ReadHero(const void* player, Sample* s) {
+    if (!player) return false;
+    __try {
+        float t[16];
+        memcpy(t, (const uint8_t*)player + g2::Vob_TrafoObjToWorld, sizeof(t));
+        s->heroX = t[3]; s->heroZ = t[11]; s->heroAtX = t[2]; s->heroAtZ = t[10];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 }  // namespace
 
 void CameraTraceReset() { g_next = g_count = 0; }
 
-bool CameraTraceSample(const void* camera, const void* player, double seconds) {
+bool CameraTraceSample(const void* camera, const void* player, double seconds, const InputFrame* input) {
     if (!camera) return false;
     Sample s = {};
     if (!ReadCamera(camera, &s)) return false;
     s.t = seconds;
     s.hasPlayer = ReadPlayerY(player, &s.playerY);
+    s.hasHero = ReadHero(player, &s);
+    if (input) { s.in = *input; s.hasInput = true; }
     g_ring[g_next] = s;
     g_next = (g_next + 1) % kCameraTraceSamples;
     if (g_count < kCameraTraceSamples) ++g_count;
@@ -45,17 +61,48 @@ bool CameraTraceSample(const void* camera, const void* player, double seconds) {
 }
 
 std::string CameraTraceCsv() {
-    std::string out = "t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob\n";
-    char line[256];
+    std::string out = "t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn\n";
+    char line[384];
     for (int i = 0; i < g_count; ++i) {
         const Sample& s = g_ring[(g_next - g_count + i + kCameraTraceSamples) % kCameraTraceSamples];
         int n = sprintf_s(line, "%.5f,%.2f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", s.t, s.pos[0], s.pos[1], s.pos[2],
                           s.at[0], s.at[1], s.at[2], s.up[0], s.up[1], s.up[2]);
         if (s.hasPlayer) n += sprintf_s(line + n, sizeof(line) - n, "%.2f", s.playerY);
-        sprintf_s(line + n, sizeof(line) - n, ",%08X\n", (unsigned)s.vob);
+        n += sprintf_s(line + n, sizeof(line) - n, ",%08X,", (unsigned)s.vob);
+        if (s.hasHero) n += sprintf_s(line + n, sizeof(line) - n, "%.2f,%.2f,%.4f,%.4f,", s.heroX, s.heroZ, s.heroAtX, s.heroAtZ);
+        else n += sprintf_s(line + n, sizeof(line) - n, ",,,,");
+        if (s.hasInput) {
+            for (int k = 0; k < s.in.nHeld; ++k) n += sprintf_s(line + n, sizeof(line) - n, k ? " %02X" : "%02X", s.in.held[k]);
+            n += sprintf_s(line + n, sizeof(line) - n, ",%d,%d,%u", s.in.dx, s.in.dy, (unsigned)s.in.buttons);
+        } else n += sprintf_s(line + n, sizeof(line) - n, ",,,");
+        sprintf_s(line + n, sizeof(line) - n, "\n");
         out += line;
     }
     return out;
+}
+
+namespace {
+bool CopyChunk(uint8_t* dst, const uint8_t* src, unsigned n) {
+    __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+}  // namespace
+bool HeroDumpWrite(const void* hero, const wchar_t* path) {
+    if (!hero || !path) return false;
+    static uint8_t buf[kHeroDumpBytes];
+    const unsigned chunk = 16;   // an unreadable page past the object only zeroes its own chunks
+    for (unsigned i = 0; i < kHeroDumpBytes; i += chunk)
+        if (!CopyChunk(buf + i, (const uint8_t*)hero + i, chunk)) memset(buf + i, 0, chunk);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"wb") || !f) return false;
+    const bool ok = fwrite(buf, 1, sizeof(buf), f) == sizeof(buf);
+    fclose(f);
+    return ok;
+}
+
+bool HeroDumpWriteCurrent(const wchar_t* path) {
+    const void* hero = nullptr;
+    __try { hero = *(const void* const*)g2::Var_Player; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return HeroDumpWrite(hero, path);
 }
 
 bool CameraTraceWrite(const wchar_t* path) {

@@ -239,6 +239,12 @@ ComPtr<ID3D12Resource> OpenByName(const wchar_t* name) {
     return SUCCEEDED(hr) ? r : nullptr;
 }
 
+// Session DM-3: textured polygons drawn white (blue at night). A texture drawn white for 2000 draws is logged once.
+std::unordered_map<uint32_t, uint32_t> g_missing;
+void NoteMissing(uint32_t id, const char* what) {
+    uint32_t& n = g_missing[id];
+    if (++n == 2000) RLog("texture %08X: drawn white (%s) - never received", id, what);
+}
 UINT SlotOf(uint32_t id) {
     if (!id) return 0;
     auto it = g_tex.find(id);
@@ -543,7 +549,9 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(SlotOf(sb.texId)));
+            const UINT slot = SlotOf(sb.texId);
+            if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
         }
     }
@@ -601,7 +609,9 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances) {
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
                 cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-                cl->SetGraphicsRootDescriptorTable(1, SrvGpu(SlotOf(m.texId)));
+                const UINT slot = SlotOf(m.texId);
+                if (m.texId && !slot) NoteMissing(m.texId, "world material");
+                cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
             }
