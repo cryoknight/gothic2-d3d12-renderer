@@ -16,3 +16,5 @@ Blended materials the world leaves to the game, from `[Debug] WaterProbe=1` (709
 - Water is exactly matGroup 5 (zCMaterial WATER); every such material is blended (alpha 2).
 - No water material has a texture flow: the sea's motion is the engine's vertex wave mode 1 (30 cm, 500 cm grid). There is no river material in this world; `kind` river stays unused until a world has one.
 - Snapshots 20261216-131209-911 / 131213-313 / 131217-631 (night, sea, swimming, at the surface): dark blue sea, the hero's light shows as a bright wake on the water.
+
+- Correction (user, 2026-12-16): Khorinis has small rivers. They use the same water materials (no texture flow), so river bodies must be found by shape and slope, not by material.
