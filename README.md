@@ -46,6 +46,9 @@ modes, those calls are refused while another program is in front (`focus: ... ig
 While another program is in front the game no longer re-centres the mouse cursor. Known issue: the mouse can still be
 held by the game in the background (open; `[Window] PauseInBackground=1` pauses the game but freezes the mouse).
 
+Modification: 
+Updated controls so now you can strafe while running forward (aka Diagonal) like in every other game.
+
 ## Uninstall (game closed)
 `uninstall.bat` restores GOG's ddraw.dll. To restore the GOG 2.7 exe, copy `Gothic2.exe.v27-backup` over `Gothic2.exe`.
 
