@@ -18,6 +18,7 @@
 #include "vob_probe.h"
 #include "water_probe.h"
 #include "model_probe.h"
+#include "model_frame.h"
 #include "vob_frame.h"
 #include "world_frame.h"
 #include <string.h>
@@ -77,9 +78,15 @@ static void InitOnce() {
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));
     if (known) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0, diagonal);   // [Debug] DrawOrigins
+    char modelSource[16];   // Phase 1D: [Models] Source=engine - g2render draws characters and animals
+    IniStr("Models", "Source", "stream", modelSource, sizeof(modelSource));
+    const bool engineModels = engineWorld && _stricmp(modelSource, "engine") == 0;
+    ModelFrameEnable(engineModels);
+    Log("models: %s", engineModels ? "g2render draws characters and animals" : "the stream draws characters and animals");
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
     WaterProbeEnable(IniInt("Debug", "WaterProbe", 0) != 0);
-    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && IniInt("Debug", "ModelProbe", 0) != 0) ModelProbeInstall(true);
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (engineModels || IniInt("Debug", "ModelProbe", 0) != 0))
+        ModelProbeInstall(IniInt("Debug", "ModelProbe", 0) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);
 }

@@ -492,6 +492,65 @@ static void test_packet_carries_models() {
     WorldFrameInstall(nullptr, 0);
 }
 
+
+// ---- Phase 1D Task 6: the stream's copies of g2render's models
+// One covered model: recorded, packet committed at the frame's first world draw, composited.
+static uint8_t g_coverModel;
+static void CoverOneModel(bool engineSource) {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(engineSource);
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+}
+static void test_model_draws_dropped_when_composited() {
+    CoverOneModel(true);
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, false));   // before the world draw: nothing composited yet
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameDropModelDraw(&g_coverModel, false));    // g2render drew it into this frame: the stream must not
+    static uint8_t other;
+    CHECK(!WorldFrameDropModelDraw(&other, false));          // a model g2render does not have this frame
+    CHECK(!WorldFrameDropModelDraw(nullptr, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    CoverOneModel(false);                                    // [Models] Source=stream: every model stays on the stream
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_model_in_other_world_not_dropped() {
+    CoverOneModel(true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    WorldFrameBspBegin(false);                               // an inventory or preview world's pass
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_blended_model_submesh_kept() {
+    CoverOneModel(true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, true));    // see-through parts (hair, effects) stay on the stream
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -798,6 +857,9 @@ int main() {
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);
+    RUN(test_model_draws_dropped_when_composited);
+    RUN(test_model_in_other_world_not_dropped);
+    RUN(test_blended_model_submesh_kept);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

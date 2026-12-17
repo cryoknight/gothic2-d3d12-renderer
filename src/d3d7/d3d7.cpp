@@ -499,6 +499,11 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             ModelFrameNoteLights(cm, rs[D3DRENDERSTATE_AMBIENT], ml, n);
         }
     }
+    if (const void* cm = CurrentModel()) {   // Phase 1D: g2render drew this model into this frame - not again
+        const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
+                            !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        if (WorldFrameDropModelDraw(cm, blends)) return D3D_OK;
+    }
     if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
