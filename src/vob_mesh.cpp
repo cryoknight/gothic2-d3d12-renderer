@@ -8,6 +8,7 @@
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "world_extract.h"
+#include "model_mesh.h"
 
 namespace {
 enum class State : uint8_t { Queued, Sent, Failed };
@@ -31,6 +32,7 @@ bool ReadSig(const void* visual, Sig* out) {
 struct Entry {
     State state;
     Sig sig;
+    uint32_t kind;                    // MeshKind it was built as
     std::vector<uint32_t> tex;        // texture ids of the sent submeshes
     MeshRecord rec;
     std::vector<uint8_t> payload;     // until written
@@ -123,20 +125,49 @@ void MeshFeedReset(uint32_t worldSeq) {
     g_worldSeq = worldSeq;
 }
 
-uint32_t MeshFeedRequest(const void* visual) {
+static bool BuildSkinRecord(const void* softSkin, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                            std::vector<uint32_t>* coveredTex) {
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    coveredTex->clear();
+    payload->clear();
+    if (!BuildSkinMesh(softSkin, &v, &idx, &subs)) return false;
+    for (const MeshSub& s : subs)
+        if (std::find(coveredTex->begin(), coveredTex->end(), s.texId) == coveredTex->end()) coveredTex->push_back(s.texId);
+    *r = {};
+    r->meshId = (uint32_t)(uintptr_t)softSkin;
+    r->worldSeq = worldSeq;
+    r->kind = MESH_SKINNED;
+    r->vtxCount = (uint32_t)v.size();
+    r->idxCount = (uint32_t)idx.size();
+    r->subCount = (uint32_t)subs.size();
+    const size_t vb = v.size() * sizeof(SkinVertex), ib = idx.size() * 4, sbytes = subs.size() * sizeof(MeshSub);
+    r->bytes = (uint32_t)(vb + ib + sbytes);
+    payload->resize(r->bytes);
+    memcpy(payload->data(), v.data(), vb);
+    memcpy(payload->data() + vb, idx.data(), ib);
+    memcpy(payload->data() + vb + ib, subs.data(), sbytes);
+    return true;
+}
+
+static uint32_t Request(const void* visual, uint32_t kind) {
     const uintptr_t id = (uintptr_t)visual;
     if (!id) return 0;
     Sig sig = {};
     if (!ReadSig(visual, &sig)) return 0;
     auto it = g_meshes.find(id);
-    if (it != g_meshes.end() && !(it->second.sig == sig)) {   // another mesh now: build and send it again
+    if (it != g_meshes.end() && (!(it->second.sig == sig) || it->second.kind != kind)) {   // another mesh now: again
         g_meshes.erase(it);
         it = g_meshes.end();
     }
     if (it == g_meshes.end()) {
         Entry e;
         e.sig = sig;
-        e.state = BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex) ? State::Queued : State::Failed;
+        e.kind = kind;
+        const bool built = kind == MESH_SKINNED ? BuildSkinRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex)
+                                                : BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex);
+        e.state = built ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
             g_queue.push_back(id);
@@ -146,6 +177,10 @@ uint32_t MeshFeedRequest(const void* visual) {
     }
     return it->second.state == State::Sent ? (uint32_t)id : 0;
 }
+
+uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
+uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
+uint32_t MeshFeedWorldSeq() { return g_worldSeq; }
 
 bool MeshFeedCovers(const void* visual, uint32_t texId) {
     auto it = g_meshes.find((uintptr_t)visual);

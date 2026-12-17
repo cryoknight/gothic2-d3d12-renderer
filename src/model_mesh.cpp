@@ -7,9 +7,12 @@
 #include "common.h"
 #include "vob_probe.h"
 #include "world_extract.h"
+#include "model_probe.h"
+#include "vob_mesh.h"
 
 namespace {
 constexpr size_t Skin_WeightStream = 0xFC;   // zCMeshSoftSkin: packed weight stream (findings, ruling b)
+constexpr size_t Node_Visual = 0x08;          // zCModelNodeInst (ruling a)
 constexpr int32_t kMaxWeights = 16;           // per position; more means the stream is not what we think
 
 bool Copy(void* dst, const void* src, size_t n) {
@@ -155,4 +158,31 @@ bool BuildSkinMesh(const void* softSkin, std::vector<SkinVertex>* v, std::vector
         subs->push_back(ms);
     }
     return !subs->empty();
+}
+
+bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
+    *out = {};
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h) || worldSeq != MeshFeedWorldSeq()) return false;
+    bool all = true;
+    for (uint32_t s = 0; s < h.softSkinCount && s < 16; ++s) {
+        uintptr_t sk = 0;
+        if (!Copy(&sk, (const uint8_t*)h.softSkins + 4 * s, 4) || !sk) { all = false; continue; }
+        const uint32_t id = MeshFeedRequestSkinned((const void*)sk);
+        out->skin[out->skinCount++] = id;
+        all = all && id;
+    }
+    for (uint32_t n = 0; n < h.nodeCount && n < 256; ++n) {   // rigid visuals on nodes (ruling d)
+        uintptr_t node = 0, visual = 0, vt = 0;
+        if (!Copy(&node, (const uint8_t*)h.nodes + 4 * n, 4) || !node) continue;
+        if (!Copy(&visual, (const uint8_t*)node + Node_Visual, 4) || !visual) continue;
+        if (!Copy(&vt, (const void*)visual, 4)) continue;
+        char name[64];
+        if (!VtableRttiName((const void*)vt, name, sizeof(name)) || strcmp(name, ".?AVzCProgMeshProto@@") != 0) continue;
+        if (out->rigidCount >= 24) { all = false; break; }
+        const uint32_t id = MeshFeedRequest((const void*)visual);
+        out->rigid[out->rigidCount++] = {id, (uint16_t)n};
+        all = all && id;
+    }
+    return all && (out->skinCount || out->rigidCount);
 }

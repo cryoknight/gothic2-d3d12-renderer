@@ -2258,6 +2258,103 @@ static void test_skin_normals_follow_solved_bind() {
     CHECK(fabsf(v[0].localNrm[0][0]) < 1e-4f && fabsf(v[0].localNrm[0][1] + 1.0f) < 1e-4f && fabsf(v[0].localNrm[0][2]) < 1e-4f);
 }
 
+
+// ---- Phase 1D Task 3: model mesh feed
+struct FakeRtti {   // a vtable whose RTTI names a class: vtable = &mem[1]
+    alignas(4) uint8_t td[48] = {};
+    alignas(4) uint32_t col[5] = {};
+    alignas(4) uint32_t mem[4] = {};
+    explicit FakeRtti(const char* name) {
+        memcpy(td + 8, name, strlen(name) + 1);
+        col[3] = (uint32_t)(uintptr_t)td;
+        mem[0] = (uint32_t)(uintptr_t)col;
+    }
+    uint32_t vt() const { return (uint32_t)(uintptr_t)&mem[1]; }
+};
+struct FakeModel {   // zCModel with 2 nodes (node 1 holds a rigid ProgMesh) and 1 soft skin
+    FakeRtti pmRtti{".?AVzCProgMeshProto@@"};
+    FakeMat mat{"BODY", 0, 0};
+    FakeSkin skin;
+    FakeProgMesh rigid;
+    alignas(4) uint8_t model[0x200] = {}, vob[0x100] = {};
+    alignas(4) uint8_t node[2][0x100] = {};
+    void* nodes[2] = {node[0], node[1]};
+    void* skins[1] = {skin.proto};
+    FakeModel() {
+        SetSubMaterial(skin, mat.m);
+        SetSubMaterial(rigid, mat.m);
+        for (int p = 0; p < 4; ++p) skin.Put({{1, 0, 0, 0, 0}});
+        skin.Seal();
+        const uint32_t vt = pmRtti.vt();
+        memcpy(rigid.proto, &vt, 4);
+        FakePolyWorld::put<void*>(node[1], 0x08, rigid.proto);
+        FakePolyWorld::put<void*>(node[1], 0x00, node[0]);
+        FakePolyWorld::put<void*>(model, 0x60, vob);
+        FakePolyWorld::put<void*>(model, 0x70, nodes); FakePolyWorld::put<int>(model, 0x78, 2);
+        FakePolyWorld::put<void*>(model, 0x7C, skins); FakePolyWorld::put<int>(model, 0x84, 1);
+        FakePolyWorld::put<float>(model, 0x12C, 1.0f);
+    }
+};
+
+static void test_ensure_sends_each_mesh_once() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 8192);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // queued, not in the ring yet
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.skinCount == 1 && set.skin[0] == (uint32_t)(uintptr_t)m.skin.proto);
+    CHECK(set.rigidCount == 1 && set.rigid[0].meshId == (uint32_t)(uintptr_t)m.rigid.proto && set.rigid[0].node == 1);
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 2);
+    int skinned = 0;
+    for (const auto& r : recs) skinned += r.kind == MESH_SKINNED;
+    CHECK(skinned == 1);
+}
+
+static void test_changed_softskin_list_resends() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    FakeSkin armour;                                            // armour changed: another soft skin
+    SetSubMaterial(armour, m.mat.m);
+    for (int p = 0; p < 4; ++p) armour.Put({{1, 0, 0, 0, 1}});
+    armour.Seal();
+    m.skins[0] = armour.proto;
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // the new mesh is queued first
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set) && set.skin[0] == (uint32_t)(uintptr_t)armour.proto);
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 3 && recs.back().meshId == (uint32_t)(uintptr_t)armour.proto);
+}
+
+static void test_model_meshes_dropped_with_world() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    MeshFeedReset(6);                                           // another world
+    CHECK(!ModelFeedEnsure(m.model, 6, &set));
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 6, &set));
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 4 && recs[2].worldSeq == 6 && recs[3].worldSeq == 6);
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // asked for a world that is not the current one
+}
+
 static void test_mesh_sent_once_per_world() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
@@ -2653,6 +2750,9 @@ int main() {
     RUN(test_skin_mesh_from_fake_softskin);
     RUN(test_skin_weights_over_four_renormalised);
     RUN(test_skin_normals_follow_solved_bind);
+    RUN(test_ensure_sends_each_mesh_once);
+    RUN(test_changed_softskin_list_resends);
+    RUN(test_model_meshes_dropped_with_world);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
