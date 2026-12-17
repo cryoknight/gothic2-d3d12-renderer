@@ -11,6 +11,8 @@
 #include "world_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
+#include "models_skin_vs.h"
+#include "models_rigid_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
 
@@ -48,6 +50,17 @@ constexpr UINT kVobStride = 768;
 static_assert(sizeof(VobGpu) <= kVobStride, "vob constants");
 ComPtr<ID3D12Resource> g_vobCB;
 uint8_t* g_vobCpu = nullptr;
+// Phase 1D models: the Instance cbuffer of models.hlsl (VobGpu + model info), node matrices and morph positions,
+// per frame slot (upload heaps)
+struct ModelGpu {
+    VobGpu v;
+    uint32_t model[4];            // first node, first morph position, morph positions, 0
+    float shape[4];               // fatness, scale
+};
+static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
+ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso;
+ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
+uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
 ComPtr<ID3D12DescriptorHeap> g_srvHeap, g_rtvHeap, g_dsvHeap;
 UINT g_srvInc = 0, g_rtvInc = 0;
 ComPtr<ID3D12CommandAllocator> g_alloc[kFrames];
@@ -73,6 +86,7 @@ D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
 D3D12_INDEX_BUFFER_VIEW g_ibv = {};
 struct Mesh {                         // a vob visual (Phase 1C): upload-heap buffers, read by the GPU in place
     uint32_t worldSeq;
+    uint32_t kind;                    // MeshKind
     ComPtr<ID3D12Resource> buf;       // vertices then indices
     D3D12_VERTEX_BUFFER_VIEW vbv;
     D3D12_INDEX_BUFFER_VIEW ibv;
@@ -132,7 +146,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[4] = {};
+    D3D12_ROOT_PARAMETER params[6] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -145,6 +159,11 @@ bool Setup() {
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[3].Descriptor.ShaderRegister = 1;
     params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    for (UINT i = 0; i < 2; ++i) {   // Phase 1D: t2 node matrices, t3 morph positions (models.hlsl)
+        params[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[4 + i].Descriptor.ShaderRegister = 2 + i;
+        params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    }
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -153,7 +172,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {4, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {6, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -198,6 +217,24 @@ bool Setup() {
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
+    pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
+    D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
+        {"LOCAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LOCAL", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LOCAL", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LOCAL", 3, DXGI_FORMAT_R32G32B32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LNRM", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 48, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LNRM", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 60, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LNRM", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, 72, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"LNRM", 3, DXGI_FORMAT_R32G32B32_FLOAT, 0, 84, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"WEIGHT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 96, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"BONES", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 112, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 116, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    };
+    pd.VS = {g_skinVS, sizeof(g_skinVS)};
+    pd.InputLayout = {sil, (UINT)(sizeof(sil) / sizeof(sil[0]))};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_skinPso)))) { RLog("skin PSO failed"); return false; }
 
     {   // post pass: 4 root constants (look, exposure), t0 = scene
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
@@ -246,6 +283,14 @@ bool Setup() {
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
     g_vobCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxInstances * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_vobCB || FAILED(g_vobCB->Map(0, nullptr, (void**)&g_vobCpu))) { RLog("vob constant buffer failed"); return false; }
+    g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxModels * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_nodeBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)48 * kG2MaxNodes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_morphBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)12 * kG2MaxMorphVerts * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_modelCB || !g_nodeBuf || !g_morphBuf || FAILED(g_modelCB->Map(0, nullptr, (void**)&g_modelCpu)) ||
+        FAILED(g_nodeBuf->Map(0, nullptr, (void**)&g_nodeCpu)) || FAILED(g_morphBuf->Map(0, nullptr, (void**)&g_morphCpu))) {
+        RLog("model buffers failed");
+        return false;
+    }
 
     // slot 0: a white 1x1 texture (untextured materials, missing textures)
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
@@ -573,7 +618,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         auto it = g_meshes.find(in.meshId);
-        if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq) continue;
+        if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
         VobGpu g = {};
         memcpy(g.world, in.world, sizeof(g.world));
@@ -605,6 +650,80 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     }
 }
 
+// Phase 1D: the models of this frame, after the vobs: soft skins, rigid node meshes, the head.
+void FillLights(VobGpu& g, const uint32_t ambient, const uint32_t numLights, const VobLight* lights, uint32_t alphaRef) {
+    g.info[0] = ambient;
+    g.info[1] = numLights < kG2MaxVobLights ? numLights : kG2MaxVobLights;
+    g.info[2] = alphaRef;
+    for (uint32_t k = 0; k < g.info[1]; ++k) {
+        const VobLight& l = lights[k];
+        float* o = g.lights[k];
+        o[0] = l.color[0]; o[1] = l.color[1]; o[2] = l.color[2]; o[3] = (float)l.type;
+        o[4] = l.pos[0]; o[5] = l.pos[1]; o[6] = l.pos[2]; o[7] = l.range;
+        o[8] = l.dir[0]; o[9] = l.dir[1]; o[10] = l.dir[2];
+        o[12] = l.att[0]; o[13] = l.att[1]; o[14] = l.att[2];
+    }
+}
+void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node) {
+    cl->IASetVertexBuffers(0, 1, &m.vbv);
+    cl->IASetIndexBuffer(&m.ibv);
+    for (const MeshSub& sb : m.subs) {
+        c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+        c.hasLightmap = node;   // models.hlsl: drawNode
+        cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+        const UINT slot = SlotOf(sb.texId);
+        if (sb.texId && !slot) NoteMissing(sb.texId, "model mesh");
+        cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+        cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+    }
+}
+void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8_t* slot, Constants c) {
+    const ModelInstance* models = (const ModelInstance*)slot;
+    const float* nodes = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance));
+    const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
+    const uint32_t n = p.modelCount < kG2MaxModels ? p.modelCount : kG2MaxModels;
+    std::vector<ModelInstance> in(models, models + n);   // shared memory: one copy
+    uint32_t nodeEnd = 0, morphEnd = 0;
+    for (const ModelInstance& m : in) {
+        if (m.firstNode + m.nodeCount <= kG2MaxNodes && m.firstNode + m.nodeCount > nodeEnd) nodeEnd = m.firstNode + m.nodeCount;
+        if (m.firstMorphVert + m.morphVertCount <= kG2MaxMorphVerts && m.firstMorphVert + m.morphVertCount > morphEnd)
+            morphEnd = m.firstMorphVert + m.morphVertCount;
+    }
+    memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
+    memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
+    cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 48 * kG2MaxNodes);
+    cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 12 * kG2MaxMorphVerts);
+    uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kG2MaxModels;
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxModels;
+    for (uint32_t i = 0; i < n; ++i) {
+        const ModelInstance& m = in[i];
+        if (!(m.flags & MODEL_DRAWN) || m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
+        ModelGpu g = {};
+        memcpy(g.v.world, m.world, sizeof(g.v.world));
+        FillLights(g.v, m.ambient, m.numLights, m.lights, p.alphaRef);
+        g.model[0] = m.firstNode;
+        g.model[1] = m.firstMorphVert;
+        g.model[2] = m.firstMorphVert + m.morphVertCount <= morphEnd ? m.morphVertCount : 0;
+        g.shape[0] = m.fatness;
+        g.shape[1] = m.scale;
+        memcpy(cpu + (size_t)i * kVobStride, &g, sizeof(g));
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)i * kVobStride);
+        auto find = [&](uint32_t id, uint32_t kind) -> const Mesh* {
+            auto it = g_meshes.find(id);
+            return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
+        };
+        cl->SetPipelineState(g_skinPso.Get());
+        for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
+            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0);
+        cl->SetPipelineState(g_rigidPso.Get());
+        for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
+            if (m.rigid[r][1] < m.nodeCount)
+                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1]);
+        if (m.morph && m.morphNode < m.nodeCount)
+            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode);
+    }
+}
+
 // Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
 static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -630,7 +749,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
-bool RenderFrame(const FramePacket& p, const VobInstance* instances) {
+bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
     const bool targets = g_color && g_depthRT && g_dsv && g_scene;
@@ -688,6 +807,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances) {
                 cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
             }
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
+            if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
         }
         PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -739,6 +859,10 @@ void ShutdownWorld() {
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
     g_vobPso.Reset();
+    if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
+    if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
+    if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
+    g_skinPso.Reset(); g_rigidPso.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
     g_ready = false;
@@ -765,8 +889,9 @@ void ConsumeMeshes(uint8_t* region) {
         memcpy(&r, data + off, sizeof(r));
         if (r.meshId == 0) { rh->readPos = readPos + (cap - off); continue; }
         const uint64_t size = G2MeshRecordSize(r.bytes);
-        const uint64_t vb = (uint64_t)r.vtxCount * sizeof(MeshVertex), ib = (uint64_t)r.idxCount * 4;
-        if (size > cap - off || vb + ib + (uint64_t)r.subCount * sizeof(MeshSub) != r.bytes) {
+        const uint32_t stride = r.kind == MESH_SKINNED ? (uint32_t)sizeof(SkinVertex) : (uint32_t)sizeof(MeshVertex);
+        const uint64_t vb = (uint64_t)r.vtxCount * stride, ib = (uint64_t)r.idxCount * 4;
+        if (size > cap - off || r.kind > MESH_MORPH_BASE || vb + ib + (uint64_t)r.subCount * sizeof(MeshSub) != r.bytes) {
             RLog("mesh ring: bad record - ring reset");
             rh->readPos = writePos;
             break;
@@ -774,6 +899,7 @@ void ConsumeMeshes(uint8_t* region) {
         const uint8_t* pay = data + off + sizeof(r);
         Mesh m;
         m.worldSeq = r.worldSeq;
+        m.kind = r.kind;
         m.buf = Buffer(D3D12_HEAP_TYPE_UPLOAD, vb + ib, D3D12_RESOURCE_STATE_GENERIC_READ);
         if (m.buf) {
             uint8_t* p = nullptr;
@@ -781,7 +907,7 @@ void ConsumeMeshes(uint8_t* region) {
             memcpy(p, pay, (size_t)(vb + ib));
             m.buf->Unmap(0, nullptr);
             const D3D12_GPU_VIRTUAL_ADDRESS va = m.buf->GetGPUVirtualAddress();
-            m.vbv = {va, (UINT)vb, sizeof(MeshVertex)};
+            m.vbv = {va, (UINT)vb, stride};
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             auto it = g_meshes.find(r.meshId);

@@ -10,6 +10,9 @@
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
+#include "../g2render/models.h"
+#include <initializer_list>
+#include <utility>
 #include "../g2render/tonemap.h"
 
 using Microsoft::WRL::ComPtr;
@@ -490,6 +493,162 @@ static void test_vobs_occluded_by_world_depth() {
 }
 
 static float Tm(float x, float exposure = 1.0f, bool filmic = true) { float i[3] = {x, x, x}, o[3]; TonemapRef(i, exposure, filmic, o); return o[0]; }
+
+// ---- Phase 1D Task 5: models (GPU skinning)
+static void NodeAt(float m[12], float tx, float ty, float tz) {   // engine 3x4 rows, translation in column 3
+    memset(m, 0, 48); m[0] = m[5] = m[10] = 1; m[3] = tx; m[7] = ty; m[11] = tz;
+}
+// The quad as a skinned mesh: corners +-50 at z = 0, normal -z; weights[k] on nodes[k] for every corner.
+static void PutSkinQuad(uint32_t id, uint32_t worldSeq, uint32_t texId, std::initializer_list<std::pair<uint8_t, float>> wts) {
+    SkinVertex v[4] = {};
+    const float p[4][2] = {{-50, -50}, {-50, 50}, {50, 50}, {50, -50}};
+    for (int i = 0; i < 4; ++i) {
+        int k = 0;
+        for (const auto& w : wts) {
+            v[i].node[k] = w.first; v[i].weight[k] = w.second;
+            v[i].local[k][0] = p[i][0]; v[i].local[k][1] = p[i][1];
+            v[i].localNrm[k][2] = -1;
+            ++k;
+        }
+        v[i].uv[0] = (float)(i >= 2); v[i].uv[1] = (float)(i == 1 || i == 2);
+    }
+    const uint32_t ix[6] = {0, 1, 2, 0, 2, 3};
+    const MeshSub sub = {texId, WORLD_OPAQUE, 0, 6};
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    MeshRecord r = {id, worldSeq, 4, 6, 1, (uint32_t)(sizeof(v) + sizeof(ix) + sizeof(sub)), MESH_SKINNED, 0};
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), v, sizeof(v));
+    memcpy(data + sizeof(r) + sizeof(v), ix, sizeof(ix));
+    memcpy(data + sizeof(r) + sizeof(v) + sizeof(ix), &sub, sizeof(sub));
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+struct ModelSlotBuf {
+    std::vector<uint8_t> b = std::vector<uint8_t>((size_t)G2ModelSlotBytes());
+    ModelInstance* inst() { return (ModelInstance*)b.data(); }
+    float* nodes() { return (float*)(b.data() + (size_t)kG2MaxModels * sizeof(ModelInstance)); }
+    float* morph() { return (float*)(b.data() + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48); }
+};
+static ModelInstance ModelAt(float z) {
+    ModelInstance in = {};
+    in.world[0] = in.world[5] = in.world[10] = in.world[15] = 1;
+    in.world[14] = z;
+    in.ambient = 0xFFFFFFFF;
+    in.flags = MODEL_DRAWN;
+    in.scale = 1;
+    return in;
+}
+static float CentreDepth(const FramePacket& p, const VobInstance* vobs, const uint8_t* models) {
+    CHECK(g2r::RenderFrame(p, vobs, models));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    printf("  centre %08X depth %.6f\n", c, d);
+    return d;
+}
+
+static void test_skin_single_node_moves_with_node() {
+    PutTexture(0x6101, 0xFFFFFFFF);
+    auto w = MakeWorld(71, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutSkinQuad(0x9101, 71, 0x6101, {{0, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9101; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+    NodeAt(s.nodes(), 1000, 0, 0);                 // the node moved far to the side: the quad goes with it
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);
+    s.inst()[0].flags = 0;                         // known, not drawn
+    NodeAt(s.nodes(), 0, 0, 0);
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);
+    SkinVertex v = {};
+    v.weight[0] = 1; v.local[0][0] = 3; v.localNrm[0][2] = -1;
+    float n[1][12];
+    NodeAt(n[0], 10, 20, 30);
+    const g2r::Float3 q = g2r::SkinPosRef(v, n, 0);
+    CHECK(q.x == 13 && q.y == 20 && q.z == 30);
+}
+
+static void test_skin_blend_of_two_nodes() {
+    PutSkinQuad(0x9102, 71, 0x6101, {{0, 0.5f}, {1, 0.5f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9102; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 2;
+    NodeAt(s.nodes(), -1000, 0, 0);
+    NodeAt(s.nodes() + 12, 1000, 0, 0);            // the midpoint of the two is the centre
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+    SkinVertex v = {};
+    v.weight[0] = v.weight[1] = 0.5f; v.node[1] = 1;
+    float n[2][12];
+    NodeAt(n[0], 0, 0, 0);
+    NodeAt(n[1], 10, 0, 0);
+    CHECK(g2r::SkinPosRef(v, n, 0).x == 5);
+}
+
+static void test_skin_applies_fatness_along_normal() {
+    PutSkinQuad(0x9103, 71, 0x6101, {{0, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9103; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1;
+    s.inst()[0].fatness = 10;                      // pushed 10 x kFatnessScale towards the camera (normal -z)
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    const float want = 80 - 10 * g2r::kFatnessScale;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(want)) < 1e-5f);
+    SkinVertex v = {};
+    v.weight[0] = 1; v.localNrm[0][1] = 1;
+    float n[1][12];
+    NodeAt(n[0], 0, 0, 0);
+    CHECK(fabsf(g2r::SkinPosRef(v, n, 2).y - 2 * g2r::kFatnessScale) < 1e-6f);
+}
+
+static void test_morph_positions_drawn_as_given() {
+    // a head: MESH_MORPH_BASE quad whose base positions are far off screen; this frame's positions put it centre
+    MeshRecord r;
+    auto pay = MeshPayload(0x6101, WORLD_OPAQUE, &r, 0x9104, 71);
+    r.kind = MESH_MORPH_BASE;
+    MeshVertex* mv = (MeshVertex*)pay.data();
+    for (int i = 0; i < 4; ++i) mv[i].pos[0] += 5000;
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].morph = 0x9104; s.inst()[0].morphNode = 0; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);   // no positions this frame: base, off screen
+    s.inst()[0].morphVertCount = 4;
+    for (int i = 0; i < 4; ++i) memcpy(s.morph() + 3 * i, mv[i].pos, 12), s.morph()[3 * i] -= 5000;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+}
+
+static void test_rigid_node_mesh_follows_its_node() {
+    PutMesh(0x9105, 71, 0x6101);
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].rigidCount = 1; s.inst()[0].rigid[0][0] = 0x9105; s.inst()[0].rigid[0][1] = 1; s.inst()[0].nodeCount = 2;
+    NodeAt(s.nodes(), 1000, 0, 0);
+    NodeAt(s.nodes() + 12, 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+    NodeAt(s.nodes() + 12, 0, 0, -5);
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(75)) < 1e-5f);
+}
+
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -528,6 +687,11 @@ int main() {
     RUN(test_vob_lighting_matches_fixed_function);
     RUN(test_vob_alpha_test_uses_reference);
     RUN(test_vobs_occluded_by_world_depth);
+    RUN(test_skin_single_node_moves_with_node);
+    RUN(test_skin_blend_of_two_nodes);
+    RUN(test_skin_applies_fatness_along_normal);
+    RUN(test_morph_positions_drawn_as_given);
+    RUN(test_rigid_node_mesh_follows_its_node);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

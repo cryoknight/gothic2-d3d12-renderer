@@ -20,6 +20,7 @@ cbuffer Instance : register(b1) {
     uint4 info;                 // x ambient (D3DCOLOR), y light count, z alpha reference (0 = 128)
     Light lights[8];
 };
+#include "classic.hlsli"
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
 
@@ -43,26 +44,7 @@ VOut VSMain(VIn i) {
     VOut o;
     const float4 wp = mul(float4(i.pos, 1), world);
     const float3 n = normalize(mul(i.nrm, (float3x3)world));
-    const uint a = info.x;
-    float3 c = float3((a >> 16) & 255, (a >> 8) & 255, a & 255) / 255.0;
-    const uint count = min(info.y, 8u);
-    for (uint k = 0; k < count; ++k) {
-        const Light l = lights[k];
-        float3 toLight;
-        float att = 1;
-        if ((uint)l.colorType.w == 3) {
-            toLight = -l.dir.xyz;
-        } else {
-            const float3 v = l.posRange.xyz - wp.xyz;
-            const float d = length(v);
-            if (d > l.posRange.w) continue;
-            toLight = v;
-            const float den = l.att.x + l.att.y * d + l.att.z * d * d;
-            att = den > 0 ? 1 / den : 1;
-        }
-        c += l.colorType.rgb * max(0, dot(n, normalize(toLight))) * att;
-    }
-    o.light = saturate(c);
+    o.light = ClassicLight(wp.xyz, n);
     o.pos = mul(wp, viewProj);
     o.uv = i.uv;
     o.viewZ = dot(wp, viewZ);
