@@ -172,6 +172,22 @@ void VobProbeInstall(bool diagnostics) {
     Log("vobprobe: zCProgMeshProto vtable %08X, render slot %d (%p) hooked", (unsigned)vt, kRenderSlot, g_origRender);
 }
 
+void VobProbeHookRenderOf(const void* visual) {
+    static std::unordered_set<uintptr_t> done;
+    uintptr_t vt = 0;
+    if (!g_origRender || !visual || !SafeRead32(visual, (uint32_t*)&vt) || !vt || !done.insert(vt).second) return;
+    void** slot = (void**)vt + kRenderSlot;
+    void* cur = nullptr;
+    if (!SafeCopy(&cur, slot, sizeof(cur)) || cur != g_origRender) return;   // already ours, or another Render
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return;
+    *slot = (void*)&D_ProgMeshRender;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    char rtti[64] = "";
+    VtableRttiName((const void*)vt, rtti, sizeof(rtti));
+    Log("vobprobe: render slot of vtable %08X ('%s') hooked too", (unsigned)vt, rtti);
+}
+
 void VobProbeNoteDraw(uint32_t fvf, bool blend) {
     if (g_marks.empty() || !g_diag) return;
     ++g_drawCounts[(fvf << 1) | (blend ? 1u : 0u)];

@@ -503,7 +503,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     if (const void* cm = CurrentModel()) {   // Phase 1D: g2render drew this model into this frame - not again
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
-        const bool drop = WorldFrameDropModelDraw(cm, blends);
+        const bool drop = WorldFrameDropModelDraw(cm, CurrentStaticVisual(), blends);
         if (LightDumpActive()) {   // snapshot: where each model is on screen and who drew it (tools/imgdiff.py --models)
             float wvp[16], box[4];
             const float* a = &world._11; const float* b = &view._11; const float* c = &proj._11;

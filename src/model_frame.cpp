@@ -62,7 +62,7 @@ bool g_haveView = false;
 std::vector<Entry> g_cur;
 std::unordered_map<const void*, size_t> g_curIndex;
 std::vector<Entry> g_ready;
-std::unordered_set<const void*> g_covered;
+std::unordered_map<const void*, std::unordered_set<uint32_t>> g_covered;   // drawn model -> its mesh ids
 ModelPoseReader g_reader = nullptr;
 }  // namespace
 
@@ -229,13 +229,21 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             memcpy(in.world, world, sizeof(world));
             in.fatness = e.fatness;
             in.scale = e.scale;
-            if (e.drawn) g_covered.insert(e.model);
+            if (e.drawn) {
+                auto& parts = g_covered[e.model];
+                for (uint32_t k = 0; k < in.skinCount && k < 16; ++k) parts.insert(in.skin[k]);
+                for (uint32_t r = 0; r < in.rigidCount; ++r) parts.insert(in.rigid[r][0]);
+            }
         }
     return count;
 }
 
 void ModelFrameUncover() { g_covered.clear(); }
 bool ModelFrameCovered(const void* model) { return g_covered.count(model) != 0; }
+bool ModelFrameCoversPart(const void* model, const void* part) {
+    auto it = g_covered.find(model);
+    return it != g_covered.end() && part && it->second.count((uint32_t)(uintptr_t)part) != 0;
+}
 
 namespace { std::vector<const void*> g_marks; }
 void ModelMarkerPush(const void* model) { g_marks.push_back(model); }

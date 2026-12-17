@@ -211,9 +211,9 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
     return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
-bool WorldFrameDropModelDraw(const void* model, bool blends) {
-    return model && !blends && WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && ModelFrameEnabled() &&
-           ModelFrameCovered(model);
+bool WorldFrameDropModelDraw(const void* model, const void* part, bool blends) {
+    return model && part && !blends && WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && ModelFrameEnabled() &&
+           ModelFrameCoversPart(model, part);
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {

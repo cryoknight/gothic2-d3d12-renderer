@@ -40,8 +40,9 @@ bool WorldFrameEnabled();
 // must not draw it again. True only in a composited frame of the published world, for a (vob, visual) committed with
 // this frame's packet whose sent submeshes include one textured with surface.
 // Phase 1D: true when a draw issued inside this model's Render must not reach the stream: a composited frame of the
-// published world whose packet carried the model (drawn), and the draw does not blend.
-bool WorldFrameDropModelDraw(const void* model, bool blends);
+// published world whose packet carried the model (drawn), the draw comes from one of the model's meshes g2render drew
+// (part: the mesh whose render issued it, CurrentStaticVisual), and it does not blend.
+bool WorldFrameDropModelDraw(const void* model, const void* part, bool blends);
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
 // not extract): this render's draws all stay on the stream.

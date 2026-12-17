@@ -168,6 +168,7 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
     for (uint32_t s = 0; s < h.softSkinCount && s < 16; ++s) {
         uintptr_t sk = 0;
         if (!Copy(&sk, (const uint8_t*)h.softSkins + 4 * s, 4) || !sk) { all = false; continue; }
+        VobProbeHookRenderOf((const void*)sk);   // its draws are then marked with it (drop by part)
         const uint32_t id = MeshFeedRequestSkinned((const void*)sk);
         out->skin[out->skinCount++] = id;
         all = all && id;
