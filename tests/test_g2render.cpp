@@ -352,7 +352,7 @@ static std::vector<uint8_t> MeshPayload(uint32_t texId, uint32_t alphaMode, Mesh
     memcpy(b.data(), v, sizeof(v));
     memcpy(b.data() + sizeof(v), ix, sizeof(ix));
     memcpy(b.data() + sizeof(v) + sizeof(ix), &sub, sizeof(sub));
-    *r = {id, worldSeq, 4, 6, 1, (uint32_t)b.size(), {0, 0}};
+    *r = {id, worldSeq, 4, 6, 1, (uint32_t)b.size(), MESH_STATIC, 0};
     return b;
 }
 static void PutMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, uint32_t alphaMode = WORLD_OPAQUE) {

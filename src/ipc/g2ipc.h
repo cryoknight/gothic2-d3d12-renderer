@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 3u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F)
+#define G2IPC_VERSION 4u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D)
 
 #pragma pack(push, 8)
 
@@ -139,7 +139,22 @@ struct MeshRecord {
     uint32_t worldSeq;            // the world this mesh was sent for (dropped by g2render when another world loads)
     uint32_t vtxCount, idxCount, subCount;
     uint32_t bytes;               // payload size
-    uint32_t pad[2];
+    uint32_t kind;                // MeshKind
+    uint32_t pad;
+};
+// MESH_STATIC: MeshVertex[]; MESH_SKINNED: SkinVertex[] (zCMeshSoftSkin); MESH_MORPH_BASE: MeshVertex[] whose positions
+// are replaced per frame (zCMorphMesh head). Then indices and MeshSub[] as for static meshes.
+enum MeshKind : uint32_t { MESH_STATIC = 0, MESH_SKINNED = 1, MESH_MORPH_BASE = 2 };
+
+// One vertex of a soft-skinned mesh: up to 4 bone weights, largest first, summing to 1 (unused: weight 0).
+// Position = sum weight[k] * Node[node[k]] * local[k]; normal = normalize(sum weight[k] * rot(Node[node[k]]) * localNrm[k]).
+// node[k] indexes the zCModel node list.
+struct SkinVertex {
+    float local[4][3];            // the vertex in each bone's space (the engine's weight stream)
+    float localNrm[4][3];         // the bind normal in each bone's space (zero when that bone's bind pose is unknown)
+    float weight[4];
+    uint8_t node[4];
+    float uv[2];
 };
 
 struct MeshVertex {
@@ -181,6 +196,7 @@ static_assert(sizeof(VobLight) == 56, "layout differs between builds");
 static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56, "layout differs between builds");
 static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
+static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");

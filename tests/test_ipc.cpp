@@ -4,6 +4,7 @@
 #include "ipc/g2ipc.h"
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include <wchar.h>
 #include <string>
 
@@ -101,6 +102,14 @@ static void test_version_mismatch_refused() {
     LinkStop();
 }
 
+static void test_skin_vertex_layout() {
+    CHECK(sizeof(SkinVertex) == 124);
+    CHECK(offsetof(SkinVertex, localNrm) == 48 && offsetof(SkinVertex, weight) == 96);
+    CHECK(offsetof(SkinVertex, node) == 112 && offsetof(SkinVertex, uv) == 116);
+    CHECK(sizeof(MeshRecord) == 32 && offsetof(MeshRecord, kind) == 24);
+    CHECK(G2IPC_VERSION == 4u);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     Log("test_ipc start");
@@ -109,6 +118,7 @@ int main() {
     RUN(test_renderer_dies_with_parent_job);
     RUN(test_missing_renderer_falls_back);
     RUN(test_version_mismatch_refused);
+    RUN(test_skin_vertex_layout);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;
 }

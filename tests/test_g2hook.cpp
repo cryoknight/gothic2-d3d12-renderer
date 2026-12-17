@@ -23,6 +23,7 @@
 #include "input_trace.h"
 #include "water_probe.h"
 #include "model_probe.h"
+#include "model_mesh.h"
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
@@ -2174,6 +2175,89 @@ static void test_mesh_record_from_fake_progmesh() {
     CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
 }
 
+
+// ---- Phase 1D Task 2: skinned mesh records
+struct FakeSkin : FakeProgMesh {   // the quad as a zCMeshSoftSkin: weight stream at +0xFC
+    std::vector<uint8_t> ws;
+    void Put(std::initializer_list<std::array<float, 5>> entries) {   // one position: {weight, x, y, z, node}
+        const int32_t n = (int32_t)entries.size();
+        ws.insert(ws.end(), (const uint8_t*)&n, (const uint8_t*)&n + 4);
+        for (const auto& e : entries) {
+            ws.insert(ws.end(), (const uint8_t*)&e[0], (const uint8_t*)&e[0] + 16);
+            ws.push_back((uint8_t)e[4]);
+        }
+    }
+    void Seal() { const uint32_t p = (uint32_t)(uintptr_t)ws.data(); memcpy(proto + 0xFC, &p, 4); }
+};
+
+static void test_skin_mesh_from_fake_softskin() {
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    s.Put({{1, 1, 2, 3, 0}});                                          // position 0
+    s.Put({{0.5f, 4, 5, 6, 0}, {0.5f, 7, 8, 9, 1}});                   // position 1
+    s.Put({{0.2f, 10, 0, 0, 0}, {0.3f, 20, 0, 0, 1}, {0.5f, 30, 0, 0, 2}});   // position 2
+    s.Put({{1, 0, 0, 0, 2}});                                          // position 3
+    s.Seal();
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    CHECK(v.size() == 4 && idx.size() == 6 && subs.size() == 1);
+    CHECK(subs[0].texId == (uint32_t)(uintptr_t)mat.tex && subs[0].indexCount == 6);
+    // wedge i uses position 3 - i
+    CHECK(v[3].weight[0] == 1.0f && v[3].node[0] == 0 && v[3].local[0][0] == 1 && v[3].local[0][2] == 3);
+    CHECK(v[3].weight[1] == 0.0f);
+    CHECK(v[2].weight[0] == 0.5f && v[2].weight[1] == 0.5f && v[2].local[1][0] == 7 && v[2].node[1] == 1);
+    CHECK(v[1].node[0] == 2 && v[1].weight[0] == 0.5f && v[1].local[0][0] == 30);   // largest weight first
+    CHECK(v[1].node[2] == 0 && fabsf(v[1].weight[2] - 0.2f) < 1e-6f);
+    CHECK(v[0].node[0] == 2 && v[0].uv[0] == 0.0f);
+    CHECK(idx[4] == 2 && idx[5] == 3);
+    s.ws.clear();                                                      // no stream: nothing to build
+    s.Seal();
+    memset(s.proto + 0xFC, 0, 4);
+    CHECK(!BuildSkinMesh(s.proto, &v, &idx, &subs));
+}
+
+static void test_skin_weights_over_four_renormalised() {
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    for (int p = 0; p < 3; ++p) s.Put({{1, 0, 0, 0, 0}});
+    s.Put({{0.05f, 0, 0, 0, 1}, {0.3f, 0, 0, 0, 2}, {0.1f, 0, 0, 0, 3}, {0.25f, 0, 0, 0, 4}, {0.2f, 0, 0, 0, 5}, {0.1f, 0, 0, 0, 6}});
+    s.Seal();
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    const SkinVertex& x = v[0];                                        // wedge 0 = position 3
+    CHECK(x.node[0] == 2 && x.node[1] == 4 && x.node[2] == 5);
+    CHECK(x.node[3] == 3 || x.node[3] == 6);
+    CHECK(fabsf(x.weight[0] + x.weight[1] + x.weight[2] + x.weight[3] - 1.0f) < 1e-5f);
+    CHECK(fabsf(x.weight[0] - 0.3f / 0.85f) < 1e-5f);
+}
+
+static void test_skin_normals_follow_solved_bind() {
+    // one node, bind = rotate 90 degrees about z then translate: local (x,y,z) -> bind (-y, x, z) + (5,0,0).
+    // A bind normal (1,0,0) is then (0,-1,0) in node space.
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    const float loc[4][3] = {{0, 0, 0}, {0, -100, 0}, {100, -100, 0}, {0, 0, 50}};
+    for (int p = 0; p < 4; ++p) {
+        s.pos[p][0] = -loc[p][1] + 5; s.pos[p][1] = loc[p][0]; s.pos[p][2] = loc[p][2];
+        s.Put({{1, loc[p][0], loc[p][1], loc[p][2], 0}});
+    }
+    s.Seal();
+    const float n[3] = {1, 0, 0};
+    for (int w = 0; w < 4; ++w) memcpy(s.wedge[w] + pm::Wedge_Normal, n, 12);
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    CHECK(fabsf(v[0].localNrm[0][0]) < 1e-4f && fabsf(v[0].localNrm[0][1] + 1.0f) < 1e-4f && fabsf(v[0].localNrm[0][2]) < 1e-4f);
+}
+
 static void test_mesh_sent_once_per_world() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
@@ -2566,6 +2650,9 @@ int main() {
     RUN(test_progmesh_reads_fake_mesh);
     RUN(test_vtable_rtti_name);
     RUN(test_mesh_record_from_fake_progmesh);
+    RUN(test_skin_mesh_from_fake_softskin);
+    RUN(test_skin_weights_over_four_renormalised);
+    RUN(test_skin_normals_follow_solved_bind);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
