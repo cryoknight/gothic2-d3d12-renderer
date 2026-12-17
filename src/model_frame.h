@@ -36,3 +36,7 @@ bool ModelFrameCovered(const void* model);   // committed and drawn in the curre
 void ModelMarkerPush(const void* model);
 void ModelMarkerPop();
 const void* CurrentModel();
+// the model's prototype name as recorded this session ("-" if unknown); snapshot rows only
+const char* ModelFrameName(const void* model);
+bool ModelFrameHasName(const void* model);
+void ModelFrameSetName(const void* model, const char* name);

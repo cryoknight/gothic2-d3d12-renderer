@@ -481,6 +481,30 @@ class ImgDiffTests(unittest.TestCase):
             self.assertEqual(r["mean"], 0.0)
             self.assertTrue(r["scaled"])
 
+    def test_imgdiff_model_mask(self):
+        # two images that differ only in the bottom-right quarter; the snapshot's -light.csv lists two models,
+        # one of them drawn twice (its boxes are merged)
+        with tempfile.TemporaryDirectory() as d:
+            pa = [(100, 100, 100)] * 64
+            pb = [(100, 100, 100) if x < 4 or y < 4 else (160, 100, 100) for y in range(8) for x in range(8)]
+            a = self.write(d, "a.bmp", 8, 8, pa)
+            b = self.write(d, "b.bmp", 8, 8, pb)
+            csv = os.path.join(d, "x-light.csv")
+            with open(csv, "w") as f:
+                f.write("#vob,1,2,fvf 112\n")
+                f.write("#model,0A00,HUMANS.MDS,g2render,0,0,4,4\n")
+                f.write("#model,0B00,SHEEP.MDS,game,4,4,6,8\n")
+                f.write("#model,0B00,SHEEP.MDS,game,6,4,8,8\n")
+                f.write("other line\n")
+            boxes = imgdiff.model_boxes(csv)
+            self.assertEqual(boxes["0B00"]["box"], (4, 4, 8, 8))
+            self.assertEqual(boxes["0A00"]["name"], "HUMANS.MDS")
+            r = imgdiff.compare_models(a, b, boxes)
+            self.assertEqual(r["0A00"]["mean"], 0.0)
+            self.assertAlmostEqual(r["0B00"]["mean"], 60 / 3)
+            self.assertEqual(r["0B00"]["drawnBy"], "game")
+            self.assertEqual(r["0B00"]["pixels"], 16)
+
 
 class CliTests(unittest.TestCase):
     """install.bat runs every tool as `python -I tools/<x>.py`; -I drops the script dir from sys.path."""

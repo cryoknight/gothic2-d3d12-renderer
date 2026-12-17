@@ -179,6 +179,11 @@ bool RecordModel(const void* model) {
     std::vector<float> nodes;
     float world[16];
     if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;
+    if (!ModelFrameHasName(model)) {   // for snapshot rows
+        char name[64] = {};
+        ProtoName(model, name, sizeof(name));
+        ModelFrameSetName(model, name);
+    }
     return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
 }
 

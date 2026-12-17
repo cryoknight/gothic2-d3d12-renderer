@@ -76,12 +76,56 @@ def compare(path_a, path_b, grid=4, out=None):
     return {"mean": total / (wa * ha), "regions": regions, "scaled": scaled, "size": (wa, ha)}
 
 
+def model_boxes(csv_path):
+    """The #model rows of a snapshot's -light.csv (#model,id,name,drawnBy,x0,y0,x1,y1; one per draw): per model id,
+    its name, who drew it, and the union of its draws' screen boxes (pixels, x1/y1 exclusive)."""
+    out = {}
+    with open(csv_path, "r", errors="replace") as f:
+        for line in f:
+            p = line.strip().split(",")
+            if len(p) < 8 or p[0] != "#model":
+                continue
+            try:
+                b = tuple(int(round(float(v))) for v in p[4:8])
+            except ValueError:
+                continue
+            m = out.get(p[1])
+            if m is None:
+                out[p[1]] = {"name": p[2], "drawnBy": p[3], "box": b}
+            else:
+                o = m["box"]
+                m["box"] = (min(o[0], b[0]), min(o[1], b[1]), max(o[2], b[2]), max(o[3], b[3]))
+    return out
+
+
+def compare_models(path_a, path_b, boxes):
+    """Mean per-channel error inside each model's screen box (see model_boxes)."""
+    wa, ha, pa = read_bmp(path_a)
+    wb, hb, pb = read_bmp(path_b)
+    if (wa, ha) != (wb, hb):
+        pb = [pb[(y * hb // ha) * wb + x * wb // wa] for y in range(ha) for x in range(wa)]
+    out = {}
+    for mid, m in boxes.items():
+        x0, y0, x1, y1 = m["box"]
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(wa, x1), min(ha, y1)
+        total, n = 0.0, 0
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                a, b = pa[y * wa + x], pb[y * wa + x]
+                total += sum(abs(a[i] - b[i]) for i in range(3)) / 3.0
+                n += 1
+        out[mid] = {"name": m["name"], "drawnBy": m["drawnBy"], "box": (x0, y0, x1, y1), "pixels": n,
+                    "mean": total / n if n else 0.0}
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("reference")
     ap.add_argument("test")
     ap.add_argument("--grid", type=int, default=4)
     ap.add_argument("--out")
+    ap.add_argument("--models", help="a snapshot's -light.csv: also report the error inside each model's screen box")
     if not argv:
         ap.print_usage()
         return 2
@@ -90,6 +134,9 @@ def main(argv):
     print(f"size {r['size'][0]}x{r['size'][1]}{' (test image scaled)' if r['scaled'] else ''}  mean error {r['mean']:.2f}")
     for row in r["regions"]:
         print("  " + " ".join(f"{v:6.2f}" for v in row))
+    if a.models:
+        for mid, m in sorted(compare_models(a.reference, a.test, model_boxes(a.models)).items(), key=lambda kv: -kv[1]["mean"]):
+            print(f"  model {mid} {m['name']:<20} {m['drawnBy']:<8} box {m['box']} error {m['mean']:.2f}")
     return 0
 
 

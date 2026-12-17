@@ -50,3 +50,33 @@ bool SnapshotKeyPressed() {
     wasDown = down;
     return pressed && ForegroundIsOurs();
 }
+
+static uint32_t FvfStride(uint32_t fvf) {
+    uint32_t s = 12;                                   // D3DFVF_XYZ
+    if (fvf & 0x10) s += 12;                           // normal
+    if (fvf & 0x40) s += 4;                            // diffuse
+    if (fvf & 0x80) s += 4;                            // specular
+    return s + ((fvf >> 8) & 15) * 8;                  // 2D texture coordinates
+}
+bool DrawScreenBox(const uint8_t* v, uint32_t fvf, uint32_t nv, const float m[16], const float vp[4], float box[4]) {
+    if (!v || (fvf & 0x0E) != 0x02) return false;     // untransformed positions only
+    const uint32_t stride = FvfStride(fvf);
+    bool any = false;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (uint32_t i = 0; i < nv; ++i) {
+        const float* p = (const float*)(v + (size_t)i * stride);
+        const float w = p[0] * m[3] + p[1] * m[7] + p[2] * m[11] + m[15];
+        if (w <= 1e-4f) continue;
+        const float x = (p[0] * m[0] + p[1] * m[4] + p[2] * m[8] + m[12]) / w;
+        const float y = (p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13]) / w;
+        const float sx = vp[0] + (x * 0.5f + 0.5f) * vp[2], sy = vp[1] + (0.5f - y * 0.5f) * vp[3];
+        if (!any) { x0 = x1 = sx; y0 = y1 = sy; any = true; continue; }
+        x0 = sx < x0 ? sx : x0; x1 = sx > x1 ? sx : x1;
+        y0 = sy < y0 ? sy : y0; y1 = sy > y1 ? sy : y1;
+    }
+    if (!any) return false;
+    auto clampX = [&](float a) { return a < vp[0] ? vp[0] : a > vp[0] + vp[2] ? vp[0] + vp[2] : a; };
+    auto clampY = [&](float a) { return a < vp[1] ? vp[1] : a > vp[1] + vp[3] ? vp[1] + vp[3] : a; };
+    box[0] = clampX(x0); box[1] = clampY(y0); box[2] = clampX(x1); box[3] = clampY(y1);
+    return true;
+}

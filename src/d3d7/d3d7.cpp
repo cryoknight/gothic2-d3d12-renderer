@@ -5,6 +5,7 @@
 #include "vob_probe.h"
 #include "vob_frame.h"
 #include "model_frame.h"
+#include "snapshot.h"
 #include "frame_profile.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
@@ -502,7 +503,26 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     if (const void* cm = CurrentModel()) {   // Phase 1D: g2render drew this model into this frame - not again
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
-        if (WorldFrameDropModelDraw(cm, blends)) return D3D_OK;
+        const bool drop = WorldFrameDropModelDraw(cm, blends);
+        if (LightDumpActive()) {   // snapshot: where each model is on screen and who drew it (tools/imgdiff.py --models)
+            float wvp[16], box[4];
+            const float* a = &world._11; const float* b = &view._11; const float* c = &proj._11;
+            float wv[16];
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++)
+                    wv[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++)
+                    wvp[i * 4 + j] = wv[i * 4] * c[j] + wv[i * 4 + 1] * c[4 + j] + wv[i * 4 + 2] * c[8 + j] + wv[i * 4 + 3] * c[12 + j];
+            const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+            if (vp.dwWidth && DrawScreenBox(v, fvf, nv, wvp, vpf, box)) {
+                char row[160];
+                snprintf(row, sizeof(row), "#model,%p,%s,%s,%.0f,%.0f,%.0f,%.0f", cm, ModelFrameName(cm),
+                         drop ? "g2render" : blends ? "game-blend" : "game", box[0], box[1], box[2], box[3]);
+                LightDumpLine(row);
+            }
+        }
+        if (drop) return D3D_OK;
     }
     if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&

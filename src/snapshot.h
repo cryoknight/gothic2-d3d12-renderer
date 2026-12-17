@@ -2,6 +2,12 @@
 #pragma once
 #include "common.h"
 #include <string>
+#include <stdint.h>
+
+// Phase 1D Task 7: the screen box (x0, y0, x1, y1; pixels, clamped to the viewport) of a draw's vertices (position at
+// offset 0, untransformed FVF) through world*view*proj (row vectors, D3D7) and the viewport (x, y, w, h). False when no
+// vertex is in front of the camera.
+bool DrawScreenBox(const uint8_t* v, uint32_t fvf, uint32_t nv, const float wvp[16], const float viewport[4], float box[4]);
 
 // Writes a 24-bit BMP of D3DCOLOR pixels (rows top first). Returns the file's path, or empty on failure.
 // stem: the file name without ".bmp" (empty: SnapshotStem()).

@@ -4,6 +4,7 @@
 #include <math.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <string>
 #include "model_probe.h"
 
 namespace {
@@ -65,8 +66,15 @@ std::unordered_set<const void*> g_covered;
 ModelPoseReader g_reader = nullptr;
 }  // namespace
 
+namespace { std::unordered_map<const void*, std::string> g_names; }
+const char* ModelFrameName(const void* model) {
+    auto it = g_names.find(model);
+    return it == g_names.end() ? "-" : it->second.c_str();
+}
+bool ModelFrameHasName(const void* model) { return g_names.count(model) != 0; }
+void ModelFrameSetName(const void* model, const char* name) { g_names[model] = name && *name ? name : "-"; }
 void ModelFrameReset() {
-    g_cur.clear(); g_curIndex.clear(); g_ready.clear(); g_covered.clear();
+    g_cur.clear(); g_curIndex.clear(); g_ready.clear(); g_covered.clear(); g_names.clear();
     g_haveView = false;
 }
 void ModelFrameEnable(bool on) { g_enabled = on; if (!on) ModelFrameReset(); }
