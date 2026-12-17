@@ -4,6 +4,7 @@
 #include "world_light.h"
 #include "vob_probe.h"
 #include "vob_frame.h"
+#include "model_frame.h"
 #include "frame_profile.h"
 #include "d3d7/d3d7.h"
 #include "d3d7/pixfmt.h"
@@ -478,6 +479,26 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
 // ---------------------------------------------------------------- draws
 HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWORD nv, const WORD* index, DWORD ni) {
     if (DrawOriginsOn() && NoteDrawOrigin(fvf, (int)pt)) return D3D_OK;   // [Debug] DrawOrigins drop mode
+    if (const void* cm = CurrentModel()) {   // Phase 1D: the light state of a model's draws (first unblended one)
+        const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
+                            !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        if (!blends) {
+            VobLight ml[kG2MaxVobLights];
+            uint32_t n = 0;
+            for (size_t i = 0; i < lights.size() && n < kG2MaxVobLights; ++i) {
+                if (!lights[i].on) continue;
+                const D3DLIGHT7& l = lights[i].l;
+                VobLight& o = ml[n++];
+                o.type = (uint32_t)l.dltType;
+                o.color[0] = l.dcvDiffuse.r; o.color[1] = l.dcvDiffuse.g; o.color[2] = l.dcvDiffuse.b;
+                o.pos[0] = l.dvPosition.x; o.pos[1] = l.dvPosition.y; o.pos[2] = l.dvPosition.z;
+                o.dir[0] = l.dvDirection.x; o.dir[1] = l.dvDirection.y; o.dir[2] = l.dvDirection.z;
+                o.range = l.dvRange;
+                o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
+            }
+            ModelFrameNoteLights(cm, rs[D3DRENDERSTATE_AMBIENT], ml, n);
+        }
+    }
     if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);

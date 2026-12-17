@@ -3,6 +3,7 @@
 #include "rd/renderer.h"
 #include "world_light.h"
 #include "vob_frame.h"
+#include "model_frame.h"
 #include "frame_profile.h"
 #include "common.h"
 #include "g2_addresses.h"
@@ -15,7 +16,12 @@ VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? (VobInstance*)(blob + G2InstanceSlotOffset(size, frameSeq)) : nullptr;
 }
-const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot};
+uint8_t* LinkModelSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? blob + G2ModelSlotOffset(size, frameSeq) : nullptr;
+}
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -139,6 +145,11 @@ bool StartFrame(const WorldDrawInfo& d) {
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
+    // Phase 1D: models with the pose of this frame (read again from the engine at commit)
+    uint8_t* ms = g_ops->modelSlot ? g_ops->modelSlot(seq) : nullptr;
+    p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
+                                          (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
+                       : 0;
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
@@ -205,6 +216,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
     VobFrameUncover();   // until this frame's packet commits its instances
+    ModelFrameUncover();
     if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
@@ -241,10 +253,11 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     g_texSrc[set][0] = d.texCoordIndex[0] == 1 ? 2 : 1;
     g_texSrc[set][1] = d.texCoordIndex[1] == 1 ? 2 : 1;
     VobFrameSetView(d.worldView);   // vob draws of this frame are moved to world space with it
+    ModelFrameSetView(d.worldView);
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
-    if (g_frame == Frame::Stream) VobFrameUncover();   // g2render's vobs are not on screen this frame
+    if (g_frame == Frame::Stream) { VobFrameUncover(); ModelFrameUncover(); }   // g2render's are not on screen
     return g_frame == Frame::Composited;
 }
 

@@ -55,6 +55,8 @@ struct FramePacket {
     uint32_t instanceCount;       // vob instances in slot frameSeq % kG2FramePackets of the instance region (Phase 1C)
     uint32_t look;                // Phase 1F: bit 0 = filmic tonemap ([Look] Tonemap=filmic); 0 = clamp only
     float exposure;               // [Look] Exposure, multiplies the HDR scene before the tone curve (0 = 1.0)
+    uint32_t modelCount;          // Phase 1D: model instances in slot frameSeq % kG2FramePackets of the model region
+    uint32_t pad1[3];
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -190,8 +192,30 @@ struct VobInstance {
     VobLight lights[kG2MaxVobLights];
 };
 
+// ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:
+// ModelInstance[kG2MaxModels], then node matrices float[12][kG2MaxNodes], then morph positions float[3][kG2MaxMorphVerts].
+// Node matrix = model space of a node: 3 rows of an engine (column-vector) 3x4, p' = M * (p, 1).
+// Vertex in world = (node * p) as a row vector * world.
+static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24;
+enum ModelFlags : uint32_t { MODEL_DRAWN = 1 };   // not set: kept known off screen (later shadows), not drawn
+struct ModelInstance {
+    uint32_t skin[16];            // MESH_SKINNED mesh ids
+    uint32_t skinCount, morph, morphNode, rigidCount;
+    uint32_t rigid[kG2MaxModelRigid][2];   // {MESH_STATIC mesh id, node}
+    uint32_t firstNode, nodeCount, firstMorphVert, morphVertCount;
+    uint32_t ambient, numLights, flags, modelId;
+    float world[16];              // model space -> world, row-major, row vector * matrix (VobInstance convention)
+    float fatness, scale;
+    uint32_t pad[2];
+    VobLight lights[kG2MaxVobLights];
+};
+
 #pragma pack(pop)
 
+static_assert(sizeof(ModelInstance) == 832, "layout differs between builds");
+inline uint64_t G2ModelSlotBytes() {
+    return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
+}
 static_assert(sizeof(VobLight) == 56, "layout differs between builds");
 static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56, "layout differs between builds");
 static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
@@ -216,7 +240,12 @@ inline uint64_t G2InstanceRegion() { return (3 * G2InstanceSlotBytes() + 0xFFFF)
 inline uint64_t G2InstanceSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2InstanceOffset(blobSize) + (frameSeq % 3) * G2InstanceSlotBytes();
 }
-inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2InstanceOffset(blobSize) + G2InstanceRegion(); }
+inline uint64_t G2ModelOffset(uint64_t blobSize) { return G2InstanceOffset(blobSize) + G2InstanceRegion(); }
+inline uint64_t G2ModelRegion() { return (3 * G2ModelSlotBytes() + 0xFFFF) & ~0xFFFFull; }
+inline uint64_t G2ModelSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
+    return G2ModelOffset(blobSize) + (frameSeq % 3) * G2ModelSlotBytes();
+}
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2ModelOffset(blobSize) + G2ModelRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;
@@ -234,6 +263,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

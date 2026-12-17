@@ -24,6 +24,7 @@
 #include "water_probe.h"
 #include "model_probe.h"
 #include "model_mesh.h"
+#include "model_frame.h"
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
@@ -2355,6 +2356,130 @@ static void test_model_meshes_dropped_with_world() {
     CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // asked for a world that is not the current one
 }
 
+
+// ---- Phase 1D Task 4: per-frame model instances
+static ModelMeshSet OneSkin(uint32_t id) { ModelMeshSet s = {}; s.skin[0] = id; s.skinCount = 1; return s; }
+static std::vector<float> NodeMats(uint32_t n, float base) {   // node k: identity with translation (base + k, 0, 0)
+    std::vector<float> m(12 * n, 0.0f);
+    for (uint32_t k = 0; k < n; ++k) { m[12 * k + 0] = m[12 * k + 5] = m[12 * k + 10] = 1; m[12 * k + 3] = base + k; }
+    return m;
+}
+static void At(float w[16], float x, float y, float z) {
+    memset(w, 0, 64); w[0] = w[5] = w[10] = w[15] = 1; w[12] = x; w[13] = y; w[14] = z;
+}
+struct ModelSlot {
+    std::vector<ModelInstance> inst = std::vector<ModelInstance>(kG2MaxModels);
+    std::vector<float> nodes = std::vector<float>(12 * (size_t)kG2MaxNodes), morph = std::vector<float>(3 * (size_t)kG2MaxMorphVerts);
+    uint32_t Commit() { return ModelFrameCommit(inst.data(), nodes.data(), morph.data()); }
+};
+static void ModelFrameFresh() {
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelFrameSetPoseReader(nullptr);
+    float view[16];
+    At(view, 0, 0, 0);
+    ModelFrameSetView(view);
+}
+
+static void test_model_budget_overflow_leaves_rest_to_stream() {
+    ModelFrameFresh();
+    static uint8_t models[300];
+    const auto mats = NodeMats(3, 0);
+    float w[16];
+    At(w, 100, 0, 0);
+    for (int i = 0; i < 300; ++i) CHECK(ModelFrameRecord(&models[i], OneSkin(1000 + i), w, mats.data(), 3, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == kG2MaxModels);
+    CHECK(ModelFrameCovered(&models[0]) && ModelFrameCovered(&models[255]));
+    CHECK(!ModelFrameCovered(&models[256]) && !ModelFrameCovered(&models[299]));
+    ModelFrameUncover();
+    CHECK(!ModelFrameCovered(&models[0]));
+}
+
+static void test_node_matrices_packed_per_model() {
+    ModelFrameFresh();
+    static uint8_t a, b;
+    const auto ma = NodeMats(3, 10), mb = NodeMats(5, 20);
+    float w[16];
+    At(w, 1, 2, 3);
+    CHECK(ModelFrameRecord(&a, OneSkin(1), w, ma.data(), 3, 0.25f, 1.5f));
+    CHECK(ModelFrameRecord(&b, OneSkin(2), w, mb.data(), 5, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 2);
+    CHECK(s.inst[0].firstNode == 0 && s.inst[0].nodeCount == 3 && s.inst[1].firstNode == 3 && s.inst[1].nodeCount == 5);
+    CHECK(s.nodes[12 * 2 + 3] == 12 && s.nodes[12 * 3 + 3] == 20 && s.nodes[12 * 7 + 3] == 24);
+    CHECK(s.inst[0].skin[0] == 1 && s.inst[0].skinCount == 1 && s.inst[0].world[13] == 2);
+    CHECK(s.inst[0].fatness == 0.25f && s.inst[0].scale == 1.5f && (s.inst[0].flags & MODEL_DRAWN));
+    CHECK(s.inst[0].modelId == (uint32_t)(uintptr_t)&a);
+}
+
+static void test_models_kept_known_off_screen() {
+    ModelFrameFresh();
+    static uint8_t near_, far_;
+    const auto m = NodeMats(2, 0);
+    float wn[16], wf[16];
+    At(wn, 1000, 0, 0);                                        // 10 m from the camera
+    At(wf, 5000, 0, 0);                                        // 50 m
+    ModelFrameRecord(&near_, OneSkin(1), wn, m.data(), 2, 0, 1);
+    ModelFrameRecord(&far_, OneSkin(2), wf, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 2);
+    ModelFrameEndFrame(1000);                                  // neither rendered: behind the camera
+    CHECK(s.Commit() == 1);
+    CHECK(s.inst[0].modelId == (uint32_t)(uintptr_t)&near_ && !(s.inst[0].flags & MODEL_DRAWN));
+    CHECK(!ModelFrameCovered(&near_));                         // known, not drawn: the stream draws nothing anyway
+    ModelFrameEndFrame(1900);
+    CHECK(s.Commit() == 1);
+    ModelFrameEndFrame(2100);                                  // more than 2 s since it was last rendered
+    CHECK(s.Commit() == 0);
+}
+
+static void test_model_pose_read_at_commit() {
+    ModelFrameFresh();
+    static uint8_t a;
+    const auto m = NodeMats(2, 0);
+    float w[16];
+    At(w, 0, 0, 0);
+    ModelFrameRecord(&a, OneSkin(1), w, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelFrameSetPoseReader([](const void*, float world[16], std::vector<float>* nodes) {
+        At(world, 7, 0, 0);
+        *nodes = NodeMats(2, 40);
+        return true;
+    });
+    ModelSlot s;
+    CHECK(s.Commit() == 1 && s.inst[0].world[12] == 7 && s.nodes[3] == 40 && s.nodes[15] == 41);
+    ModelFrameSetPoseReader([](const void*, float*, std::vector<float>*) { return false; });   // gone: left out
+    CHECK(s.Commit() == 0);
+    ModelFrameSetPoseReader(nullptr);
+}
+
+static void test_node_matrices_composed_from_parents() {
+    alignas(4) uint8_t node[3][0x100] = {};
+    void* nodes[3] = {node[0], node[1], node[2]};
+    auto trafo = [&](int i, float tx, float ty) {   // engine 4x4 at +0x0C, column-vector: translation in column 3
+        float m[16] = {1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(node[i] + 0x0C, m, 64);
+    };
+    trafo(0, 1, 0); trafo(1, 10, 0); trafo(2, 0, 100);
+    FakePolyWorld::put<void*>(node[1], 0x00, node[0]);
+    FakePolyWorld::put<void*>(node[2], 0x00, node[1]);
+    alignas(4) uint8_t model[0x200] = {};
+    FakePolyWorld::put<void*>(model, 0x70, nodes); FakePolyWorld::put<int>(model, 0x78, 3);
+    std::vector<float> out;
+    CHECK(ReadModelNodes(model, &out) && out.size() == 36);
+    CHECK(out[3] == 1 && out[12 + 3] == 11 && out[24 + 3] == 11 && out[24 + 7] == 100);
+    alignas(4) uint8_t vob[0x100] = {};
+    const float vt[16] = {0, 0, 1, 5, 0, 1, 0, 6, -1, 0, 0, 7, 0, 0, 0, 1};
+    memcpy(vob + 0x3C, vt, 64);
+    float w[16];
+    CHECK(ReadVobWorld(vob, w));
+    CHECK(w[12] == 5 && w[13] == 6 && w[14] == 7 && w[2] == -1 && w[8] == 1);   // transposed
+}
+
 static void test_mesh_sent_once_per_world() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
@@ -2753,6 +2878,11 @@ int main() {
     RUN(test_ensure_sends_each_mesh_once);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);
+    RUN(test_model_budget_overflow_leaves_rest_to_stream);
+    RUN(test_node_matrices_packed_per_model);
+    RUN(test_models_kept_known_off_screen);
+    RUN(test_model_pose_read_at_commit);
+    RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);

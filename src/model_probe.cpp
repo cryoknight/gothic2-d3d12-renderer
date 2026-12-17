@@ -9,6 +9,10 @@
 #include "vob_probe.h"
 #include "world_dump.h"
 #include "common.h"
+#include "world_frame.h"
+#include "model_mesh.h"
+#include "model_frame.h"
+#include "vob_mesh.h"
 
 namespace {
 // zCModel (reference offsets): homeVob 0x60, modelProtoList zCArray 0x64, nodeList zCArray 0x70, meshSoftSkinList
@@ -165,13 +169,38 @@ void Diagnose(const void* model, bool after) {
     }
 }
 
+// Phase 1D: a model rendered in the published world, with every mesh in g2render's ring, becomes an instance.
+bool RecordModel(const void* model) {
+    if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h) || !h.homeVob) return false;
+    ModelMeshSet set;
+    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
+    std::vector<float> nodes;
+    float world[16];
+    if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;
+    return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
+}
+
 using RenderFn = int(__fastcall*)(void* self, void* edx, void* ctx);
 int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     ++g_renders;
     if (g_diag) Diagnose(self, false);
+    const bool rec = ModelFrameEnabled() && RecordModel(self);
+    if (rec) ModelMarkerPush(self);
     const int r = ((RenderFn)g_orig)(self, edx, ctx);
+    if (rec) ModelMarkerPop();
     if (g_diag) Diagnose(self, true);
     return r;
+}
+
+// The pose at packet commit (ModelFrameSetPoseReader): the model must still be a zCModel on the same vob.
+bool EnginePose(const void* model, float world[16], std::vector<float>* nodes) {
+    uintptr_t vt = 0;
+    __try { vt = *(const uintptr_t*)model; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (vt != kModelVtable) return false;
+    ModelHeaderInfo h;
+    return ReadModelHeader(model, &h) && h.homeVob && ReadVobWorld(h.homeVob, world) && ReadModelNodes(model, nodes);
 }
 }  // namespace
 
@@ -206,6 +235,7 @@ bool ModelProbeInstall(bool diagnostics) {
     g_orig = *slot;
     *slot = (void*)&D_ModelRender;
     VirtualProtect(slot, sizeof(void*), old, &old);
+    ModelFrameSetPoseReader(&EnginePose);
     Log("modelprobe: zCModel vtable %08X render slot hooked (%p)", (unsigned)kModelVtable, g_orig);
     return true;
 }

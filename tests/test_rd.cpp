@@ -13,6 +13,7 @@
 #include "vob_mesh.h"
 #include "texture_feed.h"
 #include "vob_probe.h"
+#include "model_frame.h"
 #include <string>
 #include <wchar.h>
 
@@ -452,6 +453,45 @@ static void test_packet_carries_look() {
     WorldFrameSetLook(true, 1.0f);
 }
 
+
+static std::vector<uint8_t> g_modelSlots[3];
+static uint8_t* FModelSlot(uint32_t seq) {
+    std::vector<uint8_t>& s = g_modelSlots[seq % 3];
+    if (s.empty()) s.resize((size_t)G2ModelSlotBytes());
+    return s.data();
+}
+static const WorldLinkOps kFakeModelOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, FModelSlot};
+static void test_packet_carries_models() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    CHECK(ModelFrameRecord(&model, set, w, node, 1, 0, 1));
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const ModelInstance* in = (const ModelInstance*)g_modelSlots[p.frameSeq % 3].data();
+    CHECK(p.modelCount == 1 && in[0].modelId == (uint32_t)(uintptr_t)&model && in[0].world[12] == 3);
+    CHECK(ModelFrameCovered(&model));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEndFrame(10);
+    WorldFrameForceStreamOnce();                          // a stream frame: g2render's models are not on screen
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    CHECK(!ModelFrameCovered(&model));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -747,6 +787,7 @@ int main() {
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
     RUN(test_packet_carries_look);
+    RUN(test_packet_carries_models);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
