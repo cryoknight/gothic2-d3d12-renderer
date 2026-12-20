@@ -13,6 +13,7 @@
 #include "model_mesh.h"
 #include "model_frame.h"
 #include "vob_mesh.h"
+#include "texture_feed.h"
 
 namespace {
 // zCModel (reference offsets): homeVob 0x60, modelProtoList zCArray 0x64, nodeList zCArray 0x70, meshSoftSkinList
@@ -22,6 +23,11 @@ constexpr size_t Arr_Ptr = 0, Arr_Num = 8;
 constexpr size_t Proto_Name = 0x20;           // zCModelPrototype::modelProtoFileName (zSTRING)
 constexpr size_t Skin_WeightStream = 0xFC;
 constexpr uintptr_t kModelVtable = 0x0083234C, kModelRender = 0x0057A4E0;
+// Body variants (skin colour, armour/body texture number) are texture animation frames: zCModel::Render first runs
+// zCModelTexAniState::UpdateTexList for each entry of the mesh-lib list (+0xBC, count +0xC4), which sets the frame on
+// each shared texture; zCTexture::GetAniTexture then gives the frame shown.
+constexpr size_t M_MeshLibs = 0xBC;
+constexpr uintptr_t kUpdateTexList = 0x00576DA0, kGetAniTexture = 0x005F35C0;
 constexpr uintptr_t kMorphVtable = 0x008324D4, kSkinVtable = 0x00832964, kProgVtable = 0x008329CC;
 constexpr int kRenderSlot = 4;
 
@@ -170,12 +176,42 @@ void Diagnose(const void* model, bool after) {
 }
 
 // Phase 1D: a model rendered in the published world, with every mesh in g2render's ring, becomes an instance.
+using ThisFn = void*(__fastcall*)(void* self, void* edx);
+uint32_t AniTexture(uint32_t tex) {
+    __try { return (uint32_t)(uintptr_t)((ThisFn)kGetAniTexture)((void*)(uintptr_t)tex, nullptr); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+bool SetTexAniState(const void* model) {   // what Render does first (and again, identically)
+    __try {
+        const uintptr_t libs = At<uintptr_t>(model, M_MeshLibs + Arr_Ptr);
+        const uint32_t n = At<uint32_t>(model, M_MeshLibs + Arr_Num);
+        if (n > 64) return false;
+        for (uint32_t i = 0; i < n; ++i)
+            if (void* lib = ((void* const*)libs)[i]) ((ThisFn)kUpdateTexList)(lib, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The textures this model shows on its soft skins; false while one is not in g2render yet (tracked: sent soon).
+bool ModelSwaps(const void* model, ModelMeshSet* set) {
+    if (!SetTexAniState(model)) return false;
+    std::vector<uint32_t> bases;
+    for (uint32_t s = 0; s < set->skinCount && s < 16; ++s) MeshFeedTextures((const void*)(uintptr_t)set->skin[s], &bases);
+    ModelTextureSwaps(bases, &AniTexture, set);
+    bool sent = true;
+    for (uint32_t t = 0; t < set->texRemapCount; ++t) {
+        TextureFeedTrack(set->texRemap[t][1]);
+        sent = sent && TextureFeedSent(set->texRemap[t][1]);
+    }
+    return sent;
+}
+
 bool RecordModel(const void* model) {
     if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
     ModelHeaderInfo h;
     if (!ReadModelHeader(model, &h) || !h.homeVob) return false;
     ModelMeshSet set;
     if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
+    if (!ModelSwaps(model, &set)) return false;                            // its body variant is not in g2render yet
     std::vector<float> nodes;
     float world[16];
     if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;

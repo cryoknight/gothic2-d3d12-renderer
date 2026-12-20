@@ -16,9 +16,14 @@ struct ModelMeshSet {
     uint32_t rigidCount;
     uint32_t morph;                                     // the head (MESH_MORPH_BASE), Task 4
     uint16_t morphNode;
+    uint32_t texRemap[8][2];                            // {prototype texture, texture shown}: kG2MaxModelTexRemap
+    uint32_t texRemapCount;
 };
 // Fills out with the model's meshes, queueing any not sent yet (and again after MeshFeedReset or when the engine
 // swapped one, e.g. new armour). True when every mesh of the model is in the ring, for the current world.
 bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out);
 
+// Fills set->texRemap with {base, shown} for each distinct nonzero base texture the resolver maps to another one
+// (at most kG2MaxModelTexRemap); returns the count.
+uint32_t ModelTextureSwaps(const std::vector<uint32_t>& bases, uint32_t (*resolve)(uint32_t), ModelMeshSet* set);
 bool BuildSkinMesh(const void* softSkin, std::vector<SkinVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs);

@@ -664,15 +664,22 @@ void FillLights(VobGpu& g, const uint32_t ambient, const uint32_t numLights, con
         o[12] = l.att[0]; o[13] = l.att[1]; o[14] = l.att[2];
     }
 }
-void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node) {
+// The texture a model shows for a prototype texture: its swap (body variant) when it has one and g2render holds it.
+uint32_t ModelTexture(const ModelInstance& mi, uint32_t texId) {
+    for (uint32_t t = 0; t < mi.texRemapCount && t < kG2MaxModelTexRemap; ++t)
+        if (mi.texRemap[t][0] == texId && HasTexture(mi.texRemap[t][1])) return mi.texRemap[t][1];
+    return texId;
+}
+void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     cl->IASetIndexBuffer(&m.ibv);
     for (const MeshSub& sb : m.subs) {
-        c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+        const uint32_t texId = ModelTexture(mi, sb.texId);
+        c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0;
         c.hasLightmap = node;   // models.hlsl: drawNode
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-        const UINT slot = SlotOf(sb.texId);
-        if (sb.texId && !slot) NoteMissing(sb.texId, "model mesh");
+        const UINT slot = SlotOf(texId);
+        if (texId && !slot) NoteMissing(texId, "model mesh");
         cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
         cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
     }
@@ -714,13 +721,13 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         };
         cl->SetPipelineState(g_skinPso.Get());
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
-            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0);
+            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m);
         cl->SetPipelineState(g_rigidPso.Get());
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
-                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1]);
+                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
         if (m.morph && m.morphNode < m.nodeCount)
-            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode);
+            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode, m);
     }
 }
 

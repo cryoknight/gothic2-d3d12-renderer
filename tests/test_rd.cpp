@@ -754,6 +754,33 @@ static void test_blended_model_submesh_kept() {
     WorldFrameInstall(nullptr, 0);
 }
 
+static void test_model_swapped_texture_dropped() {   // a body drawn with the NPC's variant texture (surfB) is g2render's too
+    VobScene sc;
+    alignas(4) static uint8_t tex2[0x100];
+    VobScene::put(tex2, 0xD4, &sc.surfB);
+    TextureFeedTrack((uintptr_t)tex2);
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelMeshSet set = {};
+    set.skin[0] = (uint32_t)(uintptr_t)sc.proto; set.skinCount = 1;
+    set.texRemap[0][0] = (uint32_t)(uintptr_t)sc.tex; set.texRemap[0][1] = (uint32_t)(uintptr_t)tex2; set.texRemapCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameDropModelDraw(&g_coverModel, &sc.surfB, false));   // the swapped-in texture
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));  // the prototype's: replaced, so not what g2render drew
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
 static void test_model_part_g2render_lacks_kept() {
     VobScene sc;
     CoverOneModel(sc, true);
@@ -885,6 +912,7 @@ int main() {
     RUN(test_model_in_other_world_not_dropped);
     RUN(test_blended_model_submesh_kept);
     RUN(test_model_part_g2render_lacks_kept);
+    RUN(test_model_swapped_texture_dropped);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

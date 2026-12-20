@@ -101,6 +101,21 @@ struct BindFit {
 std::unordered_set<uintptr_t> g_trimLogged;
 }  // namespace
 
+uint32_t ModelTextureSwaps(const std::vector<uint32_t>& bases, uint32_t (*resolve)(uint32_t), ModelMeshSet* set) {
+    set->texRemapCount = 0;
+    for (uint32_t b : bases) {
+        if (!b || set->texRemapCount >= kG2MaxModelTexRemap) continue;
+        bool seen = false;
+        for (uint32_t k = 0; k < set->texRemapCount; ++k) seen = seen || set->texRemap[k][0] == b;
+        const uint32_t shown = seen ? b : resolve(b);
+        if (seen || !shown || shown == b) continue;
+        set->texRemap[set->texRemapCount][0] = b;
+        set->texRemap[set->texRemapCount][1] = shown;
+        ++set->texRemapCount;
+    }
+    return set->texRemapCount;
+}
+
 bool BuildSkinMesh(const void* softSkin, std::vector<SkinVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs) {
     v->clear(); idx->clear(); subs->clear();
     ProgMeshView pmv;

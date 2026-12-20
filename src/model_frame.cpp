@@ -1,5 +1,6 @@
 #include "model_frame.h"
 #include "vob_mesh.h"
+#include "texture_feed.h"
 #include <windows.h>
 #include <string.h>
 #include <math.h>
@@ -64,6 +65,8 @@ std::vector<Entry> g_cur;
 std::unordered_map<const void*, size_t> g_curIndex;
 std::vector<Entry> g_ready;
 std::unordered_map<const void*, std::unordered_set<uint32_t>> g_covered;   // drawn model -> its mesh ids
+struct Swap { uint32_t from, to; };
+std::unordered_map<const void*, std::vector<Swap>> g_coveredSwaps;          // drawn model -> its texture swaps
 ModelPoseReader g_reader = nullptr;
 }  // namespace
 
@@ -75,7 +78,7 @@ const char* ModelFrameName(const void* model) {
 bool ModelFrameHasName(const void* model) { return g_names.count(model) != 0; }
 void ModelFrameSetName(const void* model, const char* name) { g_names[model] = name && *name ? name : "-"; }
 void ModelFrameReset() {
-    g_cur.clear(); g_curIndex.clear(); g_ready.clear(); g_covered.clear(); g_names.clear();
+    g_cur.clear(); g_curIndex.clear(); g_ready.clear(); g_covered.clear(); g_coveredSwaps.clear(); g_names.clear();
     g_haveView = false;
 }
 void ModelFrameEnable(bool on) { g_enabled = on; if (!on) ModelFrameReset(); }
@@ -194,7 +197,7 @@ void ModelFrameEndFrame(double nowMs) {
 
 uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
     (void)morph;
-    g_covered.clear();
+    g_covered.clear(); g_coveredSwaps.clear();
     uint32_t count = 0, nodeAt = 0;
     std::vector<float> fresh;
     for (int pass = 0; pass < 2; ++pass)
@@ -216,6 +219,8 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             in.skinCount = e.set.skinCount;
             in.rigidCount = e.set.rigidCount < kG2MaxModelRigid ? e.set.rigidCount : kG2MaxModelRigid;
             for (uint32_t r = 0; r < in.rigidCount; ++r) { in.rigid[r][0] = e.set.rigid[r].meshId; in.rigid[r][1] = e.set.rigid[r].node; }
+            in.texRemapCount = e.set.texRemapCount < kG2MaxModelTexRemap ? e.set.texRemapCount : kG2MaxModelTexRemap;
+            memcpy(in.texRemap, e.set.texRemap, sizeof(in.texRemap));
             in.morph = e.set.morph;
             in.morphNode = e.set.morphNode;
             in.firstNode = nodeAt;
@@ -234,17 +239,31 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 auto& parts = g_covered[e.model];
                 for (uint32_t k = 0; k < in.skinCount && k < 16; ++k) parts.insert(in.skin[k]);
                 for (uint32_t r = 0; r < in.rigidCount; ++r) parts.insert(in.rigid[r][0]);
+                auto& swaps = g_coveredSwaps[e.model];
+                swaps.clear();
+                for (uint32_t t = 0; t < in.texRemapCount; ++t) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});
             }
         }
     return count;
 }
 
-void ModelFrameUncover() { g_covered.clear(); }
+void ModelFrameUncover() { g_covered.clear(); g_coveredSwaps.clear(); }
 bool ModelFrameCoversSurface(const void* model, const void* surface) {
     auto it = g_covered.find(model);
     if (!surface || it == g_covered.end()) return false;
     for (uint32_t id : it->second)
-        if (MeshFeedCoversSurface((const void*)(uintptr_t)id, surface)) return true;
+        if (MeshFeedCoversSurface((const void*)(uintptr_t)id, surface)) {
+            // the prototype's texture: g2render drew this part with it unless the model swaps it for another
+            bool swapped = false;
+            auto sw = g_coveredSwaps.find(model);
+            if (sw != g_coveredSwaps.end())
+                for (const Swap& s : sw->second) swapped = swapped || TextureSurface(s.from) == surface;
+            if (!swapped) return true;
+        }
+    auto sw = g_coveredSwaps.find(model);
+    if (sw != g_coveredSwaps.end())
+        for (const Swap& s : sw->second)
+            if (TextureSurface(s.to) == surface && TextureFeedSent(s.to)) return true;
     return false;
 }
 bool ModelFrameCovered(const void* model) { return g_covered.count(model) != 0; }

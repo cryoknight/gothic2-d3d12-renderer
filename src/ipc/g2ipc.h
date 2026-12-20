@@ -7,7 +7,8 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 4u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D)
+#define G2IPC_VERSION 5u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+                           // 5: per-model texture swaps (1D)
 
 #pragma pack(push, 8)
 
@@ -196,7 +197,7 @@ struct VobInstance {
 // ModelInstance[kG2MaxModels], then node matrices float[12][kG2MaxNodes], then morph positions float[3][kG2MaxMorphVerts].
 // Node matrix = model space of a node: 3 rows of an engine (column-vector) 3x4, p' = M * (p, 1).
 // Vertex in world = (node * p) as a row vector * world.
-static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24;
+static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24, kG2MaxModelTexRemap = 8;
 enum ModelFlags : uint32_t { MODEL_DRAWN = 1 };   // not set: kept known off screen (later shadows), not drawn
 struct ModelInstance {
     uint32_t skin[16];            // MESH_SKINNED mesh ids
@@ -208,11 +209,13 @@ struct ModelInstance {
     float fatness, scale;
     uint32_t pad[2];
     VobLight lights[kG2MaxVobLights];
+    uint32_t texRemap[kG2MaxModelTexRemap][2];   // {prototype texture, the texture this model shows instead} (body variants)
+    uint32_t texRemapCount, pad2[3];
 };
 
 #pragma pack(pop)
 
-static_assert(sizeof(ModelInstance) == 832, "layout differs between builds");
+static_assert(sizeof(ModelInstance) == 912, "layout differs between builds");
 inline uint64_t G2ModelSlotBytes() {
     return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
 }

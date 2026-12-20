@@ -107,7 +107,7 @@ static void test_skin_vertex_layout() {
     CHECK(offsetof(SkinVertex, localNrm) == 48 && offsetof(SkinVertex, weight) == 96);
     CHECK(offsetof(SkinVertex, node) == 112 && offsetof(SkinVertex, uv) == 116);
     CHECK(sizeof(MeshRecord) == 32 && offsetof(MeshRecord, kind) == 24);
-    CHECK(G2IPC_VERSION == 4u);
+    CHECK(G2IPC_VERSION == 5u);
 }
 
 int main() {

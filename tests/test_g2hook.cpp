@@ -2397,6 +2397,39 @@ static void test_model_budget_overflow_leaves_rest_to_stream() {
     CHECK(!ModelFrameCovered(&models[0]));
 }
 
+static void test_model_texture_swaps_reach_the_instance() {   // the NPC's body variant replaces the prototype's texture
+    ModelFrameFresh();
+    static uint8_t a;
+    const auto ma = NodeMats(2, 0);
+    float w[16];
+    At(w, 1, 2, 3);
+    ModelMeshSet set = OneSkin(7);
+    set.texRemap[0][0] = 0x1000; set.texRemap[0][1] = 0x2000;
+    set.texRemap[1][0] = 0x1100; set.texRemap[1][1] = 0x2100;
+    set.texRemapCount = 2;
+    CHECK(ModelFrameRecord(&a, set, w, ma.data(), 2, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 1);
+    CHECK(s.inst[0].texRemapCount == 2);
+    CHECK(s.inst[0].texRemap[0][0] == 0x1000 && s.inst[0].texRemap[0][1] == 0x2000);
+    CHECK(s.inst[0].texRemap[1][0] == 0x1100 && s.inst[0].texRemap[1][1] == 0x2100);
+}
+
+static uint32_t ResolveSwap(uint32_t t) { return t == 10 ? 20 : t == 11 ? 11 : t == 12 ? 22 : t; }
+static void test_model_texture_swaps_from_resolver() {
+    ModelMeshSet set = {};
+    const std::vector<uint32_t> bases = {10, 11, 12, 10, 0};   // repeated and empty ids collapse
+    CHECK(ModelTextureSwaps(bases, &ResolveSwap, &set) == 2);
+    CHECK(set.texRemapCount == 2);
+    CHECK(set.texRemap[0][0] == 10 && set.texRemap[0][1] == 20);
+    CHECK(set.texRemap[1][0] == 12 && set.texRemap[1][1] == 22);
+    std::vector<uint32_t> many;
+    for (uint32_t i = 0; i < 20; ++i) many.push_back(12);
+    for (uint32_t i = 100; i < 120; ++i) many.push_back(i);
+    CHECK(ModelTextureSwaps(many, [](uint32_t t) { return t + 1000; }, &set) == 8);   // capped at kG2MaxModelTexRemap
+}
+
 static void test_node_matrices_packed_per_model() {
     ModelFrameFresh();
     static uint8_t a, b;
@@ -2481,6 +2514,7 @@ static void test_node_matrices_composed_from_parents() {
 }
 
 static void test_mesh_sent_once_per_world() {
+    TextureFeedReset();   // textures tracked by earlier tests point at their (gone) stack surfaces
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
     FakeProgMesh m;
@@ -2813,7 +2847,7 @@ int main() {
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);
     RUN(test_diagonal_camera_outputs_finite_on_bad_frames);
-    RUN(test_strafe_hidden_from_the_first_read);
+    RUN(test_strafe_hidden_from_the_first_read);
     RUN(test_strafe_filter_forgets_keys_after_focus_loss);
     RUN(test_input_forgets_held_keys);
     RUN(test_diagonal_starts_fresh_for_a_new_hero);
@@ -2880,6 +2914,8 @@ int main() {
     RUN(test_model_meshes_dropped_with_world);
     RUN(test_model_budget_overflow_leaves_rest_to_stream);
     RUN(test_node_matrices_packed_per_model);
+    RUN(test_model_texture_swaps_reach_the_instance);
+    RUN(test_model_texture_swaps_from_resolver);
     RUN(test_models_kept_known_off_screen);
     RUN(test_model_pose_read_at_commit);
     RUN(test_node_matrices_composed_from_parents);
