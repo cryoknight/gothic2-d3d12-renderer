@@ -8,14 +8,18 @@ if not exist "%ROOT%build\r64" mkdir "%ROOT%build\r64"
 pushd "%ROOT%build\r64"
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh world_vs.h /Vn g_worldVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh post_vs.h /Vn g_postVS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh post_ps.h /Vn g_postPS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh vobs_vs.h /Vn g_vobVS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh vobs_ps.h /Vn g_vobPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\log.cpp"
+fxc /nologo /T vs_5_0 /E VSSkin /O3 /Fh models_skin_vs.h /Vn g_skinVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSRigid /O3 /Fh models_rigid_vs.h /Vn g_rigidVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
-cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" ^
+cl /nologo /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
    "%ROOT%g2render\main.cpp" %SRC% /Fe:..\g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
 if errorlevel 1 ( popd & exit /b 1 )
-cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" ^
+cl /nologo /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
    "%ROOT%tests\test_g2render.cpp" %SRC% /Fe:..\test_g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
 if errorlevel 1 ( popd & exit /b 1 )
 popd

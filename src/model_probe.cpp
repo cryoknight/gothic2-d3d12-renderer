@@ -1,0 +1,295 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <unordered_set>
+#include <vector>
+#include "model_probe.h"
+#include "vob_probe.h"
+#include "world_dump.h"
+#include "common.h"
+#include "world_frame.h"
+#include "model_mesh.h"
+#include "model_frame.h"
+#include "vob_mesh.h"
+#include "texture_feed.h"
+
+namespace {
+// zCModel (reference offsets): homeVob 0x60, modelProtoList zCArray 0x64, nodeList zCArray 0x70, meshSoftSkinList
+// zCArray 0x7C, attachedVobList 0x98, fatness 0x128, scale 0x12C. zCArray = {T* array; int numAlloc; int numInArray}.
+constexpr size_t M_HomeVob = 0x60, M_Protos = 0x64, M_Nodes = 0x70, M_Skins = 0x7C, M_Attached = 0x98, M_Fat = 0x128, M_Scale = 0x12C;
+constexpr size_t Arr_Ptr = 0, Arr_Num = 8;
+constexpr size_t Proto_Name = 0x20;           // zCModelPrototype::modelProtoFileName (zSTRING)
+constexpr size_t Skin_WeightStream = 0xFC;
+constexpr uintptr_t kModelVtable = 0x0083234C, kModelRender = 0x0057A4E0;
+// Body variants (skin colour, armour/body texture number) are texture animation frames: zCModel::Render first runs
+// zCModelTexAniState::UpdateTexList for each entry of the mesh-lib list (+0xBC, count +0xC4), which sets the frame on
+// each shared texture; zCTexture::GetAniTexture then gives the frame shown.
+constexpr size_t M_MeshLibs = 0xBC;
+constexpr uintptr_t kUpdateTexList = 0x00576DA0, kGetAniTexture = 0x005F35C0;
+constexpr uintptr_t kMorphVtable = 0x008324D4, kSkinVtable = 0x00832964, kProgVtable = 0x008329CC;
+constexpr int kRenderSlot = 4;
+
+template <class T> T At(const void* b, size_t o) { T v; memcpy(&v, (const uint8_t*)b + o, sizeof(T)); return v; }
+bool Copy(const void* src, void* dst, size_t n) {
+    __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Bytes readable from src, up to n (stops at the first fault, 4 KB granularity).
+size_t CopyUpTo(const void* src, std::vector<uint8_t>* out, size_t n) {
+    out->resize(n);
+    size_t got = 0;
+    while (got < n) {
+        const size_t chunk = n - got < 4096 ? n - got : 4096;
+        if (!Copy((const uint8_t*)src + got, out->data() + got, chunk)) break;
+        got += chunk;
+    }
+    out->resize(got);
+    return got;
+}
+
+bool g_diag = false;
+void* g_orig = nullptr;
+std::unordered_set<std::string> g_seenProto;
+std::vector<uint8_t> g_dump;
+uint32_t g_dumped = 0;
+uint64_t g_renders = 0;
+
+void Put32(std::vector<uint8_t>& b, uint32_t v) { b.insert(b.end(), (uint8_t*)&v, (uint8_t*)&v + 4); }
+void PutBlock(std::vector<uint8_t>& b, const void* src, size_t n) {   // u32 length, bytes (unreadable -> shorter)
+    std::vector<uint8_t> tmp;
+    CopyUpTo(src, &tmp, n);
+    Put32(b, (uint32_t)tmp.size());
+    b.insert(b.end(), tmp.begin(), tmp.end());
+}
+
+void ProtoName(const void* model, char* name, size_t cap) {
+    name[0] = 0;
+    uintptr_t protos = 0, proto = 0;
+    if (!Copy((const uint8_t*)model + M_Protos + Arr_Ptr, &protos, 4) || !protos) return;
+    if (!Copy((const void*)protos, &proto, 4) || !proto) return;
+    ReadZString((const uint8_t*)proto + Proto_Name, name, cap);
+}
+
+const char* KindOfPtr(uintptr_t p) {
+    uintptr_t vt = 0;
+    if (!p || !Copy((const void*)p, &vt, 4)) return nullptr;
+    if (vt == kMorphVtable) return "zCMorphMesh";
+    if (vt == kSkinVtable) return "zCMeshSoftSkin";
+    if (vt == kProgVtable) return "zCProgMeshProto";
+    return nullptr;
+}
+
+void Diagnose(const void* model, bool after) {
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h)) return;
+    char name[96];
+    ProtoName(model, name, sizeof(name));
+    if (!after) {
+        if (!g_seenProto.insert(name).second) return;
+        // which dwords of a node instance point at visuals (morph heads, rigid meshes, soft skins)
+        std::string vis;
+        for (uint32_t n = 0; n < h.nodeCount && n < 128; ++n) {
+            uintptr_t node = 0;
+            if (!Copy((const uint8_t*)h.nodes + 4 * n, &node, 4) || !node) continue;
+            uint8_t nb[0x100];
+            if (!Copy((const void*)node, nb, sizeof(nb))) continue;
+            for (size_t o = 0; o < sizeof(nb); o += 4) {
+                const char* k = KindOfPtr(At<uintptr_t>(nb, o));
+                if (k) { char part[64]; snprintf(part, sizeof(part), " node%u+%02X=%s", n, (unsigned)o, k); vis += part; }
+            }
+        }
+        float w[16] = {};
+        if (h.homeVob) Copy((const uint8_t*)h.homeVob + 0x3C, w, sizeof(w));
+        Log("modelprobe: '%s' model %p vob %p nodes %u softskins %u attached %u fatness %.3f scale %.3f pos (%.0f %.0f %.0f)%s",
+            name, model, h.homeVob, h.nodeCount, h.softSkinCount, h.attachedCount, h.fatness, h.scale, w[3], w[7], w[11], vis.c_str());
+        for (uint32_t s = 0; s < h.softSkinCount && s < 16; ++s) {
+            uintptr_t sk = 0;
+            if (!Copy((const uint8_t*)h.softSkins + 4 * s, &sk, 4) || !sk) continue;
+            ProgMeshView v;
+            const bool pmOk = ReadProgMesh((const void*)sk, &v);
+            uintptr_t ws = 0;
+            Copy((const uint8_t*)sk + Skin_WeightStream, &ws, 4);
+            uint8_t head[32] = {};
+            if (ws) Copy((const void*)ws, head, sizeof(head));
+            Log("modelprobe:   softskin %u %p mesh %s positions %u submeshes %u weightStream %p head %08X %08X %08X %08X %08X %08X %08X %08X",
+                s, (void*)sk, pmOk ? "ok" : "unreadable", pmOk ? v.numPos : 0, pmOk ? v.numSub : 0, (void*)ws,
+                At<uint32_t>(head, 0), At<uint32_t>(head, 4), At<uint32_t>(head, 8), At<uint32_t>(head, 12),
+                At<uint32_t>(head, 16), At<uint32_t>(head, 20), At<uint32_t>(head, 24), At<uint32_t>(head, 28));
+        }
+    }
+    if (g_dumped >= 8) return;
+    // dump: before and after Render for the same model (positions change if the engine skins into the mesh)
+    static const void* s_dumping = nullptr;
+    if (!after) { if (s_dumping) return; s_dumping = model; }
+    else if (s_dumping != model) return;
+    std::vector<uint8_t>& b = g_dump;
+    b.insert(b.end(), after ? "AFTR" : "BEFR", (after ? "AFTR" : "BEFR") + 4);
+    Put32(b, (uint32_t)(uintptr_t)model);
+    char nm[64] = {};
+    memcpy(nm, name, strnlen(name, 63));
+    b.insert(b.end(), nm, nm + 64);
+    PutBlock(b, model, 0x300);
+    if (h.homeVob) PutBlock(b, h.homeVob, 0x100); else Put32(b, 0);
+    const uint32_t nn = h.nodeCount < 128 ? h.nodeCount : 128;
+    Put32(b, nn);
+    for (uint32_t n = 0; n < nn; ++n) {
+        uintptr_t node = 0;
+        Copy((const uint8_t*)h.nodes + 4 * n, &node, 4);
+        Put32(b, (uint32_t)node);
+        if (node) PutBlock(b, (const void*)node, 0x100); else Put32(b, 0);
+        for (int k = 0; k < 8; ++k) {   // what the node's first dwords point at (proto node, names, visuals)
+            uintptr_t p = 0;
+            if (node) Copy((const uint8_t*)node + 4 * k, &p, 4);
+            if (p) PutBlock(b, (const void*)p, 0x60); else Put32(b, 0);
+        }
+    }
+    const uint32_t ns = h.softSkinCount < 16 ? h.softSkinCount : 16;
+    Put32(b, ns);
+    for (uint32_t s = 0; s < ns; ++s) {
+        uintptr_t sk = 0;
+        Copy((const uint8_t*)h.softSkins + 4 * s, &sk, 4);
+        Put32(b, (uint32_t)sk);
+        PutBlock(b, (const void*)sk, 0x200);
+        ProgMeshView v = {};
+        const bool ok = sk && ReadProgMesh((const void*)sk, &v);
+        Put32(b, ok ? v.numPos : 0);
+        if (ok) { PutBlock(b, v.pos, (size_t)v.numPos * 12); if (v.nrm) PutBlock(b, v.nrm, (size_t)v.numPos * 12); else Put32(b, 0); }
+        uintptr_t ws = 0;
+        if (sk) Copy((const uint8_t*)sk + Skin_WeightStream, &ws, 4);
+        if (ws && !after) PutBlock(b, (const void*)ws, 256 * 1024); else Put32(b, 0);
+    }
+    if (after) {
+        ++g_dumped;
+        s_dumping = nullptr;
+        const std::wstring path = std::wstring(ModuleDir()) + L"gothic_d3d12_modeldump.bin";
+        FILE* f = _wfopen(path.c_str(), L"wb");
+        if (f) {
+            fwrite("G2MD", 1, 4, f);
+            const uint32_t hdr[2] = {1, g_dumped};
+            fwrite(hdr, 4, 2, f);
+            fwrite(g_dump.data(), 1, g_dump.size(), f);
+            fclose(f);
+        }
+        Log("modelprobe: dumped model %u ('%s') to gothic_d3d12_modeldump.bin (%u KB)", g_dumped, name, (unsigned)(g_dump.size() >> 10));
+    }
+}
+
+// Phase 1D: a model rendered in the published world, with every mesh in g2render's ring, becomes an instance.
+using ThisFn = void*(__fastcall*)(void* self, void* edx);
+uint32_t AniTexture(uint32_t tex) {
+    __try { return (uint32_t)(uintptr_t)((ThisFn)kGetAniTexture)((void*)(uintptr_t)tex, nullptr); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+bool SetTexAniState(const void* model) {   // what Render does first (and again, identically)
+    __try {
+        const uintptr_t libs = At<uintptr_t>(model, M_MeshLibs + Arr_Ptr);
+        const uint32_t n = At<uint32_t>(model, M_MeshLibs + Arr_Num);
+        if (n > 64) return false;
+        for (uint32_t i = 0; i < n; ++i)
+            if (void* lib = ((void* const*)libs)[i]) ((ThisFn)kUpdateTexList)(lib, nullptr);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The textures this model shows on its soft skins; false while one is not in g2render yet (tracked: sent soon).
+bool ModelSwaps(const void* model, ModelMeshSet* set) {
+    if (!SetTexAniState(model)) return false;
+    std::vector<uint32_t> bases;
+    for (uint32_t s = 0; s < set->skinCount && s < 16; ++s) MeshFeedTextures((const void*)(uintptr_t)set->skin[s], &bases);
+    ModelTextureSwaps(bases, &AniTexture, set);
+    bool sent = true;
+    for (uint32_t t = 0; t < set->texRemapCount; ++t) {
+        TextureFeedTrack(set->texRemap[t][1]);
+        sent = sent && TextureFeedSent(set->texRemap[t][1]);
+    }
+    return sent;
+}
+
+bool RecordModel(const void* model) {
+    if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h) || !h.homeVob || VobFaded(h.homeVob)) return false;   // see-through: the stream
+    ModelMeshSet set;
+    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
+    if (!ModelSwaps(model, &set)) return false;                            // its body variant is not in g2render yet
+    std::vector<float> nodes;
+    float world[16];
+    if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;
+    if (!ModelFrameHasName(model)) {   // for snapshot rows
+        char name[64] = {};
+        ProtoName(model, name, sizeof(name));
+        ModelFrameSetName(model, name);
+    }
+    return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
+}
+
+using RenderFn = int(__fastcall*)(void* self, void* edx, void* ctx);
+int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
+    ++g_renders;
+    if (g_diag) Diagnose(self, false);
+    const bool rec = ModelFrameEnabled() && RecordModel(self);
+    const bool mark = ModelFrameEnabled() && ModelFrameShouldMark(self, rec);   // g2render may still draw it from the last record
+    if (mark) ModelMarkerPush(self);
+    const int r = ((RenderFn)g_orig)(self, edx, ctx);
+    if (mark) ModelMarkerPop();
+    if (g_diag) Diagnose(self, true);
+    return r;
+}
+
+// The pose at packet commit (ModelFrameSetPoseReader): the model must still be a zCModel on the same vob.
+bool EnginePose(const void* model, float world[16], std::vector<float>* nodes) {
+    uintptr_t vt = 0;
+    __try { vt = *(const uintptr_t*)model; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (vt != kModelVtable) return false;
+    ModelHeaderInfo h;
+    return ReadModelHeader(model, &h) && h.homeVob && ReadVobWorld(h.homeVob, world) && ReadModelNodes(model, nodes);
+}
+}  // namespace
+
+// zCVob (reference header, values only): flags +0x104 (bit 0x4 visual alpha), visual alpha +0xCC
+bool VobFaded(const void* vob) {
+    if (!vob) return false;
+    uint32_t flags = 0;
+    float alpha = 1.0f;
+    __try {
+        flags = At<uint32_t>(vob, 0x104);
+        alpha = At<float>(vob, 0xCC);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return (flags & 0x4) && alpha < 0.999f;
+}
+
+bool ReadModelHeader(const void* model, ModelHeaderInfo* out) {
+    if (!model || !out) return false;
+    memset(out, 0, sizeof(*out));
+    __try {
+        out->homeVob = At<const void*>(model, M_HomeVob);
+        out->nodes = At<uintptr_t>(model, M_Nodes + Arr_Ptr);
+        out->nodeCount = At<uint32_t>(model, M_Nodes + Arr_Num);
+        out->softSkins = At<uintptr_t>(model, M_Skins + Arr_Ptr);
+        out->softSkinCount = At<uint32_t>(model, M_Skins + Arr_Num);
+        out->attachedCount = At<uint32_t>(model, M_Attached + Arr_Num);
+        out->fatness = At<float>(model, M_Fat);
+        out->scale = At<float>(model, M_Scale);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return true;
+}
+
+bool ModelProbeInstall(bool diagnostics) {
+    g_diag = diagnostics;
+    if (g_orig) return true;
+    char rtti[64] = "";
+    if (!VtableRttiName((const void*)kModelVtable, rtti, sizeof(rtti)) || strcmp(rtti, ".?AVzCModel@@") != 0 ||
+        ((void**)kModelVtable)[kRenderSlot] != (void*)kModelRender) {
+        Log("modelprobe: vtable %08X is '%s', not zCModel with Render at %08X - probe off", (unsigned)kModelVtable, rtti, (unsigned)kModelRender);
+        return false;
+    }
+    void** slot = (void**)kModelVtable + kRenderSlot;
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) { Log("modelprobe: vtable not writable"); return false; }
+    g_orig = *slot;
+    *slot = (void*)&D_ModelRender;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    ModelFrameSetPoseReader(&EnginePose);
+    Log("modelprobe: zCModel vtable %08X render slot hooked (%p)", (unsigned)kModelVtable, g_orig);
+    return true;
+}

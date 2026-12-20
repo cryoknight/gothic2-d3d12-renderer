@@ -16,6 +16,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     void (*send)();
     bool (*waitAck)(DWORD ms);
     VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
+    uint8_t* (*modelSlot)(uint32_t frameSeq);          // Phase 1D: ModelInstance[], nodes, morph; null: no models
 };
 
 struct WorldDrawInfo {
@@ -38,6 +39,12 @@ bool WorldFrameEnabled();
 // Phase 1C: a static-mesh vob draw (fvf 0x112, not blended) whose pixels g2render drew this frame - the stream
 // must not draw it again. True only in a composited frame of the published world, for a (vob, visual) committed with
 // this frame's packet whose sent submeshes include one textured with surface.
+// Phase 1D: true when a draw issued inside this model's Render must not reach the stream: a composited frame of the
+// published world whose packet carried the model (drawn), the draw comes from one of the model's meshes g2render drew
+// (part: the mesh whose render issued it, CurrentStaticVisual), and it does not blend.
+struct ModelDrawStats { uint32_t dropped, kept; };   // solid model draws on composited frames since the last reset
+ModelDrawStats WorldFrameModelDrawStats(bool reset);
+bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends);   // surface: the bound texture's
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
 // not extract): this render's draws all stay on the stream.
@@ -46,6 +53,8 @@ void WorldFrameBspEnd();
 bool WorldFrameInWorldBsp();   // inside the published world's zCBspTree::Render now
 bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the engine world covers it)
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
+// Phase 1F [Look]: filmic tone curve on/off and exposure, sent with every packet (defaults: on, 1.0).
+void WorldFrameSetLook(bool filmic, float exposure);
 uint32_t WorldFrameComposites();
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)

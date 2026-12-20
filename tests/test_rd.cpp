@@ -13,6 +13,7 @@
 #include "vob_mesh.h"
 #include "texture_feed.h"
 #include "vob_probe.h"
+#include "model_frame.h"
 #include <string>
 #include <wchar.h>
 
@@ -432,6 +433,66 @@ static void test_unpublished_tree_does_not_composite() {
     CHECK(!WorldFrameLastComposited());
 }
 
+// Phase 1F: the packet carries the [Look] settings (filmic tone curve on by default, exposure 1).
+static void test_packet_carries_look() {
+    ResetFake(7, 7);
+    Clear(0xFF000000);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    const FramePacket& a = g_fp[g_fc.frameSeq % 3];
+    CHECK(a.look == 1 && a.exposure == 1.0f);
+    WorldFrameOnPresent();
+    WorldFrameSetLook(false, 1.5f);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    const FramePacket& b = g_fp[g_fc.frameSeq % 3];
+    CHECK(b.look == 0 && b.exposure == 1.5f);
+    WorldFrameOnPresent();
+    WorldFrameSetLook(true, 1.0f);
+}
+
+
+static std::vector<uint8_t> g_modelSlots[3];
+static uint8_t* FModelSlot(uint32_t seq) {
+    std::vector<uint8_t>& s = g_modelSlots[seq % 3];
+    if (s.empty()) s.resize((size_t)G2ModelSlotBytes());
+    return s.data();
+}
+static const WorldLinkOps kFakeModelOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, FModelSlot};
+static void test_packet_carries_models() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    CHECK(ModelFrameRecord(&model, set, w, node, 1, 0, 1));
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const ModelInstance* in = (const ModelInstance*)g_modelSlots[p.frameSeq % 3].data();
+    CHECK(p.modelCount == 1 && in[0].modelId == (uint32_t)(uintptr_t)&model && in[0].world[12] == 3);
+    CHECK(ModelFrameCovered(&model));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEndFrame(10);
+    WorldFrameForceStreamOnce();                          // a stream frame: g2render's models are not on screen
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw()));
+    CHECK(!ModelFrameCovered(&model));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -625,6 +686,131 @@ struct VobScene {
     }
     VobDraw Draw(const void* v) const { VobDraw d = {}; d.vob = v; d.visual = proto; d.worldPass = true; Identity(d.world); d.world[14] = 50; return d; }
 };
+// ---- Phase 1D Task 6: the stream's copies of g2render's models
+// One covered model whose soft skin is the scene's mesh (texture surface surfA). The engine's body draws carry no
+// mesh marker (its soft skins do not render through the hooked vtable slot), so a draw is matched by its bound surface.
+static uint8_t g_coverModel;
+static void CoverOneModel(VobScene& sc, bool engineSource) {
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(engineSource);
+    ModelMeshSet set = {};
+    set.skin[0] = (uint32_t)(uintptr_t)sc.proto; set.skinCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+}
+static void test_model_draws_dropped_when_composited() {
+    VobScene sc;
+    CoverOneModel(sc, true);
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));   // before the world draw: nothing composited yet
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameModelDrawStats(true);                                      // reset the counters
+    CHECK(WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));    // g2render drew it into this frame: the stream must not
+    static uint8_t other;
+    CHECK(!WorldFrameDropModelDraw(&other, &sc.surfA, false));          // a model g2render does not have this frame
+    {
+        const ModelDrawStats st = WorldFrameModelDrawStats(false);       // composited-frame model draws: 1 dropped, 1 kept
+        CHECK(st.dropped == 1);
+        CHECK(st.kept == 1);
+    }
+    CHECK(!WorldFrameDropModelDraw(nullptr, &sc.surfA, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    CoverOneModel(sc, false);                                 // [Models] Source=stream: every model stays on the stream
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_covered_model_marked_when_recording_fails() {
+    // final review 1: a model g2render drew from last frame's record keeps its draws dropped even if this frame's
+    // record fails (armour queued, nodes unreadable) - otherwise its body is drawn by both for a frame
+    VobScene sc;
+    CoverOneModel(sc, true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                    // the packet is committed: g2render draws it
+    static uint8_t other;
+    CHECK(ModelFrameShouldMark(&g_coverModel, false));
+    CHECK(ModelFrameShouldMark(&other, true));
+    CHECK(!ModelFrameShouldMark(&other, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_model_in_other_world_not_dropped() {
+    VobScene sc;
+    CoverOneModel(sc, true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameBspEnd();
+    WorldFrameBspBegin(false);                               // an inventory or preview world's pass
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_blended_model_submesh_kept() {
+    VobScene sc;
+    CoverOneModel(sc, true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, true));    // see-through parts (hair, effects) stay on the stream
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_model_swapped_texture_dropped() {   // a body drawn with the NPC's variant texture (surfB) is g2render's too
+    VobScene sc;
+    alignas(4) static uint8_t tex2[0x100];
+    VobScene::put(tex2, 0xD4, &sc.surfB);
+    TextureFeedTrack((uintptr_t)tex2);
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelMeshSet set = {};
+    set.skin[0] = (uint32_t)(uintptr_t)sc.proto; set.skinCount = 1;
+    set.texRemap[0][0] = (uint32_t)(uintptr_t)sc.tex; set.texRemap[0][1] = (uint32_t)(uintptr_t)tex2; set.texRemapCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameDropModelDraw(&g_coverModel, &sc.surfB, false));   // the swapped-in texture
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));  // the prototype's: replaced, so not what g2render drew
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_model_part_g2render_lacks_kept() {
+    VobScene sc;
+    CoverOneModel(sc, true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfB, false));   // the head's texture: not in g2render's parts, kept
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, nullptr, false));     // no texture bound
+    CHECK(WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
 static VobInstance g_slots[3][8];
 static VobInstance* FInstanceSlot(uint32_t seq) { return g_slots[seq % 3]; }
 static const WorldLinkOps kFakeVobOps = {FAlive, FControl, FNext, FSend, FWaitAck, FInstanceSlot};
@@ -726,6 +912,8 @@ int main() {
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
+    RUN(test_packet_carries_look);
+    RUN(test_packet_carries_models);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
@@ -736,6 +924,12 @@ int main() {
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);
+    RUN(test_model_draws_dropped_when_composited);
+    RUN(test_model_in_other_world_not_dropped);
+    RUN(test_covered_model_marked_when_recording_fails);
+    RUN(test_blended_model_submesh_kept);
+    RUN(test_model_part_g2render_lacks_kept);
+    RUN(test_model_swapped_texture_dropped);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

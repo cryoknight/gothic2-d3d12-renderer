@@ -50,6 +50,9 @@ bool VtableRttiName(const void* vtable, char* buf, size_t cap);
 // diagnostics (VobProbe): draw counts, the mesh dump, #vob rows. Called once at init.
 void VobProbeInstall(bool diagnostics);
 // d3d7 draw notification: counts draws inside the marker per (fvf, blend) and logs every 3600 frames.
+// Phase 1D: hooks the render slot of this visual's own vtable too (zCMeshSoftSkin shares zCProgMeshProto's Render but
+// has its own vtable), so its draws are marked with it. Only when the slot holds the same original Render; once per vtable.
+void VobProbeHookRenderOf(const void* visual);
 void VobProbeNoteDraw(uint32_t fvf, bool blend);
 void VobProbeOnFrame();
 // Writes system\gothic_d3d12_vobmesh.bin from the visuals rendered so far (once; also after 300 distinct visuals).

@@ -3,6 +3,9 @@
 #include "rd/renderer.h"
 #include "world_light.h"
 #include "vob_frame.h"
+#include "model_frame.h"
+static uint64_t g_modelSum = 0;   // models in the packets since the last frames line
+static uint32_t g_modelMax = 0;
 #include "frame_profile.h"
 #include "common.h"
 #include "g2_addresses.h"
@@ -15,7 +18,12 @@ VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? (VobInstance*)(blob + G2InstanceSlotOffset(size, frameSeq)) : nullptr;
 }
-const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot};
+uint8_t* LinkModelSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? blob + G2ModelSlotOffset(size, frameSeq) : nullptr;
+}
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -37,6 +45,8 @@ uint32_t g_composites = 0, g_misses = 0, g_frames = 0;
 float g_frameView[16];
 uint32_t g_texOp[2][2];            // last colour ops seen on vertex-lit / lightmapped world draws
 uint32_t g_texSrc[2][2];           // 1 material texture, 2 lightmap (FramePacket::texSrc)
+uint32_t g_look = 1;                // [Look] Tonemap (FramePacket::look bit 0)
+float g_exposure = 1.0f;            // [Look] Exposure
 uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
 bool g_inWorldBsp = false;          // between BspBegin(published) and its BspEnd
 bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
@@ -131,10 +141,19 @@ bool StartFrame(const WorldDrawInfo& d) {
     memcpy(p->texOp, g_texOp, sizeof(p->texOp));
     memcpy(p->texSrc, g_texSrc, sizeof(p->texSrc));
     p->alphaRef = g_alphaRef;
+    p->look = g_look;
+    p->exposure = g_exposure;
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
+    // Phase 1D: models with the pose of this frame (read again from the engine at commit)
+    uint8_t* ms = g_ops->modelSlot ? g_ops->modelSlot(seq) : nullptr;
+    p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
+                                          (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
+                       : 0;
+    g_modelSum += p->modelCount;
+    if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
@@ -196,18 +215,37 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
     return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
+static ModelDrawStats g_modelDraws = {};
+ModelDrawStats WorldFrameModelDrawStats(bool reset) {
+    const ModelDrawStats s = g_modelDraws;
+    if (reset) g_modelDraws = {};
+    return s;
+}
+bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends) {
+    if (!model || blends || !WorldFrameEnabled() || !g_bspIsWorld || g_frame != Frame::Composited || !ModelFrameEnabled()) return false;
+    const bool drop = surface && ModelFrameCoversSurface(model, surface);
+    ++(drop ? g_modelDraws.dropped : g_modelDraws.kept);
+    return drop;
+}
+
 void WorldFrameBspBegin(bool publishedWorld) {
     g_bspIsWorld = publishedWorld;
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
     VobFrameUncover();   // until this frame's packet commits its instances
+    ModelFrameUncover();
     if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
         Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals; g2render answer avg %.1f max %.1f ms, "
-            "done avg %.1f max %.1f ms", g_frames, g_composites, g_misses, g_lateSignals, g_timed ? g_ackSum / g_timed : 0.0, g_ackMax,
-            g_timed ? g_doneSum / g_timed : 0.0, g_doneMax);
+            "done avg %.1f max %.1f ms; models per packet avg %.1f max %u; model draws left to g2render %u, kept by the game %u",
+            g_frames, g_composites, g_misses, g_lateSignals,
+            g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
+            g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
+        g_modelDraws = {};
+        g_modelSum = 0;
+        g_modelMax = 0;
         g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;
         g_timed = 0;
         LightLogTables();
@@ -237,10 +275,11 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     g_texSrc[set][0] = d.texCoordIndex[0] == 1 ? 2 : 1;
     g_texSrc[set][1] = d.texCoordIndex[1] == 1 ? 2 : 1;
     VobFrameSetView(d.worldView);   // vob draws of this frame are moved to world space with it
+    ModelFrameSetView(d.worldView);
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
-    if (g_frame == Frame::Stream) VobFrameUncover();   // g2render's vobs are not on screen this frame
+    if (g_frame == Frame::Stream) { VobFrameUncover(); ModelFrameUncover(); }   // g2render's are not on screen
     return g_frame == Frame::Composited;
 }
 
@@ -250,4 +289,5 @@ void WorldFrameOnPresent() {
     g_released = rd::ReleaseWorldTargets();
 }
 
+void WorldFrameSetLook(bool filmic, float exposure) { g_look = filmic ? 1u : 0u; g_exposure = exposure > 0 ? exposure : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

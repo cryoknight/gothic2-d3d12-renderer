@@ -21,6 +21,10 @@
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "input_trace.h"
+#include "water_probe.h"
+#include "model_probe.h"
+#include "model_mesh.h"
+#include "model_frame.h"
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
@@ -32,6 +36,8 @@
 #include "world_light.h"
 #include <array>
 #include <vector>
+#include <deque>
+#include <array>
 
 static int g_fail = 0;
 #define CHECK(e) do { if (!(e)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #e); ++g_fail; } } while (0)
@@ -1478,6 +1484,53 @@ struct FakeMat {
         FakePolyWorld::put<uint32_t>(tex, 0x88, texFlags);
     }
 };
+static void test_material_water_info_reads_fake_material() {
+    FakeMat m("WATER_SEA", 2, 0);
+    FakePolyWorld::put<uint32_t>(m.m, 0x40, 5);        // matGroup WATER
+    FakePolyWorld::put<uint32_t>(m.m, 0x70, 0x4);      // texAniMap on
+    FakePolyWorld::put<uint32_t>(m.m, 0x7C, 2);        // wave mode
+    FakePolyWorld::put<float>(m.m, 0x80, 1.5f);
+    FakePolyWorld::put<float>(m.m, 0x84, 30.0f);
+    FakePolyWorld::put<float>(m.m, 0x88, 100.0f);
+    FakePolyWorld::put<float>(m.m, 0x94, 0.01f);
+    FakePolyWorld::put<float>(m.m, 0x98, -0.02f);
+    MaterialWaterInfo w;
+    CHECK(ReadMaterialWaterInfo(m.m, &w));
+    CHECK(w.matGroup == 5 && w.alphaFunc == 2 && w.flags == 0x4 && w.waveMode == 2);
+    CHECK(w.waveSpeed == 1.5f && w.waveMaxAmp == 30.0f && w.waveGrid == 100.0f);
+    CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
+    CHECK(!ReadMaterialWaterInfo(nullptr, &w));
+}
+static void test_faded_vob_left_to_stream() {
+    // final review 2: a model the engine draws see-through (ghosts, fades) must not also be drawn solid by g2render
+    alignas(4) uint8_t vob[0x120] = {};
+    CHECK(!VobFaded(vob));                                    // visual alpha off
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 0x4);            // zCVob flags: visual alpha on
+    FakePolyWorld::put<float>(vob, 0xCC, 0.5f);
+    CHECK(VobFaded(vob));
+    FakePolyWorld::put<float>(vob, 0xCC, 1.0f);               // on, but fully opaque: g2render may draw it
+    CHECK(!VobFaded(vob));
+    CHECK(!VobFaded(nullptr));
+}
+
+static void test_model_header_reads_fake_model() {
+    alignas(4) uint8_t model[0x200] = {}, vob[16] = {};
+    void* nodes[3] = {vob, vob, vob};
+    void* skins[1] = {vob};
+    FakePolyWorld::put<void*>(model, 0x60, vob);
+    FakePolyWorld::put<void*>(model, 0x70, nodes);  FakePolyWorld::put<int>(model, 0x74, 4); FakePolyWorld::put<int>(model, 0x78, 3);
+    FakePolyWorld::put<void*>(model, 0x7C, skins);  FakePolyWorld::put<int>(model, 0x80, 1); FakePolyWorld::put<int>(model, 0x84, 1);
+    FakePolyWorld::put<int>(model, 0xA0, 2);   // attached vobs: zCList-like count at the array's third dword
+    FakePolyWorld::put<float>(model, 0x128, 0.5f);
+    FakePolyWorld::put<float>(model, 0x12C, 1.1f);
+    ModelHeaderInfo h;
+    CHECK(ReadModelHeader(model, &h));
+    CHECK(h.homeVob == vob && h.nodeCount == 3 && h.softSkinCount == 1 && h.attachedCount == 2);
+    CHECK(h.nodes == (uintptr_t)nodes && h.softSkins == (uintptr_t)skins);
+    CHECK(h.fatness == 0.5f && h.scale == 1.1f);
+    CHECK(!ReadModelHeader(nullptr, &h));
+}
+
 struct FakeMesh {
     FakeVertex v[4] = {{{0, 0, 0}}, {{100, 0, 0}}, {{100, 0, 100}}, {{0, 0, 100}}};
     FakeFeature f[4] = {{{0, 1, 0}, 0xFF101010, 0, 0, 0}, {{0, 1, 0}, 0xFF202020, 0, 1, 0},
@@ -1486,10 +1539,19 @@ struct FakeMesh {
     std::vector<std::vector<uint8_t>> polys;
     std::vector<void*> list;
     alignas(4) uint8_t tree[0x60] = {};
+    std::deque<std::array<FakeVertex, 4>> moved;      // quads placed at an x offset (own vertices)
+    std::deque<std::array<void*, 4>> movedPtr;
     FakeMesh() { for (int i = 0; i < 4; ++i) { vp[i] = &v[i]; fp[i] = &f[i]; } }
-    void Add(FakeMat& mat, uint8_t n) {
+    void Add(FakeMat& mat, uint8_t n, float dx = 0) {
+        void** verts = vp;
+        if (dx != 0) {
+            moved.emplace_back();
+            movedPtr.emplace_back();
+            for (int i = 0; i < 4; ++i) { moved.back()[i] = v[i]; moved.back()[i].p[0] += dx; movedPtr.back()[i] = &moved.back()[i]; }
+            verts = movedPtr.back().data();
+        }
         polys.emplace_back(0x40, 0);
-        FakePolyWorld::put<void*>(polys.back().data(), 0x00, vp);
+        FakePolyWorld::put<void*>(polys.back().data(), 0x00, verts);
         FakePolyWorld::put<void*>(polys.back().data(), 0x18, mat.m);
         FakePolyWorld::put<void*>(polys.back().data(), 0x2C, fp);
         FakePolyWorld::put<uint8_t>(polys.back().data(), 0x30, n);
@@ -1557,6 +1619,75 @@ static void test_blended_and_portal_polys_skipped() {
     WorldHeader h = {};
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(h.vtxCount == 3 && h.matCount == 1);
+    const WorldSkips s = WorldExtractLastSkips();   // why each skipped polygon was left out (logged per world)
+    CHECK(s.blended == 1 && s.portal == 1 && s.occluder == 1);
+    CHECK(s.tooFew == 0 && s.noMaterial == 0 && s.unreadable == 0);
+}
+
+static void test_alpha_func_read_as_one_byte() {
+    // session 1D-levelchange: after a savegame reload the bytes after the blend func are not zero
+    // (NW_MISC_OLDSTONEPATH_01 read 0xFBB10101) - the func is the low byte, so these walls stay solid
+    FakeMat a("A", 1, 0);
+    FakePolyWorld::put<uint32_t>(a.m, 0x74, 0xFBB10101u);
+    FakeMesh mesh;
+    mesh.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);
+    CHECK(WorldExtractLastSkips().blended == 0);
+}
+
+static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
+static const WaterBody* Bodies(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WaterBody*)(b.data() + h.waterBodyOffset); }
+
+static void test_only_water_materials_extracted() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), glass("GLASS", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(a, 3); mesh.Add(water, 4); mesh.Add(glass, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);                    // the world itself is unchanged
+    CHECK(h.waterBodyCount == 1 && h.waterVtxCount == 4 && h.waterIdxCount == 6);
+    const WaterBody& b = Bodies(blob, h)[0];
+    CHECK(b.texId == (uint32_t)(uintptr_t)water.tex && b.firstIndex == 0 && b.indexCount == 6);
+    CHECK(b.level == 0 && b.waveAmp == 30.0f && b.kind == WATER_POND);   // 1 m across: a pond
+    const WaterVertex* wv = (const WaterVertex*)(blob.data() + h.waterVtxOffset);
+    const uint32_t* wi = (const uint32_t*)(blob.data() + h.waterIdxOffset);
+    for (int i = 0; i < 6; ++i) CHECK(wi[i] < 4);
+    CHECK(wv[2].pos[0] == 100 && wv[2].pos[2] == 100);
+}
+
+static void test_water_bodies_split_by_connectivity() {
+    FakeMat water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(water, 4); mesh.Add(water, 4, 100); mesh.Add(water, 4, 5000);   // two touching quads, one far away
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.waterBodyCount == 2);
+    if (h.waterBodyCount == 2) {
+        const WaterBody* b = Bodies(blob, h);
+        CHECK(b[0].indexCount + b[1].indexCount == 18);
+        CHECK((b[0].indexCount == 12) != (b[1].indexCount == 12));
+        CHECK(b[0].firstIndex + b[0].indexCount <= h.waterIdxCount && b[1].firstIndex + b[1].indexCount <= h.waterIdxCount);
+    }
+}
+
+static void test_water_region_tied_to_world_seq() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh mesh;
+    mesh.Add(a, 4); mesh.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    // the water lives inside the world blob, after the world's arrays, under the same header and worldSeq
+    CHECK(h.waterVtxOffset >= h.groupOffset && h.waterIdxOffset > h.waterVtxOffset && h.waterBodyOffset > h.waterIdxOffset);
+    CHECK(!memcmp(blob.data(), &h, sizeof(h)) && h.worldSeq != 0);
 }
 
 static void test_blob_too_small_fails_cleanly() {
@@ -1603,6 +1734,19 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+static void test_water_textures_tracked_at_publish() {
+    FakeMat a("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    FakeMesh w;
+    w.Add(a, 4); w.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(TextureFeedTrackedCount() == 2);   // the world's texture and the water's
+    WorldForget();
 }
 
 struct FakeSurf { uint32_t px[4]; };
@@ -2061,7 +2205,345 @@ static void test_mesh_record_from_fake_progmesh() {
     CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
 }
 
+
+// ---- Phase 1D Task 2: skinned mesh records
+struct FakeSkin : FakeProgMesh {   // the quad as a zCMeshSoftSkin: weight stream at +0xFC
+    std::vector<uint8_t> ws;
+    void Put(std::initializer_list<std::array<float, 5>> entries) {   // one position: {weight, x, y, z, node}
+        const int32_t n = (int32_t)entries.size();
+        ws.insert(ws.end(), (const uint8_t*)&n, (const uint8_t*)&n + 4);
+        for (const auto& e : entries) {
+            ws.insert(ws.end(), (const uint8_t*)&e[0], (const uint8_t*)&e[0] + 16);
+            ws.push_back((uint8_t)e[4]);
+        }
+    }
+    void Seal() { const uint32_t p = (uint32_t)(uintptr_t)ws.data(); memcpy(proto + 0xFC, &p, 4); }
+};
+
+static void test_skin_mesh_from_fake_softskin() {
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    s.Put({{1, 1, 2, 3, 0}});                                          // position 0
+    s.Put({{0.5f, 4, 5, 6, 0}, {0.5f, 7, 8, 9, 1}});                   // position 1
+    s.Put({{0.2f, 10, 0, 0, 0}, {0.3f, 20, 0, 0, 1}, {0.5f, 30, 0, 0, 2}});   // position 2
+    s.Put({{1, 0, 0, 0, 2}});                                          // position 3
+    s.Seal();
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    CHECK(v.size() == 4 && idx.size() == 6 && subs.size() == 1);
+    CHECK(subs[0].texId == (uint32_t)(uintptr_t)mat.tex && subs[0].indexCount == 6);
+    // wedge i uses position 3 - i
+    CHECK(v[3].weight[0] == 1.0f && v[3].node[0] == 0 && v[3].local[0][0] == 1 && v[3].local[0][2] == 3);
+    CHECK(v[3].weight[1] == 0.0f);
+    CHECK(v[2].weight[0] == 0.5f && v[2].weight[1] == 0.5f && v[2].local[1][0] == 7 && v[2].node[1] == 1);
+    CHECK(v[1].node[0] == 2 && v[1].weight[0] == 0.5f && v[1].local[0][0] == 30);   // largest weight first
+    CHECK(v[1].node[2] == 0 && fabsf(v[1].weight[2] - 0.2f) < 1e-6f);
+    CHECK(v[0].node[0] == 2 && v[0].uv[0] == 0.0f);
+    CHECK(idx[4] == 2 && idx[5] == 3);
+    s.ws.clear();                                                      // no stream: nothing to build
+    s.Seal();
+    memset(s.proto + 0xFC, 0, 4);
+    CHECK(!BuildSkinMesh(s.proto, &v, &idx, &subs));
+}
+
+static void test_skin_weights_over_four_renormalised() {
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    for (int p = 0; p < 3; ++p) s.Put({{1, 0, 0, 0, 0}});
+    s.Put({{0.05f, 0, 0, 0, 1}, {0.3f, 0, 0, 0, 2}, {0.1f, 0, 0, 0, 3}, {0.25f, 0, 0, 0, 4}, {0.2f, 0, 0, 0, 5}, {0.1f, 0, 0, 0, 6}});
+    s.Seal();
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    const SkinVertex& x = v[0];                                        // wedge 0 = position 3
+    CHECK(x.node[0] == 2 && x.node[1] == 4 && x.node[2] == 5);
+    CHECK(x.node[3] == 3 || x.node[3] == 6);
+    CHECK(fabsf(x.weight[0] + x.weight[1] + x.weight[2] + x.weight[3] - 1.0f) < 1e-5f);
+    CHECK(fabsf(x.weight[0] - 0.3f / 0.85f) < 1e-5f);
+}
+
+static void test_skin_normals_follow_solved_bind() {
+    // one node, bind = rotate 90 degrees about z then translate: local (x,y,z) -> bind (-y, x, z) + (5,0,0).
+    // A bind normal (1,0,0) is then (0,-1,0) in node space.
+    FakeSkin s;
+    FakeMat mat("BODY", 0, 0);
+    SetSubMaterial(s, mat.m);
+    const float loc[4][3] = {{0, 0, 0}, {0, -100, 0}, {100, -100, 0}, {0, 0, 50}};
+    for (int p = 0; p < 4; ++p) {
+        s.pos[p][0] = -loc[p][1] + 5; s.pos[p][1] = loc[p][0]; s.pos[p][2] = loc[p][2];
+        s.Put({{1, loc[p][0], loc[p][1], loc[p][2], 0}});
+    }
+    s.Seal();
+    const float n[3] = {1, 0, 0};
+    for (int w = 0; w < 4; ++w) memcpy(s.wedge[w] + pm::Wedge_Normal, n, 12);
+    std::vector<SkinVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildSkinMesh(s.proto, &v, &idx, &subs));
+    CHECK(fabsf(v[0].localNrm[0][0]) < 1e-4f && fabsf(v[0].localNrm[0][1] + 1.0f) < 1e-4f && fabsf(v[0].localNrm[0][2]) < 1e-4f);
+}
+
+
+// ---- Phase 1D Task 3: model mesh feed
+struct FakeRtti {   // a vtable whose RTTI names a class: vtable = &mem[1]
+    alignas(4) uint8_t td[48] = {};
+    alignas(4) uint32_t col[5] = {};
+    alignas(4) uint32_t mem[4] = {};
+    explicit FakeRtti(const char* name) {
+        memcpy(td + 8, name, strlen(name) + 1);
+        col[3] = (uint32_t)(uintptr_t)td;
+        mem[0] = (uint32_t)(uintptr_t)col;
+    }
+    uint32_t vt() const { return (uint32_t)(uintptr_t)&mem[1]; }
+};
+struct FakeModel {   // zCModel with 2 nodes (node 1 holds a rigid ProgMesh) and 1 soft skin
+    FakeRtti pmRtti{".?AVzCProgMeshProto@@"};
+    FakeMat mat{"BODY", 0, 0};
+    FakeSkin skin;
+    FakeProgMesh rigid;
+    alignas(4) uint8_t model[0x200] = {}, vob[0x100] = {};
+    alignas(4) uint8_t node[2][0x100] = {};
+    void* nodes[2] = {node[0], node[1]};
+    void* skins[1] = {skin.proto};
+    FakeModel() {
+        SetSubMaterial(skin, mat.m);
+        SetSubMaterial(rigid, mat.m);
+        for (int p = 0; p < 4; ++p) skin.Put({{1, 0, 0, 0, 0}});
+        skin.Seal();
+        const uint32_t vt = pmRtti.vt();
+        memcpy(rigid.proto, &vt, 4);
+        FakePolyWorld::put<void*>(node[1], 0x08, rigid.proto);
+        FakePolyWorld::put<void*>(node[1], 0x00, node[0]);
+        FakePolyWorld::put<void*>(model, 0x60, vob);
+        FakePolyWorld::put<void*>(model, 0x70, nodes); FakePolyWorld::put<int>(model, 0x78, 2);
+        FakePolyWorld::put<void*>(model, 0x7C, skins); FakePolyWorld::put<int>(model, 0x84, 1);
+        FakePolyWorld::put<float>(model, 0x12C, 1.0f);
+    }
+};
+
+static void test_ensure_sends_each_mesh_once() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 8192);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // queued, not in the ring yet
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.skinCount == 1 && set.skin[0] == (uint32_t)(uintptr_t)m.skin.proto);
+    CHECK(set.rigidCount == 1 && set.rigid[0].meshId == (uint32_t)(uintptr_t)m.rigid.proto && set.rigid[0].node == 1);
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    MeshFeedFlushTo(region.data());
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 2);
+    int skinned = 0;
+    for (const auto& r : recs) skinned += r.kind == MESH_SKINNED;
+    CHECK(skinned == 1);
+}
+
+static void test_changed_softskin_list_resends() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    FakeSkin armour;                                            // armour changed: another soft skin
+    SetSubMaterial(armour, m.mat.m);
+    for (int p = 0; p < 4; ++p) armour.Put({{1, 0, 0, 0, 1}});
+    armour.Seal();
+    m.skins[0] = armour.proto;
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // the new mesh is queued first
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set) && set.skin[0] == (uint32_t)(uintptr_t)armour.proto);
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 3 && recs.back().meshId == (uint32_t)(uintptr_t)armour.proto);
+}
+
+static void test_model_meshes_dropped_with_world() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    MeshFeedReset(6);                                           // another world
+    CHECK(!ModelFeedEnsure(m.model, 6, &set));
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 6, &set));
+    auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 4 && recs[2].worldSeq == 6 && recs[3].worldSeq == 6);
+    CHECK(!ModelFeedEnsure(m.model, 5, &set));                  // asked for a world that is not the current one
+}
+
+
+// ---- Phase 1D Task 4: per-frame model instances
+static ModelMeshSet OneSkin(uint32_t id) { ModelMeshSet s = {}; s.skin[0] = id; s.skinCount = 1; return s; }
+static std::vector<float> NodeMats(uint32_t n, float base) {   // node k: identity with translation (base + k, 0, 0)
+    std::vector<float> m(12 * n, 0.0f);
+    for (uint32_t k = 0; k < n; ++k) { m[12 * k + 0] = m[12 * k + 5] = m[12 * k + 10] = 1; m[12 * k + 3] = base + k; }
+    return m;
+}
+static void At(float w[16], float x, float y, float z) {
+    memset(w, 0, 64); w[0] = w[5] = w[10] = w[15] = 1; w[12] = x; w[13] = y; w[14] = z;
+}
+struct ModelSlot {
+    std::vector<ModelInstance> inst = std::vector<ModelInstance>(kG2MaxModels);
+    std::vector<float> nodes = std::vector<float>(12 * (size_t)kG2MaxNodes), morph = std::vector<float>(3 * (size_t)kG2MaxMorphVerts);
+    uint32_t Commit() { return ModelFrameCommit(inst.data(), nodes.data(), morph.data()); }
+};
+static void ModelFrameFresh() {
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelFrameSetPoseReader(nullptr);
+    float view[16];
+    At(view, 0, 0, 0);
+    ModelFrameSetView(view);
+}
+
+static void test_model_budget_overflow_leaves_rest_to_stream() {
+    ModelFrameFresh();
+    static uint8_t models[300];
+    const auto mats = NodeMats(3, 0);
+    float w[16];
+    At(w, 100, 0, 0);
+    for (int i = 0; i < 300; ++i) CHECK(ModelFrameRecord(&models[i], OneSkin(1000 + i), w, mats.data(), 3, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == kG2MaxModels);
+    CHECK(ModelFrameCovered(&models[0]) && ModelFrameCovered(&models[255]));
+    CHECK(!ModelFrameCovered(&models[256]) && !ModelFrameCovered(&models[299]));
+    ModelFrameUncover();
+    CHECK(!ModelFrameCovered(&models[0]));
+}
+
+static void test_model_texture_swaps_reach_the_instance() {   // the NPC's body variant replaces the prototype's texture
+    ModelFrameFresh();
+    static uint8_t a;
+    const auto ma = NodeMats(2, 0);
+    float w[16];
+    At(w, 1, 2, 3);
+    ModelMeshSet set = OneSkin(7);
+    set.texRemap[0][0] = 0x1000; set.texRemap[0][1] = 0x2000;
+    set.texRemap[1][0] = 0x1100; set.texRemap[1][1] = 0x2100;
+    set.texRemapCount = 2;
+    CHECK(ModelFrameRecord(&a, set, w, ma.data(), 2, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 1);
+    CHECK(s.inst[0].texRemapCount == 2);
+    CHECK(s.inst[0].texRemap[0][0] == 0x1000 && s.inst[0].texRemap[0][1] == 0x2000);
+    CHECK(s.inst[0].texRemap[1][0] == 0x1100 && s.inst[0].texRemap[1][1] == 0x2100);
+}
+
+static uint32_t ResolveSwap(uint32_t t) { return t == 10 ? 20 : t == 11 ? 11 : t == 12 ? 22 : t; }
+static void test_model_texture_swaps_from_resolver() {
+    ModelMeshSet set = {};
+    const std::vector<uint32_t> bases = {10, 11, 12, 10, 0};   // repeated and empty ids collapse
+    CHECK(ModelTextureSwaps(bases, &ResolveSwap, &set) == 2);
+    CHECK(set.texRemapCount == 2);
+    CHECK(set.texRemap[0][0] == 10 && set.texRemap[0][1] == 20);
+    CHECK(set.texRemap[1][0] == 12 && set.texRemap[1][1] == 22);
+    std::vector<uint32_t> many;
+    for (uint32_t i = 0; i < 20; ++i) many.push_back(12);
+    for (uint32_t i = 100; i < 120; ++i) many.push_back(i);
+    CHECK(ModelTextureSwaps(many, [](uint32_t t) { return t + 1000; }, &set) == 8);   // capped at kG2MaxModelTexRemap
+}
+
+static void test_node_matrices_packed_per_model() {
+    ModelFrameFresh();
+    static uint8_t a, b;
+    const auto ma = NodeMats(3, 10), mb = NodeMats(5, 20);
+    float w[16];
+    At(w, 1, 2, 3);
+    CHECK(ModelFrameRecord(&a, OneSkin(1), w, ma.data(), 3, 0.25f, 1.5f));
+    CHECK(ModelFrameRecord(&b, OneSkin(2), w, mb.data(), 5, 0, 1));
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 2);
+    CHECK(s.inst[0].firstNode == 0 && s.inst[0].nodeCount == 3 && s.inst[1].firstNode == 3 && s.inst[1].nodeCount == 5);
+    CHECK(s.nodes[12 * 2 + 3] == 12 && s.nodes[12 * 3 + 3] == 20 && s.nodes[12 * 7 + 3] == 24);
+    CHECK(s.inst[0].skin[0] == 1 && s.inst[0].skinCount == 1 && s.inst[0].world[13] == 2);
+    CHECK(s.inst[0].fatness == 0.25f && s.inst[0].scale == 1.5f && (s.inst[0].flags & MODEL_DRAWN));
+    CHECK(s.inst[0].modelId == (uint32_t)(uintptr_t)&a);
+}
+
+static void test_models_kept_known_off_screen() {
+    ModelFrameFresh();
+    static uint8_t near_, far_;
+    const auto m = NodeMats(2, 0);
+    float wn[16], wf[16];
+    At(wn, 1000, 0, 0);                                        // 10 m from the camera
+    At(wf, 5000, 0, 0);                                        // 50 m
+    ModelFrameRecord(&near_, OneSkin(1), wn, m.data(), 2, 0, 1);
+    ModelFrameRecord(&far_, OneSkin(2), wf, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    CHECK(s.Commit() == 2);
+    ModelFrameEndFrame(1000);                                  // neither rendered: behind the camera
+    CHECK(s.Commit() == 1);
+    CHECK(s.inst[0].modelId == (uint32_t)(uintptr_t)&near_ && !(s.inst[0].flags & MODEL_DRAWN));
+    CHECK(!ModelFrameCovered(&near_));                         // known, not drawn: the stream draws nothing anyway
+    ModelFrameEndFrame(1900);
+    CHECK(s.Commit() == 1);
+    ModelFrameEndFrame(2100);                                  // more than 2 s since it was last rendered
+    CHECK(s.Commit() == 0);
+}
+
+static void test_model_pose_read_at_commit() {
+    ModelFrameFresh();
+    static uint8_t a;
+    const auto m = NodeMats(2, 0);
+    float w[16];
+    At(w, 0, 0, 0);
+    ModelFrameRecord(&a, OneSkin(1), w, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelFrameSetPoseReader([](const void*, float world[16], std::vector<float>* nodes) {
+        At(world, 7, 0, 0);
+        *nodes = NodeMats(2, 40);
+        return true;
+    });
+    ModelSlot s;
+    CHECK(s.Commit() == 1 && s.inst[0].world[12] == 7 && s.nodes[3] == 40 && s.nodes[15] == 41);
+    ModelFrameSetPoseReader([](const void*, float*, std::vector<float>*) { return false; });   // gone: left out
+    CHECK(s.Commit() == 0);
+    ModelFrameSetPoseReader(nullptr);
+}
+
+static void test_node_matrices_composed_from_parents() {
+    alignas(4) uint8_t node[3][0x100] = {};
+    void* nodes[3] = {node[0], node[1], node[2]};
+    auto trafo = [&](int i, float tx, float ty) {   // engine 4x4 at +0x0C, column-vector: translation in column 3
+        float m[16] = {1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(node[i] + 0x0C, m, 64);
+    };
+    trafo(0, 1, 0); trafo(1, 10, 0); trafo(2, 0, 100);
+    FakePolyWorld::put<void*>(node[1], 0x00, node[0]);
+    FakePolyWorld::put<void*>(node[2], 0x00, node[1]);
+    alignas(4) uint8_t model[0x200] = {};
+    FakePolyWorld::put<void*>(model, 0x70, nodes); FakePolyWorld::put<int>(model, 0x78, 3);
+    std::vector<float> out;
+    CHECK(ReadModelNodes(model, &out) && out.size() == 36);
+    CHECK(out[3] == 1 && out[12 + 3] == 11 && out[24 + 3] == 11 && out[24 + 7] == 100);
+    alignas(4) uint8_t vob[0x100] = {};
+    const float vt[16] = {0, 0, 1, 5, 0, 1, 0, 6, -1, 0, 0, 7, 0, 0, 0, 1};
+    memcpy(vob + 0x3C, vt, 64);
+    float w[16];
+    CHECK(ReadVobWorld(vob, w));
+    CHECK(w[12] == 5 && w[13] == 6 && w[14] == 7 && w[2] == -1 && w[8] == 1);   // transposed
+}
+
 static void test_mesh_sent_once_per_world() {
+    TextureFeedReset();   // textures tracked by earlier tests point at their (gone) stack surfaces
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
     FakeProgMesh m;
@@ -2343,6 +2825,9 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
     // and may fault the camera item 3 times (disabled) depending on memory layout
+    RUN(test_model_header_reads_fake_model);
+    RUN(test_faded_vob_left_to_stream);
+    RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
     RUN(test_paths_from_module_dir);
@@ -2392,7 +2877,7 @@ int main() {
     RUN(test_diagonal_camera_cut_drops_the_hold);
     RUN(test_diagonal_no_camera_offset_when_strafing_alone);
     RUN(test_diagonal_camera_outputs_finite_on_bad_frames);
-    RUN(test_strafe_hidden_from_the_first_read);
+    RUN(test_strafe_hidden_from_the_first_read);
     RUN(test_strafe_filter_forgets_keys_after_focus_loss);
     RUN(test_input_forgets_held_keys);
     RUN(test_diagonal_starts_fresh_for_a_new_hero);
@@ -2426,6 +2911,10 @@ int main() {
     RUN(test_quad_becomes_two_triangles);
     RUN(test_materials_grouped);
     RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_alpha_func_read_as_one_byte);
+    RUN(test_only_water_materials_extracted);
+    RUN(test_water_bodies_split_by_connectivity);
+    RUN(test_water_region_tied_to_world_seq);
     RUN(test_blob_too_small_fails_cleanly);
     RUN(test_world_change_replaces_blob);
     RUN(test_texture_refill_resends);
@@ -2443,10 +2932,24 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);
     RUN(test_vtable_rtti_name);
     RUN(test_mesh_record_from_fake_progmesh);
+    RUN(test_skin_mesh_from_fake_softskin);
+    RUN(test_skin_weights_over_four_renormalised);
+    RUN(test_skin_normals_follow_solved_bind);
+    RUN(test_ensure_sends_each_mesh_once);
+    RUN(test_changed_softskin_list_resends);
+    RUN(test_model_meshes_dropped_with_world);
+    RUN(test_model_budget_overflow_leaves_rest_to_stream);
+    RUN(test_node_matrices_packed_per_model);
+    RUN(test_model_texture_swaps_reach_the_instance);
+    RUN(test_model_texture_swaps_from_resolver);
+    RUN(test_models_kept_known_off_screen);
+    RUN(test_model_pose_read_at_commit);
+    RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);

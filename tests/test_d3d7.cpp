@@ -948,6 +948,23 @@ static void test_background_wait_ends_on_quit_and_keeps_it() {
     while (!quit && PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) quit = m.message == WM_QUIT && m.wParam == 7;
     CHECK(quit);
 }
+// Phase 1D Task 7: a model draw's screen box for the snapshot's #model rows
+static void test_draw_screen_box() {
+    // 2 vertices (fvf XYZ|NORMAL|TEX1 = 32 bytes) at view x = -1 and +1, y 0, z 2; proj: x' = x, y' = y, w = z
+    float vb[2][8] = {{-1, 0, 2}, {1, 1, 2}};
+    const float wvp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0};
+    const float vp[4] = {0, 0, 100, 50};
+    float box[4] = {};
+    CHECK(DrawScreenBox((const uint8_t*)vb, 0x112, 2, wvp, vp, box));
+    CHECK(box[0] == 25 && box[2] == 75);                 // x/w = -0.5 .. 0.5 -> 25 .. 75
+    CHECK(box[1] == 12.5f && box[3] == 25);             // y/w = 0.5 .. 0 -> 12.5 .. 25 (screen y down)
+    vb[0][2] = vb[1][2] = -2;                            // behind the camera
+    CHECK(!DrawScreenBox((const uint8_t*)vb, 0x112, 2, wvp, vp, box));
+    float wide[2][8] = {{-100, 0, 1}, {100, 0, 1}};      // spills off screen: clamped to the viewport
+    CHECK(DrawScreenBox((const uint8_t*)wide, 0x112, 2, wvp, vp, box));
+    CHECK(box[0] == 0 && box[2] == 100);
+}
+
 static void test_pause_policy() {
     CHECK(ShouldPauseInBackground(true, true, false));    // was in front, another program is now
     CHECK(!ShouldPauseInBackground(true, false, false));  // startup: the launcher is in front
@@ -1041,6 +1058,7 @@ int main() {
     RUN(test_background_wait_returns_when_in_front);
     RUN(test_background_wait_ends_on_quit_and_keeps_it);
     RUN(test_pause_policy);
+    RUN(test_draw_screen_box);
     RUN(test_background_wait_handles_sent_messages_promptly);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;

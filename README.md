@@ -22,6 +22,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
 | `[World]` | `Source` | `engine` (default), `stream` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh, falling back to the game's draws for any frame it cannot deliver in time; `stream`: the game's draws only (as Phase 1A) |
 | `[Vobs]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: g2render also draws static objects (rocks, trees, furniture, items; Phase 1C) from the engine's meshes; `stream` leaves every object to the game's own draws |
+| `[Models]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: `engine` has g2render animate and draw characters and animals (Phase 1D) from the engine's skeletons and meshes; see-through parts and inventory previews stay with the game; `stream` leaves them all to the game |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
@@ -34,6 +35,10 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
 | `[Debug]` | `DrawOrigins` | `0` (default), `1` | log which engine code issues each draw, and write the level's world mesh to `gothic_d3d12_world.bin` (read it with `tools/world_dump.py`) |
 | `[Debug]` | `VobProbe` | `0` (default), `1` | Phase 1C probe: hook static-mesh rendering, log how objects are drawn and lit, write up to 300 object meshes to `gothic_d3d12_vobmesh.bin` (read it with `tools/vobmesh_dump.py`); snapshot pairs gain `#vob` rows in `-light.csv` |
+| `[Debug]` | `WaterProbe` | `0` (default), `1` | Phase 1F probe: at each world load, log every blended material the world leaves to the game (water and others): texture, material group, wave and flow values, polygon count, bounds; read-only |
+| `[Debug]` | `ModelProbe` | `0` (default), `1` | Phase 1D probe: hook skeletal model rendering, log each model type once (nodes, soft-skin meshes, which node fields hold visuals) and write up to 8 models before and after rendering to `gothic_d3d12_modeldump.bin` (read with `tools/modeldump.py`); read-only |
+| `[Look]` | `Tonemap` | `filmic` (default), `off` | Phase 1F: g2render renders in HDR and tonemaps its image with a filmic curve (unchanged below 85% brightness, highlights roll off); `off` clamps instead |
+| `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ### Gothic's own settings that matter (`system\Gothic.ini`)

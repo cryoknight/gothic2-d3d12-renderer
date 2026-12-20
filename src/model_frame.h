@@ -1,0 +1,49 @@
+// Phase 1D: the zCModels the engine renders, collected per frame and sent as model instances with the next packet.
+// Recorded in zCModel::Render (meshes, lights); at commit, the node matrices and vob transform are read again from
+// the engine so the pose is the one of the frame being drawn (the packet goes out before the models render).
+#pragma once
+#include <stdint.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+#include "model_mesh.h"
+
+void ModelFrameReset();
+void ModelFrameEnable(bool on);              // [Models] Source=engine
+bool ModelFrameEnabled();
+void ModelFrameSetView(const float view[16]);   // world -> camera of the current frame
+// Model space node matrices (3 rows of an engine 3x4 each) composed from each node's parent-relative trafo
+// (node+0x0C, parent at node+0x00). False when unreadable.
+bool ReadModelNodes(const void* model, std::vector<float>* nodes);
+// The engine's object -> world of a vob (vob+0x3C, column-vector) as a row-vector matrix.
+bool ReadVobWorld(const void* vob, float world[16]);
+// A model rendered this frame in the published world: its meshes (all sent), object -> world, node matrices.
+bool ModelFrameRecord(const void* model, const ModelMeshSet& set, const float world[16], const float* nodes, uint32_t nodeCount,
+                      float fatness, float scale);
+// The light state of a draw inside the model's Render (camera space, D3D7 as the engine set it); first draw wins.
+void ModelFrameNoteLights(const void* model, uint32_t ambient, const VobLight* lights, uint32_t numLights);
+// Present: this frame's records become the next packet's instances. Models within 30 m of the camera that were not
+// rendered stay known (not drawn) for 2 s with their last matrices.
+void ModelFrameEndFrame(double nowMs);
+// Fresh pose at commit: reads node matrices and world of a recorded model; null = use the recorded ones (tests).
+using ModelPoseReader = bool (*)(const void* model, float world[16], std::vector<float>* nodes);
+void ModelFrameSetPoseReader(ModelPoseReader r);
+// Writes the ready instances (drawn first) to slot, nodes and morph; returns the count. At most kG2MaxModels
+// instances and kG2MaxNodes node matrices: the rest stays on the stream.
+uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph);
+void ModelFrameUncover();
+bool ModelFrameCovered(const void* model);   // committed and drawn in the current packet
+// Push the draw marker for this render: recorded now, or drawn by g2render from the last record (final review 1).
+bool ModelFrameShouldMark(const void* model, bool recorded);
+// ... and part (a mesh whose render issues the draw: soft skin or rigid node visual) is one g2render drew for it
+bool ModelFrameCoversPart(const void* model, const void* part);
+// a draw of this model with this texture surface bound: one of the parts g2render drew has that texture
+// (the engine's soft-skin draws carry no mesh marker, so the bound texture tells the part)
+bool ModelFrameCoversSurface(const void* model, const void* surface);
+// The model whose Render is running (innermost), for the draws it issues; null outside model renders.
+void ModelMarkerPush(const void* model);
+void ModelMarkerPop();
+const void* CurrentModel();
+// the model's prototype name as recorded this session ("-" if unknown); snapshot rows only
+const char* ModelFrameName(const void* model);
+bool ModelFrameHasName(const void* model);
+void ModelFrameSetName(const void* model, const char* name);

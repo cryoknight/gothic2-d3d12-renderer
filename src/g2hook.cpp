@@ -16,6 +16,9 @@
 #include "focus_guard.h"
 #include "render_link.h"
 #include "vob_probe.h"
+#include "water_probe.h"
+#include "model_probe.h"
+#include "model_frame.h"
 #include "vob_frame.h"
 #include "world_frame.h"
 #include <string.h>
@@ -61,6 +64,12 @@ static void InitOnce() {
         engineWorld = false;
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
+    {   // [Look] (Phase 1F): Tonemap=filmic|off, Exposure (float, default 1.0)
+        char tm[16] = {}, ex[16] = {};
+        IniStr("Look", "Tonemap", "filmic", tm, sizeof(tm));
+        IniStr("Look", "Exposure", "1.0", ex, sizeof(ex));
+        WorldFrameSetLook(_stricmp(tm, "off") != 0, (float)atof(ex));
+    }
     char vobSource[16];
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
@@ -69,7 +78,15 @@ static void InitOnce() {
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));
     if (known) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0, diagonal);   // [Debug] DrawOrigins
+    char modelSource[16];   // Phase 1D: [Models] Source=engine - g2render draws characters and animals
+    IniStr("Models", "Source", "engine", modelSource, sizeof(modelSource));
+    const bool engineModels = engineWorld && _stricmp(modelSource, "engine") == 0;
+    ModelFrameEnable(engineModels);
+    Log("models: %s", engineModels ? "g2render draws characters and animals" : "the stream draws characters and animals");
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
+    WaterProbeEnable(IniInt("Debug", "WaterProbe", 0) != 0);
+    if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (engineModels || IniInt("Debug", "ModelProbe", 0) != 0))
+        ModelProbeInstall(IniInt("Debug", "ModelProbe", 0) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     G2HookInitWithChecksum(checksum);
 }
