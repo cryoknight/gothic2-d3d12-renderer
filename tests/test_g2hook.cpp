@@ -1612,6 +1612,20 @@ static void test_blended_and_portal_polys_skipped() {
     CHECK(s.tooFew == 0 && s.noMaterial == 0 && s.unreadable == 0);
 }
 
+static void test_alpha_func_read_as_one_byte() {
+    // session 1D-levelchange: after a savegame reload the bytes after the blend func are not zero
+    // (NW_MISC_OLDSTONEPATH_01 read 0xFBB10101) - the func is the low byte, so these walls stay solid
+    FakeMat a("A", 1, 0);
+    FakePolyWorld::put<uint32_t>(a.m, 0x74, 0xFBB10101u);
+    FakeMesh mesh;
+    mesh.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.vtxCount == 3 && h.matCount == 1);
+    CHECK(WorldExtractLastSkips().blended == 0);
+}
+
 static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
 static const WaterBody* Bodies(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WaterBody*)(b.data() + h.waterBodyOffset); }
 
@@ -2884,6 +2898,7 @@ int main() {
     RUN(test_quad_becomes_two_triangles);
     RUN(test_materials_grouped);
     RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_alpha_func_read_as_one_byte);
     RUN(test_only_water_materials_extracted);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);

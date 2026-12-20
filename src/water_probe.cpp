@@ -21,7 +21,7 @@ bool ReadMaterialWaterInfo(const void* mat, MaterialWaterInfo* out) {
     __try {
         out->matGroup = At<uint32_t>(mat, Mat_Group);
         out->flags = At<uint32_t>(mat, Mat_Flags);
-        out->alphaFunc = At<uint32_t>(mat, Mat_AlphaFunc);
+        out->alphaFunc = At<uint8_t>(mat, Mat_AlphaFunc);
         out->waveMode = At<uint32_t>(mat, Mat_WaveMode);
         out->waveSpeed = At<float>(mat, Mat_WaveSpeed);
         out->waveMaxAmp = At<float>(mat, Mat_WaveAmp);

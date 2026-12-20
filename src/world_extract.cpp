@@ -58,7 +58,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
         out->m.texId = At<uint32_t>((void*)mat, Mat_Texture);
         out->m.color = At<uint32_t>((void*)mat, Mat_Color);
         out->m.flags = At<uint32_t>((void*)mat, Mat_Flags);
-        alphaFunc = At<uint32_t>((void*)mat, Mat_AlphaFunc);
+        alphaFunc = At<uint8_t>((void*)mat, Mat_AlphaFunc);   // one byte: the next bytes are other fields
         if (out->m.texId) texFlags = At<uint32_t>((void*)(uintptr_t)out->m.texId, Tex_Flags);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     char* name = out->name;

@@ -27,7 +27,7 @@ bool ReadMat(uintptr_t m, MatRec* r) {
         r->tex = At<uint32_t>((void*)m, Mat_Texture);
         r->color = At<uint32_t>((void*)m, Mat_Color);
         r->flags = At<uint32_t>((void*)m, Mat_Flags);
-        r->alphaFunc = At<uint32_t>((void*)m, Mat_AlphaFunc);
+        r->alphaFunc = At<uint8_t>((void*)m, Mat_AlphaFunc);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     ReadZString((const uint8_t*)m + Obj_Name, r->name, sizeof(r->name));
     if (r->tex) ReadZString((const uint8_t*)(uintptr_t)r->tex + Obj_Name, r->texName, sizeof(r->texName));
