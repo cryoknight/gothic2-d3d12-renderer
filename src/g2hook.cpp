@@ -79,7 +79,7 @@ static void InitOnce() {
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));
     if (known) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0, diagonal);   // [Debug] DrawOrigins
     char modelSource[16];   // Phase 1D: [Models] Source=engine - g2render draws characters and animals
-    IniStr("Models", "Source", "stream", modelSource, sizeof(modelSource));
+    IniStr("Models", "Source", "engine", modelSource, sizeof(modelSource));
     const bool engineModels = engineWorld && _stricmp(modelSource, "engine") == 0;
     ModelFrameEnable(engineModels);
     Log("models: %s", engineModels ? "g2render draws characters and animals" : "the stream draws characters and animals");
