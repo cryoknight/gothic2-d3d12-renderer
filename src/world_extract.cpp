@@ -3,6 +3,8 @@
 #include <string.h>
 #include <math.h>
 #include <unordered_map>
+#include <algorithm>
+#include <string>
 #include <vector>
 #include "world_extract.h"
 #include "world_light.h"
@@ -44,10 +46,12 @@ bool ReadPtr(uintptr_t list, int i, uintptr_t* out) {
 
 constexpr size_t Mat_Group = 0x40;
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
-struct MatInfo { bool skip, water; WorldMaterial m; };
+enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
+struct MatInfo { bool skip, water; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; };
+WorldSkips g_lastSkips = {};
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
-    if (!mat) { out->skip = true; return true; }
+    if (!mat) { out->skip = true; out->why = NoMaterial; return true; }
     uint32_t alphaFunc = 0, texFlags = 0, group = 0;
     __try {
         group = At<uint32_t>((void*)mat, Mat_Group);
@@ -57,12 +61,14 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
         alphaFunc = At<uint32_t>((void*)mat, Mat_AlphaFunc);
         if (out->m.texId) texFlags = At<uint32_t>((void*)(uintptr_t)out->m.texId, Tex_Flags);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    char name[32];
-    ReadZString((const uint8_t*)mat + Obj_Name, name, sizeof(name));
+    char* name = out->name;
+    ReadZString((const uint8_t*)mat + Obj_Name, name, sizeof(out->name));
+    out->alphaFunc = alphaFunc;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
     out->water = out->skip && alphaFunc > 1 && group == MatGroup_Water;   // drawn by g2render's water pass
+    out->why = !out->skip ? Keep : (name[0] == 'P' && name[1] == ':') ? Portal : alphaFunc > 1 ? Blended : Occluder;
     out->m.alphaMode = (texFlags & TexFlag_HasAlpha) ? WORLD_ALPHA_TEST : WORLD_OPAQUE;
     return true;
 }
@@ -143,6 +149,8 @@ bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip) {
     return true;
 }
 
+WorldSkips WorldExtractLastSkips() { return g_lastSkips; }
+
 bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     uintptr_t list = 0;
     int n = 0;
@@ -158,6 +166,9 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
+    WorldSkips why = {};
+    struct SkipMat { uint32_t polys; uint32_t alphaFunc; SkipWhy why; std::string name; };
+    std::unordered_map<uintptr_t, SkipMat> skipMats;   // the log names the materials that skip the most polygons
     WaterBuild water;
     struct Blend { uint32_t polys = 0; float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f}; };
     std::unordered_map<uintptr_t, Blend> blended;   // [Debug] WaterProbe: skipped blended materials
@@ -165,13 +176,14 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     for (int i = 0; i < n; ++i) {
         uintptr_t pp = 0;
         if (!ReadPtr(list, i, &pp) || !pp || !ReadWorldPoly((const void*)pp, &wp)) { ++bad; continue; }
-        if (wp.n < 3) { ++skipped; continue; }
+        if (wp.n < 3) { ++skipped; ++why.tooFew; continue; }
         auto it = matSlot.find(wp.material);
         int slot;
         if (it != matSlot.end()) slot = it->second;
         else {
             MatInfo mi;
-            if (!ReadMatInfo(wp.material, &mi)) mi.skip = true;
+            if (!ReadMatInfo(wp.material, &mi)) { memset(&mi, 0, sizeof(mi)); mi.skip = true; mi.why = Unreadable; }
+            if (mi.skip && !mi.water) skipMats[wp.material] = {0, mi.alphaFunc, mi.why, mi.name};
             slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
             if (!mi.skip) mats.push_back(mi.m);
             matSlot[wp.material] = slot;
@@ -190,6 +202,15 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         }
         if (slot < 0) {
             ++skipped;
+            SkipMat& sm = skipMats[wp.material];
+            ++sm.polys;
+            switch (sm.why) {
+                case NoMaterial: ++why.noMaterial; break;
+                case Unreadable: ++why.unreadable; break;
+                case Blended: ++why.blended; break;
+                case Portal: ++why.portal; break;
+                default: ++why.occluder; break;
+            }
             if (WaterProbeEnabled()) {
                 Blend& b = blended[wp.material];
                 ++b.polys;
@@ -312,6 +333,18 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     *out = h;
     Log("world: extracted %u polygons (%u unreadable, %u skipped, %u changed): %u vertices, %u indices, %u materials, %u groups, %llu MB",
         (unsigned)polys.size(), bad, skipped, lost, h.vtxCount, h.idxCount, h.matCount, h.groupCount, (unsigned long long)(at >> 20));
+    g_lastSkips = why;
+    Log("world: skipped polygons: %u under 3 vertices, %u without material, %u unreadable material, %u blended, %u portals, %u occluders",
+        why.tooFew, why.noMaterial, why.unreadable, why.blended, why.portal, why.occluder);
+    {
+        std::vector<const SkipMat*> top;
+        for (auto& kv : skipMats) if (kv.second.polys) top.push_back(&kv.second);
+        std::sort(top.begin(), top.end(), [](const SkipMat* a, const SkipMat* b) { return a->polys > b->polys; });
+        for (size_t k = 0; k < top.size() && k < 8; ++k)
+            Log("  %6u polygons: %s (alphaFunc %u, %s)", top[k]->polys, top[k]->name.c_str(), top[k]->alphaFunc,
+                top[k]->why == Blended ? "blended" : top[k]->why == Portal ? "portal" : top[k]->why == Occluder ? "occluder" :
+                top[k]->why == Unreadable ? "unreadable" : "no material");
+    }
     return true;
 }
 

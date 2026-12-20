@@ -22,4 +22,6 @@ bool WorldOnBspRender(void* bspTree);
 void WorldForget();
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
+struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };
+WorldSkips WorldExtractLastSkips();   // the last WorldExtract's skipped polygons by reason
 bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip);

@@ -1607,6 +1607,9 @@ static void test_blended_and_portal_polys_skipped() {
     WorldHeader h = {};
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(h.vtxCount == 3 && h.matCount == 1);
+    const WorldSkips s = WorldExtractLastSkips();   // why each skipped polygon was left out (logged per world)
+    CHECK(s.blended == 1 && s.portal == 1 && s.occluder == 1);
+    CHECK(s.tooFew == 0 && s.noMaterial == 0 && s.unreadable == 0);
 }
 
 static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
