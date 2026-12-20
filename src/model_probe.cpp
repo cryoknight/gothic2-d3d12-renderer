@@ -14,6 +14,8 @@
 #include "model_frame.h"
 #include "vob_mesh.h"
 #include "texture_feed.h"
+#include "probe1e.h"
+#include <unordered_map>
 
 namespace {
 // zCModel (reference offsets): homeVob 0x60, modelProtoList zCArray 0x64, nodeList zCArray 0x70, meshSoftSkinList
@@ -223,6 +225,69 @@ bool RecordModel(const void* model) {
     return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
 }
 
+// Phase 1E Task 1: the head (zCMorphMesh on a node): where its current positions live and how often they change,
+// and which texture it shows. Up to 6 models, 120 renders each, one summary line per model.
+uint32_t Checksum(const void* progMesh, uint32_t* numPos) {
+    ProgMeshView pv;
+    *numPos = 0;
+    if (!progMesh || !ReadProgMesh(progMesh, &pv)) return 0;
+    *numPos = pv.numPos;
+    uint32_t h = 2166136261u;
+    std::vector<uint8_t> b;
+    CopyUpTo(pv.pos, &b, (size_t)pv.numPos * 12);
+    for (uint8_t c : b) h = (h ^ c) * 16777619u;
+    return h;
+}
+void ProbeHead(const void* model) {
+    struct Track { uint32_t renders, protoChanged, mmChanged, lastProto, lastMm; };
+    static std::unordered_map<const void*, Track> tracks;
+    auto it = tracks.find(model);
+    if (it == tracks.end() && tracks.size() >= 6) return;
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h)) return;
+    uintptr_t morph = 0;
+    for (uint32_t n = 0; n < h.nodeCount && n < 256 && !morph; ++n) {
+        uintptr_t node = 0, visual = 0, vt = 0;
+        if (!Copy((const uint8_t*)h.nodes + 4 * n, &node, 4) || !node) continue;
+        if (!Copy((const uint8_t*)node + 0x08, &visual, 4) || !visual) continue;
+        if (Copy((const void*)visual, &vt, 4) && vt == kMorphVtable) morph = visual;
+    }
+    if (!morph) return;
+    uintptr_t proto = 0, mm = 0;
+    Copy((const uint8_t*)morph + 0x34, &proto, 4);
+    Copy((const uint8_t*)morph + 0x38, &mm, 4);
+    uint32_t np = 0, nm = 0;
+    const uint32_t cp = Checksum((const void*)proto, &np), cm = Checksum((const void*)mm, &nm);
+    char name[64] = {};
+    ProtoName(model, name, sizeof(name));
+    if (it == tracks.end()) {
+        char rp[64] = "?", rm[64] = "?";
+        uintptr_t vt = 0;
+        if (proto && Copy((const void*)proto, &vt, 4)) VtableRttiName((const void*)vt, rp, sizeof(rp));
+        if (mm && Copy((const void*)mm, &vt, 4)) VtableRttiName((const void*)vt, rm, sizeof(rm));
+        uintptr_t mat = 0, tex = 0;
+        ProgMeshView pv;
+        if (proto && ReadProgMesh((const void*)proto, &pv) && pv.numSub) mat = pv.sub[0].material;
+        if (mat) Copy((const uint8_t*)mat + 0x34, &tex, 4);
+        char tn[64] = "";
+        if (tex) ReadZString((const uint8_t*)tex + 0x10, tn, sizeof(tn));
+        const uint32_t ani = tex ? AniTexture((uint32_t)tex) : 0;
+        Log("probe1e: head %s model %p morph %p +0x34 %p %s (%u positions) +0x38 %p %s (%u positions) material %p "
+            "texture %p %s surface %p shown frame %p surface %p", name, model, (void*)morph, (void*)proto, rp, np, (void*)mm, rm,
+            nm, (void*)mat, (void*)tex, tn, TextureSurface(tex), (void*)(uintptr_t)ani, TextureSurface(ani));
+        tracks[model] = {1, 0, 0, cp, cm};
+        return;
+    }
+    Track& t = it->second;
+    if (t.renders >= 120) return;
+    if (cp != t.lastProto) ++t.protoChanged;
+    if (cm != t.lastMm) ++t.mmChanged;
+    t.lastProto = cp; t.lastMm = cm;
+    if (++t.renders == 120)
+        Log("probe1e: head %s model %p: +0x34 positions changed in %u of 119 renders, +0x38 in %u", name, model,
+            t.protoChanged, t.mmChanged);
+}
+
 using RenderFn = int(__fastcall*)(void* self, void* edx, void* ctx);
 int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     ++g_renders;
@@ -232,6 +297,7 @@ int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     if (mark) ModelMarkerPush(self);
     const int r = ((RenderFn)g_orig)(self, edx, ctx);
     if (mark) ModelMarkerPop();
+    if (Probe1EEnabled()) ProbeHead(self);
     if (g_diag) Diagnose(self, true);
     return r;
 }

@@ -16,6 +16,7 @@
 #include "focus_guard.h"
 #include "render_link.h"
 #include "vob_probe.h"
+#include "probe1e.h"
 #include "water_probe.h"
 #include "model_probe.h"
 #include "model_frame.h"
@@ -85,6 +86,7 @@ static void InitOnce() {
     Log("models: %s", engineModels ? "g2render draws characters and animals" : "the stream draws characters and animals");
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;
     WaterProbeEnable(IniInt("Debug", "WaterProbe", 0) != 0);
+    Probe1EEnable(IniInt("Debug", "Probe1E", 0) != 0);   // Phase 1E Task 1
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (engineModels || IniInt("Debug", "ModelProbe", 0) != 0))
         ModelProbeInstall(IniInt("Debug", "ModelProbe", 0) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);

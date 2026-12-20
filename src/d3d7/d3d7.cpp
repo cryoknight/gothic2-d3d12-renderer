@@ -3,6 +3,7 @@
 #include "world_frame.h"
 #include "world_light.h"
 #include "vob_probe.h"
+#include "probe1e.h"
 #include "vob_frame.h"
 #include "model_frame.h"
 #include "snapshot.h"
@@ -522,12 +523,23 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 LightDumpLine(row);
             }
         }
+        if (!drop && !blends && Probe1EEnabled()) {   // Phase 1E Task 1: which model draws stay with the game
+            bool ident = true;
+            const float* w = &world._11;
+            for (int i = 0; i < 16 && ident; ++i) ident = w[i] == ((i % 5) == 0 ? 1.0f : 0.0f);
+            Probe1EModelKept(cm, ModelFrameName(cm), tex[0] ? (const void*)tex[0]->S7() : nullptr, fvf, nv, ident);
+        }
         if (drop) return D3D_OK;
     }
     if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
         VobProbeNoteDraw(fvf, blends);
+        if (Probe1EEnabled() && !blends) {   // Phase 1E Task 1
+            const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+            Probe1EStaticDraw(CurrentStaticVob(), CurrentStaticVisual(), fvf, v, nv, &world._11,
+                              CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp(), vpf, &proj._11);
+        }
         if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
             ProfileScope prof(kProfVobNote);
             VobDraw vd = {};

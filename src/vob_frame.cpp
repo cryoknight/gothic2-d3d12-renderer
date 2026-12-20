@@ -75,6 +75,15 @@ void VobFrameSetView(const float view[16]) {
     g_haveView = true;
 }
 
+bool ReadVobWind(const void* vob, uint32_t* mode, float* strength) {
+    if (!vob || !mode || !strength) return false;
+    __try {
+        *mode = *(const uint32_t*)((const uint8_t*)vob + 0xD4);
+        *strength = *(const float*)((const uint8_t*)vob + 0xD8);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 static bool OwnsVisual(const void* vob, const void* visual) {
     if (!vob) return false;
     __try { return *(const void* const*)((const uint8_t*)vob + kVobVisualOffset) == visual; }

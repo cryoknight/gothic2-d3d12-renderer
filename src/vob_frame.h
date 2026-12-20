@@ -32,3 +32,5 @@ void VobFrameUncover();                     // this frame is not composited: g2r
 bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId);
 bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface);   // by the bound surface
 constexpr size_t kVobVisualOffset = 0xC8;   // zCVob::visual (zCVob::GetVisual at 0x616B20: mov eax, [ecx+0C8h])
+// zCVob wind animation (reference values: windAniMode +0xD4, windAniModeStrength +0xD8); fault-safe, null -> false.
+bool ReadVobWind(const void* vob, uint32_t* mode, float* strength);

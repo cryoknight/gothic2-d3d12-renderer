@@ -1501,6 +1501,17 @@ static void test_material_water_info_reads_fake_material() {
     CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
     CHECK(!ReadMaterialWaterInfo(nullptr, &w));
 }
+static void test_vob_wind_reads_fake_vob() {
+    alignas(4) uint8_t vob[0x120] = {};
+    FakePolyWorld::put<uint32_t>(vob, 0xD4, 2);
+    FakePolyWorld::put<float>(vob, 0xD8, 0.75f);
+    uint32_t mode = 0;
+    float strength = 0;
+    CHECK(ReadVobWind(vob, &mode, &strength));
+    CHECK(mode == 2 && strength == 0.75f);
+    CHECK(!ReadVobWind(nullptr, &mode, &strength));
+}
+
 static void test_faded_vob_left_to_stream() {
     // final review 2: a model the engine draws see-through (ghosts, fades) must not also be drawn solid by g2render
     alignas(4) uint8_t vob[0x120] = {};
@@ -2827,6 +2838,7 @@ int main() {
     // and may fault the camera item 3 times (disabled) depending on memory layout
     RUN(test_model_header_reads_fake_model);
     RUN(test_faded_vob_left_to_stream);
+    RUN(test_vob_wind_reads_fake_vob);
     RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
