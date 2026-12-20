@@ -10,5 +10,7 @@ struct ModelHeaderInfo {
 };
 // Fault-safe read of a zCModel (reference offsets, verified by the probe). False for null or unreadable memory.
 bool ReadModelHeader(const void* model, ModelHeaderInfo* out);
+// The engine draws this vob see-through (visual alpha on and below 1): its model stays on the stream.
+bool VobFaded(const void* vob);
 // Hooks zCModel::Render (vtable slot 4) after checking the vtable's RTTI name; diagnostics: log and dump models.
 bool ModelProbeInstall(bool diagnostics);

@@ -267,6 +267,7 @@ bool ModelFrameCoversSurface(const void* model, const void* surface) {
     return false;
 }
 bool ModelFrameCovered(const void* model) { return g_covered.count(model) != 0; }
+bool ModelFrameShouldMark(const void* model, bool recorded) { return recorded || ModelFrameCovered(model); }
 bool ModelFrameCoversPart(const void* model, const void* part) {
     auto it = g_covered.find(model);
     return it != g_covered.end() && part && it->second.count((uint32_t)(uintptr_t)part) != 0;

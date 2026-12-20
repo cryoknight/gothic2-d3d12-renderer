@@ -19,7 +19,7 @@ cbuffer Instance : register(b1) {
     row_major float4x4 world;   // model space -> world
     uint4 info;                 // x ambient, y light count, z alpha reference
     Light lights[8];
-    uint4 model;                // x first node, y first morph position, z morph positions this frame (0: use the mesh's)
+    uint4 model;                // x first node, y first morph position, z morph positions this frame (0: use the mesh's), w node count
     float4 shape;               // x fatness, y scale
 };
 StructuredBuffer<float4> nodes : register(t2);
@@ -35,7 +35,7 @@ struct VOut {
 };
 
 float3 NodeXform(uint n, float3 p, float w) {
-    const uint b = (model.x + n) * 3;
+    const uint b = (model.x + min(n, model.w - 1)) * 3;   // root SRV: never read past this model's nodes
     const float4 q = float4(p, w);
     return float3(dot(nodes[b], q), dot(nodes[b + 1], q), dot(nodes[b + 2], q));
 }

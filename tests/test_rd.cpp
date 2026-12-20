@@ -729,6 +729,22 @@ static void test_model_draws_dropped_when_composited() {
     WorldFrameOnPresent();
     WorldFrameInstall(nullptr, 0);
 }
+static void test_covered_model_marked_when_recording_fails() {
+    // final review 1: a model g2render drew from last frame's record keeps its draws dropped even if this frame's
+    // record fails (armour queued, nodes unreadable) - otherwise its body is drawn by both for a frame
+    VobScene sc;
+    CoverOneModel(sc, true);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));                    // the packet is committed: g2render draws it
+    static uint8_t other;
+    CHECK(ModelFrameShouldMark(&g_coverModel, false));
+    CHECK(ModelFrameShouldMark(&other, true));
+    CHECK(!ModelFrameShouldMark(&other, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_in_other_world_not_dropped() {
     VobScene sc;
     CoverOneModel(sc, true);
@@ -910,6 +926,7 @@ int main() {
     RUN(test_in_world_bsp_only_inside_published_pass);
     RUN(test_model_draws_dropped_when_composited);
     RUN(test_model_in_other_world_not_dropped);
+    RUN(test_covered_model_marked_when_recording_fails);
     RUN(test_blended_model_submesh_kept);
     RUN(test_model_part_g2render_lacks_kept);
     RUN(test_model_swapped_texture_dropped);

@@ -32,6 +32,8 @@ void ModelFrameSetPoseReader(ModelPoseReader r);
 uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph);
 void ModelFrameUncover();
 bool ModelFrameCovered(const void* model);   // committed and drawn in the current packet
+// Push the draw marker for this render: recorded now, or drawn by g2render from the last record (final review 1).
+bool ModelFrameShouldMark(const void* model, bool recorded);
 // ... and part (a mesh whose render issues the draw: soft skin or rigid node visual) is one g2render drew for it
 bool ModelFrameCoversPart(const void* model, const void* part);
 // a draw of this model with this texture surface bound: one of the parts g2render drew has that texture

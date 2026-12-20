@@ -573,6 +573,17 @@ static void test_skin_single_node_moves_with_node() {
     CHECK(q.x == 13 && q.y == 20 && q.z == 30);
 }
 
+static void test_model_constants_carry_node_count() {
+    // final review 4: the shader clamps node indices to the model's own nodes (root SRV reads are not bounds-checked)
+    ModelInstance m = {};
+    m.firstNode = 40; m.nodeCount = 17; m.firstMorphVert = 5; m.morphVertCount = 10;
+    uint32_t c[4] = {};
+    g2r::ModelConstants(m, 100, c);
+    CHECK(c[0] == 40 && c[1] == 5 && c[2] == 10 && c[3] == 17);
+    g2r::ModelConstants(m, 12, c);                                 // morph range past the frame's: use the mesh's
+    CHECK(c[2] == 0);
+}
+
 static void test_skin_blend_of_two_nodes() {
     PutSkinQuad(0x9102, 71, 0x6101, {{0, 0.5f}, {1, 0.5f}});
     ModelSlotBuf s;
@@ -688,6 +699,7 @@ int main() {
     RUN(test_vob_alpha_test_uses_reference);
     RUN(test_vobs_occluded_by_world_depth);
     RUN(test_skin_single_node_moves_with_node);
+    RUN(test_model_constants_carry_node_count);
     RUN(test_skin_blend_of_two_nodes);
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);

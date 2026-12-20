@@ -1501,6 +1501,18 @@ static void test_material_water_info_reads_fake_material() {
     CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
     CHECK(!ReadMaterialWaterInfo(nullptr, &w));
 }
+static void test_faded_vob_left_to_stream() {
+    // final review 2: a model the engine draws see-through (ghosts, fades) must not also be drawn solid by g2render
+    alignas(4) uint8_t vob[0x120] = {};
+    CHECK(!VobFaded(vob));                                    // visual alpha off
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 0x4);            // zCVob flags: visual alpha on
+    FakePolyWorld::put<float>(vob, 0xCC, 0.5f);
+    CHECK(VobFaded(vob));
+    FakePolyWorld::put<float>(vob, 0xCC, 1.0f);               // on, but fully opaque: g2render may draw it
+    CHECK(!VobFaded(vob));
+    CHECK(!VobFaded(nullptr));
+}
+
 static void test_model_header_reads_fake_model() {
     alignas(4) uint8_t model[0x200] = {}, vob[16] = {};
     void* nodes[3] = {vob, vob, vob};
@@ -2814,6 +2826,7 @@ int main() {
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
     // and may fault the camera item 3 times (disabled) depending on memory layout
     RUN(test_model_header_reads_fake_model);
+    RUN(test_faded_vob_left_to_stream);
     RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);

@@ -208,7 +208,7 @@ bool ModelSwaps(const void* model, ModelMeshSet* set) {
 bool RecordModel(const void* model) {
     if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
     ModelHeaderInfo h;
-    if (!ReadModelHeader(model, &h) || !h.homeVob) return false;
+    if (!ReadModelHeader(model, &h) || !h.homeVob || VobFaded(h.homeVob)) return false;   // see-through: the stream
     ModelMeshSet set;
     if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
     if (!ModelSwaps(model, &set)) return false;                            // its body variant is not in g2render yet
@@ -228,9 +228,10 @@ int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     ++g_renders;
     if (g_diag) Diagnose(self, false);
     const bool rec = ModelFrameEnabled() && RecordModel(self);
-    if (rec) ModelMarkerPush(self);
+    const bool mark = ModelFrameEnabled() && ModelFrameShouldMark(self, rec);   // g2render may still draw it from the last record
+    if (mark) ModelMarkerPush(self);
     const int r = ((RenderFn)g_orig)(self, edx, ctx);
-    if (rec) ModelMarkerPop();
+    if (mark) ModelMarkerPop();
     if (g_diag) Diagnose(self, true);
     return r;
 }
@@ -244,6 +245,18 @@ bool EnginePose(const void* model, float world[16], std::vector<float>* nodes) {
     return ReadModelHeader(model, &h) && h.homeVob && ReadVobWorld(h.homeVob, world) && ReadModelNodes(model, nodes);
 }
 }  // namespace
+
+// zCVob (reference header, values only): flags +0x104 (bit 0x4 visual alpha), visual alpha +0xCC
+bool VobFaded(const void* vob) {
+    if (!vob) return false;
+    uint32_t flags = 0;
+    float alpha = 1.0f;
+    __try {
+        flags = At<uint32_t>(vob, 0x104);
+        alpha = At<float>(vob, 0xCC);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return (flags & 0x4) && alpha < 0.999f;
+}
 
 bool ReadModelHeader(const void* model, ModelHeaderInfo* out) {
     if (!model || !out) return false;

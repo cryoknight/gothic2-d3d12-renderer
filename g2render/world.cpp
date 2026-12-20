@@ -54,7 +54,7 @@ uint8_t* g_vobCpu = nullptr;
 // per frame slot (upload heaps)
 struct ModelGpu {
     VobGpu v;
-    uint32_t model[4];            // first node, first morph position, morph positions, 0
+    uint32_t model[4];            // first node, first morph position, morph positions, node count
     float shape[4];               // fatness, scale
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
@@ -665,6 +665,13 @@ void FillLights(VobGpu& g, const uint32_t ambient, const uint32_t numLights, con
     }
 }
 // The texture a model shows for a prototype texture: its swap (body variant) when it has one and g2render holds it.
+void ModelConstants(const ModelInstance& m, uint32_t morphEnd, uint32_t out[4]) {
+    out[0] = m.firstNode;
+    out[1] = m.firstMorphVert;
+    out[2] = m.firstMorphVert + m.morphVertCount <= morphEnd ? m.morphVertCount : 0;
+    out[3] = m.nodeCount;
+}
+
 uint32_t ModelTexture(const ModelInstance& mi, uint32_t texId) {
     for (uint32_t t = 0; t < mi.texRemapCount && t < kG2MaxModelTexRemap; ++t)
         if (mi.texRemap[t][0] == texId && HasTexture(mi.texRemap[t][1])) return mi.texRemap[t][1];
@@ -708,9 +715,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         ModelGpu g = {};
         memcpy(g.v.world, m.world, sizeof(g.v.world));
         FillLights(g.v, m.ambient, m.numLights, m.lights, p.alphaRef);
-        g.model[0] = m.firstNode;
-        g.model[1] = m.firstMorphVert;
-        g.model[2] = m.firstMorphVert + m.morphVertCount <= morphEnd ? m.morphVertCount : 0;
+        ModelConstants(m, morphEnd, g.model);
         g.shape[0] = m.fatness;
         g.shape[1] = m.scale;
         memcpy(cpu + (size_t)i * kVobStride, &g, sizeof(g));
