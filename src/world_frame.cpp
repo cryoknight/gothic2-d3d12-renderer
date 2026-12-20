@@ -4,6 +4,8 @@
 #include "world_light.h"
 #include "vob_frame.h"
 #include "model_frame.h"
+static uint64_t g_modelSum = 0;   // models in the packets since the last frames line
+static uint32_t g_modelMax = 0;
 #include "frame_profile.h"
 #include "common.h"
 #include "g2_addresses.h"
@@ -150,6 +152,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
                                           (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
                        : 0;
+    g_modelSum += p->modelCount;
+    if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
@@ -211,9 +215,9 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
     return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
-bool WorldFrameDropModelDraw(const void* model, const void* part, bool blends) {
-    return model && part && !blends && WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && ModelFrameEnabled() &&
-           ModelFrameCoversPart(model, part);
+bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends) {
+    return model && surface && !blends && WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && ModelFrameEnabled() &&
+           ModelFrameCoversSurface(model, surface);
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {
@@ -227,8 +231,11 @@ void WorldFrameBspBegin(bool publishedWorld) {
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
         Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals; g2render answer avg %.1f max %.1f ms, "
-            "done avg %.1f max %.1f ms", g_frames, g_composites, g_misses, g_lateSignals, g_timed ? g_ackSum / g_timed : 0.0, g_ackMax,
-            g_timed ? g_doneSum / g_timed : 0.0, g_doneMax);
+            "done avg %.1f max %.1f ms; models per packet avg %.1f max %u", g_frames, g_composites, g_misses, g_lateSignals,
+            g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
+            g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax);
+        g_modelSum = 0;
+        g_modelMax = 0;
         g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;
         g_timed = 0;
         LightLogTables();

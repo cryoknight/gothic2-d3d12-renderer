@@ -1,4 +1,5 @@
 #include "model_frame.h"
+#include "vob_mesh.h"
 #include <windows.h>
 #include <string.h>
 #include <math.h>
@@ -239,6 +240,13 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
 }
 
 void ModelFrameUncover() { g_covered.clear(); }
+bool ModelFrameCoversSurface(const void* model, const void* surface) {
+    auto it = g_covered.find(model);
+    if (!surface || it == g_covered.end()) return false;
+    for (uint32_t id : it->second)
+        if (MeshFeedCoversSurface((const void*)(uintptr_t)id, surface)) return true;
+    return false;
+}
 bool ModelFrameCovered(const void* model) { return g_covered.count(model) != 0; }
 bool ModelFrameCoversPart(const void* model, const void* part) {
     auto it = g_covered.find(model);

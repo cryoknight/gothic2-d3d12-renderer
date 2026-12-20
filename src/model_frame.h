@@ -34,6 +34,9 @@ void ModelFrameUncover();
 bool ModelFrameCovered(const void* model);   // committed and drawn in the current packet
 // ... and part (a mesh whose render issues the draw: soft skin or rigid node visual) is one g2render drew for it
 bool ModelFrameCoversPart(const void* model, const void* part);
+// a draw of this model with this texture surface bound: one of the parts g2render drew has that texture
+// (the engine's soft-skin draws carry no mesh marker, so the bound texture tells the part)
+bool ModelFrameCoversSurface(const void* model, const void* surface);
 // The model whose Render is running (innermost), for the draws it issues; null outside model renders.
 void ModelMarkerPush(const void* model);
 void ModelMarkerPop();
