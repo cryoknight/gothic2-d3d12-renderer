@@ -708,9 +708,15 @@ static void test_model_draws_dropped_when_composited() {
     CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));   // before the world draw: nothing composited yet
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));
+    WorldFrameModelDrawStats(true);                                      // reset the counters
     CHECK(WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, false));    // g2render drew it into this frame: the stream must not
     static uint8_t other;
     CHECK(!WorldFrameDropModelDraw(&other, &sc.surfA, false));          // a model g2render does not have this frame
+    {
+        const ModelDrawStats st = WorldFrameModelDrawStats(false);       // composited-frame model draws: 1 dropped, 1 kept
+        CHECK(st.dropped == 1);
+        CHECK(st.kept == 1);
+    }
     CHECK(!WorldFrameDropModelDraw(nullptr, &sc.surfA, false));
     WorldFrameBspEnd();
     WorldFrameOnPresent();

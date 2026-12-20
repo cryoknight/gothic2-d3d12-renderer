@@ -215,9 +215,17 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
     return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
+static ModelDrawStats g_modelDraws = {};
+ModelDrawStats WorldFrameModelDrawStats(bool reset) {
+    const ModelDrawStats s = g_modelDraws;
+    if (reset) g_modelDraws = {};
+    return s;
+}
 bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends) {
-    return model && surface && !blends && WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && ModelFrameEnabled() &&
-           ModelFrameCoversSurface(model, surface);
+    if (!model || blends || !WorldFrameEnabled() || !g_bspIsWorld || g_frame != Frame::Composited || !ModelFrameEnabled()) return false;
+    const bool drop = surface && ModelFrameCoversSurface(model, surface);
+    ++(drop ? g_modelDraws.dropped : g_modelDraws.kept);
+    return drop;
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {
@@ -231,9 +239,11 @@ void WorldFrameBspBegin(bool publishedWorld) {
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
         Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals; g2render answer avg %.1f max %.1f ms, "
-            "done avg %.1f max %.1f ms; models per packet avg %.1f max %u", g_frames, g_composites, g_misses, g_lateSignals,
+            "done avg %.1f max %.1f ms; models per packet avg %.1f max %u; model draws left to g2render %u, kept by the game %u",
+            g_frames, g_composites, g_misses, g_lateSignals,
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
-            g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax);
+            g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
+        g_modelDraws = {};
         g_modelSum = 0;
         g_modelMax = 0;
         g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;
