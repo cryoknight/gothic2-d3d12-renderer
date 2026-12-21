@@ -7,8 +7,8 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 5u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
-                           // 5: per-model texture swaps (1D)
+#define G2IPC_VERSION 6u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E)
 
 #pragma pack(push, 8)
 
@@ -188,7 +188,7 @@ struct VobInstance {
     uint32_t meshId;
     uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)
     uint32_t numLights;
-    uint32_t pad;
+    float wind;                   // the vob's wind strength (zCVob windAniModeStrength); 0 = no sway (Phase 1E)
     float world[16];              // object -> world, row-major, row vector * matrix
     VobLight lights[kG2MaxVobLights];
 };

@@ -75,6 +75,10 @@ static void InitOnce() {
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
     Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
+    char vegSource[16];
+    IniStr("Vegetation", "Source", "stream", vegSource, sizeof(vegSource));
+    VobFrameEnableVegetation(_stricmp(vegSource, "engine") == 0);   // Phase 1E: wind-animated trees and grass
+    Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
     const bool known = mode == RendererMode::D3D12 && build != ExeBuild::Unknown;
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));

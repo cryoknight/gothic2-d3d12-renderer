@@ -213,16 +213,33 @@ bool ModelSwaps(const void* model, ModelMeshSet* set) {
 }
 
 std::unordered_map<const void*, const void*> g_headMesh;   // recorded model -> its head's ProgMesh (0: none)
+// [Debug] Probe1E: why a model stays with the game, once per prototype name and reason
+std::unordered_set<std::string> g_whyLogged;
+bool Why(const void* model, const char* reason) {
+    if (Probe1EEnabled()) {
+        char name[64] = {};
+        ProtoName(model, name, sizeof(name));
+        if (g_whyLogged.size() < 400 && g_whyLogged.insert(std::string(name) + "|" + reason).second) {
+            ModelHeaderInfo h;
+            const bool hh = ReadModelHeader(model, &h);
+            Log("probe1e: model %s left to the game: %s (skins %u nodes %u)", name, reason, hh ? h.softSkinCount : 0, hh ? h.nodeCount : 0);
+        }
+    }
+    return false;
+}
 bool RecordModel(const void* model) {
     if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
     ModelHeaderInfo h;
-    if (!ReadModelHeader(model, &h) || !h.homeVob || VobFaded(h.homeVob)) return false;   // see-through: the stream
+    if (!ReadModelHeader(model, &h)) return Why(model, "header unreadable");
+    if (!h.homeVob) return Why(model, "no home vob");
+    if (VobFaded(h.homeVob)) return Why(model, "see-through");   // the stream draws it
     ModelMeshSet set;
-    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
-    if (!ModelSwaps(model, &set)) return false;                            // its body variant is not in g2render yet
+    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return Why(model, set.skinCount || set.rigidCount ? "meshes not all sent" : "no skin or rigid mesh");
+    if (!ModelSwaps(model, &set)) return Why(model, "texture variant not sent");
     std::vector<float> nodes;
     float world[16];
-    if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;
+    if (!ReadModelNodes(model, &nodes)) return Why(model, "nodes unreadable");
+    if (!ReadVobWorld(h.homeVob, world)) return false;
     if (!ModelFrameHasName(model)) {   // for snapshot rows
         char name[64] = {};
         ProtoName(model, name, sizeof(name));

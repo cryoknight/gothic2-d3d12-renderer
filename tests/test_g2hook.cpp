@@ -2755,6 +2755,74 @@ static void test_one_instance_per_vob_per_frame() {
     CHECK(VobFrameCommit(slot, 4) == 0);
 }
 
+// Phase 1E Task 3: a wind vob's draw (WORLD = identity, the engine bent it) becomes an instance with the vob's own
+// object -> world (zCVob +0x3C, column-vector) and its wind strength (+0xD8, mode +0xD4).
+static void PutVobTrafo(FakeVobBuf& vob, float tx, float ty, float tz) {
+    float m[16] = {1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, tz, 0, 0, 0, 1};
+    memcpy(vob.b + 0x3C, m, 64);
+}
+static VobDraw IdentityDrawOf(FakeVobBuf* vob, const void* visual, uint32_t mode, float strength) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual;
+    memcpy(vob->b + kVobVisualOffset, &v, 4);
+    memcpy(vob->b + 0xD4, &mode, 4);
+    memcpy(vob->b + 0xD8, &strength, 4);
+    VobDraw d = {};
+    d.vob = vob; d.visual = visual; d.worldPass = true;
+    Ident4(d.world);
+    return d;
+}
+static void test_identity_draw_becomes_wind_instance() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;
+    PutVobTrafo(vob, 100, 0, 50);
+    VobFrameReset();
+    VobFrameEnableVegetation(true);
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 1);
+    CHECK(slot[0].world[12] == 100.0f && slot[0].world[13] == 0.0f && slot[0].world[14] == 50.0f && slot[0].world[15] == 1.0f);
+    CHECK(slot[0].world[0] == 1.0f && slot[0].world[5] == 1.0f && slot[0].wind == 0.5f);
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameSetView(view);                                   // an ordinary vob draw carries no wind
+    VobFrameNote(DrawOf(&vob, sm.m.proto, view, view));
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 1 && slot[0].wind == 0.0f);
+    VobFrameEnableVegetation(false);
+}
+static void test_identity_draw_without_vob_world_left_to_stream() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;                                          // its trafo is all zero: not an object -> world
+    VobFrameReset();
+    VobFrameEnableVegetation(true);
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameEnableVegetation(false);
+}
+static void test_vegetation_stream_switch() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;
+    PutVobTrafo(vob, 100, 0, 50);
+    VobFrameReset();
+    VobFrameEnableVegetation(false);                         // [Vegetation] Source=stream
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 0);
+}
+
 static void test_instance_world_matrix_from_draw() {
     SentMesh sm;
     float view[16], obj[16];
@@ -2910,6 +2978,9 @@ int main() {
     RUN(test_model_header_reads_fake_model);
     RUN(test_faded_vob_left_to_stream);
     RUN(test_vob_wind_reads_fake_vob);
+    RUN(test_identity_draw_becomes_wind_instance);
+    RUN(test_identity_draw_without_vob_world_left_to_stream);
+    RUN(test_vegetation_stream_switch);
     RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);

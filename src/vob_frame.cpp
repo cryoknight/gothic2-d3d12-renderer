@@ -17,7 +17,12 @@ struct KeyHash {
     size_t operator()(const Key& k) const { return (size_t)k.vob * 31 ^ (size_t)k.visual; }
 };
 
-std::vector<VobDraw> g_cur;                       // this frame's notes (camera space)
+struct Note {
+    VobDraw d;
+    bool objToWorld;                              // d.world is the vob's object -> world (a wind vob), not -> camera
+    float wind;
+};
+std::vector<Note> g_cur;                          // this frame's notes
 std::unordered_set<Key, KeyHash> g_curKeys;
 float g_view[16];
 bool g_haveView = false;
@@ -61,7 +66,8 @@ void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) 
 }
 }  // namespace
 
-namespace { bool g_enabled = true; }
+namespace { bool g_enabled = true, g_vegetation = false; }
+void VobFrameEnableVegetation(bool on) { g_vegetation = on; }
 void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
 bool VobFrameEnabled() { return g_enabled; }
 
@@ -84,6 +90,16 @@ bool ReadVobWind(const void* vob, uint32_t* mode, float* strength) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// zCVob::trafoObjToWorld (+0x3C, column-vector) as a row-vector matrix; false when unreadable or not affine.
+static bool VobObjToWorld(const void* vob, float out[16]) {
+    float m[16];
+    __try { memcpy(m, (const uint8_t*)vob + 0x3C, 64); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (m[12] != 0 || m[13] != 0 || m[14] != 0 || m[15] != 1) return false;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c) out[4 * r + c] = m[4 * c + r];
+    return true;
+}
+
 static bool OwnsVisual(const void* vob, const void* visual) {
     if (!vob) return false;
     __try { return *(const void* const*)((const uint8_t*)vob + kVobVisualOffset) == visual; }
@@ -96,14 +112,21 @@ void VobFrameNote(const VobDraw& d) {
     if (g_curKeys.count(k)) return;
     if (!d.worldPass) return;                   // an inventory / chest preview: not part of the world
     if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
-    // WORLD = identity: the engine transformed the vertices itself (wind-animated trees); the mesh in g2render is in
-    // object space and cannot follow - the stream keeps drawing it
+    // WORLD = identity: the engine bent the vertices itself (a wind vob, findings a). With [Vegetation] Source=engine
+    // g2render draws the vob's own mesh at its object -> world and adds its own wind; else the stream keeps it.
     bool identity = true;
     for (int i = 0; i < 16 && identity; ++i) identity = fabsf(d.world[i] - ((i % 5) == 0 ? 1.0f : 0.0f)) < 1e-6f;
-    if (identity) return;
+    Note n = {d, false, 0.0f};
+    if (identity) {
+        uint32_t mode = 0;
+        float strength = 0;
+        if (!g_vegetation || !VobObjToWorld(d.vob, n.d.world)) return;
+        n.objToWorld = true;
+        if (ReadVobWind(d.vob, &mode, &strength) && mode != 0 && strength > 0 && strength < 100) n.wind = strength;
+    }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
     g_curKeys.insert(k);
-    g_cur.push_back(d);
+    g_cur.push_back(n);
 }
 
 void VobFrameEndFrame() {
@@ -111,11 +134,14 @@ void VobFrameEndFrame() {
     float inv[16];
     if (g_haveView && Invert(g_view, inv)) {
         g_ready.reserve(g_cur.size());
-        for (const VobDraw& d : g_cur) {
+        for (const Note& n : g_cur) {
+            const VobDraw& d = n.d;
             VobInstance in = {};
             in.meshId = (uint32_t)(uintptr_t)d.visual;
             in.ambient = d.ambient;
-            Mul(d.world, inv, in.world);   // object -> camera -> world
+            in.wind = n.wind;
+            if (n.objToWorld) memcpy(in.world, d.world, sizeof(in.world));
+            else Mul(d.world, inv, in.world);   // object -> camera -> world
             in.numLights = d.numLights < kG2MaxVobLights ? d.numLights : kG2MaxVobLights;
             for (uint32_t i = 0; i < in.numLights; ++i) {
                 in.lights[i] = d.lights[i];
@@ -157,3 +183,4 @@ bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId) {
 bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface) {
     return g_covered.count({vob, visual}) && MeshFeedCoversSurface(visual, surface);
 }
+
