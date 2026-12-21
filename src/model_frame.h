@@ -30,6 +30,10 @@ void ModelFrameSetPoseReader(ModelPoseReader r);
 // Writes the ready instances (drawn first) to slot, nodes and morph; returns the count. At most kG2MaxModels
 // instances and kG2MaxNodes node matrices: the rest stays on the stream.
 uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph);
+// This frame's head positions of a recorded model (per vertex of its MESH_MORPH_BASE mesh); returns count, or 0 when
+// the model was not recorded this frame or count exceeds kG2MaxMorphVerts. A head that does not fit the packet's
+// budget at commit is left to the stream (morph 0).
+uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t count);
 void ModelFrameUncover();
 bool ModelFrameCovered(const void* model);   // committed and drawn in the current packet
 // Push the draw marker for this render: recorded now, or drawn by g2render from the last record (final review 1).

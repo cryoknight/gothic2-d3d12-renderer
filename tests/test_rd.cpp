@@ -493,6 +493,69 @@ static void test_packet_carries_models() {
 }
 
 
+static void test_morph_positions_reach_the_instance() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9; set.morphNode = 0;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    const float pos[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    CHECK(ModelFrameRecord(&model, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&model, pos, 4) == 4);
+    static uint8_t notRecorded;
+    CHECK(ModelFrameMorphPositions(&notRecorded, pos, 4) == 0);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const uint8_t* slot = g_modelSlots[p.frameSeq % 3].data();
+    const ModelInstance* in = (const ModelInstance*)slot;
+    const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
+    CHECK(p.modelCount == 1 && in[0].morph == 9 && in[0].morphVertCount == 4);
+    CHECK(morph[3 * in[0].firstMorphVert + 4] == 5.0f);
+    CHECK(ModelFrameCoversPart(&model, (const void*)(uintptr_t)9));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_morph_budget_overflow_leaves_head_to_stream() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t big, small;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    std::vector<float> many(3 * (size_t)(kG2MaxMorphVerts - 2), 1.0f);
+    CHECK(ModelFrameRecord(&big, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&big, many.data(), kG2MaxMorphVerts - 2) == kG2MaxMorphVerts - 2);
+    set.morph = 11;
+    CHECK(ModelFrameRecord(&small, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&small, many.data(), 4) == 4);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const ModelInstance* in = (const ModelInstance*)g_modelSlots[p.frameSeq % 3].data();
+    CHECK(p.modelCount == 2 && in[0].morph == 9 && in[1].morph == 0 && in[1].morphVertCount == 0);
+    CHECK(ModelFrameCovered(&small) && ModelFrameCoversPart(&small, (const void*)(uintptr_t)5));
+    CHECK(!ModelFrameCoversPart(&small, (const void*)(uintptr_t)11));   // its head stays with the game
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -914,6 +977,8 @@ int main() {
     RUN(test_world_frame_composites_and_drops);
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);
+    RUN(test_morph_positions_reach_the_instance);
+    RUN(test_morph_budget_overflow_leaves_head_to_stream);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);

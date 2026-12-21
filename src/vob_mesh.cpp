@@ -69,15 +69,15 @@ bool Put(uint8_t* region, const MeshRecord& r, const std::vector<uint8_t>& paylo
 }
 }  // namespace
 
-bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
-                     std::vector<uint32_t>* coveredTex) {
+bool BuildMeshVerts(const void* visual, std::vector<MeshVertex>* vertsOut, std::vector<uint32_t>* idxOut,
+                    std::vector<MeshSub>* subsOut, std::vector<uint32_t>* coveredTex) {
     coveredTex->clear();
-    payload->clear();
+    vertsOut->clear(); idxOut->clear(); subsOut->clear();
     ProgMeshView v;
     if (!ReadProgMesh(visual, &v)) return false;
-    std::vector<MeshVertex> verts;
-    std::vector<uint32_t> idx;
-    std::vector<MeshSub> subs;
+    std::vector<MeshVertex>& verts = *vertsOut;
+    std::vector<uint32_t>& idx = *idxOut;
+    std::vector<MeshSub>& subs = *subsOut;
     for (uint32_t s = 0; s < v.numSub; ++s) {
         const ProgMeshView::Sub& sb = v.sub[s];
         if (!sb.numTri) continue;
@@ -103,7 +103,26 @@ bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::
         subs.push_back(ms);
         if (std::find(coveredTex->begin(), coveredTex->end(), mat.texId) == coveredTex->end()) coveredTex->push_back(mat.texId);
     }
-    if (subs.empty()) return false;
+    return !subs.empty();
+}
+
+bool MeshVertexPositions(const void* progMesh, std::vector<float>* out) {
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> idx, tex;
+    std::vector<MeshSub> subs;
+    if (!BuildMeshVerts(progMesh, &verts, &idx, &subs, &tex)) return false;
+    out->resize(verts.size() * 3);
+    for (size_t i = 0; i < verts.size(); ++i) memcpy(&(*out)[3 * i], verts[i].pos, 12);
+    return true;
+}
+
+bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                     std::vector<uint32_t>* coveredTex) {
+    payload->clear();
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    if (!BuildMeshVerts(visual, &verts, &idx, &subs, coveredTex)) return false;
     *r = {};
     r->meshId = (uint32_t)(uintptr_t)visual;
     r->worldSeq = worldSeq;
@@ -167,6 +186,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
         e.kind = kind;
         const bool built = kind == MESH_SKINNED ? BuildSkinRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex)
                                                 : BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex);
+        if (built) e.rec.kind = kind;
         e.state = built ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
@@ -180,6 +200,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
 
 uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
 uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
+uint32_t MeshFeedRequestMorph(const void* progMesh) { return Request(progMesh, MESH_MORPH_BASE); }
 uint32_t MeshFeedWorldSeq() { return g_worldSeq; }
 
 bool MeshFeedCovers(const void* visual, uint32_t texId) {
@@ -229,3 +250,4 @@ void MeshFeedFlush() {
     uint8_t* blob = LinkBlob(&size);
     if (blob && LinkAlive()) MeshFeedFlushTo(blob + G2MeshRingOffset(size));
 }
+

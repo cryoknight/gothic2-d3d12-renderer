@@ -16,6 +16,12 @@ void MeshFeedReset(uint32_t worldSeq);          // a new world: forget every mes
 // The first request builds and queues the record and tracks its textures.
 uint32_t MeshFeedRequest(const void* visual);
 uint32_t MeshFeedRequestSkinned(const void* softSkin);   // same, as a MESH_SKINNED record (zCMeshSoftSkin)
+uint32_t MeshFeedRequestMorph(const void* progMesh);     // same, as a MESH_MORPH_BASE record (a head's current ProgMesh)
+// Builds a ProgMesh's vertices, indices and submeshes as BuildMeshRecord sends them (blended submeshes left out).
+bool BuildMeshVerts(const void* progMesh, std::vector<MeshVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs,
+                    std::vector<uint32_t>* coveredTex);
+// The ProgMesh's current positions per sent vertex, in BuildMeshVerts' order (3 floats each). False when unreadable.
+bool MeshVertexPositions(const void* progMesh, std::vector<float>* out);
 uint32_t MeshFeedWorldSeq();                    // the worldSeq new records carry
 bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
 bool MeshFeedCoversSurface(const void* visual, const void* surface);

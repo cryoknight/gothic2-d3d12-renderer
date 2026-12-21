@@ -194,10 +194,15 @@ bool SetTexAniState(const void* model) {   // what Render does first (and again,
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The textures this model shows on its soft skins; false while one is not in g2render yet (tracked: sent soon).
+bool SetHeadTexAniState(const void* morphMesh) {   // zCMorphMesh texAniState +0x40 (reference header): the face variant
+    __try { ((ThisFn)kUpdateTexList)((uint8_t*)morphMesh + 0x40, nullptr); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 bool ModelSwaps(const void* model, ModelMeshSet* set) {
     if (!SetTexAniState(model)) return false;
+    if (set->morph && (!set->morphMesh || !SetHeadTexAniState(set->morphMesh))) set->morph = 0;   // head: the stream
     std::vector<uint32_t> bases;
-    for (uint32_t s = 0; s < set->skinCount && s < 16; ++s) MeshFeedTextures((const void*)(uintptr_t)set->skin[s], &bases);
+    ModelSwapBases(*set, &bases);
     ModelTextureSwaps(bases, &AniTexture, set);
     bool sent = true;
     for (uint32_t t = 0; t < set->texRemapCount; ++t) {
@@ -207,6 +212,7 @@ bool ModelSwaps(const void* model, ModelMeshSet* set) {
     return sent;
 }
 
+std::unordered_map<const void*, const void*> g_headMesh;   // recorded model -> its head's ProgMesh (0: none)
 bool RecordModel(const void* model) {
     if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
     ModelHeaderInfo h;
@@ -222,7 +228,16 @@ bool RecordModel(const void* model) {
         ProtoName(model, name, sizeof(name));
         ModelFrameSetName(model, name);
     }
-    return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
+    if (!ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale)) return false;
+    g_headMesh[model] = set.morph ? (const void*)(uintptr_t)set.morph : nullptr;
+    return true;
+}
+// After Render: the head's positions as the engine morphed them for this frame (findings c).
+void RecordHead(const void* model) {
+    auto it = g_headMesh.find(model);
+    if (it == g_headMesh.end() || !it->second) return;
+    std::vector<float> pos;
+    if (MeshVertexPositions(it->second, &pos)) ModelFrameMorphPositions(model, pos.data(), (uint32_t)(pos.size() / 3));
 }
 
 // Phase 1E Task 1: the head (zCMorphMesh on a node): where its current positions live and how often they change,
@@ -297,6 +312,7 @@ int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     if (mark) ModelMarkerPush(self);
     const int r = ((RenderFn)g_orig)(self, edx, ctx);
     if (mark) ModelMarkerPop();
+    if (rec) RecordHead(self);
     if (Probe1EEnabled()) ProbeHead(self);
     if (g_diag) Diagnose(self, true);
     return r;

@@ -1,5 +1,6 @@
 // Unit tests for g2hook. Build: build_test.bat; run: build\test_g2hook.exe (exit code = failures).
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
 #include <windows.h>
 #include <ddraw.h>
 #include <stdio.h>
@@ -2337,6 +2338,76 @@ struct FakeModel {   // zCModel with 2 nodes (node 1 holds a rigid ProgMesh) and
     }
 };
 
+struct FakeHead {   // a zCMorphMesh: RTTI-named vtable, its current ProgMesh at +0x38 (findings c)
+    FakeRtti rtti{".?AVzCMorphMesh@@"};
+    FakeMat mat{"HEAD", 0, 0};
+    FakeProgMesh mesh;
+    alignas(4) uint8_t obj[0x100] = {};
+    FakeHead() {
+        SetSubMaterial(mesh, mat.m);
+        const uint32_t vt = rtti.vt();
+        memcpy(obj, &vt, 4);
+        FakePolyWorld::put<void*>(obj, 0x38, mesh.proto);
+    }
+};
+
+static void test_morph_base_from_fake_morph_mesh() {
+    FakeHead h;
+    std::vector<MeshVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildMorphBase(h.obj, &v, &idx, &subs));
+    CHECK(v.size() == 4 && idx.size() == 6 && subs.size() == 1);
+    CHECK(v[1].uv[0] == 1.0f && v[1].uv[1] == 0.0f);
+    CHECK(v[0].pos[0] == 0.0f && v[0].pos[1] == 100.0f);       // wedge 0 uses position 3
+    for (uint32_t i = 0; i < 6; ++i) CHECK(idx[i] == h.mesh.tri[i]);
+    std::vector<float> pos;
+    h.mesh.pos[3][2] = 7.0f;                                     // the engine morphed position 3 this frame
+    CHECK(MeshVertexPositions(h.mesh.proto, &pos));
+    CHECK(pos.size() == 12 && pos[2] == 7.0f && pos[3 * 3 + 0] == 0.0f && pos[3 * 1 + 0] == 100.0f);
+    uint8_t notMorph[0x40] = {};
+    CHECK(!BuildMorphBase(notMorph, &v, &idx, &subs));
+}
+
+static void test_ensure_finds_the_head() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)head.mesh.proto && set.morphNode == 0 && set.morphMesh == head.obj);
+    int morphs = 0;
+    for (const auto& r : RingRecords(region.data())) morphs += r.kind == MESH_MORPH_BASE;
+    CHECK(morphs == 1);
+}
+
+static uint32_t g_swapFrom = 0, g_swapTo = 0;
+static uint32_t SwapOne(uint32_t t) { return t == g_swapFrom ? g_swapTo : t; }
+static void test_head_texture_variant_swapped() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    std::vector<uint32_t> bases;
+    ModelSwapBases(set, &bases);
+    const uint32_t headTex = (uint32_t)(uintptr_t)head.mat.tex;
+    CHECK(std::find(bases.begin(), bases.end(), headTex) != bases.end());
+    g_swapFrom = headTex; g_swapTo = 0xB0B0;
+    CHECK(ModelTextureSwaps(bases, &SwapOne, &set) == 1);
+    CHECK(set.texRemap[0][0] == headTex && set.texRemap[0][1] == 0xB0B0);
+}
+
 static void test_ensure_sends_each_mesh_once() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 8192);
     G2TexRingInit(region.data(), region.size());
@@ -2953,6 +3024,9 @@ int main() {
     RUN(test_skin_weights_over_four_renormalised);
     RUN(test_skin_normals_follow_solved_bind);
     RUN(test_ensure_sends_each_mesh_once);
+    RUN(test_morph_base_from_fake_morph_mesh);
+    RUN(test_ensure_finds_the_head);
+    RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);
     RUN(test_model_budget_overflow_leaves_rest_to_stream);
