@@ -17,6 +17,7 @@ struct VobDraw {
 
 void VobFrameReset();                       // forget everything (tests, a new world)
 void VobFrameEnableVegetation(bool on);     // [Vegetation] Source=engine: wind vobs (WORLD = identity) too
+void VobFrameSetWindScale(float scale);     // [Wind] Amplitude: sent wind = sqrt(engine strength) * scale (Task 1 ruling b)
 void VobFrameEnable(bool on);               // [Vobs] Source=engine (default on; off: the stream draws every vob)
 bool VobFrameEnabled();
 void VobFrameSetView(const float view[16]); // world -> camera of the current frame (from its world draws)

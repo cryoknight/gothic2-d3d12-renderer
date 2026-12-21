@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <utility>
 #include "../g2render/tonemap.h"
+#include "../g2render/wind.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -573,6 +574,46 @@ static void test_skin_single_node_moves_with_node() {
     CHECK(q.x == 13 && q.y == 20 && q.z == 30);
 }
 
+static float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+static void test_wind_base_fixed() {
+    const float p[3] = {10, 0, 5}, vp[3] = {1000, 0, 2000};
+    float o[3];
+    for (int i = 0; i < 50; ++i) {
+        g2r::WindOffset(p, 0, 500, 1.0f, vp, i * 0.73f, o);
+        CHECK(Len3(o) == 0.0f);
+    }
+}
+static void test_wind_top_bounded() {
+    const float p[3] = {10, 500, 5}, vp[3] = {1000, 0, 2000};
+    float o[3], most = 0;
+    for (int i = 0; i < 200; ++i) {
+        g2r::WindOffset(p, 0, 500, 0.5f, vp, i * 0.37f, o);
+        CHECK(Len3(o) <= g2r::kWindAmp * 0.5f * 1.02f);       // the drop adds 1.1% to the sideways bend
+        most = Len3(o) > most ? Len3(o) : most;
+    }
+    CHECK(most > 0.0f);
+}
+static void test_wind_smooth() {
+    const float p[3] = {10, 500, 5}, vp[3] = {1000, 0, 2000};
+    float a[3], b[3], worst = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const float t = i / 144.0f;
+        g2r::WindOffset(p, 0, 500, 1.0f, vp, t, a);
+        g2r::WindOffset(p, 0, 500, 1.0f, vp, t + 1 / 144.0f, b);
+        const float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        worst = Len3(d) > worst ? Len3(d) : worst;
+    }
+    CHECK(worst <= 0.02f * g2r::kWindAmp);
+}
+static void test_wind_zero_strength_still() {
+    const float p[3] = {10, 500, 5}, vp[3] = {1000, 0, 2000};
+    float o[3];
+    g2r::WindOffset(p, 0, 500, 0.0f, vp, 3.0f, o);
+    CHECK(Len3(o) == 0.0f);
+    g2r::WindOffset(p, 0, 500, 1.0f, vp, 3.0f, o);
+    CHECK(Len3(o) > 0.0f && o[1] <= 0.0f);                    // bends sideways and drops a little
+}
+
 static void test_model_constants_carry_node_count() {
     // final review 4: the shader clamps node indices to the model's own nodes (root SRV reads are not bounds-checked)
     ModelInstance m = {};
@@ -700,6 +741,10 @@ int main() {
     RUN(test_vobs_occluded_by_world_depth);
     RUN(test_skin_single_node_moves_with_node);
     RUN(test_model_constants_carry_node_count);
+    RUN(test_wind_base_fixed);
+    RUN(test_wind_top_bounded);
+    RUN(test_wind_smooth);
+    RUN(test_wind_zero_strength_still);
     RUN(test_skin_blend_of_two_nodes);
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);

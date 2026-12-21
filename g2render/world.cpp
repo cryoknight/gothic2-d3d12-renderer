@@ -1,3 +1,4 @@
+#include "wind.h"
 #include "world.h"
 #include "device.h"
 #include "log.h"
@@ -91,8 +92,22 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     D3D12_VERTEX_BUFFER_VIEW vbv;
     D3D12_INDEX_BUFFER_VIEW ibv;
     std::vector<MeshSub> subs;
+    float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
+// Phase 1E: the vob Instance cbuffer of vobs.hlsl: VobGpu, then wind (minY, maxY, wind, time)
+struct StaticGpu {
+    VobGpu v;
+    float wind[4];
+};
+static_assert(sizeof(StaticGpu) <= kVobStride, "vob constants");
+double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
+    static LARGE_INTEGER f = {}, t0 = {};
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return fmod((double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart, (double)kWindPeriod);
+}
 std::vector<WorldMaterial> g_mats;
 std::vector<WorldGroup> g_groups;
 uint32_t g_worldSeq = 0;
@@ -614,14 +629,19 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     uint8_t* cpu = g_vobCpu + (size_t)g_fi * kVobStride * kG2MaxInstances;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
+    const float windTime = (float)WindClock();
     uint32_t drawn = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
-        VobGpu g = {};
+        StaticGpu sg = {};
+        VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
+        if (in.wind > 0 && in.wind < 100) {   // Phase 1E: a swaying plant
+            sg.wind[0] = m.minY; sg.wind[1] = m.maxY; sg.wind[2] = in.wind; sg.wind[3] = windTime;
+        }
         g.info[0] = in.ambient;
         g.info[1] = in.numLights < kG2MaxVobLights ? in.numLights : kG2MaxVobLights;
         g.info[2] = p.alphaRef;
@@ -633,7 +653,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             o[8] = l.dir[0]; o[9] = l.dir[1]; o[10] = l.dir[2];
             o[12] = l.att[0]; o[13] = l.att[1]; o[14] = l.att[2];
         }
-        memcpy(cpu + (size_t)drawn * kVobStride, &g, sizeof(g));
+        memcpy(cpu + (size_t)drawn * kVobStride, &sg, sizeof(sg));
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)drawn * kVobStride);
         ++drawn;
         cl->IASetVertexBuffers(0, 1, &m.vbv);
@@ -922,6 +942,14 @@ void ConsumeMeshes(uint8_t* region) {
             m.vbv = {va, (UINT)vb, stride};
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
+            if (r.kind == MESH_STATIC && r.vtxCount) {
+                const MeshVertex* mv = (const MeshVertex*)pay;
+                m.minY = m.maxY = mv[0].pos[1];
+                for (uint32_t k = 1; k < r.vtxCount; ++k) {
+                    m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;
+                    m.maxY = mv[k].pos[1] > m.maxY ? mv[k].pos[1] : m.maxY;
+                }
+            }
             auto it = g_meshes.find(r.meshId);
             if (it != g_meshes.end()) { old.push_back(it->second.buf); replaced = true; }
             g_meshes[r.meshId] = std::move(m);

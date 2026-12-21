@@ -19,7 +19,9 @@ cbuffer Instance : register(b1) {
     row_major float4x4 world;   // object -> world
     uint4 info;                 // x ambient (D3DCOLOR), y light count, z alpha reference (0 = 128)
     Light lights[8];
+    float4 wind;                // Phase 1E: x minY, y maxY (object space), z wind (0: still), w time (s)
 };
+#include "wind.hlsli"
 #include "classic.hlsli"
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
@@ -42,8 +44,13 @@ struct POut {
 
 VOut VSMain(VIn i) {
     VOut o;
-    const float4 wp = mul(float4(i.pos, 1), world);
-    const float3 n = normalize(mul(i.nrm, (float3x3)world));
+    float4 wp = mul(float4(i.pos, 1), world);
+    float3 n = normalize(mul(i.nrm, (float3x3)world));
+    if (wind.z > 0) {   // height from the mesh (object space), bend along the world's wind direction
+        const float3 vp = float3(world[3][0], world[3][1], world[3][2]);
+        wp.xyz += WindOffset(i.pos, wind.x, wind.y, wind.z, vp, wind.w);
+        n = WindNormal(n, i.pos, wind.x, wind.y, wind.z, vp, wind.w);
+    }
     o.light = ClassicLight(wp.xyz, n);
     o.pos = mul(wp, viewProj);
     o.uv = i.uv;

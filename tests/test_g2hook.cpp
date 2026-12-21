@@ -2785,7 +2785,13 @@ static void test_identity_draw_becomes_wind_instance() {
     VobInstance slot[4];
     CHECK(VobFrameCommit(slot, 4) == 1);
     CHECK(slot[0].world[12] == 100.0f && slot[0].world[13] == 0.0f && slot[0].world[14] == 50.0f && slot[0].world[15] == 1.0f);
-    CHECK(slot[0].world[0] == 1.0f && slot[0].world[5] == 1.0f && slot[0].wind == 0.5f);
+    CHECK(slot[0].world[0] == 1.0f && slot[0].world[5] == 1.0f && fabsf(slot[0].wind - sqrtf(0.5f)) < 1e-6f);   // ruling b
+    VobFrameSetWindScale(2.0f);                              // [Wind] Amplitude
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.25f));
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 1 && fabsf(slot[0].wind - 1.0f) < 1e-6f);
+    VobFrameSetWindScale(1.0f);
     CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
     VobFrameSetView(view);                                   // an ordinary vob draw carries no wind
     VobFrameNote(DrawOf(&vob, sm.m.proto, view, view));

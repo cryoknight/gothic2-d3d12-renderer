@@ -78,6 +78,9 @@ static void InitOnce() {
     char vegSource[16];
     IniStr("Vegetation", "Source", "stream", vegSource, sizeof(vegSource));
     VobFrameEnableVegetation(_stricmp(vegSource, "engine") == 0);   // Phase 1E: wind-animated trees and grass
+    char windAmp[16];
+    IniStr("Wind", "Amplitude", "1.0", windAmp, sizeof(windAmp));
+    VobFrameSetWindScale((float)atof(windAmp));
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
     const bool known = mode == RendererMode::D3D12 && build != ExeBuild::Unknown;
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally

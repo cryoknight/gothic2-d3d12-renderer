@@ -66,7 +66,8 @@ void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) 
 }
 }  // namespace
 
-namespace { bool g_enabled = true, g_vegetation = false; }
+namespace { bool g_enabled = true, g_vegetation = false; float g_windScale = 1.0f; }
+void VobFrameSetWindScale(float scale) { g_windScale = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 void VobFrameEnableVegetation(bool on) { g_vegetation = on; }
 void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
 bool VobFrameEnabled() { return g_enabled; }
@@ -122,7 +123,8 @@ void VobFrameNote(const VobDraw& d) {
         float strength = 0;
         if (!g_vegetation || !VobObjToWorld(d.vob, n.d.world)) return;
         n.objToWorld = true;
-        if (ReadVobWind(d.vob, &mode, &strength) && mode != 0 && strength > 0 && strength < 100) n.wind = strength;
+        if (ReadVobWind(d.vob, &mode, &strength) && mode != 0 && strength > 0 && strength < 100)
+            n.wind = sqrtf(strength) * g_windScale;   // ruling b: 0.001 -> 3 cm, 0.5 -> 71 cm at scale 1
     }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
     g_curKeys.insert(k);
@@ -183,4 +185,5 @@ bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId) {
 bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface) {
     return g_covered.count({vob, visual}) && MeshFeedCoversSurface(visual, surface);
 }
+
 
