@@ -14,6 +14,7 @@
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "model_frame.h"
+#include "preview_frame.h"
 #include <string>
 #include <wchar.h>
 
@@ -886,6 +887,115 @@ static const FramePacket& VobFrame(VobScene& sc, std::initializer_list<const voi
 }
 static void EndVobFrame() { WorldFrameBspEnd(); WorldFrameOnPresent(); VobFrameEndFrame(); }
 
+// ---- Phase 1E Task 6: inventory previews replaced by g2render's atlas cell
+static PreviewInstance g_pslots[3][kG2MaxPreviews];
+static uint8_t* FPreviewSlot(uint32_t seq) { return (uint8_t*)g_pslots[seq % 3]; }
+static const WorldLinkOps kFakePreviewOps = {FAlive, FControl, FNext, FSend, FWaitAck, FInstanceSlot, nullptr, FPreviewSlot};
+static VobDraw PreviewDraw(VobScene& sc, const void* vob) { VobDraw d = sc.Draw(vob); d.worldPass = false; return d; }
+static const float kItemVp[4] = {300, 200, 70, 70};
+// One frame: the world draw (packet with last frame's previews, composite), then the previews the engine draws.
+static const FramePacket& PreviewFrame() { WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd(); return g_fp[g_fc.frameSeq % 3]; }
+static void EndPreviewFrame() { WorldFrameOnPresent(); VobFrameEndFrame(); PreviewFrameEndFrame(); }
+static void StartPreviews(VobScene& sc, bool on) {
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakePreviewOps, 20);
+    PreviewFrameReset();
+    PreviewFrameEnable(on);
+}
+static void StopPreviews() { PreviewFrameEnable(false); WorldFrameInstall(nullptr, 0); }
+static void test_preview_without_rendered_cell_left_to_stream() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);   // its second submesh
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_replaced_after_cell_rendered() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q);
+    EndPreviewFrame();
+    const FramePacket& p = PreviewFrame();
+    CHECK(p.previewCount == 1);
+    const PreviewInstance& pi = g_pslots[p.frameSeq % 3][0];
+    CHECK(pi.meshId == (uint32_t)(uintptr_t)sc.proto && pi.cell == 0);
+    CHECK(fabsf(pi.objToView[14] - 50) < 1e-6f);                 // the draw's WORLD (object -> item camera)
+    const float s = 70.0f / kG2PreviewCell;                       // the 70 px viewport onto the cell's top-left 70 px
+    CHECK(fabsf(pi.proj[0] - s) < 1e-6f && fabsf(pi.proj[5] - s) < 1e-6f);
+    CHECK(fabsf(pi.proj[12] - (s - 1)) < 1e-6f && fabsf(pi.proj[13] - (1 - s)) < 1e-6f);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Quad);
+    CHECK(q.cell == 0 && q.dst[0] == 300 && q.dst[1] == 200 && q.dst[2] == 370 && q.dst[3] == 270);
+    CHECK(q.src[0] == 0 && q.src[1] == 0 && q.src[2] == 70 && q.src[3] == 70);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Drop);   // the rest of it
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_larger_than_cell_left_to_stream() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    const float big[4] = {0, 0, 200, 90};
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 0);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_world_draw_not_a_preview() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(sc.Draw(sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);   // drawn in the world pass
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_cells_freed_when_unused() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q);
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    EndPreviewFrame();
+    PreviewFrame(); EndPreviewFrame();                            // absent one frame: kept
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    PreviewFrame(); EndPreviewFrame();                            // absent two frames: freed
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.other), proj, kItemVp, &q);
+    CHECK(PreviewFrameCellOf(sc.other, sc.proto) == 0);           // the freed cell is reused
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_previews_stream_switch() {
+    VobScene sc;
+    StartPreviews(sc, false);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 0);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    StopPreviews();
+}
+
 static void test_static_vob_draws_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
@@ -985,6 +1095,12 @@ int main() {
     RUN(test_deadline_miss_uses_stream);
     RUN(test_repeated_misses_back_off);
     RUN(test_static_vob_draws_dropped_when_composited);
+    RUN(test_preview_without_rendered_cell_left_to_stream);
+    RUN(test_preview_replaced_after_cell_rendered);
+    RUN(test_preview_larger_than_cell_left_to_stream);
+    RUN(test_preview_world_draw_not_a_preview);
+    RUN(test_preview_cells_freed_when_unused);
+    RUN(test_previews_stream_switch);
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_model_draws_never_dropped);

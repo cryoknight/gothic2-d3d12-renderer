@@ -17,6 +17,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     bool (*waitAck)(DWORD ms);
     VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
     uint8_t* (*modelSlot)(uint32_t frameSeq);          // Phase 1D: ModelInstance[], nodes, morph; null: no models
+    uint8_t* (*previewSlot)(uint32_t frameSeq);        // Phase 1E: PreviewInstance[]; null: no previews
 };
 
 struct WorldDrawInfo {

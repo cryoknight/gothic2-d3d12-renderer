@@ -21,6 +21,7 @@
 #include "model_probe.h"
 #include "model_frame.h"
 #include "vob_frame.h"
+#include "preview_frame.h"
 #include "world_frame.h"
 #include <string.h>
 #include <wchar.h>
@@ -82,6 +83,11 @@ static void InitOnce() {
     IniStr("Wind", "Amplitude", "1.0", windAmp, sizeof(windAmp));
     VobFrameSetWindScale((float)atof(windAmp));
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
+    char previewSource[16];
+    IniStr("Previews", "Source", "stream", previewSource, sizeof(previewSource));
+    const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;
+    PreviewFrameEnable(previews);   // Phase 1E: inventory, chest and trade items
+    Log("previews: %s", previews ? "g2render draws inventory items" : "the stream draws inventory items");
     const bool known = mode == RendererMode::D3D12 && build != ExeBuild::Unknown;
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));

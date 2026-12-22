@@ -87,6 +87,7 @@ void GetTexSize(Tex* t, UINT& w, UINT& h);
 void Draw(const DrawState& s, const Vtx* v, UINT nv, const uint16_t* idx, UINT ni);
 void Clear(const RECT* rects, UINT n, bool color, uint32_t argb, bool depth, float z);
 void Blit(Tex* src, const RECT& srcRect, const RECT& dstRect, bool keyed, bool linear);
+void BlitPremultiplied(Tex* src, const RECT& srcRect, const RECT& dstRect);   // Phase 1E: blended, point-sampled
 // Bytes left in this frame's upload ring before the next allocation flushes the frame (diagnostics and tests).
 UINT64 RingSpaceLeft();
 // The window the swap chain presents to.

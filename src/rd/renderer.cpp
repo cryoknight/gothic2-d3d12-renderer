@@ -237,7 +237,7 @@ D3D12_BLEND MapBlend(uint8_t b, bool src) {
     }
 }
 
-enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2, PSO_COMPOSITE = 3 };
+enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2, PSO_COMPOSITE = 3, PSO_BLIT_PREMUL = 4 };
 
 uint64_t PsoKey(PsoKind kind, const DrawState* s) {
     uint64_t k = kind;
@@ -302,11 +302,17 @@ ID3D12PipelineState* GetPso(PsoKind kind, const DrawState* s) {
         d.DepthStencilState.DepthEnable = TRUE;
         d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-    } else if (kind == PSO_BLIT) {
+    } else if (kind == PSO_BLIT || kind == PSO_BLIT_PREMUL) {
         d.VS = {g_vsBlit->GetBufferPointer(), g_vsBlit->GetBufferSize()};
         d.PS = {g_psBlit->GetBufferPointer(), g_psBlit->GetBufferSize()};
         d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-        d.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+        auto& rt = d.BlendState.RenderTarget[0];
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+        if (kind == PSO_BLIT_PREMUL) {   // Phase 1E previews: premultiplied over the screen
+            rt.BlendEnable = TRUE;
+            rt.SrcBlend = D3D12_BLEND_ONE; rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D12_BLEND_OP_ADD;
+            rt.SrcBlendAlpha = D3D12_BLEND_ONE; rt.DestBlendAlpha = D3D12_BLEND_ZERO; rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        }
     } else {
         d.VS = {g_vsBlit->GetBufferPointer(), g_vsBlit->GetBufferSize()};
         d.PS = {g_psPresent->GetBufferPointer(), g_psPresent->GetBufferSize()};
@@ -780,18 +786,18 @@ void Clear(const RECT* rects, UINT n, bool color, uint32_t argb, bool depth, flo
                                            (UINT)rs.size(), rs.empty() ? nullptr : rs.data());
 }
 
-void Blit(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear) {
+void BlitImpl(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear, bool premul) {
     if (!g_ready || !src) return;
     EnsureList();
     Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = linear ? 2 : 1; sa.mip = 1;
-    ID3D12PipelineState* pso = GetPso(PSO_BLIT, nullptr);
+    ID3D12PipelineState* pso = GetPso(premul ? PSO_BLIT_PREMUL : PSO_BLIT, nullptr);
     if (!pso) return;
     CB cb = {};
     cb.blitSrc[0] = (float)sr.left / src->w; cb.blitSrc[1] = (float)sr.top / src->h;
     cb.blitSrc[2] = (float)sr.right / src->w; cb.blitSrc[3] = (float)sr.bottom / src->h;
     cb.blitDst[0] = (float)dr.left / g_rtW * 2 - 1; cb.blitDst[1] = 1 - (float)dr.top / g_rtH * 2;
     cb.blitDst[2] = (float)dr.right / g_rtW * 2 - 1; cb.blitDst[3] = 1 - (float)dr.bottom / g_rtH * 2;
-    cb.misc[0] = keyed ? 1 : 0;
+    cb.misc[0] = (keyed ? 1 : 0) | (premul ? 2 : 0);
     D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
     D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;
     for (int attempt = 0; attempt < 2; ++attempt) {   // as in Draw: redo the allocations if one of them flushed
@@ -810,7 +816,10 @@ void Blit(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear) {
     g_cl->RSSetScissorRects(1, &sc);
     g_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_cl->DrawInstanced(6, 1, 0, 0);
+    if (premul) TexState(src, D3D12_RESOURCE_STATE_COMMON);   // the shared atlas: back to COMMON for g2render
 }
+void Blit(Tex* src, const RECT& sr, const RECT& dr, bool keyed, bool linear) { BlitImpl(src, sr, dr, keyed, linear, false); }
+void BlitPremultiplied(Tex* src, const RECT& sr, const RECT& dr) { BlitImpl(src, sr, dr, false, false, true); }
 
 bool ReadRT(const RECT& rIn, std::vector<uint32_t>& out) {
     if (!g_ready) return false;

@@ -13,6 +13,7 @@
 #include "vob_probe.h"
 #include "vob_mesh.h"
 #include "vob_frame.h"
+#include "preview_frame.h"
 #include "model_frame.h"
 #include "frame_profile.h"
 #include "camera_trace.h"
@@ -62,7 +63,7 @@ static void PresentFrame() {
     HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     { ProfileScope p(kProfTexFeed); TextureFeedFlush(); }   // [World] Source=engine: re-filled world textures go to g2render
-    { ProfileScope p(kProfVobEnd); VobFrameEndFrame(); ModelFrameEndFrame(NowMs()); }   // next packet's vob and model instances
+    { ProfileScope p(kProfVobEnd); VobFrameEndFrame(); ModelFrameEndFrame(NowMs()); PreviewFrameEndFrame(); }   // next packet's vob and model instances
     { ProfileScope p(kProfMeshFeed); MeshFeedFlush(); }     // and vob meshes requested this frame
     { ProfileScope p(kProfDrawOrigin); DrawOriginOnFrame(); }
     { ProfileScope p(kProfVobProbe); VobProbeOnFrame(); }

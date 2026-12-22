@@ -5,6 +5,7 @@
 #include "vob_probe.h"
 #include "probe1e.h"
 #include "vob_frame.h"
+#include "preview_frame.h"
 #include "model_frame.h"
 #include "snapshot.h"
 #include "frame_profile.h"
@@ -560,6 +561,17 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
             }
             VobFrameNote(vd);
+            if (PreviewFrameEnabled() && rd::WorldPreview()) {   // Phase 1E: an inventory / chest / trade item g2render drew into its atlas cell
+                const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+                PreviewQuad q;
+                const PreviewAction a = PreviewFrameNote(vd, &proj._11, vpf, &q);
+                if (a == PreviewAction::Quad) {
+                    const RECT sr = {q.src[0], q.src[1], q.src[2], q.src[3]}, dr = {q.dst[0], q.dst[1], q.dst[2], q.dst[3]};
+                    rd::BlitPremultiplied(rd::WorldPreview(), sr, dr);
+                    return D3D_OK;
+                }
+                if (a == PreviewAction::Drop) return D3D_OK;
+            }
             // g2render drew this vob (last frame's instance) into this frame's world: the stream must not draw it again
             if (WorldFrameDropVobDraw(vd.vob, vd.visual, tex[0] ? (const void*)tex[0]->S7() : nullptr)) return D3D_OK;
         }

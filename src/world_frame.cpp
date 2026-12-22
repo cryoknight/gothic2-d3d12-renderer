@@ -4,6 +4,7 @@
 #include "world_light.h"
 #include "vob_frame.h"
 #include "model_frame.h"
+#include "preview_frame.h"
 static uint64_t g_modelSum = 0;   // models in the packets since the last frames line
 static uint32_t g_modelMax = 0;
 #include "frame_profile.h"
@@ -23,7 +24,13 @@ uint8_t* LinkModelSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2ModelSlotOffset(size, frameSeq) : nullptr;
 }
-const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot};
+uint8_t* LinkPreviewSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? blob + G2PreviewSlotOffset(size, frameSeq) : nullptr;
+}
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
+                               LinkPreviewSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -152,6 +159,9 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
                                           (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
                        : 0;
+    // Phase 1E: last frame's inventory previews, rendered into their atlas cells
+    uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
+    p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;
     g_modelSum += p->modelCount;
     if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
@@ -190,6 +200,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (acked > g_ackMax) g_ackMax = acked;
     if (done > g_doneMax) g_doneMax = done;
     if (!rd::CompositeWorld()) return false;
+    PreviewFrameCover();
     ++g_composites;
     g_missesInRow = 0;
     memcpy(g_frameView, d.worldView, sizeof(g_frameView));
@@ -234,6 +245,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
     if (!publishedWorld) return;
     VobFrameUncover();   // until this frame's packet commits its instances
     ModelFrameUncover();
+    PreviewFrameUncover();
     if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;

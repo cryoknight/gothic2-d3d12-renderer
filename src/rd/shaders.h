@@ -230,6 +230,7 @@ BO VSBlit(uint id : SV_VertexID) {
 float4 PSBlit(BO i) : SV_Target {
     float4 c = T0.Sample(S0, i.uv);
     if ((misc.x & 1) && c.a < 0.5 / 255.0) discard;   // colour key (keyed texels have alpha 0)
+    if (misc.x & 2) return c;                          // premultiplied (g2render's preview atlas)
     return float4(c.rgb, 1.0);
 }
 
