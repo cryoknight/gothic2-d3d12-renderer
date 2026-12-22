@@ -41,6 +41,10 @@ struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout:
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
+// Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
+ComPtr<ID3D12PipelineState> g_previewPso;
+ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
+uint8_t* g_previewCpu = nullptr;
 // per vob draw: the Instance cbuffer of vobs.hlsl (256-aligned slots, kG2MaxInstances per frame, kFrames frames)
 struct VobGpu {
     float world[16];
@@ -232,6 +236,13 @@ bool Setup() {
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
+    {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
+        q.NumRenderTargets = 1;
+        q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
+    }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
     D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
@@ -284,8 +295,8 @@ bool Setup() {
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
-    D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4};
+    D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
     g_srvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -298,6 +309,8 @@ bool Setup() {
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
     g_vobCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxInstances * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_vobCB || FAILED(g_vobCB->Map(0, nullptr, (void**)&g_vobCpu))) { RLog("vob constant buffer failed"); return false; }
+    g_previewCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxPreviews * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_previewCB || FAILED(g_previewCB->Map(0, nullptr, (void**)&g_previewCpu))) { RLog("preview constant buffer failed"); return false; }
     g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxModels * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_nodeBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)48 * kG2MaxNodes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_morphBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)12 * kG2MaxMorphVerts * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -458,7 +471,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -494,7 +507,24 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, g_postHeap->GetCPUDescriptorHandleForHeapStart());
     Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
     g_w = w; g_h = h;
-    RLog("targets: generation %u, %ux%u", gen, w, h);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", (unsigned long)pid, gen);   // optional: without it no previews
+    g_preview = OpenByName(n);
+    if (g_preview) {
+        const D3D12_RESOURCE_DESC pd = g_preview->GetDesc();
+        d.Width = kG2PreviewAtlas; d.Height = kG2PreviewAtlas;
+        d.Format = DXGI_FORMAT_D32_FLOAT; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if (pd.Width != kG2PreviewAtlas || pd.Height != kG2PreviewAtlas || pd.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+            FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&g_previewDsv)))) {
+            RLog("preview atlas of generation %u unusable", gen);
+            g_preview.Reset();
+        } else {
+            Device()->CreateRenderTargetView(g_preview.Get(), nullptr, Rtv(3));
+            auto dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+            dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            Device()->CreateDepthStencilView(g_previewDsv.Get(), nullptr, dsv);
+        }
+    }
+    RLog("targets: generation %u, %ux%u%s", gen, w, h, g_preview ? ", preview atlas" : "");
     return true;
 }
 
@@ -630,7 +660,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
     const float windTime = (float)WindClock();
-    uint32_t drawn = 0;
+    uint32_t drawn = 0, swaying = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         auto it = g_meshes.find(in.meshId);
@@ -641,6 +671,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         memcpy(g.world, in.world, sizeof(g.world));
         if (in.wind > 0 && in.wind < 100) {   // Phase 1E: a swaying plant
             sg.wind[0] = m.minY; sg.wind[1] = m.maxY; sg.wind[2] = in.wind; sg.wind[3] = windTime;
+            ++swaying;
         }
         g.info[0] = in.ambient;
         g.info[1] = in.numLights < kG2MaxVobLights ? in.numLights : kG2MaxVobLights;
@@ -668,6 +699,11 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
         }
     }
+    static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
+    static uint32_t peak = 0;
+    sum += swaying; ++frames;
+    if (swaying > peak) peak = swaying;
+    if (frames % 3600 == 0) { RLog("vobs: swaying plants per frame avg %.1f max %u", (double)sum / 3600, peak); sum = 0; peak = 0; }
 }
 
 // Phase 1D: the models of this frame, after the vobs: soft skins, rigid node meshes, the head.
@@ -756,6 +792,58 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
     }
 }
 
+// Phase 1E: each preview into its atlas cell: the cell cleared to (0,0,0,0) and its own depth, then the item mesh with
+// the hook's camera (objToView, proj already remapped to the cell), vob lighting in camera space, no fog, no wind.
+void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const PreviewInstance* previews, uint32_t n) {
+    if (!g_preview || !n) return;
+    if (n > kG2MaxPreviews) n = kG2MaxPreviews;
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(3), dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    cl->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
+    cl->SetDescriptorHeaps(1, heaps);
+    cl->SetGraphicsRootSignature(g_root.Get());
+    cl->SetPipelineState(g_previewPso.Get());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_previewCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxPreviews;
+    const float zero[4] = {0, 0, 0, 0};
+    for (uint32_t i = 0; i < n; ++i) {
+        const PreviewInstance in = previews[i];   // shared memory: one copy
+        if (in.cell >= kG2MaxPreviews) continue;
+        uint32_t r[4];
+        G2PreviewCellRect(in.cell, r);
+        const D3D12_RECT rect = {(LONG)r[0], (LONG)r[1], (LONG)(r[0] + r[2]), (LONG)(r[1] + r[3])};
+        cl->ClearRenderTargetView(rtv, zero, 1, &rect);
+        cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);
+        auto it = g_meshes.find(in.meshId);
+        if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
+        const Mesh& m = it->second;
+        const D3D12_VIEWPORT vp = {(float)r[0], (float)r[1], (float)r[2], (float)r[3], 0, 1};
+        cl->RSSetViewports(1, &vp);
+        cl->RSSetScissorRects(1, &rect);
+        StaticGpu sg = {};
+        memcpy(sg.v.world, in.objToView, sizeof(sg.v.world));
+        FillLights(sg.v, in.ambient, in.numLights, in.lights, p.alphaRef);
+        memcpy(cpu + (size_t)i * kVobStride, &sg, sizeof(sg));
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)i * kVobStride);
+        Constants c = {};
+        memcpy(c.viewProj, in.proj, sizeof(c.viewProj));   // camera space is the "world" here: view = identity
+        cl->IASetVertexBuffers(0, 1, &m.vbv);
+        cl->IASetIndexBuffer(&m.ibv);
+        for (const MeshSub& sb : m.subs) {
+            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            const UINT slot = SlotOf(sb.texId);
+            if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
+    }
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+}
+
 // Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
 static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -781,7 +869,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
-bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot) {
+bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
     const bool targets = g_color && g_depthRT && g_dsv && g_scene;
@@ -843,6 +931,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         }
         PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
     if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
     Submit();
@@ -880,6 +969,27 @@ bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth) {
     return true;
 }
 
+bool HasPreviewAtlas() { return g_preview != nullptr; }
+bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba) {
+    if (!g_preview || x >= kG2PreviewAtlas || y >= kG2PreviewAtlas) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION s = {g_preview.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    d.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 256};
+    D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+    cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    Submit();
+    WaitIdle();
+    uint8_t* q = nullptr;
+    rb->Map(0, nullptr, (void**)&q);
+    memcpy(rgba, q, 4);
+    rb->Unmap(0, nullptr);
+    return true;
+}
+
 void ShutdownWorld() {
     if (Device()) WaitIdle();
     g_tex.clear();
@@ -890,7 +1000,8 @@ void ShutdownWorld() {
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
-    g_vobPso.Reset();
+    g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }

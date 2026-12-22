@@ -32,7 +32,11 @@ bool HasMesh(uint32_t id);
 // Instance constants for a model: first node, first morph position, morph positions (0: the mesh's), node count.
 void ModelConstants(const ModelInstance& m, uint32_t morphEnd, uint32_t out[4]);
 // Then the models (p.modelCount of them in modelSlot: ModelInstance[kG2MaxModels], node matrices, morph positions).
-bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr, const uint8_t* modelSlot = nullptr);
+// Then (Phase 1E) the previews (p.previewCount of them) into their cells of the preview atlas, when it is open.
+bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr, const uint8_t* modelSlot = nullptr,
+                 const PreviewInstance* previews = nullptr);
+bool HasPreviewAtlas();   // Local\g2r_<pid>_g<gen>_preview was opened with the targets
+bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba);   // tests: one atlas pixel
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
 void ShutdownWorld();

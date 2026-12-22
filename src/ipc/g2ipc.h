@@ -7,8 +7,8 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 6u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
-                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E)
+#define G2IPC_VERSION 7u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E)
 
 #pragma pack(push, 8)
 
@@ -57,7 +57,8 @@ struct FramePacket {
     uint32_t look;                // Phase 1F: bit 0 = filmic tonemap ([Look] Tonemap=filmic); 0 = clamp only
     float exposure;               // [Look] Exposure, multiplies the HDR scene before the tone curve (0 = 1.0)
     uint32_t modelCount;          // Phase 1D: model instances in slot frameSeq % kG2FramePackets of the model region
-    uint32_t pad1[3];
+    uint32_t previewCount;        // Phase 1E: PreviewInstances in slot frameSeq % kG2FramePackets of the preview region
+    uint32_t pad1[2];
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -213,8 +214,25 @@ struct ModelInstance {
     uint32_t texRemapCount, pad2[3];
 };
 
+// ---- inventory previews (Phase 1E): items of the inventory, chest and trade screens, each rendered by g2render into
+// its own cell of the shared atlas Local\g2r_<pid>_g<gen>_preview (kG2PreviewAtlas square, R8G8B8A8, premultiplied,
+// alpha 0 outside the item). Cell c covers ((c % kG2PreviewPerRow) * kG2PreviewCell, (c / kG2PreviewPerRow) * kG2PreviewCell).
+static const uint32_t kG2MaxPreviews = 100, kG2PreviewCell = 192, kG2PreviewPerRow = 10, kG2PreviewAtlas = 2048;
+struct PreviewInstance {
+    uint32_t meshId, cell, ambient, numLights;
+    float objToView[16];          // object -> item camera space, row-major, row vector * matrix
+    float proj[16];               // item camera space -> the cell's clip space (already remapped to the cell)
+    VobLight lights[kG2MaxVobLights];   // item camera space
+};
+
 #pragma pack(pop)
 
+static_assert(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56, "layout differs between builds");
+inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
+    out[0] = (cell % kG2PreviewPerRow) * kG2PreviewCell;
+    out[1] = (cell / kG2PreviewPerRow) * kG2PreviewCell;
+    out[2] = out[3] = kG2PreviewCell;
+}
 static_assert(sizeof(ModelInstance) == 912, "layout differs between builds");
 inline uint64_t G2ModelSlotBytes() {
     return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
@@ -248,7 +266,13 @@ inline uint64_t G2ModelRegion() { return (3 * G2ModelSlotBytes() + 0xFFFF) & ~0x
 inline uint64_t G2ModelSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2ModelOffset(blobSize) + (frameSeq % 3) * G2ModelSlotBytes();
 }
-inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2ModelOffset(blobSize) + G2ModelRegion(); }
+inline uint64_t G2PreviewSlotBytes() { return (uint64_t)kG2MaxPreviews * sizeof(PreviewInstance); }
+inline uint64_t G2PreviewOffset(uint64_t blobSize) { return G2ModelOffset(blobSize) + G2ModelRegion(); }
+inline uint64_t G2PreviewRegion() { return (3 * G2PreviewSlotBytes() + 0xFFFF) & ~0xFFFFull; }
+inline uint64_t G2PreviewSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
+    return G2PreviewOffset(blobSize) + (frameSeq % 3) * G2PreviewSlotBytes();
+}
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2PreviewOffset(blobSize) + G2PreviewRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;

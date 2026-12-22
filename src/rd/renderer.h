@@ -106,6 +106,7 @@ void Shutdown();
 // between uses.
 bool CreateWorldTargets(UINT w, UINT h, uint32_t gen);
 Tex* WorldColor();   // null before CreateWorldTargets
+Tex* WorldPreview();   // Phase 1E: the shared inventory preview atlas; null when it failed
 Tex* WorldDepth();
 uint64_t AdapterLuid();
 // Signals the shared fence once rd's submitted work no longer uses the world targets; returns the value (the

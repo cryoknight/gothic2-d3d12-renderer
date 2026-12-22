@@ -33,7 +33,7 @@ static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
     g2r::Device()->CreateSharedHandle(s.res.Get(), nullptr, GENERIC_ALL, name, &s.h);
     return s;
 }
-struct Targets { Shared color, depth; };
+struct Targets { Shared color, depth, preview; };
 static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     wchar_t n[96];
     Targets t;
@@ -41,6 +41,8 @@ static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     t.color = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", GetCurrentProcessId(), gen);
     t.depth = MakeShared(n, DXGI_FORMAT_R32_FLOAT, w, h);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", GetCurrentProcessId(), gen);
+    t.preview = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, kG2PreviewAtlas, kG2PreviewAtlas);
     return t;
 }
 
@@ -714,6 +716,45 @@ static void test_tonemap_off_is_identity_clamped() {
     CHECK(Tm(0.3f, 1, false) == 0.3f && Tm(1.0f, 1, false) == 1.0f && Tm(4.0f, 1, false) == 1.0f && Tm(-1.0f, 1, false) == 0.0f);
 }
 
+// ---- Phase 1E Task 5: inventory previews into the atlas
+static void test_preview_cell_rect() {
+    uint32_t r[4] = {};
+    G2PreviewCellRect(17, r);
+    CHECK(r[0] == 1344 && r[1] == 192 && r[2] == 192 && r[3] == 192);
+    G2PreviewCellRect(0, r);
+    CHECK(r[0] == 0 && r[1] == 0);
+    G2PreviewCellRect(99, r);
+    CHECK(r[0] == 1728 && r[1] == 1728 && r[0] + r[2] <= kG2PreviewAtlas);
+}
+static void test_preview_renders_into_its_cell() {
+    Targets t = MakeTargets(9, 64, 64);
+    CHECK(t.preview.h);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 9, 64, 64));
+    CHECK(g2r::HasPreviewAtlas());
+    PutTexture(0x9101, 0xFFFFFFFF);
+    auto w = MakeWorld(90, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0x9201, 90, 0x9101);
+    PreviewInstance pi = {};
+    pi.meshId = 0x9201; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Identity(pi.objToView);
+    pi.objToView[14] = 80;                       // the quad 80 in front of the item camera
+    Perspective(pi.proj);
+    FramePacket p = VobPacket(90, 0);
+    p.previewCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+    uint32_t c = 0;
+    CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 3) == 255);
+    printf("  cell 3 centre %08X\n", c);
+    CHECK(g2r::ReadBackPreview(2 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
+    CHECK(g2r::ReadBackPreview(4 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
+    CHECK(g2r::ReadBackPreview(3 * 192 + 2, 2, &c) && Ch(c, 3) == 0);   // the cell's corner: cleared, outside the quad
+    pi.meshId = 0x9999;                          // a mesh g2render lacks: the cell is still cleared
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+    CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -749,6 +790,8 @@ int main() {
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);
     RUN(test_rigid_node_mesh_follows_its_node);
+    RUN(test_preview_cell_rect);
+    RUN(test_preview_renders_into_its_cell);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

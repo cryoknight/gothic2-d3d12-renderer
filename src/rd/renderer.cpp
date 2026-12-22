@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include "rd/renderer.h"
 #include "rd/shaders.h"
+#include "ipc/g2ipc.h"
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -429,13 +430,14 @@ void CreateTargets(UINT w, UINT h) {
 // shared world targets
 Tex* g_worldColor = nullptr;
 Tex* g_worldDepth = nullptr;
-HANDLE g_worldHandle[2] = {};
+Tex* g_worldPreview = nullptr;   // Phase 1E: g2render's inventory preview atlas (kG2PreviewAtlas square)
+HANDLE g_worldHandle[3] = {};
 ComPtr<ID3D12Fence> g_worldFence;
 HANDLE g_worldFenceHandle = nullptr;
 uint64_t g_worldFenceValue = 0;
 
 void DropWorldTargets() {
-    for (Tex** t : {&g_worldColor, &g_worldDepth})
+    for (Tex** t : {&g_worldColor, &g_worldDepth, &g_worldPreview})
         if (*t) { g_freeSrv.push_back((*t)->srv); delete *t; *t = nullptr; }
     for (HANDLE& h : g_worldHandle)
         if (h) { CloseHandle(h); h = nullptr; }
@@ -1016,6 +1018,9 @@ bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
         DropWorldTargets();
         return false;
     }
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_preview", pid, gen);   // optional: without it items stay with the stream
+    g_worldPreview = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, kG2PreviewAtlas, kG2PreviewAtlas, name, &g_worldHandle[2]);
+    if (!g_worldPreview) Log("rd: shared preview atlas failed - inventory items stay with the stream");
     g_dev->CreateRenderTargetView(g_worldColor->res.Get(), nullptr, RtvCpu(kRtvScene + 1));
     g_dev->CreateRenderTargetView(g_worldDepth->res.Get(), nullptr, RtvCpu(kRtvScene + 2));
     Log("rd: shared world targets %ux%u, generation %u", w, h, gen);
@@ -1023,6 +1028,7 @@ bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
 }
 Tex* WorldColor() { return g_worldColor; }
 Tex* WorldDepth() { return g_worldDepth; }
+Tex* WorldPreview() { return g_worldPreview; }
 uint64_t AdapterLuid() {
     if (!g_dev) return 0;
     LUID l = g_dev->GetAdapterLuid();
