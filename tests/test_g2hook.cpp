@@ -2404,6 +2404,24 @@ static void test_ensure_collects_extra_morphs() {
     CHECK(set.extraMorphNode[0] == 1 && set.extraMorphMesh[0] == skull.obj);
 }
 
+// Phase 1E: a morph mesh's positions are used only while they still line up with the vertices g2render got for it;
+// a layout change after sending (a part now skipped or included) would put every later vertex in the wrong place
+static void test_morph_positions_only_when_layout_matches_sent_mesh() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeHead skull;
+    MeshFeedReset(5);
+    std::vector<float> pos;
+    CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));          // not sent yet
+    MeshFeedRequestMorph(skull.mesh.proto);
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequestMorph(skull.mesh.proto) != 0);
+    CHECK(MeshFeedMorphPositions(skull.mesh.proto, &pos) && pos.size() == 12);
+    uint32_t three = 3;
+    memcpy(skull.mesh.sub + pm::Sub_NumWedges, &three, 4);            // the layout changed since it was sent
+    CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));
+}
+
 static uint32_t g_swapFrom = 0, g_swapTo = 0;
 static uint32_t SwapOne(uint32_t t) { return t == g_swapFrom ? g_swapTo : t; }
 static void test_head_texture_variant_swapped() {
@@ -3122,6 +3140,7 @@ int main() {
     RUN(test_morph_base_from_fake_morph_mesh);
     RUN(test_ensure_finds_the_head);
     RUN(test_ensure_collects_extra_morphs);
+    RUN(test_morph_positions_only_when_layout_matches_sent_mesh);
     RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);

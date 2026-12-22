@@ -36,6 +36,7 @@ struct Entry {
     std::vector<uint32_t> tex;        // texture ids of the sent submeshes
     MeshRecord rec;
     std::vector<uint8_t> payload;     // until written
+    bool layoutLogged = false;        // MeshFeedMorphPositions: a changed layout reported once
 };
 std::unordered_map<uintptr_t, Entry> g_meshes;
 std::vector<uintptr_t> g_queue;       // queued ids in request order
@@ -201,6 +202,28 @@ static uint32_t Request(const void* visual, uint32_t kind) {
 uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
 uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
 uint32_t MeshFeedRequestMorph(const void* progMesh) { return Request(progMesh, MESH_MORPH_BASE); }
+
+bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out) {
+    auto it = g_meshes.find((uintptr_t)progMesh);
+    if (it == g_meshes.end() || it->second.state != State::Sent || it->second.kind != MESH_MORPH_BASE) return false;
+    std::vector<MeshVertex> verts;
+    std::vector<uint32_t> idx, tex;
+    std::vector<MeshSub> subs;
+    if (!BuildMeshVerts(progMesh, &verts, &idx, &subs, &tex)) return false;
+    Entry& e = it->second;
+    if (verts.size() != e.rec.vtxCount || idx.size() != e.rec.idxCount || subs.size() != e.rec.subCount) {
+        if (!e.layoutLogged) {
+            e.layoutLogged = true;
+            Log("models: morph mesh %p changed since it was sent (%u vertices, %u indices, %u parts; now %zu, %zu, %zu) - "
+                "left to the game", progMesh, e.rec.vtxCount, e.rec.idxCount, e.rec.subCount, verts.size(), idx.size(),
+                subs.size());
+        }
+        return false;
+    }
+    out->resize(verts.size() * 3);
+    for (size_t i = 0; i < verts.size(); ++i) memcpy(&(*out)[3 * i], verts[i].pos, 12);
+    return true;
+}
 uint32_t MeshFeedWorldSeq() { return g_worldSeq; }
 
 bool MeshFeedCovers(const void* visual, uint32_t texId) {

@@ -1078,6 +1078,20 @@ static void test_only_covered_submesh_draws_dropped() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// Phase 1E: trees, bushes and plants the level gave no wind still sway in g2render (user: some trees never moved)
+static void test_default_wind_for_unmarked_vegetation() {
+    CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > 0);
+    CHECK(DefaultVegetationWind("nw_nature_tanne_p1.3ds") > 0);
+    CHECK(DefaultVegetationWind("OW_BUSH_01.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_FARN_01.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_PLANT_05.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > DefaultVegetationWind("OW_BUSH_01.3DS"));
+    CHECK(DefaultVegetationWind("NW_NATURE_TREESTUMP_01.3DS") == 0);   // stumps, trunks and logs stay still
+    CHECK(DefaultVegetationWind("NW_NATURE_TREETRUNK_01.3DS") == 0);
+    CHECK(DefaultVegetationWind("NW_CITY_HOUSE_01.3DS") == 0);
+    CHECK(DefaultVegetationWind("") == 0 && DefaultVegetationWind(nullptr) == 0);
+}
+
 static void test_vob_draws_kept_on_fallback_frame() {
     VobScene sc;
     ResetFake(11, 11);
@@ -1208,6 +1222,7 @@ int main() {
     RUN(test_preview_same_item_in_two_viewports);
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
+    RUN(test_default_wind_for_unmarked_vegetation);
     RUN(test_late_pass_vob_dropped_when_composited);
     RUN(test_game_draw_census_counts_composited_frames_only);
     RUN(test_model_draws_never_dropped);

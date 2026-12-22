@@ -36,3 +36,6 @@ bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* sur
 constexpr size_t kVobVisualOffset = 0xC8;   // zCVob::visual (zCVob::GetVisual at 0x616B20: mov eax, [ecx+0C8h])
 // zCVob wind animation (reference values: windAniMode +0xD4, windAniModeStrength +0xD8); fault-safe, null -> false.
 bool ReadVobWind(const void* vob, uint32_t* mode, float* strength);
+// Phase 1E: a wind strength (engine units, as windAniModeStrength) for a vegetation visual the level gave no wind, by
+// its name (trees and firs more than bushes, ferns and plants); 0 for anything else, stumps, trunks and logs included.
+float DefaultVegetationWind(const char* visualName);

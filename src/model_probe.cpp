@@ -257,7 +257,7 @@ void RecordHead(const void* model) {
     if (it == g_headMesh.end()) return;
     std::vector<float> pos;
     for (uint32_t i = 0; i < (uint32_t)it->second.size(); ++i)
-        if (it->second[i] && MeshVertexPositions(it->second[i], &pos))
+        if (it->second[i] && MeshFeedMorphPositions(it->second[i], &pos))
             ModelFrameMorphPositions(model, pos.data(), (uint32_t)(pos.size() / 3), i);
 }
 

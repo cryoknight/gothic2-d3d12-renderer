@@ -1,4 +1,5 @@
 #include "vob_frame.h"
+#include <ctype.h>
 #include <math.h>
 #include <string.h>
 #include <unordered_map>
@@ -6,6 +7,7 @@
 #include <vector>
 #include "common.h"
 #include "vob_mesh.h"
+#include "world_dump.h"
 
 namespace {
 struct Key {
@@ -72,8 +74,9 @@ void VobFrameEnableVegetation(bool on) { g_vegetation = on; }
 void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
 bool VobFrameEnabled() { return g_enabled; }
 
+namespace { std::unordered_map<const void*, float> g_defaultWind; }   // per visual, by name (VobFrameReset forgets)
 void VobFrameReset() {
-    g_cur.clear(); g_curKeys.clear(); g_ready.clear(); g_covered.clear();
+    g_cur.clear(); g_curKeys.clear(); g_ready.clear(); g_covered.clear(); g_defaultWind.clear();
     g_haveView = false;
 }
 
@@ -107,6 +110,31 @@ static bool OwnsVisual(const void* vob, const void* visual) {
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+float DefaultVegetationWind(const char* visualName) {
+    if (!visualName || !*visualName) return 0;
+    char up[96];
+    size_t n = 0;
+    for (; visualName[n] && n + 1 < sizeof(up); ++n) up[n] = (char)toupper((unsigned char)visualName[n]);
+    up[n] = 0;
+    for (const char* still : {"STUMP", "TRUNK", "LOG", "ROOT", "DEAD", "STUMPF"})
+        if (strstr(up, still)) return 0;
+    for (const char* tree : {"TREE", "TANNE", "BAUM", "FICHTE", "BIRKE", "PALM"})
+        if (strstr(up, tree)) return 0.05f;
+    for (const char* low : {"BUSH", "FARN", "PLANT", "STRAUCH", "SHRUB", "GRASS"})
+        if (strstr(up, low)) return 0.02f;
+    return 0;
+}
+
+static float DefaultWindFor(const void* visual) {
+    static uint32_t seq = 0;   // a new world may reuse a visual's address for another mesh
+    if (MeshFeedWorldSeq() != seq) { g_defaultWind.clear(); seq = MeshFeedWorldSeq(); }
+    auto it = g_defaultWind.find(visual);
+    if (it != g_defaultWind.end()) return it->second;
+    char name[96] = {};
+    if (visual) ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name));   // zCObject::objectName
+    return g_defaultWind[visual] = DefaultVegetationWind(name);
+}
+
 void VobFrameNote(const VobDraw& d) {
     if (!g_enabled) return;
     const Key k = {d.vob, d.visual};
@@ -125,6 +153,10 @@ void VobFrameNote(const VobDraw& d) {
         n.objToWorld = true;
         if (ReadVobWind(d.vob, &mode, &strength) && mode != 0 && strength > 0 && strength < 100)
             n.wind = sqrtf(strength) * g_windScale;   // ruling b: 0.001 -> 3 cm, 0.5 -> 71 cm at scale 1
+    }
+    if (g_vegetation && n.wind == 0) {   // vegetation the level gave no wind: a gentle default
+        const float s = DefaultWindFor(d.visual);
+        if (s > 0) n.wind = sqrtf(s) * g_windScale;
     }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
     g_curKeys.insert(k);
