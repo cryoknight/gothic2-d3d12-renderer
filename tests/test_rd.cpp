@@ -982,6 +982,25 @@ static void test_preview_cells_freed_when_unused() {
     EndPreviewFrame();
     StopPreviews();
 }
+// The selected item: the same vob drawn again in a larger viewport in the same frame - its own cell, its own quad.
+static void test_preview_same_item_in_two_viewports() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    const float big[4] = {1105, 887, 163, 163};
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 2);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Quad && q.dst[2] == 370);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Quad);
+    CHECK(q.dst[0] == 1105 && q.dst[1] == 887 && q.dst[2] == 1268 && q.dst[3] == 1050 && q.src[2] - q.src[0] == 163);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Drop);   // its second submesh
+    EndPreviewFrame();
+    StopPreviews();
+}
 static void test_previews_stream_switch() {
     VobScene sc;
     StartPreviews(sc, false);
@@ -1101,6 +1120,7 @@ int main() {
     RUN(test_preview_world_draw_not_a_preview);
     RUN(test_preview_cells_freed_when_unused);
     RUN(test_previews_stream_switch);
+    RUN(test_preview_same_item_in_two_viewports);
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_model_draws_never_dropped);

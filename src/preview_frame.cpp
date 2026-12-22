@@ -2,10 +2,11 @@
 #include "vob_mesh.h"
 #include <map>
 #include <string.h>
-#include <utility>
+#include <tuple>
 
 namespace {
-using Key = std::pair<const void*, const void*>;
+// (vob, visual, viewport x, y): the selected item is the same vob drawn again in a larger viewport
+using Key = std::tuple<const void*, const void*, int, int>;
 struct Entry {
     uint32_t cell;
     uint64_t lastFrame;           // the frame it was last noted in
@@ -48,7 +49,7 @@ bool PreviewFrameEnabled() { return g_on; }
 PreviewAction PreviewFrameNote(const VobDraw& d, const float proj[16], const float vp[4], PreviewQuad* q) {
     if (!g_on || d.worldPass || !d.vob || !d.visual) return PreviewAction::Stream;
     if (vp[2] <= 0 || vp[3] <= 0 || vp[2] > kG2PreviewCell || vp[3] > kG2PreviewCell) return PreviewAction::Stream;
-    const Key k = {d.vob, d.visual};
+    const Key k = {d.vob, d.visual, (int)vp[0], (int)vp[1]};
     auto it = g_entries.find(k);
     if (it == g_entries.end()) {
         uint32_t cell;
@@ -86,7 +87,7 @@ uint32_t PreviewFrameCommit(PreviewInstance* slot, uint32_t cap) {
     for (auto& kv : g_entries) {
         const Entry& e = kv.second;
         if (e.lastFrame + 1 != g_frame || n == cap) continue;   // not in the last finished frame
-        if (!MeshFeedRequest(kv.first.second)) continue;          // not in g2render yet: the stream keeps drawing it
+        if (!MeshFeedRequest(std::get<1>(kv.first))) continue;          // not in g2render yet: the stream keeps drawing it
         slot[n++] = e.inst;
         g_committed[kv.first] = e.cell;
     }
@@ -105,6 +106,7 @@ void PreviewFrameEndFrame() {
     }
 }
 int PreviewFrameCellOf(const void* vob, const void* visual) {
-    auto it = g_entries.find({vob, visual});
-    return it == g_entries.end() ? -1 : (int)it->second.cell;
+    for (const auto& kv : g_entries)
+        if (std::get<0>(kv.first) == vob && std::get<1>(kv.first) == visual) return (int)kv.second.cell;
+    return -1;
 }

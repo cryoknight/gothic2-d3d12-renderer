@@ -17,7 +17,7 @@ void PreviewFrameReset();
 void PreviewFrameEnable(bool on);   // [Previews] Source=engine
 bool PreviewFrameEnabled();
 // A non-blended static-mesh draw. Previews (not the world pass, viewport w and h <= kG2PreviewCell) get a cell keyed
-// by (vob, visual); proj is the draw's PROJECTION, vp its viewport (x, y, w, h). Quad: draw q instead of this draw;
+// by (vob, visual, viewport position); proj is the draw's PROJECTION, vp its viewport (x, y, w, h). Quad: draw q instead of this draw;
 // Drop: a later draw of an item already replaced this frame; Stream: draw as is.
 PreviewAction PreviewFrameNote(const VobDraw& d, const float proj[16], const float vp[4], PreviewQuad* q);
 // The previews noted in the last finished frame whose mesh is in g2render, projection remapped onto their cell.
