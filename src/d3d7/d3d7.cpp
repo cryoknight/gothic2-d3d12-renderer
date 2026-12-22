@@ -6,6 +6,7 @@
 #include "probe1e.h"
 #include "vob_frame.h"
 #include "preview_frame.h"
+#include <set>
 #include "model_frame.h"
 #include "snapshot.h"
 #include "frame_profile.h"
@@ -547,6 +548,13 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             vd.vob = CurrentStaticVob();
             vd.visual = CurrentStaticVisual();
             vd.worldPass = CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp();
+            if (!vd.worldPass && Probe1EEnabled() && vp.dwWidth > 192) {   // diagnostics: world objects outside the world pass
+                static std::set<const void*> seen;
+                if (seen.size() < 200 && seen.insert(vd.visual).second)
+                    Log("probe1e: outside-pass draw visual %p vob %p phase %d inWorldBsp %d lastComposited %d viewport %lux%lu",
+                        vd.visual, vd.vob, (int)CurrentDrawPhase(), WorldFrameInWorldBsp() ? 1 : 0,
+                        WorldFrameLastComposited() ? 1 : 0, vp.dwWidth, vp.dwHeight);
+            }
             memcpy(vd.world, &world, sizeof(vd.world));
             vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
             for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {

@@ -8,6 +8,9 @@
 #include "vob_probe.h"
 #include "world_extract.h"
 #include "model_probe.h"
+#include "probe1e.h"
+#include <set>
+#include <utility>
 #include "vob_mesh.h"
 
 namespace {
@@ -215,6 +218,16 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
         if (!Copy(&vt, (const void*)visual, 4)) continue;
         char name[64];
         if (!VtableRttiName((const void*)vt, name, sizeof(name))) continue;
+        if (Probe1EEnabled()) {   // diagnostics: which node visuals a model has (the morph chosen as its head)
+            static std::set<std::pair<const void*, uintptr_t>> logged;
+            if (logged.size() < 600 && logged.insert({model, visual}).second) {
+                const bool morph = strcmp(name, ".?AVzCMorphMesh@@") == 0;
+                const void* pm = morph ? MorphProgMesh((const void*)visual) : nullptr;
+                Log("probe1e: model %p node %u of %u visual %p %s%s%s", model, n, h.nodeCount, (void*)visual, name,
+                    morph ? (out->morphMesh ? " morph, not the head (one already chosen)" : " morph, chosen as the head") : "",
+                    morph && !pm ? " (no current mesh)" : "");
+            }
+        }
         if (strcmp(name, ".?AVzCMorphMesh@@") == 0) {   // the head: drawn when sent, else the stream keeps it (not "all")
             if (!out->morphMesh)
                 if (const void* mesh = MorphProgMesh((const void*)visual)) {
