@@ -1057,6 +1057,32 @@ static void test_vob_draws_kept_on_fallback_frame() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// Phase 1E: the engine draws some vobs (fading trees, ferns, bushes) in the poly flush after the world's
+// zCBspTree::Render: they are world vobs too, sent to g2render and dropped from the stream like the others.
+static void LateVobFrame(VobScene& sc) {
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    CHECK(WorldFrameAfterWorldBsp());
+    VobFrameNote(sc.Draw(sc.vob));
+}
+static void test_late_pass_vob_dropped_when_composited() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    LateVobFrame(sc);
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: no instance yet
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    CHECK(!WorldFrameAfterWorldBsp());                            // Present ends the frame's late pass
+    LateVobFrame(sc);
+    CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    g_ackNow = false;                                             // g2render misses this frame
+    LateVobFrame(sc);
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_draws_never_dropped() {
     VobScene sc;
     ResetFake(11, 11);
@@ -1123,6 +1149,7 @@ int main() {
     RUN(test_preview_same_item_in_two_viewports);
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
+    RUN(test_late_pass_vob_dropped_when_composited);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);
     RUN(test_model_draws_dropped_when_composited);

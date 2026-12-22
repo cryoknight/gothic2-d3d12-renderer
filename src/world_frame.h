@@ -57,6 +57,9 @@ void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world 
 // Phase 1F [Look]: filmic tone curve on/off and exposure, sent with every packet (defaults: on, 1.0).
 void WorldFrameSetLook(bool filmic, float exposure);
 uint32_t WorldFrameComposites();
+// Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
+// fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
+bool WorldFrameAfterWorldBsp();
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 

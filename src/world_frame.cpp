@@ -68,7 +68,7 @@ void NoteMiss() {
     Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for the next %d frames",
         kMissesBeforeBackoff, kBackoffFrames);
 }
-bool g_forceStream = false, g_lastComposited = false;
+bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -223,7 +223,8 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface) {
-    return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return WorldFrameEnabled() && composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
 static ModelDrawStats g_modelDraws = {};
@@ -240,6 +241,7 @@ bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {
+    g_afterWorldBsp = false;
     g_bspIsWorld = publishedWorld;
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
@@ -268,11 +270,13 @@ void WorldFrameBspEnd() {
     g_inWorldBsp = false;
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
     g_lastComposited = g_frame == Frame::Composited;
+    g_afterWorldBsp = true;
     g_frame = Frame::Idle;
     ProfileScope prof(kProfWorldEnd);
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
+bool WorldFrameAfterWorldBsp() { return g_afterWorldBsp; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
 
@@ -296,6 +300,7 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
 }
 
 void WorldFrameOnPresent() {
+    g_afterWorldBsp = false;
     // not while g2render may still signal: rd's release must come after (above) g2render's last signal
     if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_pendingSignal || g_released) return;
     g_released = rd::ReleaseWorldTargets();
