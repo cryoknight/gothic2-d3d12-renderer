@@ -1,5 +1,6 @@
 #include "focus_guard.h"
 #include "iat.h"
+#include <intrin.h>
 
 namespace {
 volatile LONG g_wasInFront = 0;
@@ -9,11 +10,16 @@ typedef BOOL(WINAPI* Attach_t)(DWORD, DWORD, BOOL);
 typedef BOOL(WINAPI* ShowWnd_t)(HWND, int);
 typedef BOOL(WINAPI* SetPos_t)(HWND, HWND, int, int, int, int, UINT);
 typedef BOOL(WINAPI* SetCursorPos_t)(int, int);
+typedef HWND(WINAPI* GetFg_t)();
 SetFg_t g_setFg = nullptr;
 Attach_t g_attach = nullptr;
 ShowWnd_t g_show = nullptr;
 SetPos_t g_setPos = nullptr;
 SetCursorPos_t g_setCursor = nullptr;
+GetFg_t g_getFg = nullptr;
+// Gothic2.exe 2.6 fix, sysEvents: where its GetForegroundWindow call returns to, and the game's window handle
+const uintptr_t kEventLoopReturn = 0x50553B;
+HWND* const kGameWindow = (HWND*)0x8D422C;
 int g_pause = -1;   // [Window] PauseInBackground, read on first use
 
 bool Allowed(const char* what) {
@@ -35,7 +41,16 @@ BOOL WINAPI G_SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UIN
     return g_setPos(h, after, x, y, cx, cy, f);
 }
 BOOL WINAPI G_SetCursorPos(int x, int y) { return Allowed("SetCursorPos") ? g_setCursor(x, y) : TRUE; }   // mouse look re-centring
+HWND WINAPI G_GetForegroundWindow() {
+    HWND real = g_getFg();
+    if ((uintptr_t)_ReturnAddress() != kEventLoopReturn) return real;
+    HWND told = ForegroundForGame(real, *kGameWindow, true);
+    if (told != real) LogDistinct("focus: %s kept while another program is in front (alt-tab)", "fullscreen mode");
+    return told;
+}
 }  // namespace
+
+HWND ForegroundForGame(HWND real, HWND game, bool fromEventLoop) { return fromEventLoop && game ? game : real; }
 
 bool WantFocusGuard(bool knownExe, int iniValue) { return knownExe && iniValue != 0; }
 
@@ -78,7 +93,7 @@ void NoteForeground() {
     if (WaitWhileInBackground(ForegroundIsOurs, 50)) Log("focus: game resumed");
 }
 
-int InstallFocusGuard(HMODULE exe) {
+int InstallFocusGuard(HMODULE exe, bool borderless) {
     int n = 0;
     void* o = nullptr;
     if (PatchImport(exe, "user32.dll", "SetForegroundWindow", (void*)&G_SetForegroundWindow, &o)) { g_setFg = (SetFg_t)o; ++n; }
@@ -86,6 +101,7 @@ int InstallFocusGuard(HMODULE exe) {
     if (PatchImport(exe, "user32.dll", "ShowWindow", (void*)&G_ShowWindow, &o)) { g_show = (ShowWnd_t)o; ++n; }
     if (PatchImport(exe, "user32.dll", "SetWindowPos", (void*)&G_SetWindowPos, &o)) { g_setPos = (SetPos_t)o; ++n; }
     if (PatchImport(exe, "user32.dll", "SetCursorPos", (void*)&G_SetCursorPos, &o)) { g_setCursor = (SetCursorPos_t)o; ++n; }
-    Log("focus: guard installed on %d of 5 imports", n);
+    if (borderless && PatchImport(exe, "user32.dll", "GetForegroundWindow", (void*)&G_GetForegroundWindow, &o)) { g_getFg = (GetFg_t)o; ++n; }
+    Log("focus: guard installed on %d of %d imports", n, borderless ? 6 : 5);
     return n;
 }

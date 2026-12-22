@@ -52,6 +52,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 
 Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
 modes, those calls are refused while another program is in front (`focus: ... ignored` in the log); `[Window] FocusGuard=0` turns this off.
+In the d3d12 renderer the guard also keeps Gothic from leaving fullscreen after alt-tab: its window stays borderless, and
+the switch used to repeat every few seconds and rebuild the renderer each time. The game keeps running in the background.
 While another program is in front the game no longer re-centres the mouse cursor. Known issue: the mouse can still be
 held by the game in the background (open; `[Window] PauseInBackground=1` pauses the game but freezes the mouse).
 

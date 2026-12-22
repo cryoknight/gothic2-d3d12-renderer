@@ -56,7 +56,7 @@ static void InitOnce() {
     }
     else if (build != ExeBuild::Unknown) InstallGogSnapshot(g_fn);   // GOG's wrapper renders: read its back buffer at Flip
     if (WantFocusGuard(build != ExeBuild::Unknown, IniInt("Window", "FocusGuard", 1)))   // alt-tab: no focus grabs from behind
-        InstallFocusGuard(GetModuleHandleW(nullptr));
+        InstallFocusGuard(GetModuleHandleW(nullptr), mode == RendererMode::D3D12);
     if (IniInt("Debug", "TraceD3D7", 0)) TraceInstallExports(g_fn);
     char worldSource[16];
     IniStr("World", "Source", "engine", worldSource, sizeof(worldSource));

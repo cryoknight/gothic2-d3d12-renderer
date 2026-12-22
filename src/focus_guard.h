@@ -10,8 +10,13 @@ bool WantFocusGuard(bool knownExe, int iniValue);
 bool AllowFocusGrab(bool gameWasInFront, bool gameInFront);
 // The ShowWindow command to use: the same one when allowed, its non-activating twin when refused.
 int GuardedShowCmd(int cmd, bool allowed);
-// Patches Gothic2.exe's user32 imports. Returns how many were patched.
-int InstallFocusGuard(HMODULE exe);
+// The foreground window the game is told about. Its event loop leaves fullscreen when another window is in front and
+// returns when its own window is active; our borderless window never minimises, so both held at once and the display
+// mode flipped every few seconds, rebuilding the renderer each time. The event loop is always told the game is in front.
+HWND ForegroundForGame(HWND real, HWND game, bool fromEventLoop);
+// Patches Gothic2.exe's user32 imports. borderless: our own renderer shows the game (steadies the event loop, above).
+// Returns how many were patched.
+int InstallFocusGuard(HMODULE exe, bool borderless);
 // Called every frame: remembers that the game has been in front; with [Window] PauseInBackground=1 (default 0: the mouse stays frozen while paused),
 // waits while another program is in front (after the game has been in front once).
 void NoteForeground();
