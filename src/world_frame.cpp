@@ -228,6 +228,16 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
 }
 
 static ModelDrawStats g_modelDraws = {};
+static GameDrawStats g_gameDraws = {};
+void WorldFrameNoteGameDraw(GameDraw kind) {
+    if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return;
+    if (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited)) ++g_gameDraws.count[(int)kind];
+}
+GameDrawStats WorldFrameGameDrawStats(bool reset) {
+    const GameDrawStats s = g_gameDraws;
+    if (reset) g_gameDraws = {};
+    return s;
+}
 ModelDrawStats WorldFrameModelDrawStats(bool reset) {
     const ModelDrawStats s = g_modelDraws;
     if (reset) g_modelDraws = {};
@@ -258,6 +268,12 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
+        {
+            const GameDrawStats gs = WorldFrameGameDrawStats(true);
+            Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "
+                "world %u, see-through world %u, other 3D (sky, particles, effects) %u",
+                gs.count[0], gs.count[1], gs.count[2], gs.count[3], gs.count[4], gs.count[5]);
+        }
         g_modelSum = 0;
         g_modelMax = 0;
         g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;

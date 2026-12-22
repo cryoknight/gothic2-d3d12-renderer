@@ -1117,6 +1117,30 @@ static void test_late_pass_vob_dropped_when_composited() {
     WorldFrameOnPresent(); VobFrameEndFrame();
     WorldFrameInstall(nullptr, 0);
 }
+// Phase 1E census: every 3D draw the game still makes while g2render's world is on screen, by kind
+static void test_game_draw_census_counts_composited_frames_only() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameGameDrawStats(true);
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameNoteGameDraw(GameDraw::ObjectBlend);
+    WorldFrameBspEnd();
+    WorldFrameNoteGameDraw(GameDraw::Other3D);                    // the late pass of a composited frame counts too
+    WorldFrameOnPresent();
+    WorldFrameNoteGameDraw(GameDraw::Other3D);                    // after Present: outside any world frame
+    g_ackNow = false;
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameNoteGameDraw(GameDraw::Model);                      // a stream frame: the game draws everything anyway
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    const GameDrawStats s = WorldFrameGameDrawStats(true);
+    CHECK(s.count[(int)GameDraw::ObjectBlend] == 1 && s.count[(int)GameDraw::Other3D] == 1 && s.count[(int)GameDraw::Model] == 0);
+    CHECK(WorldFrameGameDrawStats(false).count[(int)GameDraw::ObjectBlend] == 0);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_draws_never_dropped() {
     VobScene sc;
     ResetFake(11, 11);
@@ -1185,6 +1209,7 @@ int main() {
     RUN(test_only_covered_submesh_draws_dropped);
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_late_pass_vob_dropped_when_composited);
+    RUN(test_game_draw_census_counts_composited_frames_only);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);
     RUN(test_model_draws_dropped_when_composited);

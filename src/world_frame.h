@@ -45,6 +45,11 @@ bool WorldFrameEnabled();
 // (part: the mesh whose render issued it, CurrentStaticVisual), and it does not blend.
 struct ModelDrawStats { uint32_t dropped, kept; };   // solid model draws on composited frames since the last reset
 ModelDrawStats WorldFrameModelDrawStats(bool reset);
+// Phase 1E census: 3D draws the game still makes while g2render's world is on screen (composited frames only).
+enum class GameDraw { Model, Object, ObjectBlend, World, WorldBlend, Other3D, Count };
+struct GameDrawStats { uint32_t count[(int)GameDraw::Count]; };
+void WorldFrameNoteGameDraw(GameDraw kind);
+GameDrawStats WorldFrameGameDrawStats(bool reset);
 bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends);   // surface: the bound texture's
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
