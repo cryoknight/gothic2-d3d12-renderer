@@ -212,7 +212,7 @@ bool ModelSwaps(const void* model, ModelMeshSet* set) {
     return sent;
 }
 
-std::unordered_map<const void*, const void*> g_headMesh;   // recorded model -> its head's ProgMesh (0: none)
+std::unordered_map<const void*, std::vector<const void*>> g_headMesh;   // recorded model -> head, extra morphs' ProgMeshes
 // [Debug] Probe1E: why a model stays with the game, once per prototype name and reason
 std::unordered_set<std::string> g_whyLogged;
 bool Why(const void* model, const char* reason) {
@@ -246,15 +246,19 @@ bool RecordModel(const void* model) {
         ModelFrameSetName(model, name);
     }
     if (!ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale)) return false;
-    g_headMesh[model] = set.morph ? (const void*)(uintptr_t)set.morph : nullptr;
+    auto& hm = g_headMesh[model];
+    hm.assign(1, set.morph ? (const void*)(uintptr_t)set.morph : nullptr);
+    for (uint32_t x = 0; x < set.extraMorphCount; ++x) hm.push_back((const void*)(uintptr_t)set.extraMorph[x]);
     return true;
 }
 // After Render: the head's positions as the engine morphed them for this frame (findings c).
 void RecordHead(const void* model) {
     auto it = g_headMesh.find(model);
-    if (it == g_headMesh.end() || !it->second) return;
+    if (it == g_headMesh.end()) return;
     std::vector<float> pos;
-    if (MeshVertexPositions(it->second, &pos)) ModelFrameMorphPositions(model, pos.data(), (uint32_t)(pos.size() / 3));
+    for (uint32_t i = 0; i < (uint32_t)it->second.size(); ++i)
+        if (it->second[i] && MeshVertexPositions(it->second[i], &pos))
+            ModelFrameMorphPositions(model, pos.data(), (uint32_t)(pos.size() / 3), i);
 }
 
 // Phase 1E Task 1: the head (zCMorphMesh on a node): where its current positions live and how often they change,

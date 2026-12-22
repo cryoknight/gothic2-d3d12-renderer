@@ -494,6 +494,40 @@ static void test_packet_carries_models() {
 }
 
 
+static void test_extra_morph_positions_reach_the_instance() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9; set.morphNode = 0;
+    set.extraMorph[0] = 11; set.extraMorphNode[0] = 1; set.extraMorphCount = 1;
+    const float node[24] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    const float head[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, skull[6] = {20, 21, 22, 23, 24, 25};
+    CHECK(ModelFrameRecord(&model, set, w, node, 2, 0, 1));
+    CHECK(ModelFrameMorphPositions(&model, head, 4) == 4);
+    CHECK(ModelFrameMorphPositions(&model, skull, 2, 1) == 2);
+    CHECK(ModelFrameMorphPositions(&model, skull, 2, 2) == 0);   // there is no second extra morph
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const uint8_t* slot = g_modelSlots[p.frameSeq % 3].data();
+    const ModelInstance* in = (const ModelInstance*)slot;
+    const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
+    CHECK(p.modelCount == 1 && in[0].extraMorphCount == 1);
+    CHECK(in[0].extraMorph[0][0] == 11 && in[0].extraMorph[0][1] == 1 && in[0].extraMorph[0][3] == 2);
+    CHECK(morph[3 * in[0].extraMorph[0][2]] == 20.0f && morph[3 * in[0].extraMorph[0][2] + 5] == 25.0f);
+    CHECK(morph[3 * in[0].firstMorphVert + 4] == 5.0f);           // the head's positions are untouched
+    CHECK(ModelFrameCoversPart(&model, (const void*)(uintptr_t)11));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_morph_positions_reach_the_instance() {
     ResetFake(7, 7);
     WorldFrameInstall(&kFakeModelOps, 20);
@@ -1133,6 +1167,7 @@ int main() {
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);
     RUN(test_morph_positions_reach_the_instance);
+    RUN(test_extra_morph_positions_reach_the_instance);
     RUN(test_morph_budget_overflow_leaves_head_to_stream);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);

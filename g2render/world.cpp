@@ -63,6 +63,7 @@ struct ModelGpu {
     float shape[4];               // fatness, scale
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
+constexpr uint32_t kModelSlots = kG2MaxModels * (1 + kG2MaxModelExtraMorphs);   // per frame: models, then extra morphs
 ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso;
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
@@ -311,7 +312,7 @@ bool Setup() {
     if (!g_vobCB || FAILED(g_vobCB->Map(0, nullptr, (void**)&g_vobCpu))) { RLog("vob constant buffer failed"); return false; }
     g_previewCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxPreviews * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_previewCB || FAILED(g_previewCB->Map(0, nullptr, (void**)&g_previewCpu))) { RLog("preview constant buffer failed"); return false; }
-    g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxModels * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kModelSlots * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_nodeBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)48 * kG2MaxNodes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_morphBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)12 * kG2MaxMorphVerts * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_modelCB || !g_nodeBuf || !g_morphBuf || FAILED(g_modelCB->Map(0, nullptr, (void**)&g_modelCpu)) ||
@@ -758,13 +759,17 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         if (m.firstNode + m.nodeCount <= kG2MaxNodes && m.firstNode + m.nodeCount > nodeEnd) nodeEnd = m.firstNode + m.nodeCount;
         if (m.firstMorphVert + m.morphVertCount <= kG2MaxMorphVerts && m.firstMorphVert + m.morphVertCount > morphEnd)
             morphEnd = m.firstMorphVert + m.morphVertCount;
+        for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {
+            const uint32_t e = m.extraMorph[x][2] + m.extraMorph[x][3];
+            if (e <= kG2MaxMorphVerts && e > morphEnd) morphEnd = e;
+        }
     }
     memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
     cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 48 * kG2MaxNodes);
     cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 12 * kG2MaxMorphVerts);
-    uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kG2MaxModels;
-    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxModels;
+    uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kModelSlots;
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kModelSlots;
     for (uint32_t i = 0; i < n; ++i) {
         const ModelInstance& m = in[i];
         if (!(m.flags & MODEL_DRAWN) || m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
@@ -789,6 +794,18 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+        for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
+            const uint32_t* xm = m.extraMorph[x];
+            const Mesh* mesh = xm[1] < m.nodeCount ? find(xm[0], MESH_MORPH_BASE) : nullptr;
+            if (!mesh) continue;
+            ModelGpu gx = g;   // its own constants: its morph positions instead of the head's
+            gx.model[1] = xm[2];
+            gx.model[2] = xm[2] + xm[3] <= morphEnd ? xm[3] : 0;
+            const uint32_t at = kG2MaxModels + i * kG2MaxModelExtraMorphs + x;
+            memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
+            cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
+            DrawModelMesh(cl, *mesh, c, xm[1], m);
+        }
     }
 }
 

@@ -7,8 +7,9 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 7u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
-                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E)
+#define G2IPC_VERSION 8u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
+                           // 8: extra morph meshes per model (1E)
 
 #pragma pack(push, 8)
 
@@ -198,7 +199,8 @@ struct VobInstance {
 // ModelInstance[kG2MaxModels], then node matrices float[12][kG2MaxNodes], then morph positions float[3][kG2MaxMorphVerts].
 // Node matrix = model space of a node: 3 rows of an engine (column-vector) 3x4, p' = M * (p, 1).
 // Vertex in world = (node * p) as a row vector * world.
-static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24, kG2MaxModelTexRemap = 8;
+static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24, kG2MaxModelTexRemap = 8,
+                      kG2MaxModelExtraMorphs = 3;
 enum ModelFlags : uint32_t { MODEL_DRAWN = 1 };   // not set: kept known off screen (later shadows), not drawn
 struct ModelInstance {
     uint32_t skin[16];            // MESH_SKINNED mesh ids
@@ -212,6 +214,8 @@ struct ModelInstance {
     VobLight lights[kG2MaxVobLights];
     uint32_t texRemap[kG2MaxModelTexRemap][2];   // {prototype texture, the texture this model shows instead} (body variants)
     uint32_t texRemapCount, pad2[3];
+    uint32_t extraMorph[kG2MaxModelExtraMorphs][4];   // Phase 1E: other zCMorphMeshes (a skull on a staff): {mesh, node,
+    uint32_t extraMorphCount, pad3[3];                  //   first morph position, positions (0: the mesh's own)}
 };
 
 // ---- inventory previews (Phase 1E): items of the inventory, chest and trade screens, each rendered by g2render into
@@ -233,7 +237,7 @@ inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
     out[1] = (cell / kG2PreviewPerRow) * kG2PreviewCell;
     out[2] = out[3] = kG2PreviewCell;
 }
-static_assert(sizeof(ModelInstance) == 912, "layout differs between builds");
+static_assert(sizeof(ModelInstance) == 912 + 64, "layout differs between builds");
 inline uint64_t G2ModelSlotBytes() {
     return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
 }

@@ -17,6 +17,10 @@ struct ModelMeshSet {
     uint32_t morph;                                     // the head's current ProgMesh (MESH_MORPH_BASE); 0 = none
     uint16_t morphNode;
     const void* morphMesh;                              // the head's zCMorphMesh (texAniState at +0x40)
+    uint32_t extraMorph[3];                             // Phase 1E: other zCMorphMeshes' current ProgMeshes (kG2MaxModelExtraMorphs)
+    uint16_t extraMorphNode[3];
+    const void* extraMorphMesh[3];
+    uint32_t extraMorphCount;
     uint32_t texRemap[8][2];                            // {prototype texture, texture shown}: kG2MaxModelTexRemap
     uint32_t texRemapCount;
 };

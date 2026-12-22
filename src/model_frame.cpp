@@ -51,6 +51,7 @@ struct Entry {
     float world[16];
     std::vector<float> nodes;
     std::vector<float> morphPos;          // this frame's head positions (3 per vertex of set.morph)
+    std::vector<float> extraPos[kG2MaxModelExtraMorphs];   // the extra morph meshes' positions
     float fatness, scale;
     uint32_t ambient = 0, numLights = 0;
     VobLight lights[kG2MaxVobLights];   // camera space while recorded, world space once ready
@@ -196,10 +197,13 @@ void ModelFrameEndFrame(double nowMs) {
     g_curIndex.clear();   // the view stays: a frame without world draws keeps the last camera
 }
 
-uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t count) {
+uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t count, uint32_t index) {
     auto it = g_curIndex.find(model);
     if (it == g_curIndex.end() || !pos || !count || count > kG2MaxMorphVerts) return 0;
-    g_cur[it->second].morphPos.assign(pos, pos + 3 * (size_t)count);
+    Entry& e = g_cur[it->second];
+    if (index == 0) e.morphPos.assign(pos, pos + 3 * (size_t)count);
+    else if (index <= e.set.extraMorphCount && index <= kG2MaxModelExtraMorphs) e.extraPos[index - 1].assign(pos, pos + 3 * (size_t)count);
+    else return 0;
     return count;
 }
 
@@ -237,6 +241,14 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 memcpy(morph + 3 * (size_t)morphAt, e.morphPos.data(), 12 * (size_t)mc);
                 morphAt += mc;
             }
+            for (uint32_t x = 0; x < e.set.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // else it stays with the stream
+                const uint32_t xc = (uint32_t)(e.extraPos[x].size() / 3);
+                if (!e.set.extraMorph[x] || !morph || !xc || morphAt + xc > kG2MaxMorphVerts) continue;
+                uint32_t* o = in.extraMorph[in.extraMorphCount++];
+                o[0] = e.set.extraMorph[x]; o[1] = e.set.extraMorphNode[x]; o[2] = morphAt; o[3] = xc;
+                memcpy(morph + 3 * (size_t)morphAt, e.extraPos[x].data(), 12 * (size_t)xc);
+                morphAt += xc;
+            }
             in.firstNode = nodeAt;
             in.nodeCount = n;
             memcpy(nodes + 12 * (size_t)nodeAt, src, 48 * (size_t)n);
@@ -254,6 +266,7 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 for (uint32_t k = 0; k < in.skinCount && k < 16; ++k) parts.insert(in.skin[k]);
                 for (uint32_t r = 0; r < in.rigidCount; ++r) parts.insert(in.rigid[r][0]);
                 if (in.morph) parts.insert(in.morph);
+                for (uint32_t x = 0; x < in.extraMorphCount; ++x) parts.insert(in.extraMorph[x][0]);
                 auto& swaps = g_coveredSwaps[e.model];
                 swaps.clear();
                 for (uint32_t t = 0; t < in.texRemapCount; ++t) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});

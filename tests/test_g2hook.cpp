@@ -2386,6 +2386,24 @@ static void test_ensure_finds_the_head() {
     CHECK(morphs == 1);
 }
 
+// Phase 1E: a second zCMorphMesh on another node (the skull of a staff on the back) is drawn by g2render too
+static void test_ensure_collects_extra_morphs() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 32768);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head, skull;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    FakePolyWorld::put<void*>(m.node[1], 0x08, skull.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)head.mesh.proto && set.morphNode == 0);
+    CHECK(set.extraMorphCount == 1 && set.extraMorph[0] == (uint32_t)(uintptr_t)skull.mesh.proto);
+    CHECK(set.extraMorphNode[0] == 1 && set.extraMorphMesh[0] == skull.obj);
+}
+
 static uint32_t g_swapFrom = 0, g_swapTo = 0;
 static uint32_t SwapOne(uint32_t t) { return t == g_swapFrom ? g_swapTo : t; }
 static void test_head_texture_variant_swapped() {
@@ -3103,6 +3121,7 @@ int main() {
     RUN(test_ensure_sends_each_mesh_once);
     RUN(test_morph_base_from_fake_morph_mesh);
     RUN(test_ensure_finds_the_head);
+    RUN(test_ensure_collects_extra_morphs);
     RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);

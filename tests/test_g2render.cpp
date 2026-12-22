@@ -689,6 +689,34 @@ static void test_morph_positions_drawn_as_given() {
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
 }
 
+static void test_extra_morph_drawn_with_its_positions() {
+    // a skull: MESH_MORPH_BASE quad far off screen at base; its positions (after nothing for the head) put it centre
+    MeshRecord r;
+    auto pay = MeshPayload(0x6101, WORLD_OPAQUE, &r, 0x9106, 71);
+    r.kind = MESH_MORPH_BASE;
+    MeshVertex* mv = (MeshVertex*)pay.data();
+    for (int i = 0; i < 4; ++i) mv[i].pos[0] += 5000;
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].nodeCount = 1;
+    s.inst()[0].extraMorphCount = 1;
+    s.inst()[0].extraMorph[0][0] = 0x9106; s.inst()[0].extraMorph[0][1] = 0; s.inst()[0].extraMorph[0][2] = 10;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);   // no positions: base, off screen
+    s.inst()[0].extraMorph[0][3] = 4;
+    for (int i = 0; i < 4; ++i) memcpy(s.morph() + 3 * (10 + i), mv[i].pos, 12), s.morph()[3 * (10 + i)] -= 5000;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+}
+
 static void test_rigid_node_mesh_follows_its_node() {
     PutMesh(0x9105, 71, 0x6101);
     ModelSlotBuf s;
@@ -790,6 +818,7 @@ int main() {
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);
     RUN(test_rigid_node_mesh_follows_its_node);
+    RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
     g2r::ShutdownWorld();

@@ -229,12 +229,20 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
             }
         }
         if (strcmp(name, ".?AVzCMorphMesh@@") == 0) {   // the head: drawn when sent, else the stream keeps it (not "all")
-            if (!out->morphMesh)
-                if (const void* mesh = MorphProgMesh((const void*)visual)) {
+            if (const void* mesh = MorphProgMesh((const void*)visual)) {
+                if (!out->morphMesh) {
                     out->morph = MeshFeedRequestMorph(mesh);
                     out->morphNode = (uint16_t)n;
                     out->morphMesh = (const void*)visual;
+                } else if (out->extraMorphCount < kG2MaxModelExtraMorphs) {   // another one (a skull on a staff)
+                    const uint32_t id = MeshFeedRequestMorph(mesh);
+                    if (id) {
+                        out->extraMorph[out->extraMorphCount] = id;
+                        out->extraMorphNode[out->extraMorphCount] = (uint16_t)n;
+                        out->extraMorphMesh[out->extraMorphCount++] = (const void*)visual;
+                    }
                 }
+            }
             continue;
         }
         if (strcmp(name, ".?AVzCProgMeshProto@@") != 0) continue;
