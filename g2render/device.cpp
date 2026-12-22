@@ -10,6 +10,7 @@ namespace {
 ComPtr<ID3D12Device> g_dev;
 ComPtr<ID3D12CommandQueue> g_queue;
 ComPtr<ID3D12Fence> g_fence;
+ComPtr<IDXGIAdapter3> g_adapter3;
 HANDLE g_event = nullptr;
 uint64_t g_value = 0;
 }  // namespace
@@ -33,6 +34,7 @@ bool InitDevice(uint64_t luid) {
         DXGI_ADAPTER_DESC1 ad;
         adapter->GetDesc1(&ad);
         RLog("adapter %ls", ad.Description);
+        adapter.As(&g_adapter3);
     }
     D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT};
     if (FAILED(g_dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_queue))) ||
@@ -50,6 +52,7 @@ void ShutdownDevice() {
     g_fence.Reset();
     g_queue.Reset();
     g_dev.Reset();
+    g_adapter3.Reset();
     if (g_event) { CloseHandle(g_event); g_event = nullptr; }
 }
 
@@ -66,4 +69,13 @@ void WaitFor(uint64_t v) {
     WaitForSingleObject(g_event, INFINITE);
 }
 void WaitIdle() { WaitFor(Signal()); }
+bool VideoMemory(uint64_t* usage, uint64_t* budget, uint64_t* nonLocal) {
+    if (!g_adapter3) return false;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local = {}, sys = {};
+    if (FAILED(g_adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) ||
+        FAILED(g_adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &sys)))
+        return false;
+    *usage = local.CurrentUsage; *budget = local.Budget; *nonLocal = sys.CurrentUsage;
+    return true;
+}
 }  // namespace g2r

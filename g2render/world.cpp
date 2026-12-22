@@ -134,9 +134,48 @@ void Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b
     g_cl->ResourceBarrier(1, &br);
 }
 
+ComPtr<ID3D12Resource> Buffer(D3D12_HEAP_TYPE type, uint64_t size, D3D12_RESOURCE_STATES state);
+ComPtr<ID3D12QueryHeap> g_tsHeap;
+ComPtr<ID3D12Resource> g_tsRead;
+bool g_tsPending[kFrames] = {};
+GpuStats g_gpu = {};
+double g_lastGpuMs = 0;
+void ReadGpuTime(uint32_t fi) {   // the slot's fence is complete: its two timestamps are in the readback buffer
+    if (!g_tsPending[fi]) return;
+    g_tsPending[fi] = false;
+    uint64_t* t = nullptr;
+    const D3D12_RANGE r = {fi * 16, fi * 16 + 16};
+    if (FAILED(g_tsRead->Map(0, &r, (void**)&t))) return;
+    const uint64_t a = t[fi * 2], b = t[fi * 2 + 1];
+    const D3D12_RANGE none = {0, 0};
+    g_tsRead->Unmap(0, &none);
+    UINT64 freq = 0;
+    if (b < a || FAILED(Queue()->GetTimestampFrequency(&freq)) || !freq) return;
+    g_lastGpuMs = (double)(b - a) * 1000.0 / (double)freq;
+    ++g_gpu.frames;
+    g_gpu.sumMs += g_lastGpuMs;
+    if (g_lastGpuMs > g_gpu.maxMs) g_gpu.maxMs = g_lastGpuMs;
+}
+void GpuTimerBegin(ID3D12GraphicsCommandList* cl) {
+    if (!g_tsHeap) {
+        D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kFrames};
+        if (FAILED(Device()->CreateQueryHeap(&qd, IID_PPV_ARGS(&g_tsHeap)))) return;
+        g_tsRead = Buffer(D3D12_HEAP_TYPE_READBACK, 16 * kFrames, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (!g_tsRead) { g_tsHeap.Reset(); return; }
+    }
+    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2);
+}
+void GpuTimerEnd(ID3D12GraphicsCommandList* cl) {
+    if (!g_tsHeap) return;
+    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2 + 1);
+    cl->ResolveQueryData(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2, 2, g_tsRead.Get(), (UINT64)g_fi * 16);
+    g_tsPending[g_fi] = true;
+}
+
 ID3D12GraphicsCommandList* Begin() {
     g_fi = (g_fi + 1) % kFrames;
     WaitFor(g_allocFence[g_fi]);
+    if (g_tsRead) ReadGpuTime(g_fi);
     g_alloc[g_fi]->Reset();
     g_cl->Reset(g_alloc[g_fi].Get(), nullptr);
     return g_cl.Get();
@@ -889,6 +928,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
 bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
+    GpuTimerBegin(cl);
     const bool targets = g_color && g_depthRT && g_dsv && g_scene;
     if (targets) {
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -950,6 +990,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
+    GpuTimerEnd(cl);
     if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
     Submit();
     if (g_shared && p.fenceSignal) {
@@ -1007,8 +1048,17 @@ bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba) {
     return true;
 }
 
+GpuStats GpuFrameStats(bool reset) {
+    const GpuStats s = g_gpu;
+    if (reset) g_gpu = {};
+    return s;
+}
+double LastGpuFrameMs() { return g_lastGpuMs; }
+
 void ShutdownWorld() {
     if (Device()) WaitIdle();
+    g_tsHeap.Reset(); g_tsRead.Reset();
+    for (bool& b : g_tsPending) b = false;
     g_tex.clear();
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();

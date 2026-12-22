@@ -105,6 +105,24 @@ static void test_triangle_world_renders() {
 }
 
 // Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
+// Stall diagnosis: g2render measures each frame's graphics-card time and reads its video memory use and budget
+static void test_gpu_frame_time_and_memory_measured() {
+    g2r::GpuFrameStats(true);
+    auto w = MakeWorld(1, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const FramePacket p = Packet(64, 64, 1);
+    for (int i = 0; i < 5; ++i) CHECK(g2r::RenderFrame(p));
+    g2r::WaitIdle();
+    CHECK(g2r::RenderFrame(p));   // reading a slot back happens when the slot is reused
+    const g2r::GpuStats s = g2r::GpuFrameStats(true);
+    printf("  frames %u avg %.3f max %.3f ms\n", s.frames, s.frames ? s.sumMs / s.frames : 0.0, s.maxMs);
+    CHECK(s.frames >= 3 && s.maxMs > 0.0 && s.maxMs < 1000.0);
+    CHECK(g2r::GpuFrameStats(false).frames == 0);
+    uint64_t usage = 0, budget = 0, nonLocal = 0;
+    CHECK(g2r::VideoMemory(&usage, &budget, &nonLocal));
+    CHECK(usage > 0 && budget > 0);
+}
+
 static void test_tonemap_applied_by_post() {
     FramePacket p = Packet(64, 64, 1);   // world 1 from test_triangle_world_renders: full red
     p.look = 1;
@@ -790,6 +808,7 @@ int main() {
     RUN(test_tonemap_highlights_compress);
     RUN(test_tonemap_off_is_identity_clamped);
     RUN(test_triangle_world_renders);
+    RUN(test_gpu_frame_time_and_memory_measured);
     RUN(test_tonemap_applied_by_post);
     RUN(test_vertex_colour_modulates);
     RUN(test_fog_linear);

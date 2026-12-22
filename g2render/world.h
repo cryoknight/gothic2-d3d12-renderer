@@ -40,4 +40,9 @@ bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba);   // tests: one at
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
 void ShutdownWorld();
+// Stall diagnosis: graphics-card time of each RenderFrame command list (timestamps, so waiting for ddraw.dll's
+// fence is not counted), read back when its frame slot is reused.
+struct GpuStats { uint32_t frames; double sumMs, maxMs; };
+GpuStats GpuFrameStats(bool reset);
+double LastGpuFrameMs();
 }  // namespace g2r
