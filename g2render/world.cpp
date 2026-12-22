@@ -63,7 +63,8 @@ struct ModelGpu {
     float shape[4];               // fatness, scale
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
-constexpr uint32_t kModelSlots = kG2MaxModels * (1 + kG2MaxModelExtraMorphs);   // per frame: models, then extra morphs
+constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
+constexpr uint32_t kModelSlots = kG2MaxModels * kModelSlotsPer;
 ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso;
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
@@ -818,8 +819,12 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         ModelConstants(m, morphEnd, g.model);
         g.shape[0] = m.fatness;
         g.shape[1] = m.scale;
-        memcpy(cpu + (size_t)i * kVobStride, &g, sizeof(g));
-        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)i * kVobStride);
+        ModelGpu head = g;   // only the head uses the head's morph positions; the body and node meshes keep their own
+        g.model[2] = 0;
+        const uint32_t base = i * kModelSlotsPer;
+        memcpy(cpu + (size_t)base * kVobStride, &g, sizeof(g));
+        memcpy(cpu + (size_t)(base + 1) * kVobStride, &head, sizeof(head));
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)base * kVobStride);
         auto find = [&](uint32_t id, uint32_t kind) -> const Mesh* {
             auto it = g_meshes.find(id);
             return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
@@ -832,7 +837,10 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
         if (m.morph && m.morphNode < m.nodeCount)
-            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
+                cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
+                DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+            }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
             const uint32_t* xm = m.extraMorph[x];
             const Mesh* mesh = xm[1] < m.nodeCount ? find(xm[0], MESH_MORPH_BASE) : nullptr;
@@ -840,7 +848,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
             ModelGpu gx = g;   // its own constants: its morph positions instead of the head's
             gx.model[1] = xm[2];
             gx.model[2] = xm[2] + xm[3] <= morphEnd ? xm[3] : 0;
-            const uint32_t at = kG2MaxModels + i * kG2MaxModelExtraMorphs + x;
+            const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
             DrawModelMesh(cl, *mesh, c, xm[1], m);

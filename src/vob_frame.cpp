@@ -8,6 +8,8 @@
 #include "common.h"
 #include "vob_mesh.h"
 #include "world_dump.h"
+#include "world_light.h"
+#include <stdio.h>
 
 namespace {
 struct Key {
@@ -159,6 +161,13 @@ void VobFrameNote(const VobDraw& d) {
         if (s > 0) n.wind = sqrtf(s) * g_windScale;
     }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
+    if (LightDumpActive()) {   // snapshot: what g2render draws, by name, with the sway it gets
+        char name[96] = {}, row[256];
+        ReadZString((const uint8_t*)d.visual + 0x10, name, sizeof(name));
+        snprintf(row, sizeof(row), "#g2vob,%p,%p,%s,wind %.3f,level wind %d,camera %.0f %.0f %.0f", d.vob, d.visual, name,
+                 n.wind, identity ? 1 : 0, n.d.world[12], n.d.world[13], n.d.world[14]);
+        LightDumpLine(row);
+    }
     g_curKeys.insert(k);
     g_cur.push_back(n);
 }

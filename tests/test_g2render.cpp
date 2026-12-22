@@ -749,6 +749,21 @@ static void test_rigid_node_mesh_follows_its_node() {
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(75)) < 1e-5f);
 }
 
+// Phase 1E: a weapon on a node keeps its own shape when the model also has a morphing head (user: every melee weapon
+// was drawn wrong - its first vertices took the head's positions)
+static void test_rigid_mesh_ignores_head_morph_positions() {
+    PutMesh(0x9107, 71, 0x6101);
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].rigidCount = 1; s.inst()[0].rigid[0][0] = 0x9107; s.inst()[0].rigid[0][1] = 0; s.inst()[0].nodeCount = 1;
+    s.inst()[0].firstMorphVert = 0; s.inst()[0].morphVertCount = 4;   // a head's positions this frame, far off screen
+    for (int i = 0; i < 4; ++i) { s.morph()[3 * i] = 5000; s.morph()[3 * i + 1] = 5000; s.morph()[3 * i + 2] = 0; }
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+}
+
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -838,6 +853,7 @@ int main() {
     RUN(test_morph_positions_drawn_as_given);
     RUN(test_rigid_node_mesh_follows_its_node);
     RUN(test_extra_morph_drawn_with_its_positions);
+    RUN(test_rigid_mesh_ignores_head_morph_positions);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
     g2r::ShutdownWorld();
