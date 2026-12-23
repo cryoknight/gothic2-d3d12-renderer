@@ -197,7 +197,6 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - relief at half the size of the enlarged picture, BC5 - saves 0.6 GB video memory/disk per 3 GB, bumps are broader than the grain anyway - cost: slightly softer bumps very close.
 - pictures with holes (leaves, grass) get no relief - their light comes from both sides - cost: flat leaves as before.
 - the original's differences are put back at full sharpness (not blurred) - the upscaler smooths grain away - cost: a little of the original's compression noise stays.
-- past the memory limit the pictures unseen for 300 frames go first, and new ones stay original when none is - instead of 'the farthest' from the design; simpler, and nothing in view changes - cost: on small cards some near surfaces may stay original
 - the relief's direction goes into a target of its own and is applied when light and textures are put together, estimated from sun, moon, lamps and probes against the smoothed light - bumps in the traced light would be smoothed away or add noise - cost: where a shadow edge crosses a bump the estimate is off a little.
 - see-through and fading objects lit by rays take no relief - rare, and drawn after the picture is lit - cost: a fading barrel is flat for that moment.
 - lamps and sun rays do not see the bumps themselves (no tiny shadows, no bounced light from them) though the design says rays react - cost: none visible at this scale.
