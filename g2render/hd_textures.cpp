@@ -25,6 +25,8 @@ struct Part {                                            // one texture, ready t
 struct HdTex {
     std::string name;
     bool inPack = false, failed = false, asked = false;
+    bool wanted = false, leaving = false;                // drawn this frame without being here; making room: fades, then goes
+    float away = 0;                                      // from the camera, where it was last drawn
     uint64_t fileBytes = 0, lastUse = 0, bytes = 0;
     ComPtr<ID3D12Resource> color, relief;
     UINT slot = 0, width = 0;
@@ -33,10 +35,11 @@ struct HdTex {
 namespace {
 constexpr uint64_t kMost = 4ull << 30, kCopyPerFrame = 16ull << 20;
 constexpr uint32_t kFramesInFlight = 3, kUnusedFrames = 300;
-constexpr float kFade = 0.5f;
+constexpr float kFade = 0.5f, kKeepWhenOff = 5;
+constexpr size_t kAskedAtOnce = 16;                      // so that what comes near later does not wait for all the rest
 struct Done { HdTex* t; Part color, relief; std::string why; };
 std::map<std::string, HdTex> g_all;                      // never erased: others keep pointers
-std::vector<HdTex*> g_there;
+std::vector<HdTex*> g_there, g_wanted;
 std::vector<ComPtr<ID3D12Resource>> g_old[kFramesInFlight];
 std::wstring g_folder;
 std::mutex g_lock;
@@ -46,6 +49,7 @@ std::deque<Done> g_done;
 std::thread g_thread;
 bool g_stop = false, g_on = false, g_fullSaid = false;
 uint64_t g_bytes = 0, g_expected = 0, g_limitSet = 0, g_limit = kMost, g_frame = 0;
+float g_off = 0;
 UINT g_working = 0;
 int g_files = 0, g_complaints = 0;
 
@@ -90,8 +94,8 @@ void Work() {
             std::unique_lock<std::mutex> l(g_lock);
             g_wake.wait(l, [] { return g_stop || (!g_queue.empty() && g_done.size() < 8); });
             if (g_stop) return;
-            d.t = g_queue.back();                        // what came into view last
-            g_queue.pop_back();
+            d.t = g_queue.front();
+            g_queue.pop_front();
             ++g_working;
         }
         const std::string& n = d.t->name;
@@ -113,7 +117,42 @@ void Work() {
 void Drop(HdTex* t, UINT frame) {
     g_old[frame].push_back(std::move(t->color)); g_old[frame].push_back(std::move(t->relief));
     t->color.Reset(); t->relief.Reset();
-    g_bytes -= t->bytes; t->bytes = 0; t->share = 0; t->asked = false;
+    g_bytes -= t->bytes; t->bytes = 0; t->share = 0; t->asked = t->leaving = false;
+}
+// Room for what is wanted, nearest first; what was not seen for longest, or is much farther away, goes for it.
+void Share() {
+    uint64_t leaving = 0;
+    for (const HdTex* t : g_there) if (t->leaving) leaving += t->bytes;
+    auto out = [&](float nearer) {                       // false: nothing is less important than something so far away
+        HdTex* w = nullptr;
+        auto rank = [](const HdTex* t) { return t->lastUse + kUnusedFrames < g_frame ? 1e12f + (float)(g_frame - t->lastUse) : t->away; };
+        for (HdTex* t : g_there) if (!t->leaving && (!w || rank(t) > rank(w))) w = t;
+        if (!w || rank(w) <= nearer * 1.5f + 1000) return false;
+        w->leaving = true; leaving += w->bytes;
+        return true;
+    };
+    std::sort(g_wanted.begin(), g_wanted.end(), [](const HdTex* a, const HdTex* b) { return a->away < b->away; });
+    size_t waiting;
+    { std::lock_guard<std::mutex> l(g_lock); waiting = g_queue.size(); }
+    for (HdTex* t : g_wanted) {
+        t->wanted = false;
+        if (!g_on || waiting >= kAskedAtOnce) continue;
+        bool room = true;
+        while (room && g_bytes + g_expected + t->fileBytes > g_limit + leaving) room = out(t->away);
+        if (g_bytes + g_expected + t->fileBytes > g_limit) {   // not yet, or not at all: nothing farther gets it instead
+            if (!room && !g_fullSaid) { RLog("high detail: %llu MB of textures are the most here - farther ones stay as the game has them", (unsigned long long)(g_limit >> 20)); g_fullSaid = true; }
+            waiting = kAskedAtOnce;
+            continue;
+        }
+        t->asked = true;
+        g_expected += t->fileBytes;
+        ++waiting;
+        { std::lock_guard<std::mutex> l(g_lock); g_queue.push_back(t); }
+        g_wake.notify_one();
+    }
+    g_wanted.clear();
+    // less room than before; a little over is left alone, or it would come and go
+    while (g_bytes > g_limit + g_limit / 16 + leaving && out(-1000)) {}
 }
 void Copy(ID3D12GraphicsCommandList* cl, Part& p, UINT frame) {
     for (UINT l = 0; l < p.levels; ++l) {
@@ -164,33 +203,19 @@ HdTex* HdTexFor(const char* name) {
     std::string n = name;
     for (char& c : n) if (c >= 'a' && c <= 'z') c -= 32;
     HdTex& t = g_all[n];
-    t.name = n;
+    if (t.name.empty()) t.name = n;                      // the other thread may be reading it
     return &t;
 }
-HdTexDraw HdTexUse(HdTex* t, uint32_t originalWidth) {
+HdTexDraw HdTexUse(HdTex* t, uint32_t originalWidth, float away) {
     if (!t || !t->inPack) return {0, 0};
+    t->away = t->lastUse == g_frame ? (std::min)(t->away, away) : away;
     t->lastUse = g_frame;
     if (t->color) {
         const uint32_t s = (uint32_t)(t->share * 31 + 0.5f);
         if (!s) return {0, 0};
         return {t->slot, s << kTexShareAt | (t->width >= originalWidth * 4 ? kTexFour : 0) | (t->relief ? kTexRelief : 0)};
     }
-    if (!g_on || t->asked || t->failed) return {0, 0};
-    while (g_bytes + g_expected + t->fileBytes > g_limit) {   // the ones not seen for longest make room
-        HdTex* oldest = nullptr;
-        for (HdTex* o : g_there) if (o->lastUse + kUnusedFrames < g_frame && (!oldest || o->lastUse < oldest->lastUse)) oldest = o;
-        if (!oldest) {
-            if (!g_fullSaid) RLog("high detail: %llu MB of textures are the most here - others stay as the game has them", (unsigned long long)(g_limit >> 20));
-            g_fullSaid = true;
-            return {0, 0};
-        }
-        Drop(oldest, (UINT)(g_frame % kFramesInFlight));
-        g_there.erase(std::find(g_there.begin(), g_there.end(), oldest));
-    }
-    t->asked = true;
-    g_expected += t->fileBytes;
-    { std::lock_guard<std::mutex> l(g_lock); g_queue.push_back(t); }
-    g_wake.notify_one();
+    if (g_on && !t->asked && !t->failed && !t->wanted) { t->wanted = true; g_wanted.push_back(t); }
     return {0, 0};
 }
 void HdTexFrame(ID3D12GraphicsCommandList* cl, bool on, float dt, const HdTexHeap& heap) {
@@ -199,9 +224,22 @@ void HdTexFrame(ID3D12GraphicsCommandList* cl, bool on, float dt, const HdTexHea
     g_old[frame].clear();
     g_on = on;
     if (!g_files) return;
-    if (g_frame % 60 == 1) Measure();
+    if (g_limitSet || !g_wanted.empty() || g_frame % 10 == 1) Measure();
+    Share();
+    g_off = on ? 0 : g_off + (std::max)(0.0f, dt);
     const float step = dt > 0 ? dt / kFade : 0;
-    for (HdTex* t : g_there) t->share = on ? (std::min)(1.0f, t->share + step) : (std::max)(0.0f, t->share - step);
+    for (size_t i = 0; i < g_there.size();) {
+        HdTex* t = g_there[i];
+        t->share = on && !t->leaving ? (std::min)(1.0f, t->share + step) : (std::max)(0.0f, t->share - step);
+        if (t->share > 0 || (on ? !t->leaving : g_off < kKeepWhenOff)) { ++i; continue; }
+        Drop(t, frame);
+        g_there[i] = g_there.back(); g_there.pop_back();
+    }
+    if (!on) {                                           // what nobody has begun to read is not needed now
+        std::lock_guard<std::mutex> l(g_lock);
+        for (HdTex* t : g_queue) { t->asked = false; g_expected -= t->fileBytes; }
+        g_queue.clear();
+    }
     for (uint64_t copied = 0; copied < kCopyPerFrame;) {
         Done d;
         {
@@ -243,7 +281,7 @@ void HdTexClose() {
     g_wake.notify_all();
     if (g_thread.joinable()) g_thread.join();
     g_stop = false; g_working = 0;
-    g_queue.clear(); g_done.clear(); g_there.clear();
+    g_queue.clear(); g_done.clear(); g_there.clear(); g_wanted.clear(); g_off = 0;
     for (auto& o : g_old) o.clear();
     for (auto& kv : g_all) { HdTex& t = kv.second; const UINT slot = t.slot; const std::string n = t.name; t = {}; t.slot = slot; t.name = n; }
     g_bytes = g_expected = 0; g_files = g_complaints = 0; g_fullSaid = false;

@@ -1309,6 +1309,54 @@ static void test_big_texture_broken_or_no_room() {
     g2r::HdTexLimit(0);
     CHECK(Ch(s.Late(true), 0) == 255);
 }
+// Room for one: the nearer of two gets it, also when the other one is drawn first; coming closer changes that; less room: gone.
+static void test_big_texture_near_one_first() {
+    BigScene s("WALL_F");                // the mesh of this one is far away, the level behind it farther still
+    const std::wstring f = s.dir + L"\\textures\\WALL_G.g2t";
+    Put(f, BigTexFile("WALL_G", {0xFFFF0000, 0xFF808000, 0xFF00FF00, 0xFF00FF00}));
+    g2r::WaitIdle();
+    g2r::HdTexOpen(s.dir.c_str());
+    PutNamedTexture(0x6308, "WALL_G", 0xFF00FF00);
+    PutNamedMesh(0x8302, 6300, 0x6308, "NO_SUCH_MODEL");
+    uint32_t there = 0; uint64_t one = 0; bool busy = true;
+    CHECK(Ch(s.Late(true), 0) == 255);
+    g2r::HdTexStats(&there, &one, &busy);
+    CHECK(there == 1 && one > 0);
+    auto run = [&](float zF, float zG, int frames) {   // which of the two is red in the end: 1 F, 2 G
+        VobInstance in[2] = {InstanceAt(0x8301, zF, 0xFFFFFFFF), InstanceAt(0x8302, zG, 0xFFFFFFFF)};
+        in[0].world[12] = -50.0f; in[1].world[12] = 50.0f;
+        uint32_t l = 0, r = 0; float d;
+        for (int i = 0; i < frames; ++i, Sleep(1)) {
+            g2r::SetClock(s.clock += 1.0 / 60);
+            FramePacket p = VobPacket(6300, 2);
+            p.highDetail = 1;
+            CHECK(g2r::RenderFrame(p, in));
+        }
+        g2r::ReadBack(26, 32, &l, &d); g2r::ReadBack(38, 32, &r, &d);
+        return (Ch(l, 0) > 250 ? 1 : 0) | (Ch(r, 0) > 250 ? 2 : 0);
+    };
+    CHECK(run(80, 80, 200) == 3);
+    g2r::HdTexLimit(one * 3 / 2);
+    const int nearG = run(8000, 60, 300);
+    CHECK((nearG & 2) == 2);
+    g2r::HdTexStats(&there, &one, &busy);
+    CHECK(there == 1);
+    run(60, 8000, 300);
+    CHECK((run(60, 60, 1) & 3) == 1);
+    g2r::HdTexLimit(1);
+    run(60, 60, 100);
+    g2r::HdTexStats(&there, &one, &busy);
+    CHECK(there == 0 && one == 0);
+}
+static void test_big_texture_given_back_when_off() {
+    BigScene s("WALL_H");
+    CHECK(Ch(s.Late(true), 0) == 255);
+    for (int i = 0; i < 80; ++i) s.Draw(false, 0.1);
+    uint32_t there; uint64_t bytes; bool busy;
+    g2r::HdTexStats(&there, &bytes, &busy);
+    CHECK(there == 0 && bytes == 0);
+    CHECK(Ch(s.Late(true), 0) == 255);
+}
 static void test_big_texture_level_change_and_close() {
     BigScene s("WALL_E");
     for (int i = 0; i < 6; ++i) {        // away and back while it is read
@@ -1335,7 +1383,7 @@ static std::vector<uint8_t> LeanFile(const char* name, uint32_t argb) {
     Add(p, r); Add(p, argb);
     return Packed(g2r::kHdTexMagic, p);
 }
-static int LeanBrightness(const char* name, uint32_t lean, float sunX, bool mirror, uint32_t rays) {
+static int LeanBrightness(const char* name, uint32_t lean, float sunX, bool mirror, uint32_t rays, bool indoors = false) {
     static uint32_t seq = 6400;
     ++seq;
     const std::string n = name;
@@ -1348,17 +1396,21 @@ static int LeanBrightness(const char* name, uint32_t lean, float sunX, bool mirr
     CHECK(g2r::LoadWorld(level.data(), level.size()));
     PutNamedTexture(0x6404, name, 0xFF808080);
     PutNamedMesh(0x8401, seq, 0x6404, "NO_SUCH_MODEL");
-    VobInstance in = InstanceAt(0x8401, 80, 0xFF808080);
-    if (mirror) in.world[0] = -1;
-    FramePacket p = VobPacket(seq, 1);
+    VobInstance in[2] = {InstanceAt(0x8401, 80, 0xFF808080), InstanceAt(0x8401, -30, 0xFF808080)};   // the second: a wall behind the camera
+    if (mirror) in[0].world[0] = -1;
+    in[1].world[0] = in[1].world[5] = 60;
+    FramePacket p = VobPacket(seq, indoors ? 2 : 1);
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    const WorldLight lamp = {{sunX > 0 ? -90.0f : 90.0f, 0, 10}, 600, {0.5f, 0.5f, 0.5f}, 77};   // on the other side than the sun
+    if (indoors) { memcpy(G2SlotLights(slot.data()), &lamp, sizeof(lamp)); p.lightCount = 1; }
     p.highDetail = 1; p.rays = rays;
     p.sky = SkyAt(12); p.sky.on = 1;
     const float up = 0.3f, z = -sqrtf(1 - sunX * sunX - up * up), sun[3] = {sunX, up, z};
     memcpy(p.sky.sunDir, sun, 12);
     uint32_t c = 0; float d; uint32_t there = 0; uint64_t bytes; bool busy = true;
     double clock = 9000;
-    for (int i = 0; i < 400 && (busy || !there); ++i, Sleep(2)) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, &in)); g2r::HdTexStats(&there, &bytes, &busy); }
-    for (int i = 0; i < 48; ++i) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, &in)); }
+    for (int i = 0; i < 400 && (busy || !there); ++i, Sleep(2)) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, in, nullptr, nullptr, slot.data())); g2r::HdTexStats(&there, &bytes, &busy); }
+    for (int i = 0; i < 48; ++i) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, in, nullptr, nullptr, slot.data())); }
     CHECK(there == 1 && g2r::ReadBack(32, 32, &c, &d));
     g2r::SetClock(-1); g2r::WaitIdle(); g2r::HdTexClose();
     return (int)Ch(c, 1);
@@ -1374,6 +1426,14 @@ static void test_relief_takes_the_light_of_its_side() {
         printf("  rays %u: flat %d, towards the sun %d, away %d; mirrored %d, %d\n", rays, plain, to, from, toMirrored, fromMirrored);
         CHECK(to > plain + 6 && from < plain - 6 && abs(toMirrored - to) < 6 && abs(fromMirrored - from) < 6);
     }
+}
+static void test_relief_indoors_follows_the_lamp() {   // the sun is up, but behind a wall
+    if (!g2r::RaysReady()) return;
+    const uint32_t flat = 0xFF808000, right = 0xFFC08000;
+    const int plain = LeanBrightness("LEAN_D", flat, 0.6f, false, 2, true), away = LeanBrightness("LEAN_E", right, 0.6f, false, 2, true),
+              to = LeanBrightness("LEAN_E", right, -0.6f, false, 2, true);
+    printf("  flat %d; leaning from the lamp %d, to it %d\n", plain, away, to);
+    CHECK(plain > 30 && away < plain - 4 && to > plain + 4);
 }
 static void test_flat_relief_changes_nothing() {
     for (uint32_t rays : {0u, 2u}) {
@@ -3458,8 +3518,11 @@ int main(int argc, char** argv) {
     RUN(test_big_texture_comes_and_goes);
     RUN(test_big_texture_address_reused);
     RUN(test_big_texture_broken_or_no_room);
+    RUN(test_big_texture_near_one_first);
+    RUN(test_big_texture_given_back_when_off);
     RUN(test_big_texture_level_change_and_close);
     RUN(test_relief_takes_the_light_of_its_side);
+    RUN(test_relief_indoors_follows_the_lamp);
     RUN(test_flat_relief_changes_nothing);
     RUN(test_level_fir_replaced);
     RUN(test_level_fir_sways_as_before);

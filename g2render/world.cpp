@@ -56,7 +56,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr UINT kFrames = 3;
-constexpr UINT kSrvSlots = 8192;     // slot 0: white; the last four: noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
+constexpr UINT kSrvSlots = 16384;     // slot 0: white; the last four: noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
 constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
@@ -256,6 +256,9 @@ double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
 }
 std::vector<WorldMaterial> g_mats;
 std::vector<WorldGroup> g_groups;
+std::vector<std::vector<std::array<float, 3>>> g_groupAt;   // Phase 4C: per group the middles of the 10 m cubes it is in
+std::vector<float> g_groupAway;                               // from the camera, a few brought up to date each frame
+uint32_t g_frameNo = 0;
 uint32_t g_worldSeq = 0;
 
 std::unordered_map<uint32_t, Tex> g_tex;
@@ -692,10 +695,10 @@ UINT SlotOf(uint32_t id) {
 }
 
 // What is drawn of a texture: the pack's enlarged one with its bits for the shader, or the game's own.
-HdTexDraw DrawTex(uint32_t id) {
+HdTexDraw DrawTex(uint32_t id, float away) {
     auto it = id ? g_tex.find(id) : g_tex.end();
     if (it == g_tex.end()) return {0, 0};
-    const HdTexDraw d = HdTexUse(it->second.hd, it->second.w);
+    const HdTexDraw d = HdTexUse(it->second.hd, it->second.w, away);
     return d.slot ? d : HdTexDraw{it->second.slot, 0};
 }
 
@@ -953,6 +956,51 @@ uint32_t LoadedWorldSeq() { return g_worldSeq; }
 bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
+constexpr float kCube = 1000;
+void GroupsNewLevel(const WorldVertex* v, const uint32_t* ix) {
+    g_groupAt.assign(g_groups.size(), {});
+    g_groupAway.assign(g_groups.size(), -1);
+    std::unordered_set<uint64_t> cubes;
+    std::vector<std::array<float, 9>> open;              // large triangles are halved until they fit a cube
+    for (size_t g = 0; g < g_groups.size(); ++g) {
+        cubes.clear();
+        for (uint32_t i = g_groups[g].firstIndex, end = i + g_groups[g].indexCount; i + 2 < end; i += 3) {
+            std::array<float, 9> t;
+            for (int k = 0; k < 3; ++k) memcpy(&t[k * 3], v[ix[i + k]].pos, 12);
+            open.push_back(t);
+            for (int tries = 0; !open.empty() && tries < 4096; ++tries) {
+                t = open.back(); open.pop_back();
+                int e = 0; float most = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const float *a = &t[k * 3], *b = &t[(k + 1) % 3 * 3], d = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+                    if (d > most) { most = d; e = k; }
+                }
+                if (most > kCube * kCube) {
+                    std::array<float, 9> u = t;
+                    for (int c = 0; c < 3; ++c) t[(e + 1) % 3 * 3 + c] = u[e * 3 + c] = (u[e * 3 + c] + u[(e + 1) % 3 * 3 + c]) / 2;
+                    open.push_back(t); open.push_back(u);
+                    continue;
+                }
+                uint64_t key = 0; std::array<float, 3> at;
+                for (int c = 0; c < 3; ++c) {
+                    const float n = floorf((t[c] + t[3 + c] + t[6 + c]) / 3 / kCube);
+                    key = key << 21 | ((uint64_t)(int64_t)n & 0x1FFFFF);
+                    at[c] = (n + 0.5f) * kCube;
+                }
+                if (cubes.insert(key).second) g_groupAt[g].push_back(at);
+            }
+            open.clear();
+        }
+    }
+}
+// How near a group of the level comes to the camera.
+float GroupAway(size_t g, const float cam[3]) {
+    float& away = g_groupAway[g];
+    if (away >= 0 && (g + g_frameNo) % 16) return away;
+    float most = 1e18f;
+    for (const auto& a : g_groupAt[g]) most = (std::min)(most, (a[0] - cam[0]) * (a[0] - cam[0]) + (a[1] - cam[1]) * (a[1] - cam[1]) + (a[2] - cam[2]) * (a[2] - cam[2]));
+    return away = (std::max)(0.0f, sqrtf(most) - kCube * 0.87f);
+}
 // The triangles of a new level's trees. The graphics card is idle, g_groups and g_mats are the new ones.
 void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, uint32_t idxCount) {
     FirsStop();
@@ -1056,6 +1104,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
+    GroupsNewLevel((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset));
     FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
@@ -1167,7 +1216,7 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
-            const HdTexDraw td = DrawTex(sb.texId);
+            const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT tex = td.slot;
             if (sb.texId && !tex) continue;            // its texture has not arrived: no white grass
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
@@ -1280,7 +1329,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             if (sb.alphaMode == WORLD_BLEND) continue;
             c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
             c.hasLightmap = 0;
-            const HdTexDraw td = DrawTex(sb.texId);
+            const HdTexDraw td = DrawTex(sb.texId, fabsf(in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]));
             const UINT slot = td.slot;
             c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
@@ -1337,7 +1386,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
             c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
             const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
             memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
-            const HdTexDraw td = DrawTex(sb.texId);
+            const HdTexDraw td = DrawTex(sb.texId, fabsf(s.viewZ));
             const UINT slot = td.slot;
             c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
@@ -1363,12 +1412,13 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
 void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     cl->IASetIndexBuffer(&m.ibv);
+    const float away = fabsf(mi.world[12] * c.viewZ[0] + mi.world[13] * c.viewZ[1] + mi.world[14] * c.viewZ[2] + c.viewZ[3]);
     for (const MeshSub& sb : m.subs) {
         if (sb.alphaMode == WORLD_BLEND) continue;   // glass of a held item: the stream draws it
         const uint32_t texId = ModelTexture(mi, sb.texId);
         c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb);
         c.hasLightmap = node;   // models.hlsl: drawNode
-        const HdTexDraw td = DrawTex(texId);
+        const HdTexDraw td = DrawTex(texId, away);
         const UINT slot = td.slot;
         c.alphaTest |= td.bits;
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
@@ -1591,7 +1641,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         for (const MeshSub& sb : m.subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
-            const HdTexDraw td = DrawTex(sb.texId);
+            const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT slot = td.slot;
             c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
@@ -1743,6 +1793,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     static double hdClock = 0;
     const double hdStep = g_now - hdClock;
     hdClock = g_now;
+    ++g_frameNo;
     HdFrame(p.highDetail != 0);
     ID3D12GraphicsCommandList* cl = Begin();
     HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 4) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
@@ -1847,7 +1898,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
-                const HdTexDraw td = DrawTex(m.texId);
+                const HdTexDraw td = DrawTex(m.texId, GroupAway(gi, cam));
                 const UINT slot = td.slot;
                 c.alphaTest |= td.bits;
                 cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);

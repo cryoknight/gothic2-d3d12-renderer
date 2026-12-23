@@ -14,7 +14,8 @@ struct HdTexHeap { UINT (*pair)(); D3D12_CPU_DESCRIPTOR_HANDLE (*at)(UINT slot);
 void HdTexOpen(const wchar_t* folder);                   // lists the files; no thread without any
 int HdTexFiles();
 HdTex* HdTexFor(const char* name);                       // stays valid; null: no name
-HdTexDraw HdTexUse(HdTex* t, uint32_t originalWidth);    // being drawn: asks for it, tells what to draw
+// Being drawn, `away` cm from the camera: asks for it, tells what to draw. When there is not room for all, the nearest get it.
+HdTexDraw HdTexUse(HdTex* t, uint32_t originalWidth, float away);
 // Once a frame, inside its commands. dt: seconds since the last one.
 void HdTexFrame(ID3D12GraphicsCommandList* cl, bool on, float dt, const HdTexHeap& heap);
 void HdTexLimit(uint64_t bytes);                         // of video memory; 0: up to 4 GB, less where the card has less (tests)
