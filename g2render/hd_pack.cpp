@@ -1,0 +1,200 @@
+#include "hd_pack.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <string.h>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include "log.h"
+
+namespace g2r {
+namespace {
+constexpr uint32_t kMaxFile = 256u << 20;
+
+uint32_t Crc(const uint8_t* p, size_t n) {   // as zlib's
+    static const auto table = [] {
+        std::vector<uint32_t> t(256);
+        for (uint32_t i = 0; i < 256; ++i) { uint32_t c = i; for (int k = 0; k < 8; ++k) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); t[i] = c; }
+        return t;
+    }();
+    uint32_t c = ~0u;
+    for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 255] ^ c >> 8;
+    return ~c;
+}
+struct Reader {
+    const uint8_t* p; size_t left; bool ok = true;
+    void Bytes(void* to, uint64_t n) {
+        if (n > left) { ok = false; return; }
+        if (n) memcpy(to, p, (size_t)n);
+        p += n; left -= (size_t)n;
+    }
+    template <class T> T Get() { T v = {}; Bytes(&v, sizeof(v)); return v; }
+    std::string Name() { char n[64] = {}; Bytes(n, sizeof(n)); n[63] = 0; return n; }
+    template <class T> void Many(std::vector<T>* v, uint64_t n) {
+        if (n > left / sizeof(T)) { ok = false; return; }   // before the memory is asked for
+        v->resize((size_t)n);
+        Bytes(v->data(), n * sizeof(T));
+    }
+};
+bool Payload(const wchar_t* path, uint32_t magic, std::vector<uint8_t>* pay, std::string* why) {
+    why->clear();
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"rb") || !f) { *why = "cannot be opened"; return false; }
+    uint32_t h[3] = {}, crc = 0;
+    if (fread(h, 4, 3, f) != 3 || h[0] != magic) *why = "not a high-detail file";
+    else if (h[1] != kHdVersion) *why = "made for another version";
+    else if (h[2] > kMaxFile) *why = "too large";
+    else {
+        pay->resize(h[2]);
+        if (fread(pay->data(), 1, h[2], f) != h[2] || fread(&crc, 4, 1, f) != 1) *why = "cut off";
+        else if (Crc(pay->data(), pay->size()) != crc) *why = "damaged";
+    }
+    fclose(f);
+    return why->empty();
+}
+
+struct Done { HdModel m; std::vector<HdTexture> tex; };
+std::wstring g_folder;
+std::mutex g_lock;
+std::condition_variable g_wake;
+std::map<std::string, bool> g_files;      // name -> asked for
+std::deque<std::string> g_queue;
+std::deque<Done> g_done;
+std::set<std::string> g_texOut;           // only the worker's
+std::thread g_thread;
+bool g_stop = false;
+
+std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }   // file names of the game: ASCII
+void Work() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        std::string name;
+        {
+            std::unique_lock<std::mutex> l(g_lock);
+            g_wake.wait(l, [] { return g_stop || !g_queue.empty(); });
+            if (g_stop) return;
+            name = g_queue.front();
+            g_queue.pop_front();
+        }
+        Done d;
+        std::string why;
+        if (HdRead((g_folder + L"\\meshes\\" + Wide(name) + L".g2hd").c_str(), &d.m, &why)) {
+            for (const std::string& t : d.m.tex) {
+                if (g_texOut.count(t)) continue;
+                HdTexture x;
+                if (!HdReadTexture((g_folder + L"\\textures\\" + Wide(t) + L".g2t").c_str(), &x, &why)) { why = "its texture " + t + ": " + why; break; }
+                d.tex.push_back(std::move(x));
+            }
+        }
+        std::lock_guard<std::mutex> l(g_lock);
+        if (!why.empty()) {
+            RLog("high detail: %s stays as the game has it: %s", name.c_str(), why.c_str());
+            g_files.erase(name);
+            continue;
+        }
+        for (auto& t : d.m.tex) g_texOut.insert(t);
+        g_done.push_back(std::move(d));
+    }
+}
+void Ask(std::map<std::string, bool>::iterator it) {   // g_lock held
+    if (it->second) return;
+    it->second = true;
+    g_queue.push_back(it->first);
+    g_wake.notify_one();
+}
+}  // namespace
+
+uint32_t HdTexId(const char* name) {
+    uint32_t h = 2166136261u;             // FNV-1a
+    for (; *name; ++name) h = (h ^ (uint8_t)*name) * 16777619u;
+    return h << 2 | 2;
+}
+
+bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
+    std::vector<uint8_t> pay;
+    if (!Payload(path, kHdMeshMagic, &pay, why)) return false;
+    Reader r = {pay.data(), pay.size()};
+    HdModel m;
+    m.name = r.Name();
+    m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>();
+    const uint32_t tris = r.Get<uint32_t>(), lods = r.Get<uint32_t>(), tex = r.Get<uint32_t>();
+    bool ok = lods >= 1 && lods <= 8 && tex <= 64;
+    for (uint32_t i = 0; ok && i < tex; ++i) m.tex.push_back(r.Name());
+    if (ok) r.Many(&m.orig, (uint64_t)tris * 15);
+    for (uint32_t i = 0; ok && r.ok && i < lods; ++i) {
+        HdLod l;
+        l.until = r.Get<float>();
+        const uint32_t v = r.Get<uint32_t>(), n = r.Get<uint32_t>(), s = r.Get<uint32_t>();
+        r.Many(&l.v, v); r.Many(&l.i, n); r.Many(&l.subs, s);
+        for (uint32_t k : l.i) ok = ok && k < v;
+        for (MeshSub& b : l.subs) {
+            ok = ok && b.texId <= tex && b.firstIndex <= n && b.indexCount <= n - b.firstIndex;
+            if (ok && b.texId) b.texId = HdTexId(m.tex[b.texId - 1].c_str());
+        }
+        m.lods.push_back(std::move(l));
+    }
+    if (!ok || !r.ok || r.left) { *why = "its contents do not fit together"; return false; }
+    *out = std::move(m);
+    return true;
+}
+
+bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why) {
+    std::vector<uint8_t> pay;
+    if (!Payload(path, kHdTexMagic, &pay, why)) return false;
+    Reader r = {pay.data(), pay.size()};
+    HdTexture t;
+    t.r = r.Get<TexRecord>();
+    t.r.name[63] = 0;
+    if (!r.ok || !t.r.w || !t.r.h || !t.r.levels || t.r.bytes != r.left) { *why = "its contents do not fit together"; return false; }
+    r.Many(&t.bytes, r.left);
+    t.r.id = HdTexId(t.r.name);
+    *out = std::move(t);
+    return true;
+}
+
+void HdOpen(const wchar_t* folder) {
+    HdClose();
+    g_folder = folder;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g_folder + L"\\meshes\\*.g2hd").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::string n;
+        for (const wchar_t* c = fd.cFileName; *c && *c != L'.'; ++c) n += *c >= L'a' && *c <= L'z' ? (char)(*c - 32) : (char)*c;
+        if (n.size() < 64) g_files[n] = false;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (g_files.empty()) return;
+    RLog("high detail: %zu models in the pack", g_files.size());
+    g_thread = std::thread(Work);
+}
+bool HdHas(const char* name) { std::lock_guard<std::mutex> l(g_lock); return g_files.count(name) != 0; }
+int HdFiles() { std::lock_guard<std::mutex> l(g_lock); return (int)g_files.size(); }
+void HdWant(const char* name) {
+    std::lock_guard<std::mutex> l(g_lock);
+    auto it = g_files.find(name);
+    if (it != g_files.end()) Ask(it);
+}
+void HdWantAll() {
+    std::lock_guard<std::mutex> l(g_lock);
+    for (auto it = g_files.begin(); it != g_files.end(); ++it) Ask(it);
+}
+bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
+    std::lock_guard<std::mutex> l(g_lock);
+    if (g_done.empty()) return false;
+    *out = std::move(g_done.front().m);
+    *tex = std::move(g_done.front().tex);
+    g_done.pop_front();
+    return true;
+}
+void HdClose() {
+    { std::lock_guard<std::mutex> l(g_lock); g_stop = true; }
+    g_wake.notify_all();
+    if (g_thread.joinable()) g_thread.join();
+    g_stop = false;
+    g_files.clear(); g_queue.clear(); g_done.clear(); g_texOut.clear();
+}
+}  // namespace g2r

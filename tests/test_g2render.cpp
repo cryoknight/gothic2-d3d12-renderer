@@ -24,6 +24,7 @@
 #include "../g2render/wind.h"
 #include "../g2render/clutter.h"
 #include "../g2render/rt_scene.h"
+#include "../g2render/hd_pack.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -133,6 +134,123 @@ static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uin
 static int Ch(uint32_t rgba, int i) { return (rgba >> (8 * i)) & 255; }   // R8G8B8A8: byte 0 = R
 static bool Near(int a, int b, int tol) { return a - b <= tol && b - a <= tol; }
 
+// ---- Phase 4B: the pack
+template <class T> static void Add(std::vector<uint8_t>& b, const T& v) { b.insert(b.end(), (const uint8_t*)&v, (const uint8_t*)(&v + 1)); }
+static void AddName(std::vector<uint8_t>& b, const char* s) { char n[64] = {}; strcpy_s(n, s); Add(b, n); }
+static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& pay) {
+    std::vector<uint8_t> f;
+    Add(f, magic); Add(f, g2r::kHdVersion); Add(f, (uint32_t)pay.size());
+    f.insert(f.end(), pay.begin(), pay.end());
+    uint32_t c = ~0u;                    // CRC32 as zlib's, bit by bit
+    for (uint8_t x : pay) { c ^= x; for (int k = 0; k < 8; ++k) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); }
+    Add(f, ~c);
+    return f;
+}
+static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex) {
+    std::vector<uint8_t> p;
+    AddName(p, name);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    if (tex) AddName(p, tex);
+    for (int i = 0; i < 15; ++i) Add(p, (float)i);
+    for (const auto& l : lods) {
+        Add(p, l.until); Add(p, (uint32_t)l.v.size()); Add(p, (uint32_t)l.i.size()); Add(p, (uint32_t)l.subs.size());
+        for (auto& v : l.v) Add(p, v);
+        for (auto i : l.i) Add(p, i);
+        for (auto& s : l.subs) Add(p, s);
+    }
+    return Packed(g2r::kHdMeshMagic, p);
+}
+static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra) {
+    std::vector<uint8_t> p;
+    TexRecord r = {};
+    r.w = r.h = r.levels = 1; r.fmt = G2TEX_BGRA8; r.bytes = 4;
+    strcpy_s(r.name, name);
+    Add(p, r); Add(p, bgra);
+    return Packed(g2r::kHdTexMagic, p);
+}
+static g2r::HdLod HdQuad(float until, float half, float z = 0) {   // facing -z, one part with texture 1
+    g2r::HdLod l;
+    l.until = until;
+    for (int k = 0; k < 4; ++k) { MeshVertex v = {}; v.pos[0] = k == 1 || k == 2 ? half : -half; v.pos[1] = k >= 2 ? half : -half; v.pos[2] = z; v.nrm[2] = -1; l.v.push_back(v); }
+    l.i = {0, 1, 2, 0, 2, 3};
+    l.subs.push_back({1, WORLD_OPAQUE, 0, 6, 1.0f, 0.0f});
+    return l;
+}
+static std::wstring HdFolder() {
+    wchar_t t[MAX_PATH];
+    GetTempPathW(MAX_PATH, t);
+    static int n = 0;
+    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(++n);
+    CreateDirectoryW(d.c_str(), nullptr); CreateDirectoryW((d + L"\\meshes").c_str(), nullptr); CreateDirectoryW((d + L"\\textures").c_str(), nullptr);
+    return d;
+}
+static void Put(const std::wstring& path, const std::vector<uint8_t>& b, size_t n = ~(size_t)0) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") || !f) return;
+    fwrite(b.data(), 1, n < b.size() ? n : b.size(), f);
+    fclose(f);
+}
+static bool TakeSoon(g2r::HdModel* m, std::vector<g2r::HdTexture>* t, int ms = 3000) {
+    for (; ms > 0; ms -= 5) { if (g2r::HdTake(m, t)) return true; Sleep(5); }
+    return false;
+}
+static void test_hd_file_round_trip() {
+    const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
+    Put(p, HdFile("FIR", 86, 297, {HdQuad(1200, 3), HdQuad(1e9f, 5)}, "BARK"));
+    g2r::HdModel m;
+    std::string why;
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && why.empty());
+    CHECK(m.name == "FIR" && m.origVtx == 86 && m.origIdx == 297 && m.orig.size() == 15 && m.orig[14] == 14 && m.tex.size() == 1 && m.tex[0] == "BARK");
+    CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 3);
+    CHECK(m.lods.size() == 2 && m.lods[0].subs[0].texId == g2r::HdTexId("BARK") && (g2r::HdTexId("BARK") & 3) == 2 && g2r::HdTexId("BARK") != g2r::HdTexId("TWIG"));
+}
+static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an index past the end: an answer, never a crash
+    const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
+    const auto good = HdFile("FIR", 86, 297, {HdQuad(1200, 3)}, "BARK");
+    g2r::HdModel m;
+    int wrong = 0;
+    for (size_t n = 0; n < good.size(); n += 97) { std::string why; Put(p, good, n); wrong += g2r::HdRead(p.c_str(), &m, &why) || why.empty(); }
+    CHECK(wrong == 0);
+    auto bad = good;
+    bad[good.size() / 2] ^= 4;
+    Put(p, bad);
+    std::string why;
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
+    auto l = HdQuad(1200, 3);
+    l.i[4] = 4;
+    Put(p, HdFile("FIR", 86, 297, {l}, "BARK"));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    CHECK(!g2r::HdRead(L"C:\\nowhere\\x.g2hd", &m, &why));
+}
+static void test_hd_loads_once() {
+    const std::wstring d = HdFolder();
+    Put(d + L"\\meshes\\FIR.g2hd", HdFile("FIR", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\FIR2.g2hd", HdFile("FIR2", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\TORN.g2hd", HdFile("TORN", 4, 6, {HdQuad(1e9f, 3)}, "BARK"), 200);
+    Put(d + L"\\textures\\BARK.g2t", HdTexFile("BARK", 0xFF112233));
+    g2r::HdOpen(d.c_str());
+    CHECK(g2r::HdFiles() == 3 && g2r::HdHas("FIR") && !g2r::HdHas("OAK"));
+    g2r::HdWant("FIR"); g2r::HdWant("FIR"); g2r::HdWant("OAK"); g2r::HdWant("TORN");
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    CHECK(TakeSoon(&m, &t) && m.name == "FIR" && t.size() == 1 && t[0].r.id == g2r::HdTexId("BARK") && t[0].bytes.size() == 4 && t[0].bytes[0] == 0x33);
+    CHECK(!TakeSoon(&m, &t, 200) && !g2r::HdHas("TORN"));
+    g2r::HdWantAll();
+    CHECK(TakeSoon(&m, &t) && m.name == "FIR2" && t.empty());   // its texture went out with the first
+    CHECK(!TakeSoon(&m, &t, 100));
+    g2r::HdClose();
+    CHECK(!g2r::HdHas("FIR"));
+}
+static void test_hd_no_folder() {
+    g2r::HdOpen(L"C:\\nowhere\\at all");
+    CHECK(g2r::HdFiles() == 0 && !g2r::HdHas("FIR"));
+    g2r::HdWant("FIR"); g2r::HdWantAll();
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    CHECK(!g2r::HdTake(&m, &t));
+    g2r::HdClose();
+}
+
 static void test_triangle_world_renders() {
     Targets t = MakeTargets(1, 64, 64);
     CHECK(t.color.h && t.depth.h);
@@ -164,7 +282,7 @@ static void test_level_mesh_tree_follows_the_wind_setting() {
     float range[2] = {};
     for (int still = 0; still < 2; ++still) {
         float lo = 99, hi = -99;
-        for (int f = 0; f < 14; ++f, Sleep(80)) {
+        for (int f = 0; f < 14 || (!still && hi - lo <= 1 && f < 75); ++f, Sleep(80)) {   // longer in a lull of the wind
             FramePacket p = Packet(64, 64, 940);
             p.treeWind = still ? 0.0f : 1.0f;
             CHECK(g2r::RenderFrame(p));
@@ -2685,6 +2803,10 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
     if (argc == 3 && strcmp(argv[1], "sky") == 0) return SkySheet(argv[2]);
+    RUN(test_hd_file_round_trip);
+    RUN(test_hd_file_broken);
+    RUN(test_hd_loads_once);
+    RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
     RUN(test_tonemap_off_is_identity_clamped);

@@ -1,0 +1,33 @@
+// Phase 4B: the high-detail pack beside g2render.exe (gothic_d3d12_hd): meshes\\<NAME>.g2hd and textures\\<NAME>.g2t, made by
+// tools\\hd\\build.bat. Read on a worker thread, by the names ddraw.dll sends. A file that is missing or broken changes nothing.
+#pragma once
+#include <stdint.h>
+#include <string>
+#include <vector>
+#include "ipc/g2ipc.h"
+
+namespace g2r {
+struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; };   // until: cm
+struct HdModel {
+    std::string name;
+    uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
+    std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
+    std::vector<HdLod> lods;             // the most detailed first
+    std::vector<std::string> tex;
+};
+struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
+
+// File: magic, version, payload size, payload, CRC32 of the payload.
+constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdVersion = 1;   // "G2HD", "G2HT"
+bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
+bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
+uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTexture (aligned) nor an effect's surface (odd)
+
+void HdOpen(const wchar_t* folder);      // lists its files; no thread without any
+bool HdHas(const char* name);            // a mesh file of this name is there and has not failed
+int HdFiles();
+void HdWant(const char* name);           // starts loading it, once
+void HdWantAll();
+bool HdTake(HdModel* out, std::vector<HdTexture>* tex);   // a finished one with the textures not handed out before
+void HdClose();                          // stops the thread
+}  // namespace g2r
