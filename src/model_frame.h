@@ -24,6 +24,8 @@ void ModelFrameNoteLights(const void* model, uint32_t ambient, const VobLight* l
 // Present: this frame's records become the next packet's instances. Models within 30 m of the camera that were not
 // rendered stay known (not drawn) for 2 s with their last matrices.
 void ModelFrameEndFrame(double nowMs);
+void ModelFrameKeepNear(bool on);            // Phase 3: no time limit: a character behind the camera keeps its shadow
+void ModelFrameForget(const void* model);    // its vob left the world
 // Fresh pose at commit: reads node matrices and world of a recorded model; null = use the recorded ones (tests).
 using ModelPoseReader = bool (*)(const void* model, float world[16], std::vector<float>* nodes);
 void ModelFrameSetPoseReader(ModelPoseReader r);

@@ -234,6 +234,7 @@ struct VobLight {
     float att[3];                 // 1 / (att0 + att1 d + att2 d^2)
 };
 static const uint32_t kG2MaxVobLights = 8;
+enum VobFlags : uint32_t { VOB_RAYS_ONLY = 1 };   // out of view: casts shadows, is not drawn (Phase 3)
 struct VobInstance {
     uint32_t meshId;
     uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)
@@ -243,7 +244,8 @@ struct VobInstance {
     VobLight lights[kG2MaxVobLights];
     float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
     uint32_t key;                 // Phase 2: which object of the game this is, to find where it was a frame ago (0: it never moves)
-    uint32_t pad[2];
+    uint32_t flags;               // VobFlags
+    uint32_t pad;
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:

@@ -213,6 +213,7 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
     for (uint32_t i = 0; i < p.effectDraws; ++i) {
         const EffectDraw& d = draws[i];
         if (d.first > p.effectVerts || d.count > p.effectVerts - d.first || d.srcBlend < 1 || d.srcBlend > 10 || d.dstBlend < 1 || d.dstBlend > 10) continue;
+        if (f.traced && d.dstBlend == D3D12_BLEND_ZERO && !(d.flags & EFFECT_LEVEL)) continue;   // only darkens: a round shadow
         D3D12_GPU_DESCRIPTOR_HANDLE srv;
         if (!f.texture(d.texId, &srv)) continue;
         ID3D12PipelineState* pso = PsoFor(d.srcBlend, d.dstBlend);

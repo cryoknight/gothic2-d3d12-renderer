@@ -11,6 +11,7 @@ struct EffectsFrame {
     bool (*texture)(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv);   // false: not here yet
     const float *viewProj, *fogColor;         // [16], [4]
     uint32_t slot;                            // the frame's upload slot (0..2)
+    bool traced;                              // the light is ray traced: the game's round shadows are left out
 };
 bool EffectsSetup(DXGI_FORMAT scene);
 bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView, D3D12_CPU_DESCRIPTOR_HANDLE glowView2);   // both get the finished glow's view

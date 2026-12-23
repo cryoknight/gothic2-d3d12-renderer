@@ -45,6 +45,8 @@ void DynLightRemoved(void* world, void* vob) {
 }
 void DynLightWorldGone(void* world) { g_lights.erase(world); }
 
+static std::vector<WorldLight> g_flames;
+void DynLightsFlames(const WorldLight* flames, uint32_t count) { g_flames.assign(flames, flames + count); }
 uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]) {
     const std::unordered_set<void*>* level = nullptr;
     for (auto& w : g_lights)
@@ -58,6 +60,14 @@ uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]) {
         const float x = n.l.pos[0] - cam[0], y = n.l.pos[1] - cam[1], z = n.l.pos[2] - cam[2];
         n.dist = sqrtf(x * x + y * y + z * z);
         if (n.dist < kDynLightReach) found.push_back(n);
+    }
+    const size_t own = found.size();
+    for (const WorldLight& f : g_flames) {
+        auto dist = [&](const float at[3]) { const float x = f.pos[0] - at[0], y = f.pos[1] - at[1], z = f.pos[2] - at[2]; return sqrtf(x * x + y * y + z * z); };
+        bool lit = false;
+        for (size_t i = 0; i < own && !lit; ++i) lit = dist(found[i].l.pos) < 200;
+        const float d = dist(cam);
+        if (!lit && d < kDynLightReach) found.push_back({d, f});
     }
     std::sort(found.begin(), found.end(), [](const Near& a, const Near& b) { return a.dist != b.dist ? a.dist < b.dist : a.l.id < b.l.id; });
     const float reach = found.size() > max ? found[max].dist : kDynLightReach;

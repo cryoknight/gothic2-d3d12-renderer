@@ -13,5 +13,7 @@ void DynLightRemoved(void* world, void* vob);
 void DynLightWorldGone(void* world);
 // The lights of the loaded level nearest to the camera, at most max. No light switches: strength goes smoothly to 0
 // towards the reach, or towards the distance of the first one that had no room.
+// Flames for the next commit: those without another light within 2 m shine themselves.
+void DynLightsFlames(const WorldLight* flames, uint32_t count);
 uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]);
 void DynLightsDump();   // snapshot: one "#light" row per light of the last packet

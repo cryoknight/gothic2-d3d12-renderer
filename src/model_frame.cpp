@@ -167,6 +167,12 @@ void ModelFrameNoteLights(const void* model, uint32_t ambient, const VobLight* l
     memcpy(e.lights, lights, sizeof(VobLight) * e.numLights);
 }
 
+static bool g_keepNear = false;
+void ModelFrameKeepNear(bool on) { g_keepNear = on; }
+void ModelFrameForget(const void* model) {
+    for (size_t i = 0; i < g_ready.size(); ++i)
+        if (g_ready[i].model == model) { g_ready.erase(g_ready.begin() + i); return; }
+}
 void ModelFrameEndFrame(double nowMs) {
     float inv[16];
     const bool haveInv = g_haveView && Invert(g_view, inv);
@@ -187,7 +193,7 @@ void ModelFrameEndFrame(double nowMs) {
         next.push_back(std::move(e));
     }
     for (Entry& e : g_ready) {   // known, not rendered this frame: kept a while when near
-        if (seen.count(e.model) || nowMs - e.lastSeen > kKeepMs) continue;
+        if (seen.count(e.model) || (!g_keepNear && nowMs - e.lastSeen > kKeepMs)) continue;
         const float dx = e.world[12] - cam[0], dy = e.world[13] - cam[1], dz = e.world[14] - cam[2];
         if (!haveInv || dx * dx + dy * dy + dz * dz > kKeepDist * kKeepDist) continue;
         e.drawn = false;

@@ -15,6 +15,7 @@
 #include "g2hook_init.h"
 #include "engine_probe.h"
 #include "dyn_lights.h"
+#include "ray_vobs.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -2999,6 +3000,25 @@ static void test_models_kept_known_off_screen() {
     CHECK(s.Commit() == 0);
 }
 
+static void test_models_behind_the_camera_keep_their_shadow() {
+    ModelFrameFresh();
+    static uint8_t a, b;
+    const auto m = NodeMats(2, 0);
+    float w[16];
+    At(w, 1000, 0, 0);
+    ModelFrameKeepNear(true);
+    ModelFrameRecord(&a, OneSkin(1), w, m.data(), 2, 0, 1);
+    ModelFrameRecord(&b, OneSkin(2), w, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    ModelFrameEndFrame(60000);
+    CHECK(s.Commit() == 2);
+    ModelFrameForget(&a);
+    CHECK(s.Commit() == 1 && s.inst[0].modelId == (uint32_t)(uintptr_t)&b);
+    ModelFrameKeepNear(false);
+    ModelFrameEndFrame(60001);
+    CHECK(s.Commit() == 0);
+}
 static void test_model_pose_read_at_commit() {
     ModelFrameFresh();
     static uint8_t a;
@@ -3232,6 +3252,82 @@ static void test_identity_draw_without_vob_world_left_to_stream() {
     CHECK(VobFrameCommit(slot, 4) == 0);
     CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
     VobFrameEnableVegetation(false);
+}
+static bool FakeClass(const void* visual, char* name, size_t cap) {   // the first byte tells
+    strcpy_s(name, cap, *(const uint8_t*)visual == 0xF1 ? ".?AVzCParticleFX@@" : ".?AVzCProgMeshProto@@");
+    return true;
+}
+static void PutVisual(FakeVobBuf& vob, const void* visual) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual, shown = 1;
+    memcpy(vob.b + kVobVisualOffset, &v, 4); memcpy(vob.b + g2::Vob_Flags, &shown, 4);
+}
+static void test_out_of_view_objects_cast_shadows() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    const float cam[3] = {};
+    FakeVobBuf behind, far_, hidden, drawn;
+    PutVobTrafo(behind, 100, 0, 50); PutVobTrafo(far_, kRayVobReach + 100, 0, 0); PutVobTrafo(hidden, 100, 0, 0); PutVobTrafo(drawn, 0, 0, 0);
+    for (FakeVobBuf* v : {&behind, &far_, &hidden, &drawn}) PutVisual(*v, sm.m.proto);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    RayVobsSetClassReader(FakeClass);
+    for (FakeVobBuf* v : {&behind, &far_, &hidden, &drawn}) RayVobAdded(kW1, v->b);
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&drawn, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[8];
+    const uint32_t n = VobFrameCommit(slot, 8);
+    CHECK(n == 1);
+    uint32_t extra = 0;
+    for (int i = 0; i < 20; ++i) extra = RayVobsCommit(slot + n, 8 - n, cam);   // the level is looked through in parts
+    CHECK(extra == 1);
+    CHECK(slot[1].flags == VOB_RAYS_ONLY && slot[1].world[12] == 100 && slot[1].world[14] == 50 && slot[1].world[15] == 1);
+    CHECK(slot[1].meshId == (uint32_t)(uintptr_t)sm.m.proto);
+    PutVobTrafo(behind, 200, 0, 50);                                            // it moves: seen at once
+    CHECK(RayVobsCommit(slot + n, 8 - n, cam) == 1 && slot[1].world[12] == 200);
+    CHECK(RayVobsCommit(slot + n, 0, cam) == 0);
+    RayVobRemoved(kW1, behind.b);
+    CHECK(RayVobsCommit(slot + n, 8 - n, cam) == 0);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+struct FakeFlame {                                          // vob -> effect -> emitter -> texture -> name
+    FakeVobBuf vob;
+    alignas(4) uint8_t fx[0x60] = {0xF1}, emitter[0x360] = {}, texture[0x30] = {};
+    char name[32];
+    FakeFlame(const char* n, float x) {
+        strcpy_s(name, n);
+        const uint32_t e = (uint32_t)(uintptr_t)emitter, t = (uint32_t)(uintptr_t)texture, c = (uint32_t)(uintptr_t)name, len = (uint32_t)strlen(name);
+        memcpy(fx + 0x54, &e, 4); memcpy(emitter + 0x318, &t, 4);
+        memcpy(texture + 0x10 + 8, &c, 4); memcpy(texture + 0x10 + 12, &len, 4);   // zSTRING: vtable, allocator, ptr, length
+        PutVobTrafo(vob, x, 0, 0);
+        PutVisual(vob, fx);
+    }
+};
+static void test_flame_without_light_gets_one() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame alone("FIREFLARE_A0.TGA", 1000), lit("FLAME.TGA", 3000), smoke("SMOKE.TGA", 100);
+    for (FakeFlame* f : {&alone, &lit, &smoke}) RayVobAdded(kW1, f->vob.b);
+    FakeObj lamp(g2::ClassDef_zCVobLight);
+    SetLight(lamp, 3100, 400, 0xFFFFFFFFu, 0x2A);
+    ProbeOnVobAdded(kW1, lamp.ptr());
+    WorldLight flames[8], out[8];
+    uint32_t n = 0;
+    VobInstance none[1];
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(flames, 8, cam); }
+    CHECK(n == 2);
+    DynLightsFlames(flames, n);
+    CHECK(DynLightsCommit(out, 8, cam) == 2);
+    CHECK(out[0].pos[0] == 1000 && out[0].range > 200 && out[0].color[0] > out[0].color[1] && out[0].color[1] > out[0].color[2]);
+    CHECK(out[1].pos[0] == 3100 && out[1].range == 400);
+    DynLightsFlames(nullptr, 0);
+    CHECK(DynLightsCommit(out, 8, cam) == 1);
+    RayVobWorldGone(kW1);
+    ProbeOnDispose(kW1);
+    RayVobsSetClassReader(nullptr);
 }
 static void test_vegetation_stream_switch() {
     SentMesh sm;
@@ -3761,6 +3857,9 @@ int main() {
     RUN(test_model_texture_swaps_from_resolver);
     RUN(test_models_kept_known_off_screen);
     RUN(test_model_pose_read_at_commit);
+    RUN(test_models_behind_the_camera_keep_their_shadow);
+    RUN(test_out_of_view_objects_cast_shadows);
+    RUN(test_flame_without_light_gets_one);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);

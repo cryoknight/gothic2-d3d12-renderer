@@ -2272,6 +2272,27 @@ static uint32_t EffectPixel(FramePacket p, const EffectScene& e, uint32_t x = 64
     CHECK(g2r::ReadBack(x, y, &c, &d));
     return c;
 }
+static void test_blob_shadows_make_way_for_real_ones() {
+    if (!g2r::RtAvailable()) return;
+    static Targets t = MakeTargets(290, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 290, 128, 128));
+    FramePacket p = EffectPacket(290);
+    EffectScene none, blob, level;
+    blob.Quad(0, 0, 20, 5, 0xFF404040, 9, 1);
+    level.Quad(0, 0, 20, 5, 0xFF404040, 9, 1, 0, 0, EFFECT_LEVEL);
+    const WorldLight lamp = {{0, 0, 0}, 2000, {1, 1, 1}, 1};
+    for (EffectScene* e : {&none, &blob, &level}) memcpy(G2SlotLights(e->slot.data()), &lamp, sizeof(lamp));
+    p.lightCount = 1;
+    p.rays = 1;
+    const uint32_t c0 = EffectPixel(p, none), c1 = EffectPixel(p, blob), c2 = EffectPixel(p, level);
+    p.rays = 0;
+    const uint32_t c3 = EffectPixel(p, none), c4 = EffectPixel(p, blob);
+    printf("  rays: none %08X blob %08X level %08X  without: none %08X blob %08X\n", c0, c1, c2, c3, c4);
+    CHECK(Ch(c0, 0) > 40);
+    CHECK(Near(Ch(c1, 0), Ch(c0, 0), 3));
+    CHECK(Ch(c2, 0) < Ch(c0, 0) * 2 / 3);
+    CHECK(Ch(c4, 0) < Ch(c3, 0) * 2 / 3);
+}
 static void test_effects_blend_as_the_engine_asked() {
     static Targets t = MakeTargets(90, 128, 128);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 90, 128, 128));
@@ -2480,6 +2501,7 @@ int main(int argc, char** argv) {
     RUN(test_far_rooms_in_rain_are_not_black);
     RUN(test_snow_falls_in_flakes_not_streaks);
     RUN(test_effects_blend_as_the_engine_asked);
+    RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);

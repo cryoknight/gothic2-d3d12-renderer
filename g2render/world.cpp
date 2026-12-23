@@ -1066,6 +1066,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     g_seeThrough.clear();
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
+        if (in.flags & VOB_RAYS_ONLY) continue;
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
@@ -1690,7 +1691,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi};
+                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi, g_gbuffer};
                 if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 2.0f;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);

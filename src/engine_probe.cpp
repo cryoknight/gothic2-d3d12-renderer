@@ -1,6 +1,8 @@
 #include "draw_origin.h"
 #include "engine_probe.h"
 #include "dyn_lights.h"
+#include "ray_vobs.h"
+#include "model_frame.h"
 #include "common.h"
 #include "g2_addresses.h"
 #include "g2_prologues.h"
@@ -276,11 +278,15 @@ static bool IsLight(const void* vob) {   // the class, read straight from the ob
         return fn[0] == 0xB8 && fn[5] == 0xC3 && cd == g2::ClassDef_zCVobLight;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+static const void* VisualOf(const void* vob) {
+    __try { return *(const void* const*)((const uint8_t*)vob + 0xC8); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
 void ProbeOnVobAdded(void* world, void* vob) {
     if (!OnMainThread()) return;
     ++g_stats.vobAdds;
     g_worlds[world].insert(vob);
     if (IsLight(vob)) DynLightAdded(world, vob);
+    RayVobAdded(world, vob);
 }
 void ProbeOnVobRemoved(void* world, void* vob) {
     if (!OnMainThread()) return;
@@ -288,11 +294,14 @@ void ProbeOnVobRemoved(void* world, void* vob) {
     auto i = g_worlds.find(world);
     if (i != g_worlds.end()) i->second.erase(vob);
     DynLightRemoved(world, vob);
+    RayVobRemoved(world, vob);
+    if (const void* visual = VisualOf(vob)) ModelFrameForget(visual);
 }
 void ProbeOnDispose(void* world) {
     if (!OnMainThread()) return;
     if (g_world == world) g_world = nullptr;
     DynLightWorldGone(world);
+    RayVobWorldGone(world);
     g_worlds.erase(world);
 }
 

@@ -1,6 +1,7 @@
 #include "sky_state.h"
 #include "world_frame.h"
 #include "dyn_lights.h"
+#include "ray_vobs.h"
 #include "probe1e.h"
 #include "render_link.h"
 #include "rd/renderer.h"
@@ -218,6 +219,16 @@ bool StartFrame(const WorldDrawInfo& d) {
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
+    p->rays = g_rays && (c->upscalers & 16) ? 1 : 0;
+    DynLightsWantStatic(p->rays != 0);
+    ModelFrameKeepNear(p->rays != 0);
+    float cam[3];
+    for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
+    if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
+        if (slot) p->instanceCount += RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam);
+        static WorldLight flames[256];
+        DynLightsFlames(flames, RayFlames(flames, 256, cam));
+    } else DynLightsFlames(nullptr, 0);
     p->clutterDensity = g_clutterDensity;
     p->clutterRadius = g_clutterRadius;
     if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);
@@ -237,15 +248,11 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->renderScale = g_renderScale;
     p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
-    p->rays = g_rays && (c->upscalers & 16) ? 1 : 0;
-    DynLightsWantStatic(p->rays != 0);
     p->treeWind = g_treeWind;
     g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
     p->frameGen = g_frameGenSent ? 1 : 0;
     if (g_frameGen && !(c->upscalers >> 2 & g_frameGen)) LOG_ONCE("frame generation: not available: %s", g_frameGen == 1 ? c->frameGenNote : "FSR's libraries are not installed");
     if (es) {   // the light of lamps, fires and spells, as it is now
-        float cam[3];
-        for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
         p->lightCount = DynLightsCommit((WorldLight*)G2SlotLights(es), kG2MaxWorldLights, cam);
     }
     g_modelSum += p->modelCount;
