@@ -755,7 +755,7 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     if (g_psoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
         Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
         Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
-        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get())) g_gAlbedo.Reset();
+        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get())) g_gAlbedo.Reset();
     } else g_gAlbedo.Reset();
     const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
     Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -1593,6 +1593,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->OMSetRenderTargets(5, all, FALSE, &dsv);
             } else {
                 RtNone();
+                RtLightSkipped();
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
             const float sx = (float)g_rw / g_w, sy = (float)g_rh / g_h;
@@ -1667,12 +1668,13 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             GpuStepDone(cl, STEP_SOLID);
             if (g_gbuffer) {   // Phase 3: the light by rays, then the picture
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-                ID3D12Resource* const in[3] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get()};
+                ID3D12Resource* const in[4] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get(), g_solidMotion.Get()};
                 for (ID3D12Resource* r : in) Barrier(r, rt, sr);
                 RtFrame rf = {&p, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp, {jitterNdc[0], jitterNdc[1]}, {}, roomFog, rtv[0], g_fi};
                 memcpy(rf.fogColor, c.fogColor, sizeof(rf.fogColor));
+                memcpy(rf.viewZ, c.viewZ, sizeof(rf.viewZ));
+                rf.follows = g_hist.valid;
                 RtLightDraw(cl, rf);
-                GpuStepDone(cl, STEP_LIGHT);
                 for (ID3D12Resource* r : in) Barrier(r, sr, rt);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
@@ -1790,8 +1792,8 @@ static float Half(uint16_t h) {
     const float v = e ? ldexpf((float)(1024 + m), e - 25) : ldexpf((float)m, -24);
     return h & 0x8000 ? -v : v;
 }
-bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3]) {
-    ID3D12Resource* const src = RtDirectLight();
+bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3], bool smooth) {
+    ID3D12Resource* const src = smooth ? RtSmoothLight() : RtDirectLight();
     if (!g_gbuffer || !src || x >= g_rw || y >= g_rh) return false;
     auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!rb) return false;

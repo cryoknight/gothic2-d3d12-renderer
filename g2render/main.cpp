@@ -159,8 +159,8 @@ int wmain(int argc, wchar_t** argv) {
                      "avg %.2f max %.2f ms; video memory %llu of %llu MB, system memory %llu MB", seq, texSum / timed, texMax,
                      drawSum / timed, drawMax, gs.frames ? gs.sumMs / gs.frames : 0.0, gs.maxMs, (unsigned long long)(vmUse >> 20),
                      (unsigned long long)(vmBudget >> 20), (unsigned long long)(vmSys >> 20));
-                if (gs.frames) RLog("  of it: ray scene %.2f, solid things %.2f, probes %.2f, light %.2f, the rest %.2f ms", gs.stepMs[0] / gs.frames, gs.stepMs[1] / gs.frames,
-                                    gs.stepMs[2] / gs.frames, gs.stepMs[3] / gs.frames, gs.stepMs[4] / gs.frames);
+                if (gs.frames) RLog("  of it: ray scene %.2f, solid things %.2f, probes %.2f, light %.2f, smoothing %.2f, the rest %.2f ms", gs.stepMs[0] / gs.frames, gs.stepMs[1] / gs.frames,
+                                    gs.stepMs[2] / gs.frames, gs.stepMs[3] / gs.frames, gs.stepMs[4] / gs.frames, gs.stepMs[5] / gs.frames);
                 texSum = texMax = drawSum = drawMax = 0;
                 timed = 0;
             }

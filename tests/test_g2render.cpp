@@ -1352,6 +1352,7 @@ static std::vector<uint8_t> WallWorld(uint32_t seq, uint32_t baked) {
     return w;
 }
 struct Lit { float r = 0, g = 0, b = 0; };
+static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
 static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48) {
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
@@ -1367,6 +1368,21 @@ static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const Worl
         }
     }
     return sum;
+}
+// The light as the picture uses it, after some frames of the same view
+static std::vector<Lit> SmoothAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames) {
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
+    p.lightCount = count;
+    p.rays = 1;
+    for (int f = 0; f < frames; ++f) CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
+    std::vector<Lit> l(px.size());
+    for (size_t i = 0; i < px.size(); ++i) {
+        float c[3] = {};
+        CHECK(g2r::ReadBackLight(px[i][0], px[i][1], c, true));
+        l[i] = {c[0], c[1], c[2]};
+    }
+    return l;
 }
 static void test_wall_shadows_the_lamp() {
     if (!g2r::RtAvailable()) return;
@@ -1444,7 +1460,6 @@ static FramePacket RoomPacket(uint32_t seq, bool sky) {
     }
     return p;
 }
-static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
 static void test_closed_room_is_dark_without_a_lamp() {
     if (!g2r::RtAvailable()) return;
     auto w = PaneWorld(430, Room(0, 0));
@@ -1497,7 +1512,7 @@ static void test_new_level_starts_with_fresh_probes() {
     printf("  light of the old level in the new one: %.5f\n", left);
     CHECK(left < 0.004f);
 }
-static int SunEdge(uint32_t seq, float occluderZ) {        // pixels of the shadow's edge that are neither dark nor bright
+static int SunEdge(uint32_t seq, float occluderZ, bool smooth = false) {        // pixels of the shadow's edge that are neither dark nor bright
     FramePacket p = Packet(128, 128, seq);
     IdentityLut(p);
     p.instanceCount = 1;
@@ -1508,7 +1523,7 @@ static int SunEdge(uint32_t seq, float occluderZ) {        // pixels of the shad
     in.world[12] = t * s[0] - 50; in.world[13] = t * s[1];
     std::vector<std::array<int, 2>> px;
     for (int x = 40; x < 100; ++x) px.push_back({x, 64});
-    const auto l = LightAt(p, &in, nullptr, 0, px);
+    const auto l = smooth ? SmoothAt(p, &in, nullptr, 0, px, 160) : LightAt(p, &in, nullptr, 0, px);
     float hi = 0, lo = 1e9f; int n = 0;                     // lo: the light of the sky
     for (auto& c : l) { hi = fmaxf(hi, c.r); lo = fminf(lo, c.r); }
     for (auto& c : l) n += c.r - lo > 0.05f * (hi - lo) && c.r - lo < 0.95f * (hi - lo);
@@ -1525,10 +1540,42 @@ static void test_sun_shadow_edge_softens_with_distance() {
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     PutMesh(0xA021, 421, 0);
     const int nearEdge = SunEdge(421, 60), farEdge = SunEdge(421, -900);
-    printf("  soft pixels: %d behind something near, %d far\n", nearEdge, farEdge);
+    const int nearSmooth = SunEdge(421, 60, true), farSmooth = SunEdge(421, -900, true);   // smoothing keeps both
+    printf("  soft pixels: %d behind something near, %d far; smoothed %d and %d\n", nearEdge, farEdge, nearSmooth, farSmooth);
+    CHECK(nearSmooth <= 4 && farSmooth >= 8 && farSmooth <= 44);
     CHECK(nearEdge <= 3 && farEdge >= 8 && farEdge <= 40);
     keep.push_back(MakeTargets(422, 64, 64));
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 422, 64, 64));
+}
+static void test_light_is_steady_when_nothing_moves() {
+    if (!g2r::RtAvailable()) return;
+    CHECK(g2r::LoadWorld(WallWorld(440, 0xFF101010).data(), WallWorld(440, 0xFF101010).size()));
+    PutMesh(0xA022, 440, 0);
+    VobInstance in = InstanceAt(0xA022, 45, 0);
+    in.world[0] = in.world[5] = 0.2f;
+    const WorldLight lamps[2] = {{{-60, 0, 0}, 600, {1, 0.7f, 0.4f}, 7}, {{40, 50, 0}, 600, {0.4f, 0.6f, 1}, 8}};
+    const std::vector<std::array<int, 2>> px = {{53, 14}, {10, 50}, {32, 58}, {58, 46}};
+    SmoothAt(VobPacket(440, 1), &in, lamps, 2, px, 64);
+    std::vector<float> lo(px.size(), 1e9f), hi(px.size(), 0);
+    for (int f = 0; f < 32; ++f) {
+        const auto l = SmoothAt(VobPacket(440, 1), &in, lamps, 2, px, 1);
+        for (size_t i = 0; i < px.size(); ++i) { lo[i] = fminf(lo[i], Bright(l[i])); hi[i] = fmaxf(hi[i], Bright(l[i])); }
+    }
+    for (size_t i = 0; i < px.size(); ++i) { printf("  %.4f..%.4f (%.2f %%)", lo[i], hi[i], 100 * (hi[i] / lo[i] - 1)); CHECK(lo[i] > 0.02f && hi[i] < (i == 1 ? 1.03f : 1.01f) * lo[i]); }   // the second: on a shadow's edge
+    printf("\n");
+}
+static void test_moved_lamp_leaves_no_trail() {
+    if (!g2r::RtAvailable()) return;
+    const auto w = WallWorld(441, 0xFF101010);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    WorldLight lamp = {{-50, 0, 40}, 120, {1, 0.7f, 0.4f}, 7};
+    const std::vector<std::array<int, 2>> px = {{12, 32}, {52, 32}};
+    const auto before = SmoothAt(VobPacket(441, 0), nullptr, &lamp, 1, px, 48);
+    lamp.pos[0] = 50;
+    const auto after = SmoothAt(VobPacket(441, 0), nullptr, &lamp, 1, px, 12), late = SmoothAt(VobPacket(441, 0), nullptr, &lamp, 1, px, 120);
+    printf("  left %.3f -> %.3f (later %.3f), right %.3f -> %.3f (later %.3f)\n", Bright(before[0]), Bright(after[0]), Bright(late[0]), Bright(before[1]), Bright(after[1]), Bright(late[1]));
+    CHECK(Bright(before[0]) > 0.1f && Bright(after[0]) < Bright(late[0]) + 0.03f * Bright(before[0]));
+    CHECK(Bright(after[1]) > 0.9f * Bright(late[1]));
 }
 static void test_baked_light_has_no_effect_with_ray_tracing() {
     if (!g2r::RtAvailable()) return;
@@ -2542,6 +2589,8 @@ int main(int argc, char** argv) {
     RUN(test_gbuffer_marks_grass);
     RUN(test_wall_shadows_the_lamp);
     RUN(test_sun_shadow_edge_softens_with_distance);
+    RUN(test_light_is_steady_when_nothing_moves);
+    RUN(test_moved_lamp_leaves_no_trail);
     RUN(test_baked_light_has_no_effect_with_ray_tracing);
     RUN(test_closed_room_is_dark_without_a_lamp);
     RUN(test_room_with_a_window_gets_daylight);

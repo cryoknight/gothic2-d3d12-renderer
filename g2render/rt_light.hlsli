@@ -8,8 +8,8 @@ cbuffer RtLight : register(b0) {
     float2 jitterNdc; float2 depthToZ;
     float3 sunDir; float discSize;   // tangent of the sun's radius
     float3 sunCol; float shineOn;
-    float3 moonDir; float pad1;
-    float3 moonCol; float pad2;
+    float3 moonDir; float historyOn;
+    float3 moonCol; float passStep;
     float3 ambient; float pad3;
     float4 fogColor;                 // a: on
     float2 fogRange; uint2 size;
@@ -19,6 +19,7 @@ cbuffer RtLight : register(b0) {
     int4 probeOld, probeNext;
     float3 probeStep; uint probeLevel;
     float4 probeTurn;
+    float4 prevViewZ;                // rt_denoise.hlsl
 };
 #include "rt_common.hlsli"
 ByteAddressBuffer lightGrid : register(t2);   // lights.h
@@ -54,8 +55,10 @@ uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s 
 struct Rng { uint s; };
 float Next(inout Rng r) { r.s = Hash(r.s); return (r.s >> 8) / 16777216.0; }
 Rng Seed(uint2 px, uint f) { Rng r; r.s = Hash(px.x + Hash(px.y + Hash(f))); return r; }
+Rng Seed(uint2 px) { Rng r; r.s = Hash(px.x + Hash(px.y + 77)); return r; }   // each pixel its own start; Turn() moves on
 float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
-float2 Disc(inout Rng r) { const float a = 6.2831853 * Next(r), q = sqrt(Next(r)); return q * float2(cos(a), sin(a)); }
+float2 DiscAt(float2 u) { const float a = 6.2831853 * u.x, q = sqrt(u.y); return q * float2(cos(a), sin(a)); }
+float Turn(float start, float step) { return frac(start + (frame & 4095) * step); }   // frame by frame evenly over 0..1
 void Basis(float3 n, out float3 a, out float3 b) {
     a = normalize(abs(n.y) < 0.9 ? cross(n, float3(0, 1, 0)) : cross(n, float3(1, 0, 0)));
     b = cross(n, a);
@@ -103,45 +106,60 @@ float Falloff(float d, float range) {
     const float x = saturate(d / range), w = 1 - x * x;
     return w * w * (1 + 0.0) / (1 + 10 * x * x);
 }
-// One lamp chosen by how much light it would give, its shadow traced: right on average.
+float3 LampFrom(Surface s, uint i, out float w) {
+    const Lamp l = LampAt(i);
+    const float3 to = l.pos - s.pos;
+    const float d = length(to);
+    w = 0;
+    if (d >= l.range) return 0;
+    const float3 c = l.color * Falloff(d, l.range) * Takes(s.n, s.kind, to / max(d, 1e-3));
+    w = Lum(c);
+    return c;
+}
+bool LampSeen(Surface s, float3 lamp, float2 spot) {
+    float3 a, b;
+    Basis(normalize(lamp - s.pos), a, b);
+    const float2 q = spot * 8;                            // a flame is about this wide (cm)
+    const float3 to = lamp + a * q.x + b * q.y - s.pos, dir = normalize(to), from = Leave(s, dir);
+    const float d = dot(lamp + a * q.x + b * q.y - from, dir);
+    return !Blocked(from, dir, d - 2, 1) && !Blocked(from, dir, d - 35, 6);   // its own fixture does not shade a lamp
+}
+// Two lamps chosen by how much light they would give, half the choice apart, their shadows traced: right on average.
 float3 LampLight(Surface s, inout Rng rng) {
     const uint list = LampsAt(s.pos), count = list & 255;
-    float sum = 0;
-    float3 best = 0;
-    Lamp chosen = (Lamp)0;
-    for (uint i = 0; i < count; ++i) {
-        const Lamp l = LampAt(LampIndex(list, i));
-        const float3 to = l.pos - s.pos;
-        const float d = length(to);
-        if (d >= l.range) continue;
-        const float3 c = l.color * Falloff(d, l.range) * Takes(s.n, s.kind, to / max(d, 1e-3));
-        const float w = Lum(c);
-        if (w <= 0) continue;
-        sum += w;
-        if (Next(rng) * sum < w) { best = c / w; chosen = l; }
-    }
+    float sum = 0, w;
+    for (uint i = 0; i < count; ++i) { LampFrom(s, LampIndex(list, i), w); sum += w; }
+    const float u = Turn(Next(rng), 0.6180340);
+    const float2 r = float2(Next(rng), Next(rng));
     if (sum <= 0) return 0;
-    float3 a, b;
-    const float3 mid = normalize(chosen.pos - s.pos);
-    Basis(mid, a, b);
-    const float2 q = Disc(rng) * 8;                       // a flame is about this wide (cm)
-    const float3 to = chosen.pos + a * q.x + b * q.y - s.pos, dir = normalize(to), from = Leave(s, dir);
-    const float d = dot(chosen.pos + a * q.x + b * q.y - from, dir);
-    if (Blocked(from, dir, d - 2, 1) || Blocked(from, dir, d - 35, 6)) return 0;   // its own fixture does not shade a lamp
-    return best * sum;
+    float3 total = 0;
+    [loop] for (uint k = 0; k < 2; ++k) {
+        float left = 0.5 * (u + k) * sum;
+        for (uint n = 0; n < count; ++n) {
+            const uint at = LampIndex(list, n);
+            const float3 c = LampFrom(s, at, w);
+            left -= w;
+            if (w <= 0 || (left > 0 && n + 1 < count)) continue;
+            if (LampSeen(s, LampAt(at).pos, DiscAt(float2(Turn(frac(r.x + 0.5 * k), 0.7548777), Turn(r.y, 0.5698403))))) total += c / w;
+            break;
+        }
+    }
+    return 0.5 * sum * total;
 }
 // Sun or moon, whichever chance picks by strength
 float3 SkyLamp(Surface s, inout Rng rng) {
     const float3 sun = sunCol * Takes(s.n, s.kind, sunDir), moon = moonCol * Takes(s.n, s.kind, moonDir);
     const float ws = Lum(sun), wm = Lum(moon);
     if (ws + wm <= 0) return 0;
-    const bool pick = Next(rng) * (ws + wm) < ws;
+    const bool pick = Turn(Next(rng), 0.6180340) * (ws + wm) < ws;
     float3 a, b;
     const float3 to = pick ? sunDir : moonDir;
     Basis(to, a, b);
-    const float2 q = Disc(rng) * discSize;
+    const float2 q = DiscAt(float2(Turn(Next(rng), 0.7548777), Turn(Next(rng), 0.5698403))) * discSize;
     const float3 dir = normalize(to + a * q.x + b * q.y);
     if (Blocked(Leave(s, dir), dir, 1e6, 7)) return 0;
     return pick ? sun * (ws + wm) / ws : moon * (ws + wm) / wm;
 }
+#ifndef DENOISE
 #include "rt_probes.hlsli"
+#endif

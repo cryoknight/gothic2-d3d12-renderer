@@ -46,9 +46,11 @@ dxc /nologo /T ps_6_5 /E PSCompose /O3 /Fh rt_compose_ps.h /Vn g_rtComposePS "%R
 dxc /nologo /T cs_6_5 /E CSProbeRays /O3 /Fh rt_probe_rays_cs.h /Vn g_rtProbeRaysCS "%ROOT%g2render\rt_probes.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSProbeLight /O3 /Fh rt_probe_light_cs.h /Vn g_rtProbeLightCS "%ROOT%g2render\rt_probes.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSProbeSight /O3 /Fh rt_probe_sight_cs.h /Vn g_rtProbeSightCS "%ROOT%g2render\rt_probes.hlsl" >nul || ( popd & exit /b 1 )
+dxc /nologo /T cs_6_5 /E CSTime /O3 /Fh rt_time_cs.h /Vn g_rtTimeCS "%ROOT%g2render\rt_denoise.hlsl" >nul || ( popd & exit /b 1 )
+dxc /nologo /T cs_6_5 /E CSSpace /O3 /Fh rt_space_cs.h /Vn g_rtSpaceCS "%ROOT%g2render\rt_denoise.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_debug_cs.h /Vn g_rtDebugCS "%ROOT%g2render\rt_debug.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_skin_cs.h /Vn g_rtSkinCS "%ROOT%g2render\rt_skin.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\rt_light.cpp" "%ROOT%g2render\rt_probes.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\rt_light.cpp" "%ROOT%g2render\rt_probes.cpp" "%ROOT%g2render\rt_denoise.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib
 rem DLSS and FSR: built in when their headers are in third_party\ (README: Upscaling), left out otherwise
 set UP=

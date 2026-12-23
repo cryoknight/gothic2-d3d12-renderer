@@ -49,7 +49,7 @@ bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
 // Tests (render-size pixels): the motion since the frame before and how little the older frames count.
 bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive);
 // Tests, with ray tracing: the light at a pixel that sun, moon and lamps throw there directly (linear).
-bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3]);
+bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3], bool smooth = false);   // smooth: as the picture uses it
 // Tests, with ray tracing: the texture colour and flags of the solid thing at a pixel, and its world normal.
 bool ReadBackGBuffer(uint32_t x, uint32_t y, uint32_t* albedo, float normal[3]);
 void WantMotion(bool on);             // the motion picture is only made when somebody reads it
@@ -58,7 +58,7 @@ void SetClock(double seconds);        // of wind and waves; negative: the real o
 void ShutdownWorld();
 // Stall diagnosis: graphics-card time of each RenderFrame command list (timestamps, so waiting for ddraw.dll's
 // fence is not counted), read back when its frame slot is reused.
-enum GpuStep : uint32_t { STEP_RAYSCENE, STEP_SOLID, STEP_PROBES, STEP_LIGHT, STEP_REST, kGpuSteps };
+enum GpuStep : uint32_t { STEP_RAYSCENE, STEP_SOLID, STEP_PROBES, STEP_LIGHT, STEP_SMOOTH, STEP_REST, kGpuSteps };
 struct GpuStats { uint32_t frames; double sumMs, maxMs, stepMs[kGpuSteps]; };
 void GpuStepDone(ID3D12GraphicsCommandList* cl, GpuStep step);   // in this order; one left out counts as nothing
 GpuStats GpuFrameStats(bool reset);

@@ -14,14 +14,18 @@ struct RtFrame {
     float jitterNdc[2], fogColor[4], roomFog;
     D3D12_CPU_DESCRIPTOR_HANDLE scene;          // render target
     uint32_t slot;                              // which of the frames on their way
+    float viewZ[4];                             // place -> distance along the view
+    bool follows;                               // the frame before showed the same place
 };
 // The pictures it reads, of w x h pixels; false: no ray-traced light.
-bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo);
+bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion);   // motion: motion.h, of solid things
 void RtLightReset();                            // the graphics card is idle
 void RtLightNewLevel();                         // nothing of the old place in the new one
-// Between RtBuild and the sky. depth, normal and albedo are readable from every shader; leaves other bindings set.
+void RtLightSkipped();                          // a frame without it: the next one follows no other
+// Between RtBuild and the sky. depth, normal, albedo and motion are readable from every shader; leaves other bindings set.
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f);
 ID3D12Resource* RtDirectLight();                // RGBA16F, PIXEL | NON_PIXEL_SHADER_RESOURCE between frames
+ID3D12Resource* RtSmoothLight();                // the same as the picture uses it
 // The colours of sun, moon and sky light (linear) for an hour and weather.
 struct SkyLight { float sun[3], moon[3], sky[3], glow[3]; };
 SkyLight SkyLightAt(const SkyState& s);
