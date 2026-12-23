@@ -220,7 +220,7 @@ bool WaterSetup(DXGI_FORMAT format) {
     b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;   // alpha 1: a pixel of g2render's, also where nothing solid is behind
     q.SampleMask = UINT_MAX;
     q.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;   // also seen from below
+    q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the level: it has the underside as polygons of its own, in the same plane
     q.RasterizerState.DepthClipEnable = TRUE;
     q.DepthStencilState.DepthEnable = TRUE;
     q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;   // a wave hides the one behind it
@@ -236,6 +236,7 @@ bool WaterSetup(DXGI_FORMAT format) {
     q.VS = {g_sprayVS, sizeof(g_sprayVS)};
     q.PS = {g_sprayPS, sizeof(g_sprayPS)};
     q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     b.BlendEnable = TRUE;
     b.SrcBlend = D3D12_BLEND_SRC_ALPHA; b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; b.BlendOp = D3D12_BLEND_OP_ADD;

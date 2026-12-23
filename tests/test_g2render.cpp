@@ -593,6 +593,20 @@ static void test_water_covers_deep_ground_and_leaves_the_shore() {
     printf("  bed %08X, under deep water %08X, shallow %08X, dry %08X\n", off, deep, near1, dry);
     CHECK(Ch(off, 0) > 230 && Ch(deep, 0) < 170 && Ch(dry, 0) > 230 && Ch(dry, 3) == 255 && shown < 1);
 }
+static void test_water_seen_from_above_hides_its_underside() {   // the level has both, in one plane, the underside dark
+    auto w = MakeSea(100, WATER_LAKE, 0, 0xFFFFFFFF);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    uint32_t* ix = (uint32_t*)(w.data() + h.waterIdxOffset);
+    const uint32_t under[6] = {0, 2, 1, 0, 3, 2};
+    memcpy(ix, under, 24);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    uint32_t with = 0, without = 1; float d = 0;
+    FramePacket p = SeaPacket(100);
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &with, &d));
+    p.water = 0;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &without, &d));
+    CHECK(with == without);
+}
 static void test_water_has_no_broken_pixels_in_any_light() {   // not a number shows as black or white specks
     const uint32_t kinds[4] = {WATER_SEA, WATER_LAKE, WATER_RIVER, WATER_POND};
     for (int k = 0; k < 4; ++k) {
@@ -1636,6 +1650,7 @@ int main(int argc, char** argv) {
     RUN(test_alpha_test_material_cuts_out);
     RUN(test_level_polygon_hides_its_back);
     RUN(test_water_covers_deep_ground_and_leaves_the_shore);
+    RUN(test_water_seen_from_above_hides_its_underside);
     RUN(test_water_has_no_broken_pixels_in_any_light);
     RUN(test_shore_points_and_occasional_bursts);
     RUN(test_light_grid_finds_each_light);
