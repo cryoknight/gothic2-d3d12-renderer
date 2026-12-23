@@ -1,5 +1,6 @@
 // Phase 1G: the whole sky in one pass behind everything solid. Colours are in the game's display space (as its
-// textures and fog), so that the horizon can be exactly the fog colour far geometry fades into.
+// textures and fog), so that the
+// sky goes with the haze: just above the horizon it is a little lighter than the fog, so far land stands out against it.
 cbuffer Sky : register(b0) {
     float3 dir0;  float time;        // the ray through the screen centre and its change per unit of x and y (-1..1);
     float3 dirX;  float cloudTime;   // time of day: 0 noon, 0.5 midnight
@@ -49,7 +50,8 @@ float AirMass(float y) {
     const float deg = degrees(asin(clamp(y, 0, 1)));
     return 1 / (max(sin(radians(deg)), 0) + 0.50572 * pow(max(deg + 6.07995, 0.5), -1.6364));
 }
-float3 SunThrough(float y, float high) { return exp(-(kRayleigh + kMie) * high / (max(y, 0) + 0.055)); }   // softer at the horizon than AirMass: no sudden dusk
+static const float3 kOzone = float3(0.012, 0.034, 0.0015);   // keeps the twilight sky from turning green
+float3 SunThrough(float y, float high) { return exp(-((kRayleigh + kMie) * high + kOzone * sqrt(high)) / (max(y, 0) + 0.055)); }   // softer at the horizon than AirMass: no sudden dusk
 float3 Atmosphere(float3 d) {
     const float up = max(d.y, 0), mu = dot(d, sunDir);
     const float3 tau = kRayleigh + kMie;
@@ -59,7 +61,7 @@ float3 Atmosphere(float3 d) {
     const float3 sun = SunThrough(sunDir.y, lerp(0.14, 0.9, exp(-4 * up)));
     const float lit = smoothstep(-0.34, 0.14, sunDir.y);
     const float3 light = 2.4 * lit * sun * scatter * (1 - exp(-tau * AirMass(max(up, 0.02))));
-    return pow(1 - exp(-light), 0.75) + float3(0.010, 0.014, 0.034) * (1 - lit);
+    return pow(1 - exp(-light), 0.75) + float3(0.030, 0.030, 0.066) * (1 - lit);
 }
 
 // ---- night
@@ -96,34 +98,36 @@ float3 Moon(float3 d, inout float cover) {
 
 // ---- clouds: a low layer of heaps, and thin streaks high above
 float Heaps(float2 p, int octaves) {
-    const float cover = lerp(0.53, 0.22, rain);
-    const float shape = Fbm(p, octaves) * 0.75 + 0.25 * Noise(p * 0.31 + 40);   // the slow noise groups them
-    return smoothstep(cover, cover + lerp(0.22, 0.30, rain), shape);
+    const float2 warp = float2(Noise(p * 1.7 + 5.2), Noise(p * 1.7 + 31.7)) - 0.5;
+    const float groups = Noise(p * 0.33 + 40);                          // clear stretches and banks
+    const float shape = Fbm(p + warp * 0.35, octaves);
+    const float cover = lerp(lerp(0.70, 0.44, groups), 0.14, rain);
+    return smoothstep(cover, cover + lerp(0.17, 0.30, rain), shape);
 }
 float3 Clouds(float3 col, float3 d, float day) {
     const float up = max(d.y, 0);
-    const float2 plane = d.xz / (up + 0.09);
+    const float2 plane = d.xz / (up + 0.12);
     const float2 wind = float2(0.0045, 0.0021) * cloudTime;
-    const float3 sun = pow(SunThrough(max(sunDir.y, 0.0), 1.0), 0.8);
-    const float edge = smoothstep(0.02, 0.20, d.y) * saturate(clouds);
+    const float3 sun = pow(SunThrough(max(sunDir.y, 0.0), 0.8), 0.7);
+    const float edge = smoothstep(0.015, 0.16, d.y) * saturate(clouds);
     const float mu = saturate(dot(d, sunDir)), moonLight = smoothstep(0, 0.3, moonDir.y) * (1 - day);
     const float3 sky = col;
     // streaks
-    const float2 s = float2(plane.x * 0.55 + plane.y * 0.25, plane.y * 1.6 - plane.x * 0.7) + wind * 0.6;
-    const float streak = smoothstep(0.50, 0.85, Fbm(s + 1.3 * Fbm(s * 0.7 + 9, 3), 5)) * 0.45 * (1 - rain);
-    col = lerp(col, sky * 0.55 + sun * 0.50 * day + 0.05 * moonLight, streak * edge);
+    const float2 s = float2(plane.x * 0.55 + plane.y * 0.25, plane.y * 1.9 - plane.x * 0.8) + wind * 0.6;
+    const float streak = smoothstep(0.48, 0.80, Fbm(s + 1.5 * Fbm(s * 0.7 + 9, 3), 6)) * 0.55 * (1 - rain);
+    col = lerp(col, max(sky, sky * 0.45 + sun * 0.60 * max(day, 0.8 * smoothstep(-0.16, 0.05, sunDir.y))) + 0.05 * moonLight, streak * edge);
     // heaps, shaded by how much cloud lies between them and the sun
-    const float2 p = plane * 0.85 + wind;
-    const float density = Heaps(p, 6);
+    const float2 p = plane * 1.25 + wind;
+    const float density = Heaps(p, 7);
     if (density > 0.003) {
-        const float2 to = sunDir.xz / max(length(sunDir), 1e-3) * 0.16;
-        const float thick = 0.55 * density + 0.45 * Heaps(p + to, 4);
-        const float through = exp(-2.1 * thick);
-        const float3 shade = lerp(sky, fog, 0.5) * lerp(0.95, 0.62, rain);
-        float3 c = shade + sun * day * lerp(0.62, 0.10, rain) * through * (1 + 0.7 * pow(mu, 6));
-        c += sun * day * 0.55 * pow(mu, 24) * (1 - density) * (1 - rain);   // silver edges
-        c += 0.055 * moonLight * through * float3(0.8, 0.9, 1);
-        col = lerp(col, c, density * edge * lerp(0.92, 1, rain));
+        const float2 to = sunDir.xz / max(length(sunDir), 1e-3) * 0.14;
+        const float thick = 0.40 * density + 0.35 * Heaps(p + to, 5) + 0.25 * Heaps(p + to * 2.2, 4);
+        const float through = exp(-1.9 * thick);
+        const float3 shade = lerp(sky, fog * 1.2, 0.55) * lerp(0.92, 0.62, rain);
+        float3 c = shade + sun * day * lerp(0.80, 0.10, rain) * through * (1 + 0.5 * pow(mu, 6));
+        c += sun * day * 0.45 * pow(mu, 24) * (1 - density) * (1 - rain);   // silver edges
+        c += 0.075 * moonLight * through * float3(0.8, 0.85, 1);
+        col = lerp(col, c, density * edge * lerp(0.94, 1, rain));
     }
     return col;
 }
@@ -132,7 +136,10 @@ float4 PSMain(VO i) : SV_Target {
     const float3 d = normalize(dir0 + i.ndc.x * dirX + i.ndc.y * dirY);
     const float day = smoothstep(-0.10, 0.20, sunDir.y);
     const float clear = 1 - rain;
-    float3 col = Atmosphere(d);
+    const float low = smoothstep(-0.22, 0.0, sunDir.y) * (1 - smoothstep(0.05, 0.45, sunDir.y)) * clear;   // dawn, dusk
+    float3 col = Atmosphere(d) * lerp(1, float3(1.16, 0.90, 1.04), low);
+    col = lerp(col, fog * 1.35, 0.14 * day);                     // the game's muted palette
+    col = lerp(col, fog * lerp(1.25, 0.95, saturate(d.y)), 0.9 * rain);
     float cover = 0;
     if (d.y > 0) {
         const float3 moon = Moon(d, cover);
@@ -145,11 +152,13 @@ float4 PSMain(VO i) : SV_Target {
                smoothstep(-0.03, 0.01, sunDir.y);
         if (clouds > 0) col = Clouds(col, d, day);
     }
-    // the horizon is the fog; around a low sun its glow reaches lower
+    // haze: the game's fog colour, lighter where the sky begins, and warm around a low sun
     const float2 flat = d.xz / max(length(d.xz), 1e-3), sunFlat = sunDir.xz / max(length(sunDir.xz), 1e-3);
-    const float low = smoothstep(-0.18, 0.0, sunDir.y) * (1 - smoothstep(0.05, 0.40, sunDir.y)) * clear;
-    const float glow = low * pow(saturate(dot(flat, sunFlat)), 3) * smoothstep(0.0, 0.07, d.y);
-    col = lerp(fog, col, max(smoothstep(0.0, 0.26, d.y), glow));
+    const float toSun = pow(saturate(0.5 + 0.5 * dot(flat, sunFlat)), 4);
+    float3 haze = fog * lerp(float3(1.38, 1.52, 1.42), 1.1, rain) + 0.02;   // a touch less violet than the fog
+    haze += low * toSun * float3(0.42, 0.20, 0.05);
+    col = lerp(col, haze, exp(-max(d.y, 0) * lerp(lerp(7, 13, low * toSun), 3.5, rain)));
+    col = lerp(col, fog, smoothstep(0.0, -0.35, d.y));
     const float noise = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));   // against banding
     return float4(max(col + (noise - 0.5) / 255, 0), 1);
 }
