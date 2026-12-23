@@ -220,3 +220,8 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
   like the maple's; about 5 % of Khorinis' crown triangles (other kinds of tree, pieces without a trunk) stay as they were.
 - Leaves and thin branches of detailed trees thin out from 3.2 m to 0.8 m in front of the camera; trunks do not.
 - Details and what was not checked: `phase4e1-acceptance.md`.
+
+## Phase 4E, group 2 (bushes, small trees, ferns)
+- Only objects are replaced; bushes and ferns in the level mesh keep their shape, so do hanging and water plants and those of the Valley of Mines and Jharkendar.
+- Leaves of plants lower than 6 m stay whole until 0.8 m before the camera.
+- Details and what was not checked: `phase4e2-acceptance.md`.

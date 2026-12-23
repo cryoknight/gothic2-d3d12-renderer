@@ -190,7 +190,7 @@ VOut VSMain(VIn i) {
 POut PSMain(VOut i) {
     const uint hd = alphaTest | i.hd;
     Dissolve(hd, i.pos.xy);
-    ThinNear(hd, alphaTest & 1, i.viewZ, i.pos.xy);
+    ThinNear(hd, alphaTest & 1, 1e4, i.viewZ, i.pos.xy);
     float4 t = SampleDetail(i.uv, (alphaTest & 1) ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
     const float3 bump = Bumped(i.nrm, i.wpos, i.uv, alphaTest);

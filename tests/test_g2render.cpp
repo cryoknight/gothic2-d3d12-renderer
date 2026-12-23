@@ -1695,14 +1695,18 @@ static void test_hd_distance_versions_dissolve() {   // the second version is sm
 static void test_hd_leaves_thin_out_before_the_camera() {
     g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
     leaf.subs[0].alphaMode = WORLD_ALPHA_TEST;
-    int seen[2][3] = {};
+    int seen[2][3] = {}, low[2] = {};
     auto forget = [] { auto w = MakeWorld(6199, 90, 0, 0); CHECK(g2r::LoadWorld(w.data(), w.size())); };   // else level 6100 stays, with its other wall
     forget();
     for (int cut = 0; cut < 2; ++cut) {
         HdScene s(cut ? "QUAD_L" : "QUAD_W", {cut ? leaf : wood}, 4, 6, 900);
         s.seeTo = 2000;
         CHECK(s.Settle(true, 1));
-        int k = 0;
+        int k = 0, green0;
+        s.in.world[14] = 100;                      // a low plant, a metre away: whole, as the game's own
+        s.Draw(true);
+        s.Count(g_hdTargets, &low[cut], &green0);
+        s.in.world[5] = 20;                        // from here on as high as a tree
         for (float z : {60.0f, 200.0f, 400.0f}) {
             s.in.world[14] = z;
             s.Draw(true);
@@ -1720,6 +1724,7 @@ static void test_hd_leaves_thin_out_before_the_camera() {
         CHECK(cut ? (c >> 8 & 255) > 250 : (c >> 8 & 255) < 100);   // red over a white wall, or the wall alone
     }
     printf("  leaves %d %d %d, wood %d %d %d\n", seen[1][0], seen[1][1], seen[1][2], seen[0][0], seen[0][1], seen[0][2]);
+    CHECK(low[1] == low[0] && low[0] > 500);
     CHECK(seen[1][0] == 0 && seen[0][0] > 2500);
     CHECK(seen[1][1] > seen[0][1] / 4 && seen[1][1] < seen[0][1] * 3 / 4);
     CHECK(seen[1][2] == seen[0][2] && seen[0][2] > 50);
