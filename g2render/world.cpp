@@ -43,7 +43,7 @@ struct Constants {
 };
 static_assert(sizeof(Constants) == kConstants * 4, "constants");
 struct SkyConstants {   // see sky.hlsl
-    float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], fogScale, moonDir[3], clouds, fog[3], pad;
+    float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
 struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
@@ -1144,7 +1144,7 @@ static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const C
         k.dirY[i] = *up / p.proj[5];
         k.dir0[i] = *at - *right * p.proj[8] / p.proj[0] - *up * p.proj[9] / p.proj[5];
     }
-    k.time = p.sky.time; k.cloudTime = p.sky.cloudTime; k.rain = p.sky.rain; k.fogScale = p.sky.fogScale; k.clouds = p.sky.clouds;
+    k.time = p.sky.time; k.cloudTime = p.sky.cloudTime; k.rain = p.sky.rain; k.clouds = p.sky.clouds;
     memcpy(k.sunDir, p.sky.sunDir, 12); memcpy(k.moonDir, p.sky.moonDir, 12); memcpy(k.fog, c.fogColor, 12);
     cl->SetGraphicsRootSignature(g_skyRoot.Get());
     cl->SetPipelineState(g_skyPso.Get());

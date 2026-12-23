@@ -754,6 +754,24 @@ static bool BackoffFrame(bool answers) {   // one frame; g2render's answer comes
     if (answers) FakeRender();
     return composited;
 }
+// Looking straight up: no level polygon is drawn, but the sky must still be ours.
+static void test_frame_without_level_draws_composites() {
+    ResetFake(11, 11);
+    CHECK(PlainFrame());
+    const uint32_t before = WorldFrameComposites();
+    WorldFrameBspBegin();
+    WorldFrameBspEnd();
+    CHECK(WorldFrameComposites() == before + 1 && WorldFrameLastComposited());
+    WorldFrameOnPresent();
+    WorldFrameBspBegin(false);   // an inventory item's own little world: nothing of ours
+    WorldFrameBspEnd();
+    CHECK(WorldFrameComposites() == before + 1);
+    WorldFrameForceStreamOnce();
+    WorldFrameBspBegin();
+    WorldFrameBspEnd();
+    CHECK(WorldFrameComposites() == before + 1);
+    WorldFrameOnPresent();
+}
 static void test_repeated_misses_back_off() {
     ResetFake(9, 9);
     g_ackNow = false;
@@ -1388,6 +1406,7 @@ int main() {
     RUN(test_deadline_miss_uses_stream);
     RUN(test_fence_wait_after_a_late_frame);
     RUN(test_repeated_misses_back_off);
+    RUN(test_frame_without_level_draws_composites);
     RUN(test_back_off_silent_or_always_late);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);

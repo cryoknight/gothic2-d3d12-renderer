@@ -194,7 +194,7 @@ static void test_gpu_frame_time_and_memory_measured() {
 // Phase 1G: the sky, seen in a direction. Uses world 1 from test_triangle_world_renders.
 static SkyState SkyAt(float hour, float rain = 0, float clouds = 0) {   // as ReadSkyState turns sun and moon
     SkyState s = {};
-    s.on = 1; s.rain = rain; s.clouds = clouds; s.fogScale = 1; s.cloudTime = 100;
+    s.on = 1; s.rain = rain; s.clouds = clouds; s.cloudTime = 100;
     s.time = fmodf(hour + 12, 24) / 24;
     const float pi = 3.14159265f, n = s.time <= 0.5f ? s.time : s.time - 1;
     const float a = fabsf(n) <= 0.3f ? pi * (0.5f + 0.5f * n / 0.3f) : pi * (1 + (s.time - 0.3f) / 0.4f), m = (s.time - 0.3f) * 2.5f * pi;
@@ -310,7 +310,7 @@ static void test_tonemap_applied_by_post() {
 
 static void PutTexture(uint32_t id, uint32_t argb);
 // Phase 1G rain: pixels that change within 50 ms (the clouds hardly do) in a level with one flat surface at a height.
-static int RainPixels(const Targets& t, uint32_t seq, float height, float rain) {
+static int RainPixels(const Targets& t, uint32_t seq, float height, float rain, float snow = 0, int* tallest = nullptr) {
     auto w = MakeWorld(seq, 10, 0xFF404040, 0);
     WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
     const float at[3][3] = {{-9000, height, -9000}, {0, height, 9000}, {9000, height, -9000}};
@@ -320,6 +320,7 @@ static int RainPixels(const Targets& t, uint32_t seq, float height, float rain) 
     p.proj[10] = 20000.0f / 19990.0f; p.proj[14] = -10 * p.proj[10];
     p.fog = {1, 0xFF505050, 3000, 9000};
     p.sky = SkyAt(12, rain, 1);
+    p.sky.snow = snow;
     std::vector<uint32_t> px[2];
     for (int i = 0; i < 2; ++i) {
         p.sky.cloudTime = 100 + 0.05f * i;
@@ -328,7 +329,25 @@ static int RainPixels(const Targets& t, uint32_t seq, float height, float rain) 
     }
     int changed = 0;
     for (size_t i = 0; i < px[0].size(); ++i) changed += abs((int)Ch(px[0][i], 1) - (int)Ch(px[1][i], 1)) > 5;
+    if (tallest) {
+        *tallest = 0;
+        for (int x = 0; x < 256; ++x)
+            for (int y = 0, run = 0; y < 256; ++y) {
+                const size_t i = (size_t)y * 256 + x;
+                run = abs((int)Ch(px[0][i], 1) - (int)Ch(px[1][i], 1)) > 5 ? run + 1 : 0;
+                if (run > *tallest) *tallest = run;
+            }
+    }
     return changed;
+}
+static void test_snow_falls_in_flakes_not_streaks() {
+    static Targets t = MakeTargets(75, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 75, 256, 256));
+    int streak = 0, flake = 0;
+    RainPixels(t, 75, -170, 0.3f, 0, &streak);
+    const int snow = RainPixels(t, 76, -170, 0.3f, 1, &flake), roof = RainPixels(t, 77, 300, 1, 1);
+    printf("  tallest: rain %d, snow %d; snow pixels %d, under a roof %d\n", streak, flake, snow, roof);
+    CHECK(snow > 300 && flake < streak / 2 && roof < 20);
 }
 static void test_rain_falls_outside_and_not_under_a_roof() {
     static Targets t = MakeTargets(70, 256, 256);
@@ -1395,6 +1414,7 @@ int main(int argc, char** argv) {
     RUN(test_preview_renders_into_its_cell);
     RUN(test_rain_falls_outside_and_not_under_a_roof);
     RUN(test_far_rooms_in_rain_are_not_black);
+    RUN(test_snow_falls_in_flakes_not_streaks);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

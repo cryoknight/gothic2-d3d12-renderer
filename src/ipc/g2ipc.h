@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 12u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 13u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G)
@@ -43,7 +43,7 @@ struct SkyState {                 // Phase 1G: the outdoor sky, from the game's 
     float cloudTime;              // seconds, for the clouds' drift
     float rain;                   // 0..1
     float sunDir[3];              // world space, towards the sun; below the horizon at night
-    float fogScale;
+    float snow;                   // 1: what falls is snow, 0: rain
     float moonDir[3];
     float clouds;                 // 0 none, 1 the usual amount
 };

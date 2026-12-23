@@ -3,12 +3,12 @@
 cbuffer Rain : register(b0) {
     row_major float4x4 viewProj;   // for the rain map: the view from above
     float3 cam;    float time;
-    float3 colour; float amount;
+    float3 colour; float snow;
     float2 mapAt;  float mapHalf; float mapTop;
     float mapRange; float mapSize; float pixel; float pad;   // pixel: size of a pixel at distance 1
 };
 Texture2D<float> above : register(t0);
-struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : TEXCOORD1; };
+struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : TEXCOORD1; float flake : TEXCOORD2; };
 static const float3 kBox = float3(2200, 1500, 2200);   // cm
 
 float4 VSMap(float3 pos : POSITION) : SV_Position { return mul(float4(pos, 1), viewProj); }
@@ -30,11 +30,23 @@ VO VSDrop(uint v : SV_VertexID, uint i : SV_InstanceID) {
     VO o = (VO)0;
     o.pos = float4(2, 2, 2, 1);   // clipped away
     const float3 h = Hash3(i);
-    const float3 fall = float3(90, -1100, 50) * (0.85 + 0.3 * frac(h.x * 57));
-    const float3 at = cam + (frac(h + (fall * time - cam) / kBox) - 0.5) * kBox;
+    const float pace = 0.85 + 0.3 * frac(h.x * 57);
+    const float3 fall = (snow > 0.5 ? float3(35, -130, 20) : float3(90, -1100, 50)) * pace;
+    const float3 sway = snow > 0.5 ? float3(sin(time * 1.3 * pace + h.y * 40), 0, cos(time * 1.1 * pace + h.z * 40)) * 18 : 0;
+    const float3 at = cam + (frac(h + (fall * time + sway - cam) / kBox) - 0.5) * kBox;
     const float dist = length(at - cam);
     const float seen = smoothstep(50, 160, dist) * (1 - smoothstep(780, 1080, dist));
     if (seen <= 0 || at.y < TopAt(at.xz)) return o;
+    if (snow > 0.5) {   // a soft round flake facing the camera
+        const float size = max(0.9 + 0.7 * h.z, dist * pixel * 0.9);
+        const float3 view = (at - cam) / dist, right = normalize(cross(float3(0, 1, 0.001), view)), up = cross(view, right);
+        const float2 q = float2(kCorner[v].x, kCorner[v].y * 2 - 1);
+        o.pos = mul(float4(at + (right * q.x + up * q.y) * size, 1), viewProj);
+        o.uv = q;
+        o.flake = 1;
+        o.alpha = 0.9 * seen * (0.9 + 0.7 * h.z) / size;
+        return o;
+    }
     const float3 along = normalize(fall), side = normalize(cross(along, at - cam));
     const float width = max(0.30, dist * pixel * 0.55);
     const float2 c = kCorner[v];
@@ -61,7 +73,8 @@ VO VSSplash(uint v : SV_VertexID, uint i : SV_InstanceID) {
 }
 float4 PSMain(VO i) : SV_Target {
     float a;
-    if (i.alpha > 0) a = i.alpha * (1 - i.uv.x * i.uv.x) * smoothstep(0, 0.25, i.uv.y) * (1 - 0.7 * i.uv.y);
+    if (i.flake > 0.5) a = i.alpha * smoothstep(1.0, 0.2, length(i.uv));
+    else if (i.alpha > 0) a = i.alpha * (1 - i.uv.x * i.uv.x) * smoothstep(0, 0.25, i.uv.y) * (1 - 0.7 * i.uv.y);
     else a = -i.alpha * smoothstep(0.35, 0.0, abs(i.uv.y - i.uv.x * i.uv.x));   // a small crown of water
     return float4(colour, a);
 }

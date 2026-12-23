@@ -5,7 +5,7 @@ cbuffer Sky : register(b0) {
     float3 dir0;  float time;        // the ray through the screen centre and its change per unit of x and y (-1..1);
     float3 dirX;  float cloudTime;   // time of day: 0 noon, 0.5 midnight
     float3 dirY;  float rain;
-    float3 sunDir;  float fogScale;
+    float3 sunDir;  float unused;
     float3 moonDir; float clouds;    // 0 none, 1 the usual amount
     float3 fog;   float pad;
 };

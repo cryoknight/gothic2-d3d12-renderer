@@ -102,18 +102,25 @@ bool EnsureTargets(ControlBlock* c) {
     return true;
 }
 
+bool ActiveCameraView(float v[16]) {
+    const void* cam = nullptr;
+    __try { cam = *(const void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return cam && WorldViewFromCamera(cam, v);
+}
+
 // Once per 600 frames: how far the camera vob's view is from the draw's WORLD*VIEW (diagnostic for Task 7).
 void CompareCameraView(const float* drawView) {
     if (g_viewLogged && g_frames % 600) return;
     g_viewLogged = true;
-    const void* cam = nullptr;
-    __try { cam = *(const void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     float v[16];
-    if (!cam || !WorldViewFromCamera(cam, v)) return;
+    if (!ActiveCameraView(v)) return;
     float worst = 0;
     for (int i = 0; i < 16; ++i) worst = fmaxf(worst, fabsf(v[i] - drawView[i]));
     Log("world: camera-vob view vs the draw's WORLD*VIEW: max difference %.4f", worst);
 }
+
+WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
+bool g_haveDraw = false;
 
 bool StartFrame(const WorldDrawInfo& d) {
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
@@ -255,6 +262,7 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_backingOff = false;
     g_backoffLength = kBackoffMin;
     g_goodFrames = 0;
+    g_haveDraw = false;
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
@@ -336,6 +344,15 @@ void WorldFrameBspBegin(bool publishedWorld) {
 void WorldFrameBspEnd() {
     g_inWorldBsp = false;
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
+    if (g_frame == Frame::Idle && g_haveDraw && WorldFrameEnabled()) {   // no level polygon in view (looking at the sky): still our frame
+        WorldDrawInfo d = g_lastDraw;
+        float v[16];
+        if (ActiveCameraView(v)) memcpy(d.worldView, v, sizeof(v));
+        VobFrameSetView(d.worldView);
+        ModelFrameSetView(d.worldView);
+        if (StartFrame(d)) g_frame = Frame::Composited;
+        else { VobFrameUncover(); ModelFrameUncover(); }
+    }
     g_lastComposited = g_frame == Frame::Composited;
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
@@ -361,6 +378,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     ModelFrameSetView(d.worldView);
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
+    g_lastDraw = d;
+    g_haveDraw = true;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
     if (g_frame == Frame::Stream) { VobFrameUncover(); ModelFrameUncover(); }   // g2render's are not on screen
     return g_frame == Frame::Composited;

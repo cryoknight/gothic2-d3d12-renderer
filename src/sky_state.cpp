@@ -9,7 +9,7 @@
 namespace {
 bool g_on = false;
 float g_clouds = 1;
-constexpr size_t kUnderwater = 0x4C, kFogScale = 0x574, kPlanets = 0x5F4, kPlanetSize = 0x40, kRain = 0x69C;   // zCSkyControler_Outdoor
+constexpr size_t kUnderwater = 0x4C, kPlanets = 0x5F4, kPlanetSize = 0x40, kRain = 0x69C;   // zCSkyControler_Outdoor
 
 bool Copy(void* to, const void* base, size_t off, size_t n) {
     __try { memcpy(to, (const uint8_t*)base + off, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -44,12 +44,12 @@ bool ReadSkyState(const void* controller, SkyState* out) {
     memset(out, 0, sizeof(*out));
     const uint8_t* c = (const uint8_t*)controller;
     SkyState s = {};
-    int underwater = 0;
-    if (!c || !Copy(&s.time, c, g2::Sky_MasterTime, 4) || !Copy(&s.rain, c, kRain, 4) || !Copy(&s.fogScale, c, kFogScale, 4) ||
-        !Copy(&underwater, c, kUnderwater, 4)) return false;
+    int underwater = 0, weather = 0;
+    if (!c || !Copy(&s.time, c, g2::Sky_MasterTime, 4) || !Copy(&s.rain, c, kRain, 4) ||
+        !Copy(&underwater, c, kUnderwater, 4) || !Copy(&weather, c, g2::Sky_WeatherType, 4)) return false;
     if (underwater || !(s.time >= 0 && s.time <= 1)) return false;
     s.rain = Clamp01(s.rain);
-    s.fogScale = Clamp01(s.fogScale);
+    s.snow = weather == 0 ? 1.0f : 0.0f;   // zTWeather: 0 snow, 1 rain (the engine rolls for lightning only at 1)
     // The engine's sun rises at 0.7 (4:48) and sets at 0.3 (19:12) but jumps back 90 degrees at noon; this one moves
     // evenly between the two. The moon is the engine's: up from 0.3 to 0.7.
     const float pi = 3.14159265f, fromNoon = s.time <= 0.5f ? s.time : s.time - 1;
@@ -61,11 +61,19 @@ bool ReadSkyState(const void* controller, SkyState* out) {
 }
 
 void SkyStateEnable(bool on, float clouds) { g_on = on; g_clouds = Clamp01(clouds); }
+float SkyClock() {   // from the first call on, so that a float stays exact; the start differs, and with it the clouds
+    static LARGE_INTEGER f = {}, t0;
+    static double first;
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); first = (double)(GetTickCount64() % 2000000) / 1000; }
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (float)(first + (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart);
+}
 void SkyStateForFrame(SkyState* out) {
     memset(out, 0, sizeof(*out));
     void* controller = nullptr;
     if (!g_on || !Copy(&controller, (const void*)g2::OBJ_ActiveSkyController, 0, sizeof(controller)) || !SkyControllerIsOutdoor(controller)) return;
     if (!ReadSkyState(controller, out)) return;
     out->clouds = g_clouds;
-    out->cloudTime = (float)(GetTickCount64() % 86400000) / 1000.0f;
+    out->cloudTime = SkyClock();
 }

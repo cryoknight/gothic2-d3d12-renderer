@@ -17,7 +17,7 @@ namespace {
 constexpr UINT kMapSize = 1024, kDrops = 14000, kSplashes = 2600;
 constexpr float kHalf = 1500, kMoved = 350, kAbove = 8000, kRange = 16000;   // cm; the drops' box reaches 1100
 struct RainConstants {   // see rain.hlsl
-    float viewProj[16], cam[3], time, colour[3], amount, mapAt[2], mapHalf, mapTop, mapRange, mapSize, pixel, pad;
+    float viewProj[16], cam[3], time, colour[3], snow, mapAt[2], mapHalf, mapTop, mapRange, mapSize, pixel, pad;
 };
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_mapPso, g_dropPso, g_splashPso;
@@ -132,8 +132,8 @@ void RainDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const float c
     memcpy(k.viewProj, viewProj, sizeof(k.viewProj));
     memcpy(k.cam, cam, sizeof(k.cam));
     k.time = fmodf(p.sky.cloudTime, 512);
-    for (int i = 0; i < 3; ++i) k.colour[i] = fog[i] * 1.7f + 0.10f;
-    k.amount = p.sky.rain;
+    for (int i = 0; i < 3; ++i) k.colour[i] = p.sky.snow > 0.5f ? fog[i] * 2.0f + 0.22f : fog[i] * 1.7f + 0.10f;
+    k.snow = p.sky.snow;
     k.mapAt[0] = g_at[0]; k.mapAt[1] = g_at[2];
     k.mapHalf = kHalf; k.mapTop = g_at[1] + kAbove; k.mapRange = kRange; k.mapSize = (float)kMapSize;
     k.pixel = 2 / ((p.proj[5] > 0.01f ? p.proj[5] : 1) * (height > 1 ? height : 1));
@@ -144,7 +144,7 @@ void RainDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const float c
     cl->SetGraphicsRootDescriptorTable(1, g_srv->GetGPUDescriptorHandleForHeapStart());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->SetPipelineState(g_splashPso.Get());
-    cl->DrawInstanced(6, (UINT)(kSplashes * p.sky.rain), 0, 0);
+    if (p.sky.snow < 0.5f) cl->DrawInstanced(6, (UINT)(kSplashes * p.sky.rain), 0, 0);
     cl->SetPipelineState(g_dropPso.Get());
     cl->DrawInstanced(6, (UINT)(kDrops * p.sky.rain), 0, 0);
 }

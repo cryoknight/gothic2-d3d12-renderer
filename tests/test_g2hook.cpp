@@ -1705,7 +1705,7 @@ struct FakeSky {
     alignas(4) uint8_t b[0x700] = {};
     float& f(size_t off) { return *(float*)(b + off); }
     FakeSky(float time) {   // the values of a real controller (2026-12-22)
-        f(0x80) = time; f(0x574) = 1; f(0x69C) = 0.25f;
+        f(0x80) = time; f(0x69C) = 0.25f; *(int*)(b + 0x30) = 1;   // 1 rain, 0 snow
         const float sun[7] = {200, -0.514f, 0, 0.857f, 1, 0, 0}, moon[7] = {400, -0.351f, 0, 0.936f, 1, 0, 0};
         memcpy(b + 0x5F4 + 0x24, sun, sizeof(sun)); memcpy(b + 0x634 + 0x24, moon, sizeof(moon));
     }
@@ -1713,7 +1713,7 @@ struct FakeSky {
 static void test_sky_state_from_controller() {
     SkyState s;
     FakeSky noon(0.0f), midnight(0.5f), rise(0.7f), set(0.3f), before(0.999f), after(0.001f);
-    CHECK(ReadSkyState(noon.b, &s) && s.on == 1 && s.time == 0 && s.rain == 0.25f && s.fogScale == 1);
+    CHECK(ReadSkyState(noon.b, &s) && s.on == 1 && s.time == 0 && s.rain == 0.25f && s.snow == 0);
     CHECK(s.sunDir[1] > 0.8f && fabsf(s.sunDir[2]) < 0.01f && s.moonDir[1] < 0);
     CHECK(fabsf(s.sunDir[0] * s.sunDir[0] + s.sunDir[1] * s.sunDir[1] + s.sunDir[2] * s.sunDir[2] - 1) < 1e-3f);
     CHECK(ReadSkyState(midnight.b, &s) && s.sunDir[1] < -0.5f && s.moonDir[1] > 0.8f);
@@ -1722,6 +1722,23 @@ static void test_sky_state_from_controller() {
     SkyState a, z;
     CHECK(ReadSkyState(before.b, &a) && ReadSkyState(after.b, &z));
     CHECK(fabsf(a.sunDir[2] - z.sunDir[2]) < 0.02f);                                          // no jump at noon
+}
+static void test_sky_state_tells_snow_from_rain() {
+    SkyState s;
+    FakeSky c(0.1f);
+    CHECK(ReadSkyState(c.b, &s) && s.snow == 0);
+    *(int*)(c.b + 0x30) = 0;
+    CHECK(ReadSkyState(c.b, &s) && s.snow == 1 && s.rain == 0.25f);
+}
+static void test_sky_clock_is_fine_grained() {   // rain falls 11 m/s: a clock in 16 ms steps shows as judder
+    const float start = SkyClock();
+    float last = start, step = 0;
+    int steps = 0;
+    for (LARGE_INTEGER f, a, b = (QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a), a); (b.QuadPart - a.QuadPart) * 20 < f.QuadPart; QueryPerformanceCounter(&b)) {
+        const float t = SkyClock();
+        if (t != last) { step = fmaxf(step, t - last); ++steps; last = t; }
+    }
+    CHECK(fabsf(last - start - 0.05f) < 0.005f && steps > 50);
 }
 static void test_sky_state_rejects_bad_controllers() {
     SkyState s;
@@ -3351,6 +3368,8 @@ int main() {
     RUN(test_trees_grouped_from_level_mesh);
     RUN(test_level_mesh_trees_extracted);
     RUN(test_sky_state_from_controller);
+    RUN(test_sky_state_tells_snow_from_rain);
+    RUN(test_sky_clock_is_fine_grained);
     RUN(test_sky_state_rejects_bad_controllers);
     RUN(test_autotest_script_parsed);
     RUN(test_clutter_material_flag_from_names);

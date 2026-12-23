@@ -22,7 +22,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -95,9 +95,11 @@ void Run(const AutoStep& s) {
             break;
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
-        case AutoStep::Rain: {   // moves today's shower to now
+        case AutoStep::Rain:
+        case AutoStep::Snow: {   // moves today's shower to now
             uint8_t* sky = *(uint8_t**)g2::OBJ_ActiveSkyController;
             if (!sky) break;
+            *(int*)(sky + g2::Sky_WeatherType) = s.kind == AutoStep::Rain;
             const float t = *(float*)(sky + g2::Sky_MasterTime);
             *(float*)(sky + g2::Sky_RainStart) = t - 0.05f;
             *(float*)(sky + g2::Sky_RainStop) = t + 0.10f;
