@@ -18,7 +18,7 @@ V3 Unit(V3 a) { const float l = Len(a); return l > 1e-12f ? a * (1 / l) : V3{0, 
 V3 At(const float* p) { return {p[0], p[1], p[2]}; }
 
 constexpr float kSoft = 0.80f, kSoftIfShaded = 0.42f;   // cos 37: always round; cos 65: round when it is also shaded round
-constexpr float kRim = 0.42f, kMost = 0.25f, kThick = 0.3f;            // how sharply a rim may turn; how far a point may move, of the edge
+constexpr float kRim = 0.42f, kMost = 0.25f, kThick = 0.3f, kThin = 0.1f;            // how sharply a rim may turn; how far a point may move, of the edge
 
 // Points at the same place are one; what is different there (texture, shading) does not matter to the shape.
 template <size_t N> std::vector<uint32_t> Weld(uint32_t n, const float* first, size_t stride) {
@@ -154,6 +154,13 @@ void ToFrame(std::vector<ShapeTri>& s, const MeshVertex* v, const uint32_t* ix, 
 }
 
 template <class V, size_t N, class Same> static std::vector<uint32_t> Soft(const V* v, uint32_t nv, const float* first, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat, Same same) {
+    auto thin = [&](const Edge& e, int s) {                 // a string or a blade: bent, it would swell. Seen from one bone
+        const float* p[3];
+        for (int k = 0; k < 3; ++k) p[k] = (const float*)((const char*)first + ix[e.f[s] * 3 + (e.e[s] + k) % 3] * sizeof(V));
+        if (!same.Near(v[ix[e.f[s] * 3]], v[ix[e.f[s] * 3 + 1]]) || !same.Near(v[ix[e.f[s] * 3]], v[ix[e.f[s] * 3 + 2]])) return false;
+        const V3 a = At(p[1]) - At(p[0]);
+        return Len(Cross(a, At(p[2]) - At(p[0]))) < kThin * Dot(a, a);
+    };
     for (uint32_t i = 0; i < ni; ++i) if (ix[i] >= nv) return {};
     const std::vector<uint32_t> id = Weld<N>(nv, first, sizeof(V));
     const Edges es = Find(id, ix, ni);
@@ -161,7 +168,7 @@ template <class V, size_t N, class Same> static std::vector<uint32_t> Soft(const
     bool any = false;
     for (const Edge& e : es.all) {
         if (e.n != 2 || ((size_t)e.f[0] < flat.size() && flat[e.f[0]]) || ((size_t)e.f[1] < flat.size() && flat[e.f[1]])) continue;
-        bool ok = true;
+        bool ok = !thin(e, 0) && !thin(e, 1);
         for (int k = 0; k < 2; ++k) ok = ok && same(v[ix[e.f[0] * 3 + (e.e[0] + k) % 3]], v[ix[e.f[1] * 3 + (e.e[1] + 1 - k) % 3]]);
         if (!ok) continue;
         out[e.f[0]] |= 1u << e.e[0]; out[e.f[1]] |= 1u << e.e[1];
@@ -170,18 +177,26 @@ template <class V, size_t N, class Same> static std::vector<uint32_t> Soft(const
     return any ? out : std::vector<uint32_t>{};
 }
 std::vector<uint32_t> SoftEdges(const SkinVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat) {
-    return Soft<SkinVertex, 12>(v, nv, v->local[0], ix, ni, flat, [](const SkinVertex& a, const SkinVertex& b) {
+    struct S {
+      bool Near(const SkinVertex& a, const SkinVertex& b) const { return a.node[0] == b.node[0]; }
+      bool operator()(const SkinVertex& a, const SkinVertex& b) const {
         // moved by the same bones by as much, and the same direction: then they stay together in every pose
         for (int k = 0; k < 4; ++k) {
             if (fabsf(a.weight[k] - b.weight[k]) > 1e-4f || (a.weight[k] > 0 && a.node[k] != b.node[k])) return false;
             for (int c = 0; c < 3; ++c) if (a.weight[k] > 0 && fabsf(a.localNrm[k][c] - b.localNrm[k][c]) > 0.01f) return false;
         }
         return true;
-    });
+      }
+    };
+    return Soft<SkinVertex, 12>(v, nv, v->local[0], ix, ni, flat, S());
 }
 std::vector<uint32_t> SoftEdges(const MeshVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat) {
-    return Soft<MeshVertex, 3>(v, nv, v->pos, ix, ni, flat, [](const MeshVertex& a, const MeshVertex& b) {
+    struct S {
+      bool Near(const MeshVertex&, const MeshVertex&) const { return true; }
+      bool operator()(const MeshVertex& a, const MeshVertex& b) const {
         return fabsf(a.nrm[0] - b.nrm[0]) < 0.01f && fabsf(a.nrm[1] - b.nrm[1]) < 0.01f && fabsf(a.nrm[2] - b.nrm[2]) < 0.01f;
-    });
+      }
+    };
+    return Soft<MeshVertex, 3>(v, nv, v->pos, ix, ni, flat, S());
 }
 }  // namespace g2r

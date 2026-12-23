@@ -3483,6 +3483,20 @@ static void test_a_string_does_not_swell() {   // four sides, 1 cm thick, 60 lon
         for (const float* c : t.c) most = (std::max)(most, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
     printf("  moves by %.2f cm at most\n", most);
     CHECK(most > 0 && most < 0.25f);
+    // the same as a bow has it (its points move), and on a bone: the long edges stay straight
+    std::vector<SkinVertex> sv(m.v.size());
+    for (size_t k = 0; k < sv.size(); ++k) { sv[k] = {}; memcpy(sv[k].local[0], m.v[k].pos, 12); memcpy(sv[k].localNrm[0], m.v[k].nrm, 12); sv[k].weight[0] = 1; }
+    const uint32_t nv = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
+    for (const std::vector<uint32_t>& soft : {g2r::SoftEdges(m.v.data(), nv, m.i.data(), ni, {}), g2r::SoftEdges(sv.data(), nv, m.i.data(), ni, {})}) {
+        int bent = 0;
+        for (size_t t = 0; t < soft.size(); ++t)
+            for (int e = 0; e < 3; ++e)
+                if (soft[t] >> e & 1 && fabsf(m.v[m.i[t * 3 + e]].pos[1] - m.v[m.i[t * 3 + (e + 1) % 3]].pos[1]) > 30) ++bent;
+        printf("  %d long edges bent\n", bent);
+        CHECK(bent == 0);
+    }
+    const RoundM b = Barrel(8, 30, 80, true);   // a barrel's staves are not thin
+    CHECK(!g2r::SoftEdges(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), {}).empty());
 }
 static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, bool skinned) {
     const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
