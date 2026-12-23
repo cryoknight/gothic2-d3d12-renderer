@@ -107,7 +107,7 @@ ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGla
 ComPtr<ID3D12RootSignature> g_rayRoot;                 // g_root and rt_draw.hlsli's parameters
 ComPtr<ID3D12PipelineState> g_vobRayPso[4];            // the same four, lit by rays
 struct Mesh;
-struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
+struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; uint32_t detailed; };   // cb: its constants' index in the frame's slot; detailed: kHdDetailed or 0
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
@@ -1038,7 +1038,7 @@ float GroupAway(size_t g, const float cam[3]) {
 void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, uint32_t idxCount) {
     FirsStop();
     if (!HdFiles() && g_hd.empty()) return;                  // no pack
-    if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES; })) return;
+    if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES || m.treePart == WORLD_CROWN || m.treePart == WORLD_CROWN_SUNNY; })) return;
     for (const WorldGroup& g : g_groups) {
         const uint32_t part = g_mats[g.matIndex].treePart;
         if (part == WORLD_NO_TREE) continue;
@@ -1442,7 +1442,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & kHdDetailed});
         if (fading) continue;
         const float depth = in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3];
         for (int k = 0; k < parts.n; ++k) {
@@ -1509,7 +1509,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
         cl->SetPipelineState(pso);
         for (const MeshSub& sb : s.mesh->subs) {
             if ((sb.alphaMode == WORLD_BLEND) != glass) continue;
-            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
+            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb) | s.detailed;
             const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
             memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
             const HdTexDraw td = DrawTex(sb.texId, fabsf(s.viewZ));
@@ -2396,8 +2396,12 @@ void FirsReady() {                        // the worker is done: a second index 
     std::vector<uint8_t> at(f.idx.size(), 0);   // by a triangle's first index: replaced
     size_t n = 0, exact = 0;
     for (size_t i = 0; i < m.gone.size(); ++i) if (m.gone[i]) { at[f.tris[i].first] = 1; ++n; }
-    for (const FoundTree& t : m.trees) exact += t.exact;
-    RLog("high detail: %zu of the level's firs found, %zu replaced by the size (%zu of %zu tree triangles)", exact, m.trees.size() - exact, n, f.tris.size());
+    size_t kind[8][4] = {};              // by what they carry: found, by the size, triangles replaced, all
+    for (const FoundTree& t : m.trees) { exact += t.exact; ++kind[f.models[t.model]->info.foliage & 7][t.exact ? 0 : 1]; }
+    for (size_t i = 0; i < m.gone.size(); ++i) { ++kind[f.tris[i].part & 7][3]; kind[f.tris[i].part & 7][2] += m.gone[i]; }
+    RLog("high detail: %zu of the level's trees found, %zu replaced by the size (%zu of %zu tree triangles)", exact, m.trees.size() - exact, n, f.tris.size());
+    for (uint32_t k : {WORLD_NEEDLES, WORLD_CROWN, WORLD_CROWN_SUNNY}) if (kind[k][3])
+        RLog("high detail:   %s: %zu found, %zu by the size, %zu of %zu triangles", k == WORLD_NEEDLES ? "firs" : k == WORLD_CROWN ? "dark crowns" : "light crowns", kind[k][0], kind[k][1], kind[k][2], kind[k][3]);
     std::vector<uint32_t> to = f.idx;
     f.kept.clear();
     for (const WorldGroup& g : g_groups) {

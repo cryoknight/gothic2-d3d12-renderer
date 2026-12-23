@@ -81,7 +81,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     if (out->m.texId) ReadZString((const uint8_t*)(uintptr_t)out->m.texId + Obj_Name, texName, sizeof(texName));
     out->part = TreePartOf(texName);
     if (out->part == TREEPART_NONE) out->part = TreePartOf(name);
-    out->m.treePart = out->part == TREEPART_BARK ? WORLD_BARK : out->part == TREEPART_LEAF ? (strstr(texName, "NEEDLE") ? WORLD_NEEDLES : WORLD_LEAVES) : WORLD_NO_TREE;
+    out->m.treePart = LevelTreePart(out->part, texName);
     out->m.clutter = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) &&
                      (IsClutterGround(texName) || IsClutterGround(name)) ? 1 : 0;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and

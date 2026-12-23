@@ -11,7 +11,9 @@ struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; 
 struct HdModel {
     std::string name;
     uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
-    uint32_t trees = 1;                  // a grove has more
+    uint32_t trees = 1;                  // a grove has more; 0: never looked for in the level mesh
+    uint32_t foliage = WORLD_NEEDLES;    // WorldTreePart: what it carries
+    uint32_t foliageTris = 0;            // so many of `orig`, the first, are that; the rest is wood
     std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
@@ -19,7 +21,7 @@ struct HdModel {
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
 // File: magic, version, payload size, payload, CRC32 of the payload.
-constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdVersion = 1;   // "G2HD", "G2HT"
+constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1;   // "G2HD", "G2HT"
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
 uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTexture (aligned) nor an effect's surface (odd)

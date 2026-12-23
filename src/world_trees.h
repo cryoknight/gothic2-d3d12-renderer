@@ -10,6 +10,7 @@
 enum TreePart : uint8_t { TREEPART_NONE, TREEPART_LEAF, TREEPART_BARK };
 // By texture (or material) name: a word starting with TREE, LEAVE, LEAF, BRANCH, NEEDLE or BUSH is foliage, BARK is wood.
 TreePart TreePartOf(const char* name);
+uint32_t LevelTreePart(TreePart part, const char* texName);   // WorldTreePart
 
 struct TreePoly {
     TreePart part;                // LEAF or BARK

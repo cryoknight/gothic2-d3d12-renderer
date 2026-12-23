@@ -76,6 +76,16 @@ TreePart TreePartOf(const char* name) {
     return TREEPART_NONE;
 }
 
+uint32_t LevelTreePart(TreePart part, const char* texName) {
+    if (part != TREEPART_LEAF) return part == TREEPART_BARK ? WORLD_BARK : WORLD_NO_TREE;
+    char n[64] = {};
+    for (int i = 0; i < 63 && texName[i] && texName[i] != '.'; ++i) n[i] = (char)toupper((unsigned char)texName[i]);
+    if (strstr(n, "NEEDLE")) return WORLD_NEEDLES;
+    if (!strcmp(n, "NW_NATURE_TREE_04") || !strcmp(n, "NW_NATURE_BRANCH_01")) return WORLD_CROWN;
+    if (!strcmp(n, "NW_NATURE_TREE_01") || !strcmp(n, "NW_NATURE_BRANCH_04")) return WORLD_CROWN_SUNNY;
+    return WORLD_LEAVES;
+}
+
 void GroupTrees(const std::vector<TreePoly>& polys, float scale, std::vector<uint32_t>* treeOf, std::vector<WorldTree>* trees) {
     const uint32_t n = (uint32_t)polys.size();
     treeOf->assign(n, 0);

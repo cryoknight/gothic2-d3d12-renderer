@@ -83,13 +83,23 @@ def trees_of(mesh):
     return [Tree(b, green[g == k], dead[d == k]) for k, b in enumerate(trunks) if (g == k).sum() >= 4]
 
 class Out:
-    """two parts: 0 bark, 1 twigs"""
-    def __init__(self): self.p, self.n, self.u, self.i, self.count = [[], []], [[], []], [[], []], [[], []], [0, 0]
+    """parts: 0 trunk, 1 twigs, 2 branches (they fade with their twigs right in front of the camera, a trunk does not)"""
+    def __init__(self): self.p, self.n, self.u, self.i, self.count = *([[], [], []] for _ in range(4)), [0, 0, 0]
     def put(self, m, p, n, uv, i):
         self.p[m].append(p); self.n[m].append(n); self.u[m].append(uv); self.i[m].append(np.asarray(i) + self.count[m]); self.count[m] += len(p)
-    def triangles(self): return sum(len(i) for m in (0, 1) for i in self.i[m])
+    def triangles(self): return sum(len(i) for m in self.i for i in m)
+    def joined(self):
+        """vertices, indices, [(part, first index, how many)]: the twigs last"""
+        vs, ix, subs, base, first = [], [], [], 0, 0
+        for m in (0, 2, 1):
+            if not self.p[m]: continue
+            p, i = np.concatenate(self.p[m]), np.concatenate(self.i[m]).ravel()
+            vs.append(np.c_[p, unit(np.concatenate(self.n[m])), np.concatenate(self.u[m])])
+            ix.append(i + base); subs.append((m, first, len(i)))
+            base += len(p); first += len(i)
+        return np.concatenate(vs).astype('<f4'), np.concatenate(ix).astype('<u4'), subs
 
-def tube(o, c, r, k, vscale, wrap, lobes=1.0):
+def tube(o, c, r, k, vscale, wrap, lobes=1.0, part=2):
     """a round stem along the points c with the radii r"""
     d = unit(np.gradient(c, axis=0))
     s = unit(np.cross(d, np.array([1.0, 0, 0]) if abs(d[0][1]) > .7 else UP))
@@ -101,7 +111,7 @@ def tube(o, c, r, k, vscale, wrap, lobes=1.0):
     uv = np.stack(np.broadcast_arrays(a[None] / (2 * math.pi) * wrap, l[:, None] / vscale), -1)
     n, m = len(c), k + 1
     g = [f for i in range(n - 1) for j in range(k) for f in ((i * m + j, i * m + j + 1, i * m + m + j), (i * m + j + 1, i * m + m + j + 1, i * m + m + j))]
-    o.put(0, p.reshape(-1, 3), q.reshape(-1, 3), uv.reshape(-1, 2), g)
+    o.put(part, p.reshape(-1, 3), q.reshape(-1, 3), uv.reshape(-1, 2), g)
 
 def spray(o, tree, b, d, side, L, droop, var, flip, k):
     """a twig card: two halves folded along the stem, bent downwards in k - 1 steps"""
@@ -132,7 +142,7 @@ def grow(o, tree, version, big, seed):
     flare = np.exp(-np.maximum(y - 5, 0) / 28 - np.maximum(5 - y, 0) / 150)[:, None]   # roots spread at the ground
     flare = flare * (version < 2)
     lobes = 1 + flare * (0.55 + 0.5 * np.maximum(0, np.cos(a * 5 + 0.7)) + 0.2 * np.cos(a * 2 + 2))
-    tube(o, tree.axis(y), tree.thick * (1 - np.clip(y, 0, H) / H) ** 0.85 + 1.2, sides, 150, max(1, round(tree.thick / 13)), lobes)
+    tube(o, tree.axis(y), tree.thick * (1 - np.clip(y, 0, H) / H) ** 0.85 + 1.2, sides, 150, max(1, round(tree.thick / 13)), lobes, 0)
     if version < 2 and tree.dead is not None:                # dry branches under the crown
         for i in range(int((tree.crown + 60 - tree.dead) / (9 if fine else 18)) + 6):
             y0 = tree.dead + (tree.crown + 60 - tree.dead) * rng.random()
@@ -206,13 +216,5 @@ def build(mesh):
                 big *= min(1.3, max(1.02, (o.triangles() / most) ** 0.45))
             elif fuller and o.triangles() < .6 * most and big > 1.25: big = max(1.25, big * max(.7, (o.triangles() / most / .8) ** .5))
             else: break
-        vs, ix, subs, base, first = [], [], [], 0, 0
-        for m in (0, 1):
-            p, i = np.concatenate(o.p[m]), np.concatenate(o.i[m]).ravel()
-            vs.append(np.c_[p, unit(np.concatenate(o.n[m])), np.concatenate(o.u[m])])
-            ix.append(i + base)
-            subs.append((m, first, len(i)))
-            base += len(p)
-            first += len(i)
-        out.append((until, np.concatenate(vs).astype('<f4'), np.concatenate(ix).astype('<u4'), subs))
+        out.append((until, *o.joined()))
     return out, len(trees)
