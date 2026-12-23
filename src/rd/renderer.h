@@ -95,6 +95,12 @@ HWND Window();
 bool ReadRT(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels, row by row
 void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b);   // 256 entries each; null = identity
 void Present();
+void SetVSync(bool on);
+// Phase 2: shows g2render's picture between (once the shared fence reaches `ready`), and this frame's half a frame later, from a
+// thread of its own. As Present() when a capture is asked for or anything is missing.
+void PresentWithBetween(uint64_t ready);
+struct PaceStats { uint32_t betweens, reals, late; double gapSum, gapMax; };   // late: between pictures that came too late
+PaceStats PacingStats(bool reset);
 // The next Present also copies the presented image (gamma applied, window size) for GetCapture.
 void CaptureNextPresent();
 bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h);   // D3DCOLOR rows, top first; false if none
@@ -117,6 +123,12 @@ uint64_t ReleaseWorldTargets();
 // rd's queue never waits for g2render on the GPU: a signal that does not come cannot stall rd (a hang). False for a
 // fence that is lost (UINT64_MAX: its other process died).
 bool WaitWorldFence(uint64_t value, DWORD ms);
+// Phase 2: the finished picture into the shared "final" target. Returns the fence value that says it is there; the value after it
+// belongs to g2render's answer. 0: no such targets.
+uint64_t ReleaseFinal();
+Tex* WorldFinal();                                   // null: no frame generation
+bool ReadWorldFinal(std::vector<uint32_t>& out);     // tests, snapshots: the whole target, D3DCOLOR
+bool ReadWorldBetween(std::vector<uint32_t>& out);
 bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels (tests, diagnostics)
 // Draws the world targets into the scene: colour where the world colour has alpha (and depth < 1), SV_Depth = the
 // world depth, depth test LESS_EQUAL against what is already drawn. False without targets of the scene's size.

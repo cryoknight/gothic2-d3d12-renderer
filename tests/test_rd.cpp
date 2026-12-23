@@ -10,6 +10,7 @@
 #include <vector>
 #include <initializer_list>
 #include "render_link.h"
+#include "frame_pace.h"
 #include "world_frame.h"
 #include "vob_frame.h"
 #include "vob_mesh.h"
@@ -402,6 +403,18 @@ static int g_waits = 0;
 static bool FWaitAck(DWORD) { ++g_waits; if (!g_ackNow) return false; FakeRender(); return true; }
 static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
 
+static bool g_betweenNow = true;
+static uint32_t g_betweenMade = 1;
+static int g_betweens = 0;
+static void FSendBetween() { ++g_fc.betweenSeq; ++g_betweens; }
+static bool FWaitBetween(DWORD) {
+    if (!g_betweenNow) return false;
+    rd::DebugSignalWorldFence(g_fc.betweenSignal);
+    g_fc.betweenMade = g_betweenMade;
+    g_fc.betweenDone = g_fc.betweenSeq;
+    return true;
+}
+static const WorldLinkOps kFakeBetweenOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, nullptr, nullptr, nullptr, FSendBetween, FWaitBetween};
 static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
     WorldDrawInfo d = {};
     d.fvf = fvf; d.blend = blend; d.inBsp = true;
@@ -409,6 +422,7 @@ static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
     d.viewport[2] = W; d.viewport[3] = H; d.viewport[5] = 1;
     return d;
 }
+static const int kPatient = 1000;   // ms: for tests of what is drawn, on a graphics card that may be busy with something else
 static void ResetFake(uint32_t worldSeq, uint32_t report) {
     memset(&g_fc, 0, sizeof(g_fc));
     memset(g_fp, 0, sizeof(g_fp));
@@ -425,6 +439,113 @@ static bool PlainFrame() {   // an ordinary composited frame
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     return composited;
+}
+// Frame generation
+static void BetweenFake() {
+    ResetFake(7, 7);
+    g_betweens = 0; g_betweenNow = true;
+    WorldFrameInstall(&kFakeBetweenOps, kPatient);
+    WorldFrameSetFrameGen(1);
+    g_fc.upscalers = 4;        // DLSS frame generation
+    g_betweenMade = 1;
+}
+static bool WorldOnly() {      // a composited frame up to its present
+    WorldFrameBspBegin();
+    const bool composited = WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    return composited;
+}
+static void test_between_frame_is_asked_for_with_the_text_in_it() {
+    BetweenFake();
+    Clear(0xFF000000);
+    CHECK(WorldOnly());
+    CHECK(g_fp[1].frameGen == 1);
+    rd::DrawState s = Flat();
+    FullQuad(s, 0xFF102030, 0.1f);                // "text", over the world
+    const uint64_t ready = WorldFrameBetween();
+    CHECK(ready != 0 && g_betweens == 1 && g_fc.betweenMode == 1);
+    CHECK(ready == g_fc.betweenSignal && g_fc.betweenSignal == g_fc.betweenWait + 1);
+    std::vector<uint32_t> px;
+    CHECK(rd::ReadWorldFinal(px) && px.size() == (size_t)W * H && (px[W * 30 + 30] & 0xFFFFFF) == 0x102030);
+    rd::PresentWithBetween(ready);
+    WorldFrameOnPresent();
+    // the next packet follows on: a fence value that went back would let g2render draw into a picture still in use, or wait for ever
+    CHECK(WorldOnly());
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    CHECK(p.fenceWait == ready && p.fenceSignal == ready + 1);
+    CHECK(WorldFrameBetween() > ready + 1);
+    WorldFrameSetFrameGen(0);
+    rd::Present();
+}
+static void test_no_between_frame_in_menus() {   // nor for frames the game drew itself, nor without the libraries
+    BetweenFake();
+    CHECK(WorldOnly());
+    CHECK(WorldFrameBetween() != 0);
+    rd::Present(); WorldFrameOnPresent();
+    CHECK(WorldFrameBetween() == 0);             // no world in this frame
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameForceStreamOnce();
+    CHECK(!WorldOnly());
+    CHECK(WorldFrameBetween() == 0);
+    rd::Present(); WorldFrameOnPresent();
+    g_betweenMade = 0;                        // a cut: asked for, but there is none
+    CHECK(WorldOnly());
+    CHECK(WorldFrameBetween() == 0 && g_betweens == 2);
+    rd::Present(); WorldFrameOnPresent();
+    g_fc.upscalers = 3;
+    CHECK(WorldOnly());
+    CHECK(g_fp[g_fc.frameSeq % 3].frameGen == 0);
+    CHECK(WorldFrameBetween() == 0 && g_betweens == 2);
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameSetFrameGen(0);
+}
+static void test_late_between_frame_is_waited_for() {
+    BetweenFake();
+    CHECK(WorldOnly());
+    g_betweenNow = false;
+    CHECK(WorldFrameBetween() == 0);             // no answer: this frame alone
+    const uint64_t signal = g_fc.betweenSignal;
+    rd::Present(); WorldFrameOnPresent();
+    CHECK(!WorldOnly());                         // g2render may still read the picture
+    rd::Present(); WorldFrameOnPresent();
+    g_fc.betweenDone = g_fc.betweenSeq;
+    rd::DebugSignalWorldFence(signal);
+    CHECK(WorldOnly());
+    CHECK(g_fp[g_fc.frameSeq % 3].fenceWait > signal);
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameSetFrameGen(0);
+}
+static void test_both_pictures_are_shown() {
+    BetweenFake();
+    rd::Present();
+    rd::PacingStats(true);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(WorldOnly());
+        const uint64_t ready = WorldFrameBetween();
+        CHECK(ready != 0);
+        rd::PresentWithBetween(ready);
+        WorldFrameOnPresent();
+        Sleep(16);
+    }
+    rd::Present();                               // waits for the last real picture
+    const rd::PaceStats s = rd::PacingStats(true);
+    printf("  %u between, %u real, %u late\n", s.betweens, s.reals, s.late);
+    CHECK(s.betweens == 6 && s.reals == 6 && s.late == 0);
+    WorldFrameSetFrameGen(0);
+}
+static void test_pacing() {   // even gaps, with frames of 15 to 18 ms
+    FramePace pace;
+    double t = 1000, shown = 0, worst = 0, real = 0;
+    for (int i = 0; i < 200; ++i) {
+        t = (t + 15 + (i * 7 % 4) > real ? t + 15 + (i * 7 % 4) : real);
+        if (shown && i > 20) worst = fmax(worst, fabs(t - shown - 8.25) / 8.25);
+        real = pace.RealAt(t);
+        if (i > 20) worst = fmax(worst, fabs(real - t - 8.25) / 8.25);
+        shown = real;
+    }
+    printf("  worst gap %.0f %% off\n", worst * 100);
+    CHECK(worst < 0.2);
+    CHECK(pace.RealAt(t + 5000) - (t + 5000) < 12);   // after a pause (loading) no long wait
 }
 static int LogCount(const char* needle) {
     wchar_t path[MAX_PATH];
@@ -454,6 +575,30 @@ static void test_unpublished_tree_does_not_composite() {
 }
 
 // Phase 1F: the packet carries the [Look] settings (filmic tone curve on by default, exposure 1).
+static void test_upscaler_named_in_the_ini() {
+    CHECK(UpscaleFromNames("off", "quality", 0) == 0);
+    CHECK(UpscaleFromNames("dlss", "native", 0) == G2Upscale(1, 0, 0));
+    CHECK(UpscaleFromNames("FSR", "Balanced", 0) == G2Upscale(2, 2, 0));
+    CHECK(UpscaleFromNames("dlss", "performance", 13) == G2Upscale(1, 3, 13));
+    CHECK(UpscaleFromNames("auto", "ultra", 0) == G2Upscale(3, 4, 0));
+    CHECK(UpscaleFromNames("nonsense", "nonsense", 0) == G2Upscale(3, 0, 0));   // the defaults
+}
+static uint32_t SentUpscale(uint32_t wanted, uint32_t available) {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
+    WorldFrameSetUpscale(wanted);
+    g_fc.upscalers = available;
+    CHECK(PlainFrame());
+    WorldFrameSetUpscale(0);
+    return g_fp[g_fc.frameSeq % 3].upscale;
+}
+static void test_automatic_upscaler_is_the_best_there_is() {
+    CHECK(SentUpscale(G2Upscale(3, 1, 13), 3) == G2Upscale(1, 1, 13));
+    CHECK(SentUpscale(G2Upscale(3, 1, 13), 2) == G2Upscale(2, 1, 13));
+    CHECK(SentUpscale(G2Upscale(3, 0, 0), 0) == 0);
+    CHECK(SentUpscale(G2Upscale(3, 2, 0), 0) == 0);                   // neither: the plain picture at full size
+    CHECK(SentUpscale(G2Upscale(2, 2, 0), 3) == G2Upscale(2, 2, 0));  // named: that one
+}
 static void test_packet_carries_look() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -483,7 +628,7 @@ static uint8_t* FModelSlot(uint32_t seq) {
 static const WorldLinkOps kFakeModelOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, FModelSlot};
 static void test_packet_carries_models() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -515,7 +660,7 @@ static void test_packet_carries_models() {
 
 static void test_extra_morph_positions_reach_the_instance() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -549,7 +694,7 @@ static void test_extra_morph_positions_reach_the_instance() {
 }
 static void test_morph_positions_reach_the_instance() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -581,7 +726,7 @@ static void test_morph_positions_reach_the_instance() {
 
 static void test_morph_budget_overflow_leaves_head_to_stream() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t big, small;
@@ -612,6 +757,7 @@ static void test_morph_budget_overflow_leaves_head_to_stream() {
 
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
     Clear(0xFF000000);
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));                 // first world draw: packet, ack, composite; dropped
@@ -853,7 +999,7 @@ struct VobScene {
 static uint8_t g_coverModel;
 static void CoverOneModel(VobScene& sc, bool engineSource) {
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(engineSource);
     ModelMeshSet set = {};
@@ -939,7 +1085,7 @@ static void test_head_left_to_stream_keeps_its_swapped_face() {   // else the ch
     TextureFeedTrack((uintptr_t)face);
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     ModelMeshSet set = {};
@@ -966,7 +1112,7 @@ static void test_model_swapped_texture_dropped() {   // a body drawn with the NP
     TextureFeedTrack((uintptr_t)tex2);
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     ModelMeshSet set = {};
@@ -1023,7 +1169,7 @@ static const FramePacket& PreviewFrame() { WorldFrameBspBegin(); WorldFrameOnDra
 static void EndPreviewFrame() { WorldFrameOnPresent(); VobFrameEndFrame(); PreviewFrameEndFrame(); }
 static void StartPreviews(VobScene& sc, bool on) {
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakePreviewOps, 20);
+    WorldFrameInstall(&kFakePreviewOps, kPatient);
     PreviewFrameReset();
     PreviewFrameEnable(on);
 }
@@ -1161,7 +1307,7 @@ static void test_previews_stream_switch() {
 static void test_static_vob_draws_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: g2render has no instance yet
     EndVobFrame();
@@ -1177,7 +1323,7 @@ static void test_static_vob_draws_dropped_when_composited() {
 static void test_fading_vob_sent_with_transparency() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     for (int f = 0; f < 2; ++f) {
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
@@ -1197,7 +1343,7 @@ static void test_fading_vob_sent_with_transparency() {
 static void test_shine_pass_dropped_with_its_object() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     VobFrame(sc, {sc.vob});
@@ -1216,7 +1362,7 @@ static void test_glass_part_is_not_a_fade() {
     MeshFeedFlushTo(sc.ring.data());
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     for (int f = 0; f < 2; ++f) {
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
@@ -1236,7 +1382,7 @@ static void test_glass_part_is_not_a_fade() {
 static void test_only_covered_submesh_draws_dropped() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     VobFrame(sc, {sc.vob});
@@ -1288,7 +1434,7 @@ static void test_clutter_uses_the_worlds_grass_meshes() {
 static void test_vob_draws_kept_on_fallback_frame() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     g_ackNow = false;                                             // g2render misses this frame
@@ -1310,7 +1456,7 @@ static void LateVobFrame(VobScene& sc) {
 static void test_late_pass_vob_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     LateVobFrame(sc);
     CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: no instance yet
     WorldFrameOnPresent(); VobFrameEndFrame();
@@ -1328,7 +1474,7 @@ static void test_late_pass_vob_dropped_when_composited() {
 static void test_game_draw_census_counts_composited_frames_only() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     WorldFrameGameDrawStats(true);
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
@@ -1351,7 +1497,7 @@ static void test_game_draw_census_counts_composited_frames_only() {
 static void test_model_draws_never_dropped() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.npc});                                       // the mesh rendered for a vob that does not own it
     EndVobFrame();
     const FramePacket& p = VobFrame(sc, {sc.npc});
@@ -1492,7 +1638,7 @@ static bool EffectShown(uint32_t* sent) {   // one frame with one untextured eff
 }
 static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room is drawn first, its fog black; then what is outside
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     WorldDrawInfo open = WorldDraw(), room = WorldDraw(0x242);
     open.fog = {1, 0x0042538B, 2462, 8205};
     room.fog = {1, 0, 2462, 8205};
@@ -1508,7 +1654,7 @@ static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room 
 }
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     WorldFrameBspBegin();
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // nothing of g2render's on screen yet: they do not start a frame
     CHECK(WorldFrameOnDraw(WorldDraw()));
@@ -1548,7 +1694,7 @@ static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
     SkyStateSetSource(&OpenSky);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     EffectFrameReset(); EffectFrameEnable(true);
     uint32_t sent = 9;
     EffectShown(&sent); CHECK(sent == 0);
@@ -1639,6 +1785,13 @@ int main() {
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
+    RUN(test_upscaler_named_in_the_ini);
+    RUN(test_between_frame_is_asked_for_with_the_text_in_it);
+    RUN(test_no_between_frame_in_menus);
+    RUN(test_late_between_frame_is_waited_for);
+    RUN(test_both_pictures_are_shown);
+    RUN(test_pacing);
+    RUN(test_automatic_upscaler_is_the_best_there_is);
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);
     RUN(test_morph_positions_reach_the_instance);

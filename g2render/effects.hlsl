@@ -13,7 +13,7 @@ SamplerState texSampler : register(s0);
 
 struct VIn { float3 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD; float soft : SOFT; };
 struct VOut { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; nointerpolation float soft : SOFT; };
-struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; };
+struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; float reactive : SV_Target2; };
 
 VOut VSMain(VIn i) {
     VOut o;
@@ -43,5 +43,7 @@ POut PSMain(VOut i) {
     POut o;
     o.color = c;
     o.glow = float4(kind == 0 ? float3(0, 0, 0) : c.rgb, c.a);
+    // Phase 2: the older frames know nothing of this pixel's particle (up to 0.9: fully reactive pixels shimmer)
+    o.reactive = min(0.9, kind == 1 ? c.a * max(c.r, max(c.g, c.b)) : c.a);
     return o;
 }

@@ -6,6 +6,7 @@
 #include "device.h"
 #include "effects.h"
 #include "log.h"
+#include "motion.h"
 #include "effects_vs.h"
 #include "effects_ps.h"
 #include "glow_vs.h"
@@ -80,8 +81,15 @@ ID3D12PipelineState* PsoFor(uint32_t src, uint32_t dst) {
     q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    q.NumRenderTargets = 2;
+    q.BlendState.IndependentBlendEnable = TRUE;
+    D3D12_RENDER_TARGET_BLEND_DESC& r = q.BlendState.RenderTarget[2];   // Phase 2: how reactive, the most of all that lie here
+    r.BlendEnable = TRUE;
+    r.SrcBlend = r.DestBlend = r.SrcBlendAlpha = r.DestBlendAlpha = D3D12_BLEND_ONE;
+    r.BlendOp = r.BlendOpAlpha = D3D12_BLEND_OP_MAX;
+    r.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    q.NumRenderTargets = 3;
     q.RTVFormats[0] = q.RTVFormats[1] = g_scene;
+    q.RTVFormats[2] = kReactiveFormat;
     q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     q.SampleDesc.Count = 1;
     if (FAILED(Device()->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&pso)))) RLog("effects: no pipeline for blend %u/%u", src, dst);
@@ -155,7 +163,7 @@ bool EffectsSetup(DXGI_FORMAT scene) {
            SUCCEEDED(dev->CreateDescriptorHeap(&sh, IID_PPV_ARGS(&g_srv)));
 }
 
-bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView) {
+bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView, D3D12_CPU_DESCRIPTOR_HANDLE glowView2) {
     g_glow.Reset();
     if (!g_srv || w < 1u << kMips || h < 1u << kMips) return false;
     ID3D12Device* dev = Device();
@@ -174,7 +182,7 @@ bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView
         sv.Texture2D.MostDetailedMip = m;
         sv.Texture2D.MipLevels = 1;
         dev->CreateShaderResourceView(g_glow.Get(), &sv, srv);
-        if (m == 1) dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView);
+        if (m == 1) { dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView); dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView2); }
         srv.ptr += dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
     return true;
@@ -185,10 +193,10 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
     const EffectDraw* draws = (const EffectDraw*)effectSlot;
     memcpy(g_cpu + kSlotBytes * f.slot, effectSlot + kG2MaxEffectDraws * sizeof(EffectDraw), p.effectVerts * sizeof(EffectVertex));
     MipState(cl, 0, true);
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {f.scene, MipRtv(0)};
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv[3] = {f.scene, MipRtv(0), f.reactive};
     const float black[4] = {};
     cl->ClearRenderTargetView(rtv[1], black, 0, nullptr);
-    cl->OMSetRenderTargets(2, rtv, FALSE, &f.dsv);
+    cl->OMSetRenderTargets(3, rtv, FALSE, &f.dsv);
     ID3D12DescriptorHeap* heaps[] = {f.heap};
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());

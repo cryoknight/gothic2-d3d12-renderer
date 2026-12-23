@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include "device.h"
 #include "log.h"
+#include "motion.h"
 #include "rain.h"
 #include "rain_map_vs.h"
 #include "rain_drop_vs.h"
@@ -86,10 +87,11 @@ bool RainSetup(DXGI_FORMAT scene) {
     b.BlendEnable = TRUE;
     b.SrcBlend = D3D12_BLEND_SRC_ALPHA; b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; b.BlendOp = D3D12_BLEND_OP_ADD;
     b.SrcBlendAlpha = D3D12_BLEND_ZERO; b.DestBlendAlpha = D3D12_BLEND_ONE; b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;   // the second target (depth) stays as it is
+    b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    q.BlendState.RenderTarget[1] = b;
     q.NumRenderTargets = 2;
     q.RTVFormats[0] = scene;
-    q.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+    q.RTVFormats[1] = kReactiveFormat;
     q.VS = {g_rainDropVS, sizeof(g_rainDropVS)};
     if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_dropPso)))) return false;
     q.VS = {g_rainSplashVS, sizeof(g_rainSplashVS)};

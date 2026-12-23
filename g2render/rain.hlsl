@@ -71,10 +71,14 @@ VO VSSplash(uint v : SV_VertexID, uint i : SV_InstanceID) {
     o.alpha = -0.38 * (1 - age) * (1 - smoothstep(500, 1000, dist));   // negative: a splash
     return o;
 }
-float4 PSMain(VO i) : SV_Target {
+struct POut { float4 color : SV_Target0; float4 reactive : SV_Target1; };
+POut PSMain(VO i) {
     float a;
     if (i.flake > 0.5) a = i.alpha * smoothstep(1.0, 0.2, length(i.uv));
     else if (i.alpha > 0) a = i.alpha * (1 - i.uv.x * i.uv.x) * smoothstep(0, 0.25, i.uv.y) * (1 - 0.7 * i.uv.y);
     else a = -i.alpha * smoothstep(0.35, 0.0, abs(i.uv.y - i.uv.x * i.uv.x));   // a small crown of water
-    return float4(colour, a);
+    POut o;
+    o.color = float4(colour, a);
+    o.reactive = float4(0.9, 0, 0, saturate(a * 2));
+    return o;
 }

@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <string.h>
 #include <wchar.h>
+#include <array>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -22,6 +23,9 @@
 #include "post_ps.h"
 #include "rain.h"
 #include "effects.h"
+#include "motion.h"
+#include "upscale.h"
+#include "framegen.h"
 #include "lights.h"
 #include "water.h"
 #include "sky_map_ps.h"
@@ -37,6 +41,7 @@ constexpr UINT kSrvSlots = 8192;     // slot 0: white; the last four: noise and 
 constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
+constexpr UINT kMotionAt = 2560;      // MotionConstants in the light slot
 constexpr UINT kLightCB = 4096;      // per frame: lut (2048) + ops (16), 256-aligned slots
 
 struct Constants {
@@ -96,6 +101,8 @@ struct ModelGpu {
     uint32_t model[4];            // first node, first morph position, morph positions, node count
     float shape[4];               // fatness, scale
     float camera[4];              // world position, for reflections
+    float prevWorld[16];          // Phase 2: a frame ago
+    uint32_t prevModel[4];
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
 constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
@@ -118,7 +125,9 @@ uint32_t* g_pointCpu = nullptr;
 ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 // Phase 1F: the world and objects render into an HDR scene target; the post pass tonemaps it into g_color.
 constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-ComPtr<ID3D12Resource> g_scene;
+ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour
+ComPtr<ID3D12Resource> g_solidMotion, g_reactive, g_motionRT;   // Phase 2 (motion.h): Rtv 6, 7, 8; the last PIXEL_SHADER_RESOURCE between frames
+uint32_t g_rw = 0, g_rh = 0;                // their size: the output's times FramePacket::renderScale
 ComPtr<ID3D12Resource> g_skyMap;         // Phase 1F: what the water mirrors; PIXEL_SHADER_RESOURCE between frames
 ComPtr<ID3D12PipelineState> g_skyMapPso;
 ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
@@ -146,9 +155,33 @@ struct StaticGpu {
     VobGpu v;
     float wind[4];
     float camera[4];              // world position, for reflections
+    float prevWorld[16];          // Phase 2: a frame ago
 };
 static_assert(sizeof(StaticGpu) <= kVobStride, "vob constants");
+// Phase 2: what the frame before showed, for the motion of this one
+struct PrevModel { float world[16]; uint32_t firstNode, nodeCount, morph, firstMorph, morphCount, extra[kG2MaxModelExtraMorphs][4], extraCount; };   // indices into the whole buffers
+struct History {
+    bool valid = false;
+    FramePacket packet;
+    float viewProj[16];
+    double time;
+    uint32_t slot;                                       // its node and morph slot
+    std::unordered_map<uint64_t, std::array<float, 16>> vobs;   // key << 32 | mesh -> world
+    std::unordered_map<uint32_t, PrevModel> models;
+} g_hist, g_histNext;
+float g_jitter[2] = {};
+double g_now = 0, g_testClock = -1;                      // the wind's clock, one value a frame
+bool g_motion = false;                                   // somebody reads the motion picture
+ComPtr<ID3D12Resource> g_final, g_between;   // Phase 2, shared: the finished picture and the one halfway to it
+bool g_cut = true;                          // the last drawn frame follows no other
+float g_betweenBack[16], g_betweenDt = 16.7f;   // the drawn frame's clip space -> the one before's; milliseconds between them
+uint32_t g_sinceBetween = 0;                // frames drawn since the last RenderBetween
+uint32_t g_betweenMode = 0;
+ComPtr<ID3D12Resource> g_upscaled;                       // DLSS's or FSR's picture, output size, HDR; PIXEL_SHADER_RESOURCE between frames
+uint32_t g_jitterFrame = 0;
+
 double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
+    if (g_testClock >= 0) return g_testClock;
     static LARGE_INTEGER f = {}, t0 = {};
     if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
     LARGE_INTEGER t;
@@ -247,7 +280,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[8] = {};
+    D3D12_ROOT_PARAMETER params[9] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -271,6 +304,8 @@ bool Setup() {
     params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t4: the point lights (lights.hlsli)
     params[7].Descriptor.ShaderRegister = 4;
     params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b3: Phase 2, motion.hlsli
+    params[8].Descriptor.ShaderRegister = 3;
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -279,7 +314,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {8, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {9, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -299,7 +334,7 @@ bool Setup() {
     pd.VS = {g_worldVS, sizeof(g_worldVS)};
     pd.PS = {g_worldPS, sizeof(g_worldPS)};
     pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.BlendState.RenderTarget[1].RenderTargetWriteMask = pd.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pd.BlendState.IndependentBlendEnable = FALSE;
     pd.SampleMask = UINT_MAX;
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -310,9 +345,10 @@ bool Setup() {
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     pd.InputLayout = {il, (UINT)(sizeof(il) / sizeof(il[0]))};
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 2;
+    pd.NumRenderTargets = 3;
     pd.RTVFormats[0] = kSceneFormat;
     pd.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+    pd.RTVFormats[2] = kMotionFormat;
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
@@ -332,7 +368,7 @@ bool Setup() {
     {   // Phase 1E: fading objects (their depth first, then their nearest surface blended) and see-through parts
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.BlendState.IndependentBlendEnable = TRUE;
-        q.BlendState.RenderTarget[0].RenderTargetWriteMask = q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+        for (int i = 0; i < 3; ++i) q.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso)))) { RLog("vob depth PSO failed"); return false; }
         auto& rt = q.BlendState.RenderTarget[0];
         rt.BlendEnable = TRUE;
@@ -344,16 +380,16 @@ bool Setup() {
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso)))) { RLog("vob glass PSO failed"); return false; }
         q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
-        q.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
-        q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso)))) { RLog("vob faint PSO failed"); return false; }
     }
     {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.NumRenderTargets = 1;
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-        q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+        q.RTVFormats[1] = q.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
     }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
@@ -398,9 +434,10 @@ bool Setup() {
         q.DepthStencilState.DepthEnable = TRUE;
         q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
         q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        q.NumRenderTargets = 2;
+        q.NumRenderTargets = 3;
         q.RTVFormats[0] = kSceneFormat;
         q.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+        q.RTVFormats[2] = kMotionFormat;
         q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         q.SampleDesc.Count = 1;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_skyPso)))) { RLog("sky PSO failed"); return false; }
@@ -409,21 +446,22 @@ bool Setup() {
         m.DepthStencilState = {};
         m.DSVFormat = DXGI_FORMAT_UNKNOWN;
         m.NumRenderTargets = 1;
-        m.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+        m.RTVFormats[1] = m.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&m, IID_PPV_ARGS(&g_skyMapPso)))) { RLog("sky map PSO failed"); return false; }
     }
+    if (!MotionSetup()) { RLog("motion setup failed"); return false; }
     if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
     if (!EffectsSetup(kSceneFormat)) RLog("effects setup failed - no particles");
-    {   // post pass: 4 root constants (look, exposure), t0 = scene
+    {   // post pass: root constants, t0 = scene, t1 = glow, t2 = depth; colour and depth at the output size
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
         pp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        pp[0].Constants.Num32BitValues = 4;
+        pp[0].Constants.Num32BitValues = 6;
         pp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         pp[1].DescriptorTable = {1, &r};
         pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        r.NumDescriptors = 2;   // the scene, the glow
+        r.NumDescriptors = 4;   // the scene, the glow, the depth, the scene as drawn
         D3D12_STATIC_SAMPLER_DESC gs = {};
         gs.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         gs.AddressU = gs.AddressV = gs.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -444,7 +482,10 @@ bool Setup() {
         q.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        q.NumRenderTargets = 1;
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        q.BlendState.IndependentBlendEnable = TRUE;
+        q.NumRenderTargets = 2;
+        q.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         q.SampleDesc.Count = 1;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_postPso)))) { RLog("post PSO failed"); return false; }
@@ -452,7 +493,7 @@ bool Setup() {
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 9};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
@@ -640,10 +681,72 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 }
 }  // namespace
 
+// Everything the scene is drawn into, at the render size; the shared targets keep the output size.
+static bool SizeTargets(uint32_t w, uint32_t h) {
+    if (g_scene && w == g_rw && h == g_rh) return true;
+    WaitIdle();
+    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
+    g_rw = g_rh = 0;
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
+    d.SampleDesc.Count = 1;
+    auto create = [&](DXGI_FORMAT format, bool depth, float clear, ComPtr<ID3D12Resource>* out) {
+        d.Format = format; d.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv = {format};
+        if (depth) { d.Format = DXGI_FORMAT_R32_TYPELESS; cv.DepthStencil.Depth = clear; }
+        else for (float& c : cv.Color) c = clear;
+        return SUCCEEDED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                           &cv, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())));
+    };
+    if (!create(DXGI_FORMAT_D32_FLOAT, true, 1, &g_dsv) || !create(DXGI_FORMAT_R32_FLOAT, false, 1, &g_sceneZ) || !create(kSceneFormat, false, 0, &g_scene) ||
+        !create(kMotionFormat, false, kNoMotion, &g_solidMotion) || !create(kReactiveFormat, false, 0, &g_reactive) || !create(kMotionFormat, false, 0, &g_motionRT)) {
+        RLog("scene targets %ux%u failed", w, h);
+        g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
+        return false;
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE post = g_postHeap->GetCPUDescriptorHandleForHeapStart(), glowView = post, depthView = post;
+    glowView.ptr += g_srvInc; depthView.ptr += 2 * g_srvInc;
+    Device()->CreateRenderTargetView(g_sceneZ.Get(), nullptr, Rtv(1));
+    Device()->CreateRenderTargetView(g_scene.Get(), nullptr, Rtv(2));
+    Device()->CreateRenderTargetView(g_solidMotion.Get(), nullptr, Rtv(6));
+    Device()->CreateRenderTargetView(g_reactive.Get(), nullptr, Rtv(7));
+    Device()->CreateRenderTargetView(g_motionRT.Get(), nullptr, Rtv(8));
+    const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
+    Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+    MotionTargets(g_solidMotion.Get(), g_sceneZ.Get(), g_dsv.Get());
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, post);
+    Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
+    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([4])
+    Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
+    Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, SrvCpu(kSrvSlots - 1));
+    D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    nv.Texture2D.MipLevels = 1;
+    Device()->CreateShaderResourceView(nullptr, &nv, glowView);
+    D3D12_CPU_DESCRIPTOR_HANDLE glowView2 = glowView;
+    glowView2.ptr += 3 * g_srvInc;
+    Device()->CreateShaderResourceView(nullptr, &nv, glowView2);
+    if (!EffectsTargets(w, h, glowView, glowView2)) RLog("glow target failed - no particles");
+    if (!WaterTargets(w, h, SrvCpu(kSrvSlots - 2))) RLog("water target failed - no water");
+    g_rw = w; g_rh = h;
+    RLog("scene drawn at %ux%u", w, h);
+    return true;
+}
+static uint32_t Scaled(uint32_t size, float scale) {   // a third at least; 0, more than 1 or not a number: the full size
+    if (!(scale > 0 && scale < 1)) return size;
+    const uint32_t v = (uint32_t)lroundf(size * (scale < 1 / 3.0f ? 1 / 3.0f : scale));
+    return v ? v : 1;
+}
+
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    g_final.Reset(); g_between.Reset(); g_cut = true;
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -657,40 +760,25 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
         g_color.Reset(); g_depthRT.Reset();
         return false;
     }
-    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
-    D3D12_RESOURCE_DESC d = {};
-    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
-    d.Format = DXGI_FORMAT_D32_FLOAT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-    D3D12_CLEAR_VALUE cv = {DXGI_FORMAT_D32_FLOAT};
-    cv.DepthStencil.Depth = 1.0f;
-    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&g_dsv)))) {
-        g_color.Reset(); g_depthRT.Reset();
-        return false;
-    }
-    d.Format = kSceneFormat; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    D3D12_CLEAR_VALUE sv = {kSceneFormat};
-    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, &sv, IID_PPV_ARGS(&g_scene)))) {
-        g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset();
-        return false;
-    }
+    if (!SizeTargets(w, h)) { g_color.Reset(); g_depthRT.Reset(); return false; }
     Device()->CreateRenderTargetView(g_color.Get(), nullptr, Rtv(0));
-    Device()->CreateRenderTargetView(g_depthRT.Get(), nullptr, Rtv(1));
-    Device()->CreateRenderTargetView(g_scene.Get(), nullptr, Rtv(2));
-    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, g_postHeap->GetCPUDescriptorHandleForHeapStart());
-    Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
-    Device()->CreateShaderResourceView(g_depthRT.Get(), nullptr, SrvCpu(kSrvSlots - 1));
-    D3D12_CPU_DESCRIPTOR_HANDLE glowView = g_postHeap->GetCPUDescriptorHandleForHeapStart();
-    glowView.ptr += g_srvInc;
-    D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
-    nv.Texture2D.MipLevels = 1;
-    Device()->CreateShaderResourceView(nullptr, &nv, glowView);
-    if (!EffectsTargets(w, h, glowView)) RLog("glow target failed - no particles");
-    if (!WaterTargets(w, h, SrvCpu(kSrvSlots - 2))) RLog("water target failed - no water");
+    Device()->CreateRenderTargetView(g_depthRT.Get(), nullptr, Rtv(5));
     g_w = w; g_h = h;
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_final", (unsigned long)pid, gen);   // optional: without them no frame generation
+    g_final = OpenByName(n);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_between", (unsigned long)pid, gen);
+    g_between = OpenByName(n);
+    auto fits = [&](const ComPtr<ID3D12Resource>& r) { return r && r->GetDesc().Width == w && r->GetDesc().Height == h; };
+    if (!fits(g_final) || !fits(g_between)) { g_final.Reset(); g_between.Reset(); }
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", (unsigned long)pid, gen);   // optional: without it no previews
     g_preview = OpenByName(n);
     if (g_preview) {
         const D3D12_RESOURCE_DESC pd = g_preview->GetDesc();
+        const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_CLEAR_VALUE cv = {DXGI_FORMAT_D32_FLOAT};
+        cv.DepthStencil.Depth = 1.0f;
+        D3D12_RESOURCE_DESC d = {};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.DepthOrArraySize = 1; d.MipLevels = 1; d.SampleDesc.Count = 1;
         d.Width = kG2PreviewAtlas; d.Height = kG2PreviewAtlas;
         d.Format = DXGI_FORMAT_D32_FLOAT; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         if (pd.Width != kG2PreviewAtlas || pd.Height != kG2PreviewAtlas || pd.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
@@ -723,6 +811,8 @@ uint64_t g_lastSignal = 0;
 uint64_t LastSignal() { return g_lastSignal; }
 uint64_t SharedFenceCompleted() { return g_shared ? g_shared->GetCompletedValue() : 0; }
 uint32_t TargetWidth() { return g_w; }
+uint32_t RenderWidth() { return g_rw; }
+uint32_t RenderHeight() { return g_rh; }
 uint32_t TargetHeight() { return g_h; }
 uint32_t LoadedWorldSeq() { return g_worldSeq; }
 bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
@@ -932,7 +1022,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     uint8_t* cpu = g_vobCpu + (size_t)g_fi * kVobStride * kG2MaxInstances;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
-    const float windTime = (float)WindClock();
+    const float windTime = (float)g_now;
     float cam[3];
     CameraOf(p, cam);
     uint32_t drawn = 0, swaying = 0;
@@ -950,6 +1040,13 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             ++swaying;
         }
         memcpy(sg.camera, cam, sizeof(cam));
+        memcpy(sg.prevWorld, in.world, sizeof(sg.prevWorld));
+        if (in.key) {
+            const uint64_t key = (uint64_t)in.key << 32 | in.meshId;
+            auto was = g_hist.vobs.find(key);
+            if (was != g_hist.vobs.end()) memcpy(sg.prevWorld, was->second.data(), sizeof(sg.prevWorld));
+            memcpy(g_histNext.vobs[key].data(), in.world, sizeof(in.world));
+        }
         g.info[0] = in.ambient;
         g.info[1] = in.numLights < kG2MaxVobLights ? in.numLights : kG2MaxVobLights;
         g.info[2] = p.alphaRef;
@@ -1081,22 +1178,49 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
     }
     memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
-    cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 48 * kG2MaxNodes);
-    cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 12 * kG2MaxMorphVerts);
+    // the whole buffers: the shader reads the frame before's slot too, for the motion
+    cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress());
+    const uint32_t nodeSlot = g_fi * kG2MaxNodes, morphSlot = g_fi * kG2MaxMorphVerts;
+    const bool slotKept = g_hist.slot != g_fi;   // else this frame's data has just replaced it
     uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kModelSlots;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kModelSlots;
     for (uint32_t i = 0; i < n; ++i) {
         const ModelInstance& m = in[i];
-        if (!(m.flags & MODEL_DRAWN) || m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
+        if (m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
+        PrevModel here = {};
+        memcpy(here.world, m.world, sizeof(here.world));
+        here.firstNode = nodeSlot + m.firstNode; here.nodeCount = m.nodeCount;
+        here.morph = m.morph;
+        here.firstMorph = morphSlot + m.firstMorphVert;
+        here.morphCount = m.firstMorphVert + m.morphVertCount <= morphEnd ? m.morphVertCount : 0;
+        here.extraCount = (std::min)(m.extraMorphCount, kG2MaxModelExtraMorphs);
+        for (uint32_t x = 0; x < here.extraCount; ++x) {
+            memcpy(here.extra[x], m.extraMorph[x], 16);
+            if (here.extra[x][2] + here.extra[x][3] > morphEnd) here.extra[x][3] = 0;
+            here.extra[x][2] += morphSlot;
+        }
+        PrevModel was = here;
+        auto old = m.modelId ? g_hist.models.find(m.modelId) : g_hist.models.end();
+        if (old != g_hist.models.end()) {
+            if (slotKept && old->second.nodeCount == m.nodeCount) was = old->second;
+            else memcpy(was.world, old->second.world, sizeof(was.world));
+        }
+        if (m.modelId) g_histNext.models[m.modelId] = here;
+        if (!(m.flags & MODEL_DRAWN)) continue;
         ModelGpu g = {};
         memcpy(g.v.world, m.world, sizeof(g.v.world));
         FillLights(g.v, m.ambient, m.numLights, m.lights, p.alphaRef);
         ModelConstants(m, morphEnd, g.model);
+        g.model[0] += nodeSlot; g.model[1] += morphSlot;
+        memcpy(g.prevWorld, was.world, sizeof(g.prevWorld));
+        g.prevModel[0] = was.firstNode; g.prevModel[1] = was.firstMorph;
+        g.prevModel[2] = was.morph == m.morph && was.morphCount == m.morphVertCount ? was.morphCount : 0;
         g.shape[0] = m.fatness;
         g.shape[1] = m.scale;
         CameraOf(p, g.camera);
         ModelGpu head = g;   // only the head uses the head's morph positions; the body and node meshes keep their own
-        g.model[2] = 0;
+        g.model[2] = g.prevModel[2] = 0;
         const uint32_t base = i * kModelSlotsPer;
         memcpy(cpu + (size_t)base * kVobStride, &g, sizeof(g));
         memcpy(cpu + (size_t)(base + 1) * kVobStride, &head, sizeof(head));
@@ -1122,8 +1246,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
             const Mesh* mesh = xm[1] < m.nodeCount ? find(xm[0], MESH_MORPH_BASE) : nullptr;
             if (!mesh) continue;
             ModelGpu gx = g;   // its own constants: its morph positions instead of the head's
-            gx.model[1] = xm[2];
-            gx.model[2] = xm[2] + xm[3] <= morphEnd ? xm[3] : 0;
+            gx.model[1] = here.extra[x][2];
+            gx.model[2] = here.extra[x][3];
+            if (x < was.extraCount && was.extra[x][0] == xm[0] && was.extra[x][3] == xm[3]) { gx.prevModel[1] = was.extra[x][2]; gx.prevModel[2] = was.extra[x][3]; }
             const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
@@ -1144,6 +1269,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());
+    cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
     cl->SetPipelineState(g_previewPso.Get());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
@@ -1186,13 +1312,14 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
 }
 
 // Fills every pixel nothing solid was drawn on. The caller sets its root signature and bindings again.
-static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Constants& c) {
+static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Constants& c, const float jitterNdc[2]) {
     SkyConstants k = {};
     for (int i = 0; i < 3; ++i) {   // view space (x, y, 1) of a pixel, turned back to world space
         const float *right = &p.view[i * 4], *up = &p.view[i * 4 + 1], *at = &p.view[i * 4 + 2];
         k.dirX[i] = *right / p.proj[0];
         k.dirY[i] = *up / p.proj[5];
         k.dir0[i] = *at - *right * p.proj[8] / p.proj[0] - *up * p.proj[9] / p.proj[5];
+        k.dir0[i] -= jitterNdc[0] * k.dirX[i] + jitterNdc[1] * k.dirY[i];
     }
     k.time = p.sky.time; k.cloudTime = p.sky.cloudTime; k.rain = p.sky.rain; k.clouds = p.sky.clouds;
     memcpy(k.sunDir, p.sky.sunDir, 12); memcpy(k.moonDir, p.sky.moonDir, 12); memcpy(k.fog, c.fogColor, 12);
@@ -1227,12 +1354,46 @@ static bool EffectTexture(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv) {
     return !id || slot;
 }
 
-// Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
-static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, float glow) {
+// Scene (HDR) and its depth -> the shared targets, through the tone curve, scaled up to their size. Leaves those COMMON, the scene's RENDER_TARGET.
+// The picture for the upscalers: made when first wanted, for the present output size.
+static bool UpscaledTarget() {
+    if (g_upscaled) {
+        const D3D12_RESOURCE_DESC d = g_upscaled->GetDesc();
+        if (d.Width == g_w && d.Height == g_h) return true;
+        WaitIdle();
+    }
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, g_w, g_h, 1, 1, kSceneFormat, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                                                 IID_PPV_ARGS(g_upscaled.ReleaseAndGetAddressOf())))) { RLog("no memory for the upscaled picture"); return false; }
+    auto h = g_postHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += 4 * g_srvInc;
+    Device()->CreateShaderResourceView(g_upscaled.Get(), nullptr, h);
+    return true;
+}
+static bool Upscale(ID3D12GraphicsCommandList* cl, const FramePacket& p, UpscaleMode mode, bool reset, float dtMs) {
+    const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, cs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    struct { ID3D12Resource* r; D3D12_RESOURCE_STATES from, to; } b[5] = {{g_scene.Get(), rt, cs}, {g_reactive.Get(), rt, cs}, {g_motionRT.Get(), ps, cs},
+        {g_dsv.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, cs}, {g_upscaled.Get(), ps, D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+    for (auto& x : b) Barrier(x.r, x.from, x.to);
+    UpscaleInputs in = {g_scene.Get(), g_dsv.Get(), g_motionRT.Get(), g_reactive.Get(), g_upscaled.Get(), g_rw, g_rh, g_w, g_h, {g_jitter[0], g_jitter[1]}};
+    in.dtMs = dtMs;
+    in.nearZ = p.proj[10] > 1 ? -p.proj[14] / p.proj[10] : 1;
+    in.farZ = p.proj[10] > 1 ? -p.proj[14] / (p.proj[10] - 1) : 100000;
+    in.fovY = 2 * atanf(1 / (p.proj[5] > 0.01f ? p.proj[5] : 1));
+    in.reset = reset;
+    const bool done = UpscaleRecord(cl, mode, p.upscale >> 8 & 255, p.upscale >> 16 & 255, in);
+    for (auto& x : b) Barrier(x.r, x.to, x.from);
+    return done;
+}
+
+static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, float glow, bool upscaled) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(0);
-    cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {Rtv(0), Rtv(5)};
+    cl->OMSetRenderTargets(2, rtv, FALSE, nullptr);
     D3D12_VIEWPORT vp = {0, 0, (float)g_w, (float)g_h, 0, 1};
     D3D12_RECT sc = {0, 0, (LONG)g_w, (LONG)g_h};
     cl->RSSetViewports(1, &vp);
@@ -1242,41 +1403,69 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     cl->SetGraphicsRootSignature(g_postRoot.Get());
     cl->SetPipelineState(g_postPso.Get());
     const float exposure = p.exposure > 0 ? p.exposure : 1.0f;
-    uint32_t k[4] = {p.look, 0, 0, 0};
+    uint32_t k[6] = {p.look};
+    const float outSize[2] = {(float)g_w, (float)g_h};
     memcpy(&k[1], &exposure, 4);
     memcpy(&k[2], &glow, 4);
-    cl->SetGraphicsRoot32BitConstants(0, 4, k, 0);
-    cl->SetGraphicsRootDescriptorTable(1, g_postHeap->GetGPUDescriptorHandleForHeapStart());
+    memcpy(&k[4], outSize, 8);
+    cl->SetGraphicsRoot32BitConstants(0, 6, k, 0);
+    auto table = g_postHeap->GetGPUDescriptorHandleForHeapStart();
+    if (upscaled) table.ptr += 4 * g_srvInc;
+    cl->SetGraphicsRootDescriptorTable(1, table);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
     Barrier(g_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
 bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
                  const uint8_t* effectSlot) {
     if (!Setup()) return false;
+    g_now = WindClock();
+    // may wait for the graphics card: before Begin
+    const uint32_t quality = p.upscale >> 8 & 255, preset = p.upscale >> 16 & 255;
+    UpscaleMode mode = (UpscaleMode)(p.upscale & 255);
+    if (!(UpscaleAvailable() & (uint32_t)mode) || (uint32_t)mode > 2 || !g_color || !UpscaledTarget()) mode = UpscaleMode::Off;   // then the plain picture
+    const float scale = mode == UpscaleMode::Off ? p.renderScale : 1 / UpscaleRatio(quality);
+    const bool targets = g_color && g_depthRT && SizeTargets(Scaled(g_w, scale), Scaled(g_h, scale));
+    if (targets && UpscaleNeedsIdle(mode, quality, preset, g_rw, g_rh, g_w, g_h)) { WaitIdle(); UpscaleRelease(); }
+    if (mode != UpscaleMode::Off) {   // the pattern is longer the more output pixels a drawn one stands for
+        const float ratio = UpscaleRatio(quality);
+        Halton(++g_jitterFrame % (uint32_t)ceilf(8 * ratio * ratio), g_jitter);
+    } else if (g_jitterFrame) { g_jitter[0] = g_jitter[1] = 0; g_jitterFrame = 0; }
+    const bool wantMotion = g_motion || mode != UpscaleMode::Off || p.frameGen;
+    ++g_sinceBetween;
+    g_cut = true;
+    bool upscaled = false;
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
-    const bool targets = g_color && g_depthRT && g_dsv && g_scene;
     if (targets) {
         float cam[3];
         CameraOf(p, cam);
         if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ibv.SizeInBytes / 4, g_worldSeq, WaterVertices(), WaterIndices(), WaterIndices().SizeInBytes / 4});
-        Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
                                 (p.clearColor >> 24) / 255.0f};
         const float one[4] = {1, 1, 1, 1};
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {Rtv(2), Rtv(1)}, dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv[3] = {Rtv(2), Rtv(1), Rtv(6)}, dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
         cl->ClearRenderTargetView(rtv[0], clear, 0, nullptr);
         cl->ClearRenderTargetView(rtv[1], one, 0, nullptr);
+        const float none[4] = {kNoMotion, kNoMotion, kNoMotion, kNoMotion}, zero[4] = {};
+        cl->ClearRenderTargetView(rtv[2], none, 0, nullptr);
+        cl->ClearRenderTargetView(Rtv(7), zero, 0, nullptr);
+        if (g_hist.valid && HistoryCut(g_hist.packet, p)) g_hist.valid = false;
+        if (!g_hist.valid) { g_hist.vobs.clear(); g_hist.models.clear(); }
+        g_histNext.vobs.clear(); g_histNext.models.clear();
+        g_histNext.valid = false;
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
         float glow = 0;
         if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
-            cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
-            D3D12_VIEWPORT vp = {p.viewport[0], p.viewport[1], p.viewport[2], p.viewport[3], 0, 1};
-            if (vp.Width <= 0 || vp.Height <= 0) vp = {0, 0, (float)g_w, (float)g_h, 0, 1};
-            D3D12_RECT sc = {0, 0, (LONG)g_w, (LONG)g_h};
+            cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
+            const float sx = (float)g_rw / g_w, sy = (float)g_rh / g_h;
+            D3D12_VIEWPORT vp = {p.viewport[0] * sx, p.viewport[1] * sy, p.viewport[2] * sx, p.viewport[3] * sy, 0, 1};
+            if (vp.Width <= 0 || vp.Height <= 0) vp = {0, 0, (float)g_rw, (float)g_rh, 0, 1};
+            D3D12_RECT sc = {0, 0, (LONG)g_rw, (LONG)g_rh};
             cl->RSSetViewports(1, &vp);
             cl->RSSetScissorRects(1, &sc);
             ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
@@ -1287,12 +1476,18 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             cl->IASetVertexBuffers(0, 1, &g_vbv);
             cl->IASetIndexBuffer(&g_ibv);
             Constants c = {};
-            for (int r = 0; r < 4; ++r)
-                for (int col = 0; col < 4; ++col) {
-                    float s = 0;
-                    for (int k = 0; k < 4; ++k) s += p.view[r * 4 + k] * p.proj[k * 4 + col];
-                    c.viewProj[r * 4 + col] = s;
-                }
+            MotionConstants mc = {};
+            ViewProj(p, c.viewProj);
+            memcpy(g_histNext.viewProj, c.viewProj, sizeof(c.viewProj));   // without jitter
+            memcpy(mc.prevViewProj, g_hist.valid ? g_hist.viewProj : c.viewProj, sizeof(mc.prevViewProj));
+            mc.viewport[0] = vp.TopLeftX; mc.viewport[1] = vp.TopLeftY; mc.viewport[2] = vp.Width; mc.viewport[3] = vp.Height;
+            memcpy(mc.jitter, g_jitter, sizeof(mc.jitter));
+            mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
+            mc.treeWind = p.treeWind;
+            mc.cutoutBias = log2f((float)g_rw / g_w);
+            mc.mipBias = mc.cutoutBias - (mode == UpscaleMode::Off ? 0 : 0.5f);
+            const float jitterNdc[2] = {2 * g_jitter[0] / vp.Width, -2 * g_jitter[1] / vp.Height};
+            for (int r = 0; r < 4; ++r) for (int k = 0; k < 2; ++k) c.viewProj[r * 4 + k] += jitterNdc[k] * c.viewProj[r * 4 + 3];
             for (int r = 0; r < 4; ++r) c.viewZ[r] = p.view[r * 4 + 2];
             c.fogColor[0] = ((p.fog.color >> 16) & 255) / 255.0f;
             c.fogColor[1] = ((p.fog.color >> 8) & 255) / 255.0f;
@@ -1301,9 +1496,15 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
+            memcpy(lc + kMotionAt, &mc, sizeof(mc));
+            MotionConstants plain = mc;
+            plain.mipBias = plain.cutoutBias = 0;
+            memcpy(lc + kMotionAt + 256, &plain, sizeof(plain));   // the previews are not scaled up
+            const D3D12_GPU_VIRTUAL_ADDRESS motionCB = g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt;
+            cl->SetGraphicsRootConstantBufferView(8, motionCB);
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
                                       p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
-            const float windTime = (float)WindClock(), roomFog = p.darkRooms ? 0 : p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
+            const float windTime = (float)g_now, roomFog = p.darkRooms ? 0 : p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
             memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
             memcpy(lc + sizeof(p.lightLut) + 11 * 4, &roomFog, 4);
@@ -1331,43 +1532,62 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
             if (p.sky.on) {
-                DrawSky(cl, p, c);
+                DrawSky(cl, p, c, jitterNdc);
             }
             if (p.water && WaterVertices().SizeInBytes) {   // Phase 1F: over everything solid; effects come on top
                 if (p.sky.on) DrawSkyMap(cl, p, c);
-                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                WaterFrame wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 4), g_scene.Get(), rtv[0], dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
+                Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                WaterFrame wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 4), g_scene.Get(), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
                                  g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp};
                 const uint32_t bright = p.lightLut[0][170];   // open ground
                 for (int i = 0; i < 3; ++i) wf.sprayLight[i] = bright >> 24 ? ((bright >> (16 - 8 * i)) & 255) / 255.0f : 0.6f;
-                wf.time = WindClock();
+                wf.time = g_now;
                 wf.slot = g_fi;
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
                 WaterDraw(cl, p, wf);
-                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
+                Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
             if (instances && p.instanceCount) {   // after the water: a fading object's depth would cut a hole in it
                 cl->SetGraphicsRootSignature(g_root.Get());   // the see-through objects' bindings again
                 cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
                 cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
+                cl->SetGraphicsRootConstantBufferView(8, motionCB);
                 if (instances && p.instanceCount) DrawSeeThrough(cl, c);
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
-                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], dsv, EffectTexture, c.viewProj, c.fogColor, g_fi};
+                Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi};
                 if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 2.0f;
-                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
+                Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
             }
+            const D3D12_CPU_DESCRIPTOR_HANDLE rainRtv[2] = {rtv[0], Rtv(7)};
+            cl->OMSetRenderTargets(2, rainRtv, FALSE, &dsv);
             RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
+            float back[16];
+            if (wantMotion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
+                memcpy(g_betweenBack, back, sizeof(back));
+                const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, dw = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                Barrier(g_solidMotion.Get(), rt, sr); Barrier(g_sceneZ.Get(), rt, sr); Barrier(g_dsv.Get(), dw, sr); Barrier(g_motionRT.Get(), sr, rt);
+                MotionFill(cl, Rtv(8), g_rw, g_rh, back, mc.viewport, g_jitter, p.proj[10]);
+                Barrier(g_solidMotion.Get(), sr, rt); Barrier(g_sceneZ.Get(), sr, rt); Barrier(g_dsv.Get(), sr, dw); Barrier(g_motionRT.Get(), rt, sr);
+            }
+            const double dt = g_hist.valid ? (g_now - g_hist.time) * 1000 : 0;
+            g_betweenDt = (float)(dt > 0.1 && dt < 200 ? dt : 16.7);
+            if (mode != UpscaleMode::Off) upscaled = Upscale(cl, p, mode, !g_hist.valid, g_betweenDt);
+            g_cut = !g_hist.valid || !wantMotion;
+            g_histNext.valid = true;
+            g_histNext.packet = p;
+            g_histNext.time = g_now;
+            g_histNext.slot = g_fi;
         }
-        PostTonemap(cl, p, glow);
-        Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        std::swap(g_hist, g_histNext);
+        PostTonemap(cl, p, glow, upscaled);
         if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
     GpuTimerEnd(cl);
@@ -1380,6 +1600,82 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     }
     return targets;
 }
+
+bool RenderBetween(uint32_t mode, uint64_t fenceWait, uint64_t fenceSignal) {
+    const bool follows = g_sinceBetween == 1 && g_betweenMode == mode && !g_cut;   // it has seen the frame before
+    const bool can = Device() && (FrameGenAvailable() & mode) && mode <= 2 && g_final && g_between && g_hist.valid && g_motionRT && g_sceneZ;
+    g_sinceBetween = 0;
+    g_betweenMode = can ? mode : 0;
+    if (!Device()) return false;
+    if (can && FrameGenNeedsIdle(mode, g_rw, g_rh, g_w, g_h)) { WaitIdle(); FrameGenRelease(); }
+    ID3D12GraphicsCommandList* cl = Begin();
+    bool made = false;
+    if (can) {
+        const FramePacket& p = g_hist.packet;
+        const D3D12_RESOURCE_STATES co = D3D12_RESOURCE_STATE_COMMON, ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                    all = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        struct { ID3D12Resource* r; D3D12_RESOURCE_STATES from, to; } b[5] = {{g_final.Get(), co, all}, {g_color.Get(), co, all}, {g_motionRT.Get(), ps, all},
+            {g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, all}, {g_between.Get(), co, D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+        for (auto& x : b) Barrier(x.r, x.from, x.to);
+        BetweenInputs in = {g_final.Get(), g_color.Get(), g_motionRT.Get(), g_sceneZ.Get(), g_between.Get(), g_rw, g_rh, g_w, g_h};
+        memcpy(in.viewToClip, p.proj, sizeof(in.viewToClip));
+        const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        if (!Reprojection(p.proj, identity, in.clipToView)) memcpy(in.clipToView, identity, sizeof(identity));
+        memcpy(in.clipToPrevClip, g_betweenBack, sizeof(g_betweenBack));
+        if (!Reprojection(g_betweenBack, identity, in.prevClipToClip)) memcpy(in.prevClipToClip, identity, sizeof(identity));
+        in.jitter[0] = g_jitter[0]; in.jitter[1] = g_jitter[1];
+        in.dtMs = g_betweenDt;
+        in.nearZ = p.proj[10] > 1 ? -p.proj[14] / p.proj[10] : 1;
+        in.farZ = p.proj[10] > 1 ? -p.proj[14] / (p.proj[10] - 1) : 100000;
+        in.fovY = 2 * atanf(1 / (p.proj[5] > 0.01f ? p.proj[5] : 1));
+        in.reset = !follows;
+        static uint64_t id = 0;
+        in.frameId = ++id;
+        made = FrameGenRecord(cl, mode, in) && follows;
+        for (auto& x : b) Barrier(x.r, x.to, x.from);
+    }
+    if (g_shared && fenceWait) Queue()->Wait(g_shared.Get(), fenceWait);
+    Submit();
+    if (g_shared && fenceSignal) { Queue()->Signal(g_shared.Get(), fenceSignal); g_lastSignal = fenceSignal; }
+    return made;
+}
+
+static float Half(uint16_t h) {
+    const int e = (h >> 10) & 31, m = h & 1023;
+    const float v = e ? ldexpf((float)(1024 + m), e - 25) : ldexpf((float)m, -24);
+    return h & 0x8000 ? -v : v;
+}
+bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive) {
+    if (!g_motionRT || x >= g_rw || y >= g_rh) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 512, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    ID3D12Resource* src[2] = {g_motionRT.Get(), g_reactive.Get()};
+    const D3D12_RESOURCE_STATES state[2] = {D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET};
+    const DXGI_FORMAT fmt[2] = {kMotionFormat, kReactiveFormat};
+    for (int i = 0; i < 2; ++i) {
+        Barrier(src[i], state[i], D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION s = {src[i], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        d.PlacedFootprint.Offset = (UINT64)i * 256;
+        d.PlacedFootprint.Footprint = {fmt[i], 1, 1, 1, 256};
+        const D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+        cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+        Barrier(src[i], D3D12_RESOURCE_STATE_COPY_SOURCE, state[i]);
+    }
+    Submit();
+    WaitIdle();
+    uint8_t* p = nullptr;
+    rb->Map(0, nullptr, (void**)&p);
+    uint16_t h[2];
+    memcpy(h, p, 4);
+    motion[0] = Half(h[0]); motion[1] = Half(h[1]);
+    *reactive = p[256] / 255.0f;
+    rb->Unmap(0, nullptr);
+    return true;
+}
+void SetJitter(float x, float y) { g_jitter[0] = x; g_jitter[1] = y; }
+void SetClock(double seconds) { g_testClock = seconds; }
+void WantMotion(bool on) { g_motion = on; }
 
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth) {
     if (!g_color || x >= g_w || y >= g_h) return false;
@@ -1443,8 +1739,9 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
+    FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
     g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_pointLights) { g_pointLights->Unmap(0, nullptr); g_pointCpu = nullptr; g_pointLights.Reset(); }

@@ -6,3 +6,4 @@ backups/
 __pycache__/
 src/d3d7/com_methods.h
 src/d3d7/com_stubs.h
+third_party/

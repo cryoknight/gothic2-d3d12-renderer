@@ -17,5 +17,7 @@ uint8_t* LinkBlob(size_t* size);        // the static blob region; null while do
 FramePacket* LinkNextPacket();          // the slot for frameSeq + 1 (fill it, then LinkSendFrame)
 void LinkSendFrame();                   // publishes that packet: bumps frameSeq, signals req
 bool LinkWaitAck(DWORD ms);             // true once rendererFrameDone == frameSeq (within ms)
+void LinkSendBetween();                 // asks for the picture between (ControlBlock::between*)
+bool LinkWaitBetween(DWORD ms);
 HANDLE LinkProcess();                   // the renderer process handle (owned by the link); null while down
 void LinkStop();                        // closes the job (kills the renderer), unmaps and closes everything

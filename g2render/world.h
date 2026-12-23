@@ -13,6 +13,8 @@ bool HasFence();
 uint64_t LastSignal();
 uint64_t SharedFenceCompleted();
 uint32_t TargetWidth();
+uint32_t RenderWidth();    // what the last frame was drawn at (FramePacket::renderScale)
+uint32_t RenderHeight();
 uint32_t TargetHeight();
 // Uploads the world in region[0, cap) unless it is already loaded. False (the previous world stays) when the header is
 // being written (worldSeq 0), changes during the copy, or its offsets fall outside the region.
@@ -35,10 +37,19 @@ void ModelConstants(const ModelInstance& m, uint32_t morphEnd, uint32_t out[4]);
 // Then (Phase 1E) the previews (p.previewCount of them) into their cells of the preview atlas, when it is open.
 bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr, const uint8_t* modelSlot = nullptr,
                  const PreviewInstance* previews = nullptr, const uint8_t* effectSlot = nullptr);
+// Phase 2: the picture halfway between the frame before and the one RenderFrame drew last, from ddraw.dll's finished picture
+// (Local\\g2r_<pid>_g<gen>_final) into Local\\g2r_<pid>_g<gen>_between. mode: 1 DLSS, 2 FSR. Waits for one fence value and
+// signals the other in any case. False: there is none (the first frame, a cut, nothing to make it with).
+bool RenderBetween(uint32_t mode, uint64_t fenceWait, uint64_t fenceSignal);
 bool HasPreviewAtlas();   // Local\g2r_<pid>_g<gen>_preview was opened with the targets
 bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba);   // tests: one atlas pixel
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
+// Tests (render-size pixels): the motion since the frame before and how little the older frames count.
+bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive);
+void WantMotion(bool on);             // the motion picture is only made when somebody reads it
+void SetJitter(float x, float y);     // of the next frames, in render pixels
+void SetClock(double seconds);        // of wind and waves; negative: the real one
 void ShutdownWorld();
 // Stall diagnosis: graphics-card time of each RenderFrame command list (timestamps, so waiting for ddraw.dll's
 // fence is not counted), read back when its frame slot is reused.

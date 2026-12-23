@@ -13,6 +13,8 @@
 #include "ipc/g2ipc.h"
 #include "device.h"
 #include "world.h"
+#include "upscale.h"
+#include "framegen.h"
 #include "log.h"
 
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
@@ -78,6 +80,15 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
         if (w != WAIT_OBJECT_0 + 1) continue;
+        if (const uint32_t bs = *(volatile uint32_t*)&c->betweenSeq; bs != c->betweenDone) {   // Phase 2: ddraw.dll has a finished picture
+            MemoryBarrier();
+            c->betweenMade = device && !failed && g2r::RenderBetween(c->betweenMode, c->betweenWait, c->betweenSignal) ? 1 : 0;
+            c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;
+            MemoryBarrier();
+            c->betweenDone = bs;
+            SetEvent(ack);
+            if (*(volatile uint32_t*)&c->frameSeq == c->rendererFrameDone) continue;   // else one event stood for both
+        }
         const uint32_t seq = *(volatile uint32_t*)&c->frameSeq;
         MemoryBarrier();
         FramePacket p;
@@ -86,6 +97,17 @@ int wmain(int argc, wchar_t** argv) {
         if (!failed && gen && !device) {
             const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
             device = g2r::InitDevice(luid);
+            if (device) {
+                wchar_t dir[MAX_PATH];
+                GetModuleFileNameW(nullptr, dir, MAX_PATH);
+                if (wchar_t* slash = wcsrchr(dir, L'\\')) *slash = 0;
+                g2r::UpscaleInit(dir);
+                g2r::FrameGenInit(dir);
+                strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
+                MemoryBarrier();
+                strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
+                c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;
+            }
             if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
         }
         uint32_t drawnWorld = 0;
@@ -145,6 +167,7 @@ int wmain(int argc, wchar_t** argv) {
                 RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
             }
         }
+        if (device && !failed) c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;   // one that stops working is known at once
         c->rendererWorldSeq = drawnWorld;
         MemoryBarrier();
         c->rendererFrameDone = seq;

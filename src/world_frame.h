@@ -20,6 +20,8 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     uint8_t* (*modelSlot)(uint32_t frameSeq);          // Phase 1D: ModelInstance[], nodes, morph; null: no models
     uint8_t* (*previewSlot)(uint32_t frameSeq);        // Phase 1E: PreviewInstance[]; null: no previews
     uint8_t* (*effectSlot)(uint32_t frameSeq);         // Phase 1H: EffectDraw[], EffectVertex[]; null: no effects
+    void (*sendBetween)();                             // Phase 2: ++betweenSeq; null: no frame generation
+    bool (*waitBetween)(DWORD ms);
 };
 
 struct WorldDrawInfo {
@@ -76,6 +78,17 @@ bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
 void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
+void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level
+uint32_t WorldFrameUpscalers(const char** frameGenNote);   // ControlBlock::upscalers; why DLSS frame generation is missing
+void WorldFrameSetFrameGen(uint32_t mode);     // Phase 2: 0 off, 1 DLSS, 2 FSR
+uint32_t WorldFrameFrameGen();
+uint32_t FrameGenFromName(const char* mode);   // off, dlss, fsr
+// Before rd::Present, with the frame's picture finished: asks g2render for the picture halfway to it. The shared fence value
+// that says it is ready (for rd::Present), or 0: show this frame alone (no g2render world in it, a cut, nothing to make it with).
+uint64_t WorldFrameBetween();
+void WorldFrameSetUpscale(uint32_t upscale);   // Phase 2: G2Upscale(), mode 3 = the best this PC has
+uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model);   // [Upscale] Mode, Quality, Model
+void WorldFrameSetRenderScale(float scale);   // Phase 2: FramePacket::renderScale
 void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)

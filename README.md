@@ -25,16 +25,20 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Models]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: `engine` has g2render animate and draw characters and animals (Phase 1D) from the engine's skeletons and meshes; see-through parts and inventory previews stay with the game; `stream` leaves them all to the game |
 | `[Vegetation]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the trees, bushes and grass the game sways in the wind (Phase 1E), from their own meshes with its own wind; `stream` leaves them to the game |
 | `[Previews]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the items of the inventory, chest and trade screens into a picture atlas the game then shows (Phase 1E; needs `[World] Source=engine`); items larger than 192 px, or not yet rendered, stay with the game |
-| `[Wind]` | `Amplitude` | `1.0` (0 to 10) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
+| `[Wind]` | `Amplitude` | `1.0` (0 to 3) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
 | `[Clutter]` | `Enable` | `1` (default), `0` | grass scattered by g2render on meadow and forest ground around the player (Phase 1E; visual only) |
-| `[Clutter]` | `Density` | `6` (0 to 50) | grass meshes per square metre close to the player |
-| `[Clutter]` | `Radius` | `120` (1 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
+| `[Clutter]` | `Density` | `6` (1 to 20) | grass meshes per square metre close to the player |
+| `[Clutter]` | `Radius` | `120` (10 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
 | `[Clutter]` | `Materials` | `GRASS,WIESE,MOOS,WALDBODEN,FOREST` | parts of the ground texture names that grass grows on |
 | `[Sky]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the sky from the game's clock and weather (Phase 1G): atmosphere, sun, moon, stars, clouds, rain, snow; `stream` shows the game's own sky (needs `[World] Source=engine`) |
 | `[Sky]` | `Clouds` | `1.0` (0 to 1) | how strong the clouds are; 0 = clear sky |
 | `[Effects]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw particles, fire, smoke, spells, decals and see-through level polygons, with soft edges (Phase 1H; needs `[Sky] Source=engine`); `stream` leaves them to the game |
-| `[Effects]` | `Glow` | `1.0` (0 to 4) | light around bright effects; 0 = none |
+| `[Effects]` | `Glow` | `1.0` (0 to 3) | light around bright effects; 0 = none |
 | `[Water]` | `Source` | `engine` (default), `stream` | `engine`: `g2render.exe` draws the water (waves, foam, reflections, shore spray); `stream`: the game draws it. Needs `[Sky] Source=engine` |
+| `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
+| `[Upscale]` | `Quality` | `native` (default), `quality`, `balanced`, `performance`, `ultra` | size the scene is drawn at: full, 1/1.5, 1/1.7, 1/2, 1/3 of the screen's width; `native` only smooths edges |
+| `[Upscale]` | `FrameGen` | `off` (default), `dlss`, `fsr` | frame generation: a made-up picture between each two real ones, for smoother motion below your screen's refresh rate. It adds a little delay to the controls. `dlss` needs an RTX 40 card or newer and Windows' hardware-accelerated GPU scheduling |
+| `[Upscale]` | `Model` | `0` (default), `11` to `13` | DLSS model: 0 = DLSS chooses, 11 = K, 12 = L, 13 = M (DLSS 4.5) |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 128..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
@@ -51,8 +55,18 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `Probe1E` | `0` (default), `1` | Phase 1E probe: log the draws the game sways itself (wind mode and strength, vertices), inventory/chest preview draws (viewport, projection), model draws the game still draws, and how heads store their current shape and face texture; read-only |
 | `[Debug]` | `ModelProbe` | `0` (default), `1` | Phase 1D probe: hook skeletal model rendering, log each model type once (nodes, soft-skin meshes, which node fields hold visuals) and write up to 8 models before and after rendering to `gothic_d3d12_modeldump.bin` (read with `tools/modeldump.py`); read-only |
 | `[Look]` | `Tonemap` | `filmic` (default), `off` | Phase 1F: g2render renders in HDR and tonemaps its image with a filmic curve (unchanged below 85% brightness, highlights roll off); `off` clamps instead |
-| `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
+| `[Look]` | `Exposure` | `1.0` (0.5 to 2) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
+
+### Settings screen
+Press F10 in the game for the Enhanced Settings: upscaling, frame generation, grass and its distance, wind, clouds, glow, water and
+more. Arrow keys or the mouse change them, at once and visible in the scene beside the panel; Esc or F10 closes it and
+`system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
+
+### Upscaling
+DLSS and FSR are not part of this repository. To build with them, put these files in `third_party` (without them the renderer builds and runs, only without upscaling):
+- `third_party/dlss`: from the NVIDIA DLSS SDK 310 or newer: `include/`, `lib/nvsdk_ngx_s.lib`, `bin/nvngx_dlss.dll`, `bin/nvngx_dlssg.dll`
+- `third_party/ffx`: from the AMD FidelityFX SDK 2: the `api`, `framegeneration` and `upscale` headers, `bin/amd_fidelityfx_loader_dx12.dll`, `bin/amd_fidelityfx_upscaler_dx12.dll`, `bin/amd_fidelityfx_framegeneration_dx12.dll`
 
 ### Gothic's own settings that matter (`system\Gothic.ini`)
 - `[INTERNAL] extendedMenu=1`: the video menu lists every resolution. With `0`, Gothic hides modes above

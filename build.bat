@@ -12,7 +12,7 @@ pushd "%ROOT%build"
 cl /nologo /MP /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" ^
    "%ROOT%src\g2hook.cpp" "%ROOT%src\common.cpp" "%ROOT%src\build_id.cpp" "%ROOT%src\hook.cpp" "%ROOT%src\autotest.cpp" "%ROOT%src\g2hook_init.cpp" "%ROOT%src\engine_probe.cpp" "%ROOT%src\exports_resolve.cpp" "%ROOT%src\crash_log.cpp" "%ROOT%src\frame_profile.cpp" "%ROOT%src\d3d7_trace.cpp" ^
    "%ROOT%src\renderer_mode.cpp" "%ROOT%src\d3d7\exports7.cpp" "%ROOT%src\d3d7\ddraw7.cpp" "%ROOT%src\d3d7\d3d7.cpp" "%ROOT%src\d3d7\fvf.cpp" "%ROOT%src\d3d7\pixfmt.cpp" ^
-   "%ROOT%src\d3d7\window.cpp" "%ROOT%src\snapshot.cpp" "%ROOT%src\gog_snapshot.cpp" "%ROOT%src\d3d7\video_scale.cpp" "%ROOT%src\iat.cpp" "%ROOT%src\focus_guard.cpp" "%ROOT%src\draw_origin.cpp" "%ROOT%src\camera_trace.cpp" "%ROOT%src\input_trace.cpp" "%ROOT%src\input_hook.cpp" "%ROOT%src\diagonal.cpp" "%ROOT%src\camera_smooth.cpp" "%ROOT%src\world_dump.cpp" "%ROOT%src\world_extract.cpp" "%ROOT%src\world_trees.cpp" "%ROOT%src\water_probe.cpp" "%ROOT%src\model_probe.cpp" "%ROOT%src\texture_feed.cpp" "%ROOT%src\render_link.cpp" "%ROOT%src\world_frame.cpp" "%ROOT%src\sky_state.cpp" "%ROOT%src\camera_view.cpp" "%ROOT%src\world_light.cpp" "%ROOT%src\vob_probe.cpp" "%ROOT%src\vob_mesh.cpp" "%ROOT%src\model_mesh.cpp" "%ROOT%src\model_frame.cpp" "%ROOT%src\vob_frame.cpp" "%ROOT%src\preview_frame.cpp" "%ROOT%src\effect_frame.cpp" "%ROOT%src\dyn_lights.cpp" "%ROOT%src\probe1e.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
+   "%ROOT%src\d3d7\window.cpp" "%ROOT%src\snapshot.cpp" "%ROOT%src\gog_snapshot.cpp" "%ROOT%src\d3d7\video_scale.cpp" "%ROOT%src\iat.cpp" "%ROOT%src\focus_guard.cpp" "%ROOT%src\draw_origin.cpp" "%ROOT%src\camera_trace.cpp" "%ROOT%src\input_trace.cpp" "%ROOT%src\input_hook.cpp" "%ROOT%src\diagonal.cpp" "%ROOT%src\camera_smooth.cpp" "%ROOT%src\world_dump.cpp" "%ROOT%src\world_extract.cpp" "%ROOT%src\world_trees.cpp" "%ROOT%src\water_probe.cpp" "%ROOT%src\model_probe.cpp" "%ROOT%src\texture_feed.cpp" "%ROOT%src\render_link.cpp" "%ROOT%src\world_frame.cpp" "%ROOT%src\settings.cpp" "%ROOT%src\settings_screen.cpp" "%ROOT%src\menu_art.cpp" "%ROOT%src\sky_state.cpp" "%ROOT%src\camera_view.cpp" "%ROOT%src\world_light.cpp" "%ROOT%src\vob_probe.cpp" "%ROOT%src\vob_mesh.cpp" "%ROOT%src\model_mesh.cpp" "%ROOT%src\model_frame.cpp" "%ROOT%src\vob_frame.cpp" "%ROOT%src\preview_frame.cpp" "%ROOT%src\effect_frame.cpp" "%ROOT%src\dyn_lights.cpp" "%ROOT%src\probe1e.cpp" "%ROOT%src\rd\renderer.cpp" "%ROOT%src\rd\formats.cpp" ^
    /LD /Fe:ddraw.dll /link /DEF:"%ROOT%ddraw.def" /MACHINE:X86 /LARGEADDRESSAWARE /MAP:ddraw.map user32.lib gdi32.lib dxguid.lib d3d12.lib dxgi.lib
 if errorlevel 1 ( popd & exit /b 1 )
 popd
@@ -22,6 +22,9 @@ python -I "%ROOT%tools\backup.py" once "%GAME%ddraw.dll" "%GAME%ddraw.dll.gog-ba
 copy /y "%GAME%ddraw.dll.gog-backup" "%GAME%ddraw_gog.dll" >nul || exit /b 1
 copy /y "%ROOT%build\ddraw.dll" "%GAME%ddraw.dll" >nul || exit /b 1
 copy /y "%ROOT%build\g2render.exe" "%GAME%g2render.exe" >nul || exit /b 1
+for %%f in (nvngx_dlss nvngx_dlssg amd_fidelityfx_loader_dx12 amd_fidelityfx_upscaler_dx12 amd_fidelityfx_framegeneration_dx12) do (
+  if exist "%ROOT%build\%%f.dll" copy /y "%ROOT%build\%%f.dll" "%GAME%%%f.dll" >nul
+)
 if not exist "%GAME%gothic_d3d12.ini" (
   > "%GAME%gothic_d3d12.ini" echo [Debug]
   >> "%GAME%gothic_d3d12.ini" echo EngineProbe=1

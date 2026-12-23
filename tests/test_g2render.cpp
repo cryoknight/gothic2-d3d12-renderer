@@ -13,6 +13,9 @@
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
+#include "../g2render/motion.h"
+#include "../g2render/upscale.h"
+#include "../g2render/framegen.h"
 #include "../g2render/models.h"
 #include <initializer_list>
 #include <utility>
@@ -31,14 +34,14 @@ static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
-    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | (fmt == DXGI_FORMAT_R8G8B8A8_UNORM ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     if (FAILED(g2r::Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&s.res))))
         return s;
     g2r::Device()->CreateSharedHandle(s.res.Get(), nullptr, GENERIC_ALL, name, &s.h);
     return s;
 }
-struct Targets { Shared color, depth, preview; };
-static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
+struct Targets { Shared color, depth, preview, final, between; };
+static Targets MakeTargets(uint32_t gen, UINT w, UINT h, bool betweens = false) {
     wchar_t n[96];
     Targets t;
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", GetCurrentProcessId(), gen);
@@ -46,6 +49,13 @@ static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", GetCurrentProcessId(), gen);
     t.depth = MakeShared(n, DXGI_FORMAT_R32_FLOAT, w, h);
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", GetCurrentProcessId(), gen);
+    if (betweens) {
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_final", GetCurrentProcessId(), gen);
+        t.final = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_between", GetCurrentProcessId(), gen);
+        t.between = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", GetCurrentProcessId(), gen);
+    }
     t.preview = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, kG2PreviewAtlas, kG2PreviewAtlas);
     return t;
 }
@@ -94,6 +104,7 @@ static FramePacket Packet(UINT w, UINT h, uint32_t seq) {
     Perspective(p.proj);
     p.viewport[2] = (float)w; p.viewport[3] = (float)h;
     p.farPlane = kFar;
+    p.treeWind = 1;
     return p;
 }
 
@@ -139,6 +150,32 @@ static void test_triangle_world_renders() {
 }
 
 // Trees built into the level mesh bend like the sway formula says; the same mesh without a tree stays put.
+static void test_level_mesh_tree_follows_the_wind_setting() {
+    auto w = MakeWorld(940, 10, 0xFF00FF00, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    h.treeCount = 2; h.treeOffset = (w.size() + 15) & ~(size_t)15;
+    w.resize((size_t)h.treeOffset + 2 * sizeof(WorldTree), 0);
+    ((WorldTree*)(w.data() + h.treeOffset))[1] = {-5.0f, 5.0f, 0.03f, 0.7f};
+    for (int i = 0; i < 3; ++i) ((WorldVertex*)(w.data() + h.vtxOffset))[i].tree = 1;
+    memcpy(w.data(), &h, sizeof(h));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    float range[2] = {};
+    for (int still = 0; still < 2; ++still) {
+        float lo = 99, hi = -99;
+        for (int f = 0; f < 14; ++f, Sleep(80)) {
+            FramePacket p = Packet(64, 64, 940);
+            p.treeWind = still ? 0.0f : 1.0f;
+            CHECK(g2r::RenderFrame(p));
+            int top = 0, n = 0;
+            for (int x = 0; x < 64; ++x) { uint32_t c = 0; float d; CHECK(g2r::ReadBack(x, 20, &c, &d)); if (Ch(c, 3)) { top += x; ++n; } }
+            const float m = n ? (float)top / n : -50.0f;
+            if (m < lo) lo = m; if (m > hi) hi = m;
+        }
+        range[still] = hi - lo;
+    }
+    CHECK(range[0] > 1.0f);
+    CHECK(range[1] < 0.01f);
+}
 static void test_level_mesh_tree_sways() {
     auto w = MakeWorld(1, 10, 0xFF00FF00, 0);
     WorldHeader h; memcpy(&h, w.data(), sizeof(h));
@@ -925,6 +962,33 @@ static void test_no_outline_on_water_beside_an_object() {   // the depth was rea
     printf("  edge at %u: %08X beside the object, %08X without it\n", edge, beside[edge], open[edge]);
     CHECK(edge > 70 && edge < 120 && off < 12);
 }
+static void test_half_scale_fills_the_output() {
+    Targets t = MakeTargets(98, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 98, 128, 128));
+    auto w = MakeSea(112, WATER_LAKE, 0, 0xFFFF8020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(112);
+    IdentityLut(p);
+    p.water = 0;
+    const uint32_t at[5][2] = {{2, 60}, {125, 60}, {64, 70}, {2, 125}, {125, 125}};   // three on the bed, two off it
+    uint32_t c[5]; float d[5];
+    for (int pass = 0; pass < 3; ++pass) {                    // full size, half, full again
+        p.renderScale = pass == 1 ? 0.5f : 0;
+        CHECK(g2r::RenderFrame(p));
+        CHECK(g2r::RenderWidth() == (pass == 1 ? 64u : 128u) && g2r::RenderHeight() == g2r::RenderWidth());
+        for (int i = 0; i < 5; ++i) {
+            uint32_t k = 0; float z = 0;
+            CHECK(g2r::ReadBack(at[i][0], at[i][1], &k, &z));
+            if (!pass) { c[i] = k; d[i] = z; CHECK((z < 1) == (i < 3) && (Ch(k, 0) > 100) == (i < 3)); continue; }
+            for (int ch = 0; ch < 4; ++ch) CHECK(Near(Ch(k, ch), Ch(c[i], ch), 3));
+            CHECK(fabsf(z - d[i]) < 0.001f);
+        }
+    }
+    p.renderScale = 0.5f; p.water = 1; p.sky = SkyAt(12, 1, 0);   // every pass at the small size
+    CHECK(g2r::RenderFrame(p));
+    p.renderScale = 0.01f;                                    // nonsense is held to a third
+    CHECK(g2r::RenderFrame(p) && g2r::RenderWidth() == 43);
+}
 // A fading object: coverage = its opacity, colour premultiplied, depth written; a nearer solid object hides it.
 static void test_nearly_gone_vob_leaves_depth_alone() {   // else the game's water behind it is cut out
     PutTexture(0x6003, 0xFF4080FF);
@@ -1207,6 +1271,352 @@ static void test_wind_zero_strength_still() {
     CHECK(Len3(o) > 0.0f && o[1] <= 0.0f);                    // bends sideways and drops a little
 }
 
+// ---- Phase 2 Task 2: motion
+static void PixelOf(const FramePacket& p, const float w[3], float out[2]) {
+    float vp[16], c[4];
+    g2r::ViewProj(p, vp);
+    for (int i = 0; i < 4; ++i) c[i] = w[0] * vp[i] + w[1] * vp[4 + i] + w[2] * vp[8 + i] + vp[12 + i];
+    out[0] = (c[0] / c[3] * 0.5f + 0.5f) * p.viewport[2]; out[1] = (0.5f - c[1] / c[3] * 0.5f) * p.viewport[3];
+}
+static void Yaw(FramePacket& p, float a) {
+    p.view[0] = p.view[10] = cosf(a); p.view[2] = sinf(a); p.view[8] = -sinf(a);
+}
+struct Motion { float x, y, reactive; };
+static Motion MotionAt(uint32_t x, uint32_t y) {
+    float m[2] = {99, 99}, r = 9;
+    CHECK(g2r::ReadBackMotion(x, y, m, &r));
+    printf("  motion at %u,%u: %.3f %.3f reactive %.2f\n", x, y, m[0], m[1], r);
+    return {m[0], m[1], r};
+}
+static FramePacket Next(FramePacket p) { static uint32_t seq = 5000; p.frameSeq = ++seq; return p; }
+static void MotionScene(uint32_t seq) {   // the wall at 90, targets of 64 x 64, no older frame
+    g2r::WantMotion(true);
+    static uint32_t gen = 200;
+    static std::vector<Targets> keep;
+    keep.push_back(MakeTargets(++gen, 64, 64));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, 64, 64));
+    auto w = MakeWorld(seq, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+}
+static void test_history_cut() {
+    FramePacket a = Packet(64, 64, 9), b = a;
+    a.frameSeq = 100; b.frameSeq = 101;
+    b.view[12] = -60;
+    CHECK(!g2r::HistoryCut(a, b));                      // a run
+    b.view[12] = -210; CHECK(g2r::HistoryCut(a, b));    // a cut in a conversation
+    b.view[12] = -501; CHECK(g2r::HistoryCut(a, b));    // a jump
+    b.view[12] = 0; Yaw(b, 0.6f); CHECK(!g2r::HistoryCut(a, b));
+    Yaw(b, 0.9f); CHECK(g2r::HistoryCut(a, b));         // 52 degrees
+    Yaw(b, 0); b.worldSeq = 10; CHECK(g2r::HistoryCut(a, b));
+    b.worldSeq = 9; b.frameSeq = 104; CHECK(!g2r::HistoryCut(a, b));   // a hitch
+    b.frameSeq = 140; CHECK(g2r::HistoryCut(a, b));
+}
+static void test_halton_covers_the_pixel() {
+    float lo[2] = {1, 1}, hi[2] = {-1, -1}, sum[2] = {};
+    for (uint32_t i = 0; i < 32; ++i) {
+        float h[2];
+        g2r::Halton(i, h);
+        for (int k = 0; k < 2; ++k) { lo[k] = (std::min)(lo[k], h[k]); hi[k] = (std::max)(hi[k], h[k]); sum[k] += h[k]; }
+    }
+    for (int k = 0; k < 2; ++k) CHECK(lo[k] >= -0.5f && lo[k] < -0.4f && hi[k] <= 0.5f && hi[k] > 0.4f && fabsf(sum[k]) < 2);
+}
+static void test_still_camera_gives_zero_motion() {   // and jitter is not in it
+    MotionScene(300);
+    for (int i = 0; i < 3; ++i) {
+        g2r::SetJitter(i * 0.3f - 0.2f, 0.4f - i * 0.3f);
+        CHECK(g2r::RenderFrame(Next(Packet(64, 64, 300))));
+        const Motion wall = MotionAt(32, 32);
+        CHECK(fabsf(wall.x) < 0.01f && fabsf(wall.y) < 0.01f && wall.reactive == 0);
+    }
+    const Motion empty = MotionAt(1, 1);
+    CHECK(fabsf(empty.x) < 0.01f && fabsf(empty.y) < 0.01f);
+    g2r::SetJitter(0, 0);
+}
+static void test_camera_motion() {
+    MotionScene(301);
+    FramePacket a = Packet(64, 64, 301), b = a;
+    Yaw(a, 0.15f);
+    a.view[12] = 8; a.view[13] = -3;
+    for (int sky = 0; sky < 2; ++sky) {
+        CHECK(g2r::RenderFrame(Next(a)) && g2r::RenderFrame(Next(b)));
+        const uint32_t x = sky ? 60 : 32, y = sky ? 3 : 32;
+        const Motion m = MotionAt(x, y);
+        const float z = sky ? 1e6f : 90, at[3] = {((x + 0.5f) / 32 - 1) / b.proj[0] * z, (1 - (y + 0.5f) / 32) / b.proj[5] * z, z};
+        float was[2];
+        PixelOf(a, at, was);
+        printf("  expected %.3f %.3f\n", was[0] - x - 0.5f, was[1] - y - 0.5f);
+        CHECK(fabsf(m.x - (was[0] - x - 0.5f)) < 0.1f && fabsf(m.y - (was[1] - y - 0.5f)) < 0.1f && fabsf(m.x) > 1.5f);
+    }
+}
+static void test_moved_object_has_its_own_motion() {
+    MotionScene(302);
+    PutMesh(0x8201, 302, 0);
+    FramePacket p = VobPacket(302, 1);
+    VobInstance in = InstanceAt(0x8201, 80, 0xFFFFFFFF);
+    in.key = 77;
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);          // new: it did not move
+    in.world[12] = 5;
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    const float want = -5.0f / 80 * p.proj[0] * 32;
+    CHECK(fabsf(MotionAt(32, 32).x - want) < 0.02f);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);          // it stopped
+}
+static void test_skinned_motion_uses_last_bones() {
+    MotionScene(303);
+    PutSkinQuad(0x9201, 303, 0, {{0, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9201; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1; s.inst()[0].modelId = 5;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(303, 0);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(Next(p), nullptr, s.b.data()));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);
+    NodeAt(s.nodes(), 3, 0, 0);                         // a bone moves by 3, the character by 2
+    s.inst()[0].world[12] = 2;
+    CHECK(g2r::RenderFrame(Next(p), nullptr, s.b.data()));
+    CHECK(fabsf(MotionAt(32, 32).x + 5.0f / 80 * p.proj[0] * 32) < 0.02f);
+}
+static void test_swaying_leaf_motion() {
+    MotionScene(304);
+    PutMesh(0x8202, 304, 0);
+    FramePacket p = VobPacket(304, 1);
+    VobInstance in = InstanceAt(0x8202, 80, 0xFFFFFFFF);
+    in.key = 78; in.wind = 0.1f;
+    g2r::SetClock(20.0);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    g2r::SetClock(20.4);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    const float top[3] = {0, 50, 0}, at[3] = {0, 0, 80};
+    float was[3], now[3];
+    g2r::WindOffset(top, -50, 50, 0.1f, at, 20.0f, was);
+    g2r::WindOffset(top, -50, 50, 0.1f, at, 20.4f, now);
+    const float want = (was[0] - now[0]) * 0.5f / 80 * p.proj[0] * 32;   // the middle of a quad bent at its top
+    printf("  expected about %.3f\n", want);
+    CHECK(fabsf(want) > 0.2f && fabsf(MotionAt(32, 32).x - want) < 0.15f * fabsf(want));
+    g2r::SetClock(-1);
+}
+static void test_water_moves_as_its_surface() {
+    Targets t = MakeTargets(199, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 199, 128, 128));
+    auto w = MakeSea(305, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    float x[2];
+    for (int water = 0; water < 2; ++water) {
+        FramePacket a = SeaPacket(305), b = a;
+        a.water = b.water = water;
+        a.view[12] += 20;                               // the camera moved sideways
+        CHECK(g2r::RenderFrame(Next(a)) && g2r::RenderFrame(Next(b)));
+        x[water] = MotionAt(64, 46).x;
+    }
+    CHECK(x[0] > 0.2f && x[1] > x[0] * 1.2f);           // the surface is nearer than its bed
+}
+
+// ---- Phase 2 Task 3: DLSS and FSR
+static void test_upscale_ratio() {
+    const float want[5] = {1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+    for (uint32_t q = 0; q < 5; ++q) CHECK(g2r::UpscaleRatio(q) == want[q]);
+    CHECK(g2r::UpscaleRatio(99) == 1.0f);
+}
+static const UINT kUp = 240;
+// How far the picture is from the wall triangle's exact edges: the mean error in 0..255 over four rows.
+static float EdgeError(FramePacket p, uint32_t seq, bool moving) {
+    MotionScene(seq);
+    static uint32_t gen = 300;
+    static std::vector<Targets> keep;
+    keep.push_back(MakeTargets(++gen, kUp, kUp));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, kUp, kUp));
+    p.worldSeq = seq;
+    for (int i = 0; i < 40; ++i) {
+        Yaw(p, moving ? (39 - i) * 0.0034f : 0);         // 0.4 pixels a frame
+        CHECK(g2r::RenderFrame(Next(p)));
+    }
+    float sum = 0; int n = 0, wrongDepth = 0, clear = 0;
+    uint32_t in = 0, out = 0; float d;
+    CHECK(g2r::ReadBack(kUp / 2, kUp / 2, &in, &d) && g2r::ReadBack(2, 2, &out, &d));
+    for (UINT y = 66; y < 172; y += 7)
+        for (UINT x = 20; x < kUp - 20; x += 1) {
+            int inside = 0;                             // of 16 x 16 points of the pixel
+            for (int s = 0; s < 256; ++s) {
+                const float px = (x + (s % 16 + 0.5f) / 16) / (kUp / 2.0f) - 1, py = 1 - (y + (s / 16 + 0.5f) / 16) / (kUp / 2.0f);
+                const float wx = px / p.proj[0], wy = py / p.proj[5];   // at depth 1: (-.5,-.5) (0,.5) (.5,-.5)
+                inside += wy > -0.5f && wy < 0.5f + 2 * wx && wy < 0.5f - 2 * wx;
+            }
+            uint32_t c;
+            if (!inside || inside == 256) {   // the depth the game's own draws are tested against: the wall where the wall is
+                CHECK(g2r::ReadBack(x, y, &c, &d));
+                wrongDepth += (d < 0.9999f) != (inside != 0); ++clear;
+                continue;
+            }
+            CHECK(g2r::ReadBack(x, y, &c, &d));
+            const float want = Ch(out, 2) + (Ch(in, 2) - (float)Ch(out, 2)) * inside / 256;
+            sum += fabsf(Ch(c, 2) - want); ++n;
+        }
+    printf("  %s: edge error %.1f over %d pixels, drawn at %u\n", moving ? "moving" : "still", sum / n, n, g2r::RenderWidth());
+    printf("  depth wrong at %d of %d pixels\n", wrongDepth, clear);
+    CHECK(wrongDepth * 50 < clear);                     // only beside the edges
+    return sum / n;
+}
+static void UpscalerSharpens(uint32_t mode, uint32_t seq) {
+    if (!(g2r::UpscaleAvailable() & mode)) { printf("  SKIPPED: not available here\n"); return; }
+    FramePacket p = Packet(kUp, kUp, seq);
+    p.renderScale = 1 / 1.5f;
+    const float soft = EdgeError(p, seq, false);
+    p.upscale = G2Upscale(mode, 1, 0);
+    const float sharp = EdgeError(p, seq, false);
+    CHECK(g2r::RenderWidth() == kUp * 2 / 3);
+    CHECK(sharp < soft * 0.7f);
+    const float moved = EdgeError(p, seq, true);        // a turn (DLSS lets go of a flat shape that slides over an endless void)
+    CHECK(moved < soft * 0.8f);
+}
+static void test_dlss_sharpens_a_still_edge() { UpscalerSharpens(1, 320); }
+static void test_fsr_sharpens_a_still_edge() { UpscalerSharpens(2, 321); }
+// ddraw.dll leaves the game's own picture where alpha is 0 (under water, or the game's sky): an upscaler must not fill it
+static void test_empty_places_stay_empty_when_upscaled() {
+    static std::vector<Targets> keep;
+    for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::UpscaleAvailable() & mode)) continue;
+        CHECK(g2r::LoadWorld(MakeWorld(340 + mode, 10, 0xFF00FF00, 0).data(), MakeWorld(340 + mode, 10, 0xFF00FF00, 0).size()));
+        keep.push_back(MakeTargets(340 + mode, kUp, kUp));
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 340 + mode, kUp, kUp));
+        FramePacket p = Packet(kUp, kUp, 340 + mode);
+        p.upscale = G2Upscale(mode, 1, 0);
+        uint32_t in = 0, out = 0; float d;
+        for (int i = 0; i < 8; ++i) CHECK(g2r::RenderFrame(Next(p)));
+        CHECK(g2r::ReadBack(kUp / 2, kUp / 2, &in, &d) && g2r::ReadBack(2, 2, &out, &d));
+        printf("  %s: alpha %u in the triangle, %u beside it\n", mode == 1 ? "DLSS" : "FSR", Ch(in, 3), Ch(out, 3));
+        CHECK(Ch(in, 3) == 255);
+        CHECK(Ch(out, 3) == 0);
+    }
+    keep.push_back(MakeTargets(343, 64, 64));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 343, 64, 64));
+}
+static void test_thin_bars_stay_at_a_lower_size() {   // the lantern in the town
+    MotionScene(323);
+    std::vector<uint32_t> px(32 * 32 + 16 * 16, 0x00FFFFFFu);
+    std::fill(px.begin(), px.begin() + 32 * 32, 0xFFFFFFFFu);   // there at full size, gone in the smaller copy
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(ring.data(), ring.size());
+    const uint32_t bytes = (uint32_t)px.size() * 4;
+    TexRecord r = {0x6204, 32, 32, 2, G2TEX_BGRA8, bytes};
+    memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
+    memcpy(ring.data() + sizeof(TexRingHeader) + sizeof(r), px.data(), bytes);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(bytes);
+    g2r::ConsumeTextures(ring.data());
+    PutMesh(0x8204, 323, 0x6204, WORLD_ALPHA_TEST);
+    VobInstance in = InstanceAt(0x8204, 80, 0xFFFFFFFF);
+    FramePacket p = VobPacket(323, 1);
+    for (float scale : {1.0f, 0.5f}) {
+        p.renderScale = scale;
+        uint32_t c; float d;
+        CHECK(g2r::RenderFrame(Next(p), &in) && g2r::ReadBack(33, 33, &c, &d));
+        printf("  at %.1f: depth %.4f, the quad's %.4f\n", scale, d, DepthAt(80));
+        CHECK(fabsf(d - DepthAt(80)) < 1e-4f);
+    }
+}
+// Frame generation: a white square of 80 pixels before a striped wall, moving right 40 pixels a frame.
+static const UINT kFg = 512;
+static void CopyToFinal(const Targets& t) {   // what ddraw.dll does, without text and bars
+    static ComPtr<ID3D12CommandAllocator> al; static ComPtr<ID3D12GraphicsCommandList> cl;
+    if (!al) {
+        g2r::Device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
+        g2r::Device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl));
+        cl->Close();
+    }
+    g2r::WaitIdle();
+    al->Reset(); cl->Reset(al.Get(), nullptr);
+    cl->CopyResource(t.final.res.Get(), t.color.res.Get());
+    cl->Close();
+    ID3D12CommandList* l[] = {cl.Get()};
+    g2r::Queue()->ExecuteCommandLists(1, l);
+    g2r::WaitIdle();
+}
+static float SquareCentre(const Shared& s) {   // of the white pixels in the middle row; -1: none
+    Targets t; t.color = s;
+    auto px = ReadImage(t, kFg, kFg);
+    float sum = 0, n = 0;
+    for (UINT x = 0; x < kFg; ++x) if (Ch(px[(size_t)kFg / 2 * kFg + x], 1) > 128) { sum += x; ++n; }
+    return n > 20 ? sum / n : -1;
+}
+struct FgScene {
+    Targets t;
+    FramePacket p;
+    VobInstance in;
+    float x = 0;
+    bool Frame(uint32_t mode, float step) {   // draws the next frame and asks for the one between
+        in.world[12] = (x += step) / (kFg / 2.0f) * 80;
+        CHECK(g2r::RenderFrame(p = Next(p), &in));
+        CopyToFinal(t);
+        return g2r::RenderBetween(mode, 0, 0);
+    }
+};
+static FgScene MakeFgScene(uint32_t seq) {
+    MotionScene(seq + 100);
+    auto wall = MakeWorld(seq, 90, 0xFF000028, 0);   // dark: only the square is counted
+    CHECK(g2r::LoadWorld(wall.data(), wall.size()));
+    g2r::WantMotion(false);
+    static uint32_t gen = 600;
+    FgScene s;
+    s.t = MakeTargets(++gen, kFg, kFg, true);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, kFg, kFg));
+    PutTexture(0x6300, 0xFFFFFFFF);
+    PutMesh(0x8300, seq, 0x6300);
+    s.p = Packet(kFg, kFg, seq);
+    IdentityLut(s.p);
+    s.p.instanceCount = 1;
+    s.p.frameGen = 1;
+    s.in = InstanceAt(0x8300, 80, 0xFFFFFFFF);
+    s.in.world[0] = s.in.world[5] = 80.0f / kFg;   // +-50 -> 80 pixels at depth 80
+    s.in.world[0] *= 1.6f; s.in.world[5] *= 1.6f;
+    s.in.key = 77;
+    s.x = -140;
+    return s;
+}
+static void BetweenIsHalfway(uint32_t mode, uint32_t seq) {
+    if (!(g2r::FrameGenAvailable() & mode)) { printf("  SKIPPED: not available here (%s)\n", g2r::FrameGenNote()); return; }
+    FgScene s = MakeFgScene(seq);
+    CHECK(!s.Frame(mode, 0));                    // the first: nothing before it
+    bool made = false;
+    float was = 0;
+    for (int i = 0; i < 6; ++i) { was = SquareCentre(s.t.color); made = s.Frame(mode, 40); }
+    CHECK(made);
+    const float now = SquareCentre(s.t.color), between = SquareCentre(s.t.between);
+    printf("  before %.1f, between %.1f, now %.1f\n", was, between, now);
+    CHECK(fabsf(now - was - 40) < 1.5f && fabsf(between - (was + now) / 2) < 4);
+}
+static void test_dlss_between_frame_is_halfway() { BetweenIsHalfway(1, 330); }
+static void test_fsr_between_frame_is_halfway() { BetweenIsHalfway(2, 331); }
+static void test_no_between_frame_after_a_cut() {
+    for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::FrameGenAvailable() & mode)) continue;
+        FgScene s = MakeFgScene(331 + mode);
+        s.Frame(mode, 0);
+        CHECK(s.Frame(mode, 4));
+        s.p.view[14] = -600;                     // somewhere else
+        CHECK(!s.Frame(mode, 4));
+        CHECK(s.Frame(mode, 4));
+        CHECK(g2r::RenderFrame(s.p = Next(s.p), &s.in));   // one frame without a request (a menu): the next follows nothing
+        CHECK(!s.Frame(mode, 4));
+        CHECK(s.Frame(mode, 4));
+        s.p.frameGen = 0;                        // no motion was made for this one
+        CHECK(!s.Frame(mode, 4));
+    }
+    CHECK(!g2r::RenderBetween(0, 0, 0));
+}
+static void test_missing_library_falls_back() {
+    g2r::UpscaleShutdown();
+    g2r::UpscaleInit(L"C:\\no such folder");
+    CHECK(g2r::UpscaleAvailable() == 0);
+    MotionScene(322);
+    FramePacket p = Packet(64, 64, 322);
+    uint32_t a = 1, b = 2; float d;
+    CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(20, 40, &a, &d));
+    p.upscale = G2Upscale(1, 3, 0);
+    CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(20, 40, &b, &d));
+    CHECK(a == b && g2r::RenderWidth() == 64);          // the plain picture at full size
+}
 static void test_model_constants_carry_node_count() {
     // final review 4: the shader clamps node indices to the model's own nodes (root SRV reads are not bounds-checked)
     ModelInstance m = {};
@@ -1686,6 +2096,11 @@ static void test_bright_effects_glow() {
     EffectScene covered = flame;
     covered.Quad(0, 0, 10, 5, 0xFF101010, 5, 6);   // smoke in front of the flame takes its glow
     CHECK(Ch(EffectPixel(p, covered, 80, 64), 0) <= Ch(base, 0) + 2);
+    float m[2], here = 0, beside = 0;                // Phase 2: an upscaler must not trust the older frames there
+    EffectPixel(p, flame);
+    CHECK(g2r::ReadBackMotion(64, 64, m, &here) && g2r::ReadBackMotion(90, 64, m, &beside));
+    printf("  reactive: flame %.2f, beside %.2f\n", here, beside);
+    CHECK(here > 0.5f && beside == 0);
 }
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1715,6 +2130,31 @@ int main(int argc, char** argv) {
     RUN(test_shore_points_and_occasional_bursts);
     RUN(test_water_shows_behind_a_fading_object);
     RUN(test_no_outline_on_water_beside_an_object);
+    RUN(test_half_scale_fills_the_output);
+    RUN(test_history_cut);
+    RUN(test_halton_covers_the_pixel);
+    RUN(test_still_camera_gives_zero_motion);
+    RUN(test_camera_motion);
+    RUN(test_moved_object_has_its_own_motion);
+    RUN(test_skinned_motion_uses_last_bones);
+    RUN(test_swaying_leaf_motion);
+    RUN(test_water_moves_as_its_surface);
+    RUN(test_upscale_ratio);
+    RUN(test_thin_bars_stay_at_a_lower_size);
+    {
+        wchar_t dir[MAX_PATH];
+        GetModuleFileNameW(nullptr, dir, MAX_PATH);
+        *wcsrchr(dir, L'\\') = 0;
+        g2r::UpscaleInit(dir);
+        g2r::FrameGenInit(dir);
+    }
+    RUN(test_dlss_sharpens_a_still_edge);
+    RUN(test_fsr_sharpens_a_still_edge);
+    RUN(test_empty_places_stay_empty_when_upscaled);
+    RUN(test_dlss_between_frame_is_halfway);
+    RUN(test_fsr_between_frame_is_halfway);
+    RUN(test_no_between_frame_after_a_cut);
+    RUN(test_missing_library_falls_back);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);
@@ -1747,6 +2187,7 @@ int main(int argc, char** argv) {
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);
     RUN(test_level_mesh_tree_sways);
+    RUN(test_level_mesh_tree_follows_the_wind_setting);
     RUN(test_clutter_density);
     RUN(test_clutter_points_stable);
     RUN(test_clutter_reaches_far_and_thins_out);

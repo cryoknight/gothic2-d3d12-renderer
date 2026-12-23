@@ -21,8 +21,10 @@ cbuffer Instance : register(b1) {
     Light lights[8];
     float4 wind;                // Phase 1E: x minY, y maxY (object space), z wind (0: still), w time (s)
     float4 camera;              // world position; w 1: reflections on (not in the models' constants)
+    row_major float4x4 prevWorld;   // Phase 2: object -> world a frame ago
 };
 #include "wind.hlsli"
+#include "motion.hlsli"
 #include "classic.hlsli"
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
@@ -40,24 +42,28 @@ struct VOut {
     float3 toEye : TEXCOORD3;   // world, camera - vertex
     float3 nrm : TEXCOORD4;
     float3 back : COLOR1;       // the light on the other side, for leaf cards
+    float4 prevClip : PREVCLIP; // Phase 2
 };
 struct POut {
     float4 color : SV_Target0;
     float depth : SV_Target1;
+    float2 motion : SV_Target2;
 };
 
 VOut VSMain(VIn i) {
     VOut o;
-    float4 wp = mul(float4(i.pos, 1), world);
+    float4 wp = mul(float4(i.pos, 1), world), was = mul(float4(i.pos, 1), prevWorld);
     float3 n = normalize(mul(i.nrm, (float3x3)world));
     if (wind.z > 0) {   // height from the mesh (object space), bend along the world's wind direction
         const float3 vp = float3(world[3][0], world[3][1], world[3][2]);
         wp.xyz += WindOffset(i.pos, wind.x, wind.y, wind.z, vp, wind.w);
+        was.xyz += WindOffset(i.pos, wind.x, wind.y, wind.z, float3(prevWorld[3][0], prevWorld[3][1], prevWorld[3][2]), prevTime);
         n = WindNormal(n, i.pos, wind.x, wind.y, wind.z, vp, wind.w);
     }
     o.light = ClassicLight(wp.xyz, n);
     o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
+    o.prevClip = mul(was, prevViewProj);
     o.uv = i.uv;
     o.viewZ = dot(wp, viewZ);
     o.toEye = camera.xyz - wp.xyz;
@@ -66,7 +72,7 @@ VOut VSMain(VIn i) {
 }
 
 POut PSMain(VOut i) {
-    const float4 t = tex.Sample(texSampler, i.uv);
+    const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
     float3 c = t.rgb * light;
@@ -88,5 +94,6 @@ POut PSMain(VOut i) {
     POut o;
     o.color = float4(c, blendAlpha > 0 ? blendAlpha * t.a * (1 - asfloat(info.w)) : 1);
     o.depth = i.pos.z;
+    o.motion = PixelMotion(i.pos.xy, i.prevClip);
     return o;
 }

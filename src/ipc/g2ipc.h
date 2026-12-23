@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 17u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 21u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -29,7 +29,20 @@ struct ControlBlock {
     uint32_t rendererWorldSeq;    // the world drawn in that frame (0: none - targets cleared only)
     uint64_t blobSize;            // bytes of the blob region
     char message[256];            // renderer's last error, NUL-terminated
+    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation
+    char fsrName[36];             // with its version
+    // Phase 2, frame generation: ddraw.dll's finished picture lies in the "final" target; g2render makes the one before it.
+    // A request of its own beside the frame packets, by the same events.
+    uint32_t betweenSeq, betweenDone;   // asked for, answered
+    uint32_t betweenMode;               // 1 DLSS, 2 FSR
+    uint32_t betweenMade;               // the answer: 1 = the "between" target holds a picture (once betweenSignal is reached)
+    uint64_t betweenWait, betweenSignal;
+    char frameGenNote[96];              // why DLSS frame generation is missing
 };
+
+// mode: 0 off, 1 DLSS, 2 FSR; quality: 0 native, 1 quality, 2 balanced, 3 performance, 4 ultra performance;
+// preset: DLSS's model as NVIDIA numbers them, 0: its own choice
+inline uint32_t G2Upscale(uint32_t mode, uint32_t quality, uint32_t preset) { return mode | quality << 8 | preset << 16; }
 
 struct FogParams {
     uint32_t enabled;
@@ -80,6 +93,11 @@ struct FramePacket {
     uint32_t lightCount;          // Phase 1H: WorldLights behind the effects in the same slot (G2SlotLights)
     uint32_t water;               // Phase 1F: 1 = g2render draws the level's water
     uint32_t darkRooms;           // 1 = lightmapped polygons fade to black: the camera is in a room (their fog is black then)
+    // Phase 2: g2render draws at renderScale times the output size (1/3..1; 0 = 1) and scales the picture up
+    float renderScale;
+    uint32_t upscale;             // G2Upscale(): DLSS or FSR; its quality then sets the size, renderScale is not used
+    uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
+    float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -222,7 +240,8 @@ struct VobInstance {
     float world[16];              // object -> world, row-major, row vector * matrix
     VobLight lights[kG2MaxVobLights];
     float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
-    uint32_t pad[3];
+    uint32_t key;                 // Phase 2: which object of the game this is, to find where it was a frame ago (0: it never moves)
+    uint32_t pad[2];
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:
@@ -357,7 +376,7 @@ static const size_t kG2BlobOffset = 65536;
 static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
-static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8, "layout differs between builds");
+static_assert(sizeof(ControlBlock) == 320 + 40 + 128, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

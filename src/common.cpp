@@ -61,6 +61,15 @@ int IniInt(const char* section, const char* key, int def) {
     return (int)GetPrivateProfileIntW(sec, k, def, path);
 }
 
+bool IniWrite(const char* section, const char* key, const char* value) {
+    wchar_t path[MAX_PATH], sec[64], k[64], v[256];
+    swprintf(path, MAX_PATH, L"%sgothic_d3d12.ini", ModuleDir());
+    MultiByteToWideChar(CP_ACP, 0, section, -1, sec, 64);
+    MultiByteToWideChar(CP_ACP, 0, key, -1, k, 64);
+    MultiByteToWideChar(CP_ACP, 0, value, -1, v, 256);
+    return WritePrivateProfileStringW(sec, k, v, path) != 0;
+}
+
 void IniStr(const char* section, const char* key, const char* def, char* out, unsigned outSize) {
     wchar_t path[MAX_PATH], sec[64], k[64], d[128], v[256];
     swprintf(path, MAX_PATH, L"%sgothic_d3d12.ini", ModuleDir());

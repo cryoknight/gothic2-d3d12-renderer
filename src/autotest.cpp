@@ -2,6 +2,7 @@
 #include "common.h"
 #include "hook.h"
 #include "g2_addresses.h"
+#include "world_frame.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +23,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -39,6 +40,7 @@ int g_active = -1;
 size_t g_step = 0;
 double g_until = 0;
 bool g_loaded = false, g_shot = false;
+int g_key = 0, g_keySent = 0;   // held by the script; what the game has been told
 
 using Menu_t = void(__fastcall*)(void* self, void* edx, int slot);
 Menu_t g_menu = nullptr;
@@ -95,6 +97,10 @@ void Run(const AutoStep& s) {
             break;
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
+        case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
+        case AutoStep::FrameGen: WorldFrameSetFrameGen((uint32_t)s.a[0]); break;
+        case AutoStep::Upscale: WorldFrameSetUpscale(G2Upscale((uint32_t)s.a[0], (uint32_t)s.a[1], (uint32_t)s.a[2])); break;
+        case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
         case AutoStep::Rain:
         case AutoStep::Snow: {   // moves today's shower to now
             uint8_t* sky = *(uint8_t**)g2::OBJ_ActiveSkyController;
@@ -145,5 +151,13 @@ void AutoTestOnFrame() {
         __try { Run(s); }
         __except (EXCEPTION_EXECUTE_HANDLER) { Log("autotest: step %zu failed", g_step); }
     }
+}
+int AutoTestHeldKey() { return g_key; }
+bool AutoTestKeyEvent(int* key, bool* down) {
+    if (g_key == g_keySent) return false;
+    *down = !g_keySent;                 // another key: the old one is let go first
+    *key = g_keySent ? g_keySent : g_key;
+    g_keySent = *down ? g_key : 0;
+    return true;
 }
 bool AutoTestTakeShot() { const bool s = g_shot; g_shot = false; return s; }

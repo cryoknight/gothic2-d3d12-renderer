@@ -38,10 +38,16 @@ uint8_t* LinkEffectSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2EffectSlotOffset(size, frameSeq) : nullptr;
 }
+uint32_t g_upscale = 0;            // G2Upscale(): off
+uint32_t g_frameGen = 0;           // 0 off, 1 DLSS, 2 FSR
+bool g_frameGenSent = false;       // this frame's packet asked for the motion it needs
+int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not come; frames without asking after that
+float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
 bool g_water = false;
+float g_treeWind = 1;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
-                               LinkPreviewSlot, LinkEffectSlot};
+                               LinkPreviewSlot, LinkEffectSlot, LinkSendBetween, LinkWaitBetween};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -99,6 +105,12 @@ bool EnsureTargets(ControlBlock* c) {
     UINT w = 0, h = 0;
     rd::GetRTSize(w, h);
     if (rd::WorldColor() && w == g_tw && h == g_th) return true;
+    if (g_released) {   // g2render may still have that signal to give; a higher one before it would send the fence backwards
+        static uint64_t s_waited = 0;
+        const DWORD ms = s_waited == g_released ? 0 : 200;
+        s_waited = g_released;
+        if (!rd::WaitWorldFence(g_released, ms)) return false;
+    }
     if (!rd::CreateWorldTargets(w, h, g_gen + 1)) return false;
     ++g_gen;
     g_tw = w; g_th = h;
@@ -133,7 +145,14 @@ WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
 bool g_haveDraw = false;
 bool g_drawSeen = false;         // g_lastDraw is this frame's
 
+uint32_t UpscaleHere(uint32_t wanted, uint32_t available) {   // "auto": DLSS, else FSR, else the plain picture
+    if ((wanted & 255) != 3) return wanted;
+    const uint32_t mode = available & 1 ? 1 : available & 2 ? 2 : 0;
+    return mode ? (wanted & ~255u) | mode : 0;
+}
+
 bool StartFrame(const WorldDrawInfo& d) {
+    g_frameGenSent = false;
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
     const bool answered = g_outstanding || g_pendingSignal;   // so far: a packet is under way
@@ -214,7 +233,13 @@ bool StartFrame(const WorldDrawInfo& d) {
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
+    p->renderScale = g_renderScale;
+    p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
+    p->treeWind = g_treeWind;
+    g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
+    p->frameGen = g_frameGenSent ? 1 : 0;
+    if (g_frameGen && !(c->upscalers >> 2 & g_frameGen)) LOG_ONCE("frame generation: not available: %s", g_frameGen == 1 ? c->frameGenNote : "FSR's libraries are not installed");
     if (es) {   // the light of lamps, fires and spells, as it is now
         float cam[3];
         for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
@@ -444,5 +469,54 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 void WorldFrameSetWater(bool on) { g_water = on; }
+void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
+void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }
+uint32_t WorldFrameUpscalers(const char** note) {
+    const ControlBlock* c = g_ops && g_ops->alive() ? g_ops->control() : nullptr;
+    if (note) *note = c ? c->frameGenNote : "";
+    return c ? c->upscalers : 0;
+}
+void WorldFrameSetFrameGen(uint32_t mode) {
+    g_frameGen = mode <= 2 ? mode : 0;
+    g_betweenMisses = g_betweenPause = 0;
+}
+uint32_t WorldFrameFrameGen() { return g_frameGen; }
+uint32_t FrameGenFromName(const char* mode) { return !_stricmp(mode, "dlss") ? 1 : !_stricmp(mode, "fsr") ? 2 : 0; }
+uint64_t WorldFrameBetween() {
+    if (!WorldFrameEnabled() || !g_frameGenSent || !g_lastComposited || g_frame == Frame::Stream || g_outstanding || g_pendingSignal || g_released) return 0;
+    g_frameGenSent = false;                       // once a frame
+    if (g_betweenPause > 0) { --g_betweenPause; return 0; }
+    ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
+    const uint64_t wait = c ? rd::ReleaseFinal() : 0;
+    if (!wait) return 0;
+    c->betweenMode = g_frameGen;
+    c->betweenWait = wait;
+    c->betweenSignal = wait + 1;
+    c->betweenMade = 0;
+    g_ops->sendBetween();
+    if (!g_ops->waitBetween((DWORD)g_deadline)) {   // it may still read the picture: no packet until its signal
+        g_pendingSignal = wait + 1;
+        g_pendingSince = NowMs();
+        g_pendingLogged = false;
+        if (++g_betweenMisses >= 3) {
+            Log("frame generation: g2render does not answer in time - paused for 600 frames");
+            g_betweenMisses = 0;
+            g_betweenPause = 600;
+        }
+        return 0;
+    }
+    g_betweenMisses = 0;
+    g_released = wait + 1;                          // the next packet waits for that signal, not for one of ours
+    return c->betweenMade ? wait + 1 : 0;
+}
+uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model) {
+    static const char* const kModes[] = {"off", "dlss", "fsr"};
+    static const char* const kQualities[] = {"native", "quality", "balanced", "performance", "ultra"};
+    uint32_t m = 3, q = 0;
+    for (uint32_t i = 0; i < 3; ++i) if (_stricmp(mode, kModes[i]) == 0) m = i;
+    for (uint32_t i = 0; i < 5; ++i) if (_stricmp(quality, kQualities[i]) == 0) q = i;
+    return m ? G2Upscale(m, q, model) : 0;
+}
+void WorldFrameSetRenderScale(float scale) { g_renderScale = scale > 0 && scale < 1 ? scale : 0; }
 void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

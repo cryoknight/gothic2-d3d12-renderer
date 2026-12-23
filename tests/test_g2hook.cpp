@@ -25,6 +25,10 @@
 #include "renderer_mode.h"
 #include "draw_origin.h"
 #include "input_trace.h"
+#include "input_gate.h"
+#include "menu_art.h"
+#include "settings.h"
+#include "settings_screen.h"
 #include "water_probe.h"
 #include "model_probe.h"
 #include "model_mesh.h"
@@ -1806,6 +1810,8 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
     CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
+    CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
+    CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
 static void test_clutter_material_flag_from_names() {
@@ -3128,6 +3134,7 @@ static void test_one_instance_per_vob_per_frame() {
     VobInstance slot[4];
     CHECK(VobFrameCommit(slot, 4) == 1);
     CHECK(slot[0].meshId == (uint32_t)(uintptr_t)sm.m.proto && slot[0].ambient == 0x00303030);
+    CHECK(slot[0].key == (uint32_t)(uintptr_t)&vob);              // Phase 2: the same object next frame
     CHECK(VobFrameCommit(slot, 4) == 0);                     // committed once; nothing noted since
     VobDraw held = DrawOf(&vob, sm.m.proto, obj, view);      // the mesh rendered for a vob whose visual is a model
     const uint32_t model = 0x12345678;
@@ -3360,8 +3367,206 @@ static void test_mesh_resent_when_visual_changes() {
     CHECK(RingRecords(sm.ring.data()).size() == 2);
 }
 
+// Phase 2: the settings screen
+static std::string FileText(const std::wstring& path) {
+    std::string s;
+    if (FILE* f = _wfopen(path.c_str(), L"rb")) { char b[4096]; for (size_t n; (n = fread(b, 1, sizeof(b), f)) > 0;) s.append(b, n); fclose(f); }
+    return s;
+}
+static const std::wstring& TestIni() { static std::wstring p = std::wstring(ModuleDir()) + L"gothic_d3d12.ini"; return p; }
+struct IniFile {   // the test's own ini beside the test program, gone afterwards
+    explicit IniFile(const char* text) { FILE* f = _wfopen(TestIni().c_str(), L"wb"); if (f) { fputs(text, f); fclose(f); } }
+    ~IniFile() { DeleteFileW(TestIni().c_str()); }
+};
+static void Press(DWORD k) { SettingsScreenKey(k, 0x80); SettingsScreenKey(k, 0); }
+
+static void test_every_setting_is_in_the_readme() {
+    const std::string readme = FileText(std::wstring(ModuleDir()) + L"..\\README.md");
+    CHECK(readme.size() > 1000);
+    for (int i = 0; i < SettingCount(); ++i) {
+        const Setting& s = SettingAt(i);
+        bool found = false;                          // a table row with both `[Section]` and `Key`
+        for (size_t at = 0; at < readme.size() && !found;) {
+            const size_t end = readme.find('\n', at) == std::string::npos ? readme.size() : readme.find('\n', at);
+            const std::string line = readme.substr(at, end - at);
+            found = line.size() && line[0] == '|' && line.find("[" + std::string(s.section) + "]") != std::string::npos && line.find(s.key) != std::string::npos;
+            at = end + 1;
+        }
+        if (!found) printf("  not in the README: [%s] %s\n", s.section, s.key);
+        CHECK(found);
+    }
+}
+static void test_settings_read_and_step() {
+    IniFile ini("[Clutter]\r\nRadius=150\r\n[Upscale]\r\nMode=nonsense\r\nQuality=balanced\r\n");
+    SettingsLoad({true, true});
+    const int dist = SettingFind("Clutter", "Radius"), mode = SettingFind("Upscale", "Mode"), q = SettingFind("Upscale", "Quality");
+    CHECK(!strcmp(SettingText(dist), "150 m"));
+    CHECK(!strcmp(SettingValue(mode), "auto"));      // not one of the choices: the default
+    CHECK(!strcmp(SettingText(q), "Balanced"));
+    for (int i = 0; i < 40; ++i) SettingStep(dist, 1);
+    CHECK(!strcmp(SettingValue(dist), "200"));       // a slider stops at its end
+    CHECK(SettingPosition(dist) == 1);
+    SettingSetPosition(dist, 0.5f);
+    CHECK(!strcmp(SettingValue(dist), "110") || !strcmp(SettingValue(dist), "100"));
+    SettingStep(q, 1); SettingStep(q, 1); SettingStep(q, 1);
+    CHECK(!strcmp(SettingValue(q), "native"));       // a choice goes round
+    SettingStep(q, -1);
+    CHECK(!strcmp(SettingValue(q), "ultra"));
+    SettingSet(SettingFind("Clutter", "Enable"), "0");
+    CHECK(SettingBlocked(dist) != nullptr);
+}
+static void test_changed_setting_is_written_and_nothing_else() {
+    IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
+    SettingsLoad({true, true});
+    CHECK(!SettingsSave());                          // nothing changed: the file is left alone
+    SettingStep(SettingFind("Clutter", "Radius"), 1);
+    CHECK(SettingsSave());
+    const std::string t = FileText(TestIni());
+    CHECK(t.find("Radius=130\r\n") != std::string::npos);
+    CHECK(t.find("; mine\r\n[Debug]\r\nProbe1E=1\r\n") == 0);
+    CHECK(t.find("; far\r\n") != std::string::npos);
+    CHECK(t.find("[Wind]") == std::string::npos);    // untouched ones are not written
+}
+static void test_screen_keys_and_mouse() {
+    IniFile ini("[Clutter]\r\nRadius=120\r\n");
+    SettingsLoad({true, true});
+    SettingsScreenKey(0xD0, 0x80);
+    CHECK(SettingsScreenRow() == 0);                 // closed: keys do nothing
+    Press(kSettingsKey);
+    CHECK(SettingsGate().open);
+    const int dist = SettingFind("Clutter", "Radius");
+    while (SettingsScreenRow() != dist && SettingsScreenRow() < SettingCount() - 1) Press(0xD0);
+    Press(0xCD);
+    CHECK(!strcmp(SettingValue(dist), "130"));
+    Press(0xCB); Press(0xCB);
+    CHECK(!strcmp(SettingValue(dist), "110"));
+    SettingsScreenMouse(8, 120);
+    CHECK(!strcmp(SettingValue(dist), "120"));
+    SettingsScreenMouse(0, (DWORD)-5000); SettingsScreenMouse(4, (DWORD)-5000);   // the pointer to the top left, then onto the row's slider
+    SettingsScreenMouse(4, 112 + dist * 49 + 24); SettingsScreenMouse(0, 550 + 338);
+    CHECK(SettingsScreenRow() == dist);
+    SettingsScreenMouse(12, 0x80);
+    CHECK(!strcmp(SettingValue(dist), "200"));
+    SettingsScreenMouse(0, (DWORD)-2000);            // dragged beyond its start
+    CHECK(!strcmp(SettingValue(dist), "10"));
+    SettingsScreenMouse(12, 0);
+    SettingsScreenMouse(0, 700);
+    CHECK(!strcmp(SettingValue(dist), "10"));        // let go
+    Press(1);
+    CHECK(!SettingsGate().open);
+    CHECK(FileText(TestIni()).find("Radius=10\r\n") != std::string::npos);   // closing saves
+}
+static void test_wild_numbers_in_the_ini_are_limited() {
+    IniFile ini("[Clutter]\r\nRadius=1e35\r\n[Look]\r\nExposure=-4\r\n[Wind]\r\nAmplitude=nan\r\n");
+    SettingsLoad({true, true});
+    CHECK(!strcmp(SettingText(SettingFind("Clutter", "Radius")), "200 m"));
+    CHECK(!strcmp(SettingValue(SettingFind("Look", "Exposure")), "0.50"));
+    CHECK(!strcmp(SettingText(SettingFind("Wind", "Amplitude")), "1.0"));
+    CHECK(!SettingsSave());                          // the file is the player's: only what is changed on the screen goes in
+}
+static void test_failed_save_is_tried_again() {
+    IniFile ini("[Clutter]\r\nRadius=120\r\n");
+    SettingsLoad({true, true});
+    HANDLE f = CreateFileW(TestIni().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);   // another program has it
+    SettingStep(SettingFind("Clutter", "Radius"), 1);
+    SettingsSave();
+    CloseHandle(f);
+    SettingsSave();
+    CHECK(FileText(TestIni()).find("Radius=130\r\n") != std::string::npos);
+}
+static void test_f10_does_not_open_the_window_menu() {   // Windows stops the window's thread in its menu mode on F10
+    MSG m;
+    PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+    SettingsScreenKeepF10();
+    for (UINT msg : {WM_SYSKEYDOWN, WM_SYSKEYUP}) {
+        PostThreadMessageW(GetCurrentThreadId(), msg, VK_F10, 0);
+        CHECK(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_NULL);
+    }
+    PostThreadMessageW(GetCurrentThreadId(), WM_SYSKEYDOWN, VK_F4, 0);
+    CHECK(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_SYSKEYDOWN);
+}
+struct Rec { DWORD ofs, data, time, seq; };
+static std::vector<Rec> g_sunk;
+static void Sink(DWORD o, DWORD d) { g_sunk.push_back({o, d, 0, 0}); }
+static void test_open_screen_keeps_input_from_the_game() {
+    InputGate g;
+    Rec r[8] = {{0x11, 0x80, 1, 1}, {kSettingsKey, 0x80, 2, 2}, {kSettingsKey, 0, 3, 3}};
+    g_sunk.clear();
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 3, 8, Sink) == 1);   // F10 is never the game's
+    CHECK(r[0].ofs == 0x11 && g_sunk.size() == 2);
+    g.open = true;
+    r[0] = {0x20, 0x80, 4, 4};
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 1, 8, Sink) == 1);   // the held W is let go, the new D not seen
+    CHECK(r[0].ofs == 0x11 && r[0].data == 0);
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 0, 8, Sink) == 0);   // once
+    r[0] = {0x20, 0, 5, 5}; r[1] = {0x11, 0, 6, 6};
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 2, 8, Sink) == 0);
+    InputGate m;
+    r[0] = {12, 0x80, 7, 7}; r[1] = {0, 5, 8, 8};
+    CHECK(GateRecords(m, true, r, sizeof(Rec), 2, 8, Sink) == 2);
+    m.open = true;
+    r[0] = {0, 5, 9, 9}; r[1] = {12, 0, 9, 9};
+    CHECK(GateRecords(m, true, r, sizeof(Rec), 2, 8, Sink) == 1);    // its own release, not a second one
+    CHECK(r[0].ofs == 12 && r[0].data == 0);
+}
+static void test_no_key_is_stuck_after_the_screen_closes() {
+    InputGate g;
+    Rec r[4] = {};
+    g.open = true;
+    r[0] = {0x11, 0x80, 1, 1};
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 1, 4, Sink) == 0);
+    g.open = false;
+    r[0] = {0x11, 0, 2, 2};                          // pressed inside, let go outside: a release the game never misses
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 1, 4, Sink) == 1 && r[0].data == 0);
+    r[0] = {0x11, 0x80, 3, 3};
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 1, 4, Sink) == 1 && r[0].data == 0x80);
+    g.open = true;
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 0, 0, Sink) == 0);   // no room: with the next read
+    CHECK(GateRecords(g, false, r, sizeof(Rec), 0, 4, Sink) == 1);
+}
+static void test_menu_art_from_an_archive() {
+    const std::wstring dir = std::wstring(ModuleDir()) + L"menuart\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CreateDirectoryW((dir + L"Data").c_str(), nullptr);
+    auto archive = [&](const wchar_t* file, uint32_t time, uint16_t colour) {
+        std::vector<uint8_t> tex(36 + 16);
+        const uint32_t h[9] = {0x5845545A, 0, 12, 4, 4, 1, 4, 4, 0};   // "ZTEX", DXT3, 4x4
+        memcpy(tex.data(), h, 36);
+        memset(&tex[36], 0x8F, 8);                                      // alpha: 15 and 8 in turn
+        memcpy(&tex[44], &colour, 2);
+        std::vector<uint8_t> v(296 + 80);
+        memcpy(&v[256], "PSVDSC_V2.00\n\r\n\r", 16);
+        const uint32_t head[6] = {1, 1, time, (uint32_t)tex.size(), 296, 80};
+        memcpy(&v[272], head, 24);
+        memset(&v[296], ' ', 64);
+        memcpy(&v[296], "PIC-C.TEX", 9);
+        const uint32_t e[4] = {376, (uint32_t)tex.size(), 0, 0};
+        memcpy(&v[360], e, 16);
+        v.insert(v.end(), tex.begin(), tex.end());
+        if (FILE* f = _wfopen((dir + L"Data\\" + file).c_str(), L"wb")) { fwrite(v.data(), 1, v.size(), f); fclose(f); }
+    };
+    archive(L"a.vdf", 200, 0xF800);
+    archive(L"b.vdf", 100, 0x001F);
+    MenuPicture p;
+    CHECK(LoadMenuPicture(dir.c_str(), "PIC", &p));
+    CHECK(p.w == 4 && p.h == 4 && p.argb.size() == 16);
+    if (p.argb.size() == 16) CHECK(p.argb[0] == 0xFFFF0000 && p.argb[1] == 0x88FF0000);   // the newer archive's red
+    CHECK(!LoadMenuPicture(dir.c_str(), "OTHER", &p));
+    DeleteFileW((dir + L"Data\\a.vdf").c_str()); DeleteFileW((dir + L"Data\\b.vdf").c_str());
+    RemoveDirectoryW((dir + L"Data").c_str()); RemoveDirectoryW(dir.c_str());
+}
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    RUN(test_every_setting_is_in_the_readme);
+    RUN(test_settings_read_and_step);
+    RUN(test_changed_setting_is_written_and_nothing_else);
+    RUN(test_screen_keys_and_mouse);
+    RUN(test_wild_numbers_in_the_ini_are_limited);
+    RUN(test_failed_save_is_tried_again);
+    RUN(test_f10_does_not_open_the_window_menu);
+    RUN(test_open_screen_keeps_input_from_the_game);
+    RUN(test_no_key_is_stuck_after_the_screen_closes);
+    RUN(test_menu_art_from_an_archive);
     // first: ProbeSampleNow (later tests) reads the real camera global, which in this exe holds whatever is there,
     // and may fault the camera item 3 times (disabled) depending on memory layout
     RUN(test_model_header_reads_fake_model);

@@ -1,7 +1,7 @@
 @echo off
 rem Builds g2render.exe (64-bit) and build\test_g2render.exe into build\. Called by build.bat before its own 32-bit
 rem environment is set up. Shaders are compiled with fxc into build\r64\*.h.
-setlocal
+setlocal enabledelayedexpansion
 set ROOT=%~dp0
 call "%~dp0tools\vsenv.bat" x64 || exit /b 1
 if not exist "%ROOT%build\r64" mkdir "%ROOT%build\r64"
@@ -11,6 +11,8 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render
 fxc /nologo /T vs_5_0 /E VSClutter /O3 /Fh clutter_vs.h /Vn g_clutterVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh post_vs.h /Vn g_postVS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh post_ps.h /Vn g_postPS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh motion_vs.h /Vn g_motionVS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh motion_ps.h /Vn g_motionPS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh sky_vs.h /Vn g_skyVS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh sky_ps.h /Vn g_skyPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMap /O3 /Fh rain_map_vs.h /Vn g_rainMapVS "%ROOT%g2render\rain.hlsl" >nul || ( popd & exit /b 1 )
@@ -33,12 +35,23 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh water_ps.h /Vn g_waterPS "%ROOT%g2render
 fxc /nologo /T vs_5_0 /E VSSpray /O3 /Fh spray_vs.h /Vn g_sprayVS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSSpray /O3 /Fh spray_ps.h /Vn g_sprayPS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMap /O3 /Fh sky_map_ps.h /Vn g_skyMapPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\log.cpp"
-set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
-cl /nologo /MP /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
+set LIBS=user32.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib
+rem DLSS and FSR: built in when their headers are in third_party\ (README: Upscaling), left out otherwise
+set UP=
+if exist "%ROOT%third_party\dlss\lib\nvsdk_ngx_s.lib" (
+  set UP=/I"%ROOT%third_party\dlss\include"
+  set LIBS=!LIBS! "%ROOT%third_party\dlss\lib\nvsdk_ngx_s.lib"
+  copy /y "%ROOT%third_party\dlss\bin\*.dll" .. >nul
+) else set UP=/DG2_NO_NGX
+if exist "%ROOT%third_party\ffx\upscale\include\ffx_upscale.h" (
+  set UP=!UP! /I"%ROOT%third_party\ffx\api\include" /I"%ROOT%third_party\ffx\upscale\include" /I"%ROOT%third_party\ffx\framegeneration\include"
+  copy /y "%ROOT%third_party\ffx\bin\*.dll" .. >nul
+) else set UP=!UP! /DG2_NO_FFX
+cl /nologo /MP /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" %UP% ^
    "%ROOT%g2render\main.cpp" %SRC% /Fe:..\g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
 if errorlevel 1 ( popd & exit /b 1 )
-cl /nologo /MP /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
+cl /nologo /MP /Od /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" %UP% ^
    "%ROOT%tests\test_g2render.cpp" %SRC% /Fe:..\test_g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%
 if errorlevel 1 ( popd & exit /b 1 )
 popd

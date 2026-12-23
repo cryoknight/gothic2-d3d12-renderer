@@ -107,7 +107,7 @@ static void test_skin_vertex_layout() {
     CHECK(offsetof(SkinVertex, localNrm) == 48 && offsetof(SkinVertex, weight) == 96);
     CHECK(offsetof(SkinVertex, node) == 112 && offsetof(SkinVertex, uv) == 116);
     CHECK(sizeof(MeshRecord) == 32 && offsetof(MeshRecord, kind) == 24);
-    CHECK(G2IPC_VERSION == 17u);
+    CHECK(G2IPC_VERSION == 21u);
     CHECK(G2WorldRegionOffset((uint64_t)kG2MinBlobMB << 20) + (32ull << 20) <= (uint64_t)kG2MinBlobMB << 20);   // room for a level
     CHECK(sizeof(ModelInstance) == 976 && kG2MaxModelExtraMorphs == 3);
     CHECK(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56);
