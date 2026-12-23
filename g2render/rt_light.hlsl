@@ -21,11 +21,35 @@ float4 VSScreen(uint id : SV_VertexID) : SV_Position {
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 // rgb is added, what was there (things that shine by themselves) is multiplied with a
+Texture2D<float4> gBump : register(t7, space3);   // gbuffer.hlsli
+// How much of a light arrives: never more than all; where the plain surface faces away from it, little can be said.
+float Arrives(float has, float plain, float bump) { return saturate(has / (max(plain, 0.5 * bump) + 0.03)); }
+// The light a bump takes, from the light its plain surface has (smoothed, with its shadows): as much more or less as lamps,
+// sun, moon and the light around would give it. What the lamps can explain is theirs: indoors the sun is out there too.
+float3 OnBump(Surface s, float3 has, float3 b) {
+    float3 lamp = 0, lampBump = 0;
+    const uint list = LampsAt(s.pos), count = list & 255;
+    for (uint i = 0; i < count; ++i) {
+        const Lamp l = LampAt(LampIndex(list, i));
+        const float3 to = l.pos - s.pos;
+        const float d = length(to);
+        if (d >= l.range) continue;
+        const float3 c = l.color * Falloff(d, l.range) / max(d, 1e-3);
+        lamp += c * max(dot(s.n, to), 0); lampBump += c * max(dot(b, to), 0);
+    }
+    const float3 sky = sunCol * max(dot(s.n, sunDir), 0) + moonCol * max(dot(s.n, moonDir), 0), skyBump = sunCol * max(dot(b, sunDir), 0) + moonCol * max(dot(b, moonDir), 0);
+    const float3 around = ProbeLight(s.pos, s.n), aroundBump = ProbeLight(s.pos, b);
+    const float direct = max(Lum(has - around), 0), byLamp = Lum(lamp);
+    const float3 more = (lampBump - lamp) * Arrives(direct, byLamp, Lum(lampBump)) + (skyBump - sky) * Arrives(max(direct - byLamp - 0.02, 0), Lum(sky), Lum(skyBump));
+    return max(has + more + aroundBump - around, has * 0.25);
+}
 float4 PSCompose(float4 pos : SV_Position) : SV_Target0 {
     const uint2 px = (uint2)pos.xy;
     const Surface s = Load(px);
     if (!s.any) discard;
-    const float3 light = pow(max(gLight[px].rgb + ambient, 0), 1 / 2.2);
+    const float4 bump = gBump[px];
+    const float3 b = normalize(bump.xyz * 2 - 1), has = gLight[px].rgb;
+    const float3 light = pow(max((bump.a > 0 ? OnBump(s, has, b) : has) + ambient, 0), 1 / 2.2);
     float3 c = gAlbedo[px].rgb * light;
     if (s.shine > 0) {   // as vobs.hlsl
         const float3 v = -normalize(RayDir(pos.xy));

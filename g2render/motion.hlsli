@@ -8,6 +8,7 @@ cbuffer Motion : register(b3) {
     float cutoutBias;                  // of those with holes: as at full size, sharper ones flicker, blurred ones lose thin bars
     float treeWind;                    // how far the level's own trees sway
     float2 motionUnused;
+    float4 keyLight;                   // Phase 4C: where most light comes from outdoors; w: how much of it
 };
 float2 PixelMotion(float2 at, float4 prevClip) {
     if (prevClip.w < 0.001) return 0;

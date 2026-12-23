@@ -177,7 +177,8 @@ struct TexRingHeader {
     uint64_t pad;
 };
 
-enum G2TexFmt : uint32_t { G2TEX_BGRA8 = 0, G2TEX_BC1 = 1, G2TEX_BC2 = 2, G2TEX_BC3 = 3 };
+enum G2TexFmt : uint32_t { G2TEX_BGRA8 = 0, G2TEX_BC1 = 1, G2TEX_BC2 = 2, G2TEX_BC3 = 3,
+                           G2TEX_BC5 = 4, G2TEX_BC7 = 5 };   // these two only in the high-detail pack
 
 struct TexRecord {
     uint32_t id;                  // zCTexture*

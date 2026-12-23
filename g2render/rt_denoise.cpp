@@ -12,7 +12,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-constexpr uint32_t kTime = 1, kSpace = 3, kResult = 7;   // pass tables: over time 1, 2; over space 3..6; the picture 7
+constexpr uint32_t kTime = 1, kSpace = 3, kResult = kDenoisedTable;   // pass tables: over time 1, 2; over space 3..6; the picture 7
 ComPtr<ID3D12PipelineState> g_time, g_space;
 struct Kept { ComPtr<ID3D12Resource> light, moments, place; } g_kept[2];
 ComPtr<ID3D12Resource> g_tmp[2];

@@ -84,17 +84,21 @@ VOut VSMain(VIn i) {
     return o;
 }
 
+#include "detail.hlsli"
+#include "relief.hlsli"
 POut PSMain(VOut i) {
     Dissolve(alphaTest, i.pos.xy);
-    const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
+    const float4 t = SampleDetail(i.uv, alphaTest & 1 ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
+    const float3 plain = normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), bump = Bumped(plain, -i.toEye, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent);
+    return GOut(0, t.rgb, plain, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent, bump);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));
 #else
-    const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
+    float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
+    if (alphaTest & 4) light *= BumpShade(plain, bump, false);
 #endif
     float3 c = t.rgb * light;
     const float shine = ((alphaTest >> 8) & 255) / 255.0;

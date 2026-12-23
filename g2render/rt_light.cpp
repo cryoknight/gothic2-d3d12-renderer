@@ -85,7 +85,7 @@ SkyLight SkyLightAt(const SkyState& s) {
     return l;
 }
 
-bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion) {
+bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump) {
     g_light.Reset();
     g_w = g_h = 0;
     if (!Setup() || !ProbesTargets()) return false;
@@ -98,6 +98,8 @@ bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resourc
     Device()->CreateShaderResourceView(g_light.Get(), nullptr, RtPassSrv(0, 3));
     Device()->CreateUnorderedAccessView(g_light.Get(), nullptr, nullptr, RtPassUav(0, 0));
     DenoiseTargets(w, h, depth, normal, albedo, g_light.Get(), motion);   // without it: noisy, but there
+    ProbesShare(kDenoisedTable);
+    for (uint32_t t : {0u, kDenoisedTable}) Device()->CreateShaderResourceView(bump, nullptr, RtPassSrv(t, 7));
     g_w = w; g_h = h;
     return true;
 }
@@ -163,6 +165,8 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     const uint32_t table = Denoise(cl, c, f.viewZ, f.follows, PutCb);
     GpuStepDone(cl, STEP_SMOOTH);
     cl->SetPipelineState(g_compose.Get());
+    cl->SetGraphicsRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
+    cl->SetGraphicsRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootDescriptorTable(5, RtPassTable(table));
     cl->OMSetRenderTargets(1, &f.scene, FALSE, nullptr);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

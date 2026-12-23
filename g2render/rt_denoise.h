@@ -3,6 +3,7 @@
 #include "rt_probes.h"
 
 namespace g2r {
+constexpr uint32_t kDenoisedTable = 7;   // the pass table the picture is made with
 // The pictures it reads and makes, w x h; light: what the rays found. false: the light stays as it is.
 bool DenoiseTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* light, ID3D12Resource* motion);
 void DenoiseReset();
