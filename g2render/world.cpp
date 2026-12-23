@@ -1260,7 +1260,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     if (targets) {
         float cam[3];
         CameraOf(p, cam);
-        if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ibv.SizeInBytes / 4, g_worldSeq});
+        if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ibv.SizeInBytes / 4, g_worldSeq, WaterVertices(), WaterIndices(), WaterIndices().SizeInBytes / 4});
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
                                 (p.clearColor >> 24) / 255.0f};

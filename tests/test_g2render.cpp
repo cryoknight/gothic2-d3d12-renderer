@@ -634,13 +634,22 @@ static void test_shore_points_and_occasional_bursts() {
     find();
     CHECK(s.size() > 100 && s.size() < 130);          // 180 m of shore
     for (auto& p : s) if (!(fabsf(p.pos[2] - 533.3f) < 1 && p.dir[1] > 0.99f && p.steep < 0.2f)) { CHECK(false); break; }
-    for (auto& p : s) p.steep = 1;                      // a cliff
     const float cam[3] = {0, 200, 0}, away[3] = {0, 200, -90000};
     g2r::SprayBurst b[g2r::kMaxBursts];
+    uint32_t onBeach = 0;
+    for (int i = 0; i < 600; ++i) onBeach += g2r::ShoreBursts(s, cam, i * 0.1, b, g2r::kMaxBursts);
+    CHECK(onBeach == 0);
+    for (auto& p : s) p.steep = 1;                      // a cliff
     int most = 0, sum = 0;
     for (int i = 0; i < 600; ++i) { const int n = (int)g2r::ShoreBursts(s, cam, i * 0.1, b, g2r::kMaxBursts); sum += n; most = n > most ? n : most; }
     printf("  %zu points, %.1f bursts in the air on average, at most %d\n", s.size(), sum / 600.0, most);
-    CHECK(sum > 600 && most < 30 && g2r::ShoreBursts(s, away, 5, b, g2r::kMaxBursts) == 0);
+    CHECK(sum > 600 && most < 60 && g2r::ShoreBursts(s, away, 5, b, g2r::kMaxBursts) == 0);
+    bool together = false;                              // one wave throws spray along a stretch of shore
+    for (int i = 0; i < 600 && !together; ++i) {
+        const int n = (int)g2r::ShoreBursts(s, cam, i * 0.1, b, g2r::kMaxBursts);
+        for (int k = 0; k + 2 < n; ++k) together |= fabsf(b[k].pos[0] - b[k + 2].pos[0]) < 310 && fabsf(b[k].age - b[k + 2].age) < 0.4f;
+    }
+    CHECK(together);
     ((WaterBody*)(w.data() + h.waterBodyOffset))->kind = WATER_LAKE;
     find();
     CHECK(s.empty());

@@ -328,9 +328,9 @@ float4 PSMain(VOut i) : SV_Target {
         const float2 torn = noiseMap.SampleLevel(wrapS, i.at / (64 * 47) + time * 0.0006, 0).rg * 60 + noiseMap.SampleLevel(wrapS, i.at / (64 * 13), 0).rg * 16;
         const float2 q = i.at + grad * 14 + torn;   // no two bubbles alike
         const float lace = 1 - smoothstep(0.02, 0.42, abs(Cells(q / 23 + 0.05 * time) - 0.62)) * 0.55 - 0.45 * Noise(q / 7);
-        const float reach = 14 + 30 * Noise(i.at / 170 + time * 0.05) + 16 * sin(time * 0.9 + Noise(i.at / 320) * 9);
+        const float reach = 9 + 15 * Noise(i.at / 170 + time * 0.05) + 7 * sin(time * 0.9 + Noise(i.at / 320) * 9);
         const float edge = 1 - saturate(still / max(reach, 8));
-        foam = saturate(smoothstep(0.50, 1.10, edge * 0.72 + lace * 0.50)) * saturate(edge * 4) * foamy;
+        foam = saturate(smoothstep(0.50, 1.10, edge * 0.72 + lace * 0.50)) * saturate(edge * 3) * foamy;
         if (amp > 3) foam += smoothstep(0.62, 0.95, crest * 1.5 + 0.35 * Noise(i.at / 60)) * saturate(lace) * 0.40;
         if (amp > 3) {   // rafts of old foam, drawn out along the wind
             const float2 w = float2(dot(i.at, kWind), dot(i.at, float2(-kWind.y, kWind.x))) + float2(time * 18, 0);
@@ -351,7 +351,7 @@ float4 PSMain(VOut i) : SV_Target {
 cbuffer SprayView : register(b1) { float3 right; float pad0; float3 upv; float pad1; float3 sprayLight; float pad2; };
 struct Burst { float3 pos; float age; float2 dir; float power; float seed; };
 StructuredBuffer<Burst> bursts : register(t5);
-struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : ALPHA; float z : TEXCOORD1; };
+struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : ALPHA; float z : TEXCOORD1; float2 at : TEXCOORD2; };
 static const uint kDropsPerBurst = 40;
 SOut VSSpray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const Burst b = bursts[iid / kDropsPerBurst];
@@ -360,20 +360,22 @@ SOut VSSpray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float t = b.age - r3 * 0.22, life = 0.55 + 0.6 * r2;
     const float2 side = float2(-b.dir.y, b.dir.x);
     // up, a little back over the land, fanned out along the shore
-    const float3 vel = float3(side.x, 0, side.y) * (r1 - 0.5) * 190 + float3(b.dir.x, 0, b.dir.y) * (30 - 90 * r2) + float3(0, (120 + 230 * r0) * (0.45 + 0.75 * b.power), 0);
+    const float3 vel = float3(side.x, 0, side.y) * (r1 - 0.5) * 190 + float3(b.dir.x, 0, b.dir.y) * (30 - 90 * r2) + float3(0, (150 + 420 * r1 * r0) * (0.4 + 0.9 * b.power), 0);
     const float3 p = b.pos + float3(side.x, 0, side.y) * (r2 - 0.5) * 90 + vel * t - float3(0, 0.5 * 700 * t * t, 0);
-    const float size = (r0 < 0.6 ? 2.2 + 2 * r1 : 9 + 13 * r1) * (0.6 + 1.1 * saturate(t / life));   // drops, and mist
+    const float size = (r0 < 0.6 ? 2.4 + 2.6 * r2 : 14 + 24 * r2) * (0.6 + 1.3 * saturate(t / life));   // drops, and mist
     const float2 q = float2(vid == 1 || vid == 2 || vid == 4 ? 1 : -1, vid == 2 || vid == 4 || vid == 5 ? 1 : -1);
     SOut o;
     o.pos = t < 0 || t > life ? float4(0, 0, -1, 1) : mul(float4(p + (right * q.x + upv * q.y) * size, 1), viewProj);
     o.uv = q;
-    o.alpha = (r0 < 0.6 ? 0.55 : 0.16) * saturate(t * 12) * saturate((life - t) / (0.5 * life));
+    o.alpha = (r0 < 0.6 ? 0.80 : 0.26) * saturate(t * 12) * saturate((life - t) / (0.5 * life));
     o.z = o.pos.w;
+    o.at = r0 < 0.6 ? 0 : float2(r1, r2) * 40 + q * size / 7;   // mist is torn, drops are round
     return o;
 }
 float4 PSSpray(SOut i) : SV_Target {
     const float r = dot(i.uv, i.uv);
-    const float a = i.alpha * saturate(1 - r) * saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - i.z) / 12);
+    const float torn = i.at.x == 0 ? 1 : saturate(Noise(i.at) * 1.5 + Noise(i.at * 2.7) * 0.9 - 0.75);
+    const float a = i.alpha * torn * saturate(1 - r) * saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - i.z) / 12);
     if (a < 0.004) discard;
     return float4(Fogged(sprayLight, i.z), a);
 }

@@ -123,6 +123,11 @@ void RainMap(ID3D12GraphicsCommandList* cl, const FramePacket& p, const float ca
     cl->IASetVertexBuffers(0, 1, &w.vb);
     cl->IASetIndexBuffer(&w.ib);
     cl->DrawIndexedInstanced(w.indices, 1, 0, 0, 0);
+    if (w.waterIndices) {   // drops end on water too
+        cl->IASetVertexBuffers(0, 1, &w.waterVb);
+        cl->IASetIndexBuffer(&w.waterIb);
+        cl->DrawIndexedInstanced(w.waterIndices, 1, 0, 0, 0);
+    }
     Barrier(cl, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
 

@@ -242,13 +242,16 @@ uint32_t ShoreBursts(const std::vector<ShorePoint>& shore, const float cam[3], d
     for (const ShorePoint& s : shore) {
         const float dx = s.pos[0] - cam[0], dy = s.pos[1] - cam[1], dz = s.pos[2] - cam[2];
         if (dx * dx + dy * dy + dz * dz > kSprayReach * kSprayReach) continue;
-        const double turn = time / (7 + 10 * s.seed) + s.seed * 53;
+        // one wave hits some metres of shore, running along them
+        const uint32_t part = (uint32_t)(int)floorf(s.pos[0] / 700) * 0x8da6b343u ^ (uint32_t)(int)floorf(s.pos[2] / 700) * 0xd8163841u;
+        const float own = Hash01(part), every = 7 + 10 * own;
+        const double turn = (time - 0.35 * s.seed) / every + own * 53;
         const uint32_t round = (uint32_t)turn;
-        const float age = (float)((turn - floor(turn)) * (7 + 10 * s.seed));
-        const float luck = Hash01(round * 7919u + (uint32_t)(s.seed * 1e6f));
-        const float power = (0.25f + 0.75f * s.steep) * luck;   // most waves only wash up, few throw water
+        const float age = (float)((turn - floor(turn)) * every);
+        const float luck = Hash01(round * 7919u + part) * (0.8f + 0.2f * s.seed);
+        const float power = std::min(std::max((s.steep - 0.4f) / 0.4f, 0.0f), 1.0f) * luck;   // on a beach they only wash up
         if (age > 1.5f || power < 0.33f) continue;
-        out[n++] = {{s.pos[0], s.pos[1], s.pos[2]}, age, {s.dir[0], s.dir[1]}, power, luck};
+        out[n++] = {{s.pos[0], s.pos[1], s.pos[2]}, age, {s.dir[0], s.dir[1]}, power, Hash01(round * 31u + (uint32_t)(s.seed * 1e6f))};
         if (n == max) break;
     }
     return n;
