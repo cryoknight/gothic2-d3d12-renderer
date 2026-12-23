@@ -48,7 +48,7 @@ ModelDrawStats WorldFrameModelDrawStats(bool reset);
 // Phase 1E census: 3D draws the game still makes while g2render's world is on screen (composited frames only).
 enum class GameDraw { Model, Object, ObjectBlend, World, WorldBlend, Other3D, Count };
 struct GameDrawStats { uint32_t count[(int)GameDraw::Count]; };
-void WorldFrameNoteGameDraw(GameDraw kind);
+bool WorldFrameNoteGameDraw(GameDraw kind);   // true: it counted (a composited frame)
 GameDrawStats WorldFrameGameDrawStats(bool reset);
 bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends);   // surface: the bound texture's
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);

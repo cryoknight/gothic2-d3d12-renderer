@@ -1,4 +1,5 @@
 #include "world_frame.h"
+#include "probe1e.h"
 #include "render_link.h"
 #include "rd/renderer.h"
 #include "world_light.h"
@@ -229,9 +230,11 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
 
 static ModelDrawStats g_modelDraws = {};
 static GameDrawStats g_gameDraws = {};
-void WorldFrameNoteGameDraw(GameDraw kind) {
-    if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return;
-    if (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited)) ++g_gameDraws.count[(int)kind];
+bool WorldFrameNoteGameDraw(GameDraw kind) {
+    if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return false;
+    if (g_frame != Frame::Composited && !(g_afterWorldBsp && g_lastComposited)) return false;
+    ++g_gameDraws.count[(int)kind];
+    return true;
 }
 GameDrawStats WorldFrameGameDrawStats(bool reset) {
     const GameDrawStats s = g_gameDraws;
@@ -273,6 +276,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
             Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "
                 "world %u, see-through world %u, other 3D (sky, particles, effects) %u",
                 gs.count[0], gs.count[1], gs.count[2], gs.count[3], gs.count[4], gs.count[5]);
+            CensusReport();
         }
         g_modelSum = 0;
         g_modelMax = 0;

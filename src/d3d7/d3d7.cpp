@@ -1,4 +1,6 @@
 #define NOMINMAX
+#include "../world_dump.h"
+#include "../crash_log.h"
 #include "draw_origin.h"
 #include "world_frame.h"
 #include "world_light.h"
@@ -664,10 +666,29 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) {   // Phase 1E census: a 3D draw the stream still makes
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
-        WorldFrameNoteGameDraw(CurrentModel() ? GameDraw::Model
-                               : CurrentStaticVisual() ? (blends ? GameDraw::ObjectBlend : GameDraw::Object)
-                               : (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp ? (blends ? GameDraw::WorldBlend : GameDraw::World)
-                               : GameDraw::Other3D);
+        const GameDraw kind = CurrentModel() ? GameDraw::Model
+                              : CurrentStaticVisual() ? (blends ? GameDraw::ObjectBlend : GameDraw::Object)
+                              : (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp ? (blends ? GameDraw::WorldBlend : GameDraw::World)
+                              : GameDraw::Other3D;
+        if (WorldFrameNoteGameDraw(kind) && Probe1EEnabled()) {
+            char name[96] = {};
+            if (CurrentModel()) snprintf(name, sizeof(name), "%s", ModelFrameName(CurrentModel()));
+            else if (CurrentStaticVisual()) ReadZString((const uint8_t*)CurrentStaticVisual() + 0x10, name, sizeof(name));
+            CensusDraw cd = {kind == GameDraw::Model ? "model" : CurrentStaticVisual() ? "object"
+                             : kind == GameDraw::Other3D ? "other" : "world", name, (uint32_t)fvf, (uint32_t)pt, nv,
+                             blends ? rs[D3DRENDERSTATE_SRCBLEND] : 0, blends ? rs[D3DRENDERSTATE_DESTBLEND] : 0,
+                             rs[D3DRENDERSTATE_ZWRITEENABLE], (uint32_t)CurrentDrawPhase(), 0, 0, material.diffuse.a};
+            if (tex[0]) {
+                DDSURFACEDESC2 sd = {};
+                sd.dwSize = sizeof(sd);
+                if (SUCCEEDED(tex[0]->S7()->GetSurfaceDesc(&sd))) { cd.texW = sd.dwWidth; cd.texH = sd.dwHeight; }
+            }
+            if (CensusNote(cd)) {
+                char what[200];
+                snprintf(what, sizeof(what), "census draw %s %s fvf %X blend %u/%u tex %ux%u", cd.kind, name, cd.fvf, cd.srcBlend, cd.dstBlend, cd.texW, cd.texH);
+                LogGameCallers(what);
+            }
+        }
     }
     FvfLayout l;
     if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }

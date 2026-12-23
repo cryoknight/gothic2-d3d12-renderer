@@ -1,3 +1,6 @@
+#include <vector>
+#include <map>
+#include <algorithm>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <math.h>
@@ -95,4 +98,35 @@ void Probe1EModelKept(const void* model, const char* modelName, const void* surf
     if (!Line(key)) return;
     Log("probe1e: kept model draw %s model %p surface %p fvf %X verts %u world-identity %d", modelName ? modelName : "?",
         model, surface, fvf, nv, identityWorld ? 1 : 0);
+}
+
+namespace {
+constexpr size_t kCensusMax = 300;
+std::map<std::string, uint32_t> g_census;       // signature -> draws since the last report
+std::string CensusKey(const CensusDraw& d) {
+    char k[256];
+    snprintf(k, sizeof(k), "%s %s fvf %X prim %u blend %u/%u zwrite %u phase %u tex %ux%u%s", d.kind, d.name ? d.name : "",
+             d.fvf, d.prim, d.srcBlend, d.dstBlend, d.zwrite, d.phase, d.texW, d.texH, d.alpha < 0.999f ? " faded" : "");
+    return k;
+}
+}  // namespace
+bool CensusNote(const CensusDraw& d) {
+    const std::string k = CensusKey(d);
+    auto it = g_census.find(k);
+    if (it != g_census.end()) { ++it->second; return false; }
+    if (g_census.size() >= kCensusMax) return false;
+    g_census[k] = 1;
+    Log("census: new: %s (first: %u vertices, alpha %.2f)", k.c_str(), d.nv, d.alpha);
+    return true;
+}
+uint32_t CensusCount(const CensusDraw& d) {
+    auto it = g_census.find(CensusKey(d));
+    return it == g_census.end() ? 0 : it->second;
+}
+void CensusReport() {
+    std::vector<std::pair<uint32_t, const std::string*>> v;
+    for (auto& kv : g_census) if (kv.second) v.push_back({kv.second, &kv.first});
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = 0; i < v.size() && i < 40; ++i) Log("census: %7u %s", v[i].first, v[i].second->c_str());
+    for (auto& kv : g_census) kv.second = 0;
 }

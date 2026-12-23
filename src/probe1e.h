@@ -12,3 +12,18 @@ void Probe1EStaticDraw(const void* vob, const void* visual, uint32_t fvf, const 
 // A model draw the game still draws (not dropped): which textures (heads, hair) stay with the game.
 void Probe1EModelKept(const void* model, const char* modelName, const void* surface, uint32_t fvf, uint32_t nv,
                       bool identityWorld);
+
+// What the game still draws in 3D, by kind ([Debug] Probe1E=1): each distinct signature logs once with the engine
+// functions that issued it, and CensusReport (every 3600 frames) logs the counts, most frequent first, and resets them.
+struct CensusDraw {
+    const char* kind;                  // "model", "object", "world", "other"
+    const char* name;                  // model or visual name, "" when none
+    uint32_t fvf, prim, nv;
+    uint32_t srcBlend, dstBlend;       // 0, 0: no blending
+    uint32_t zwrite, phase;            // DrawPhase
+    uint32_t texW, texH;               // bound texture's size (0: untextured)
+    float alpha;                       // material diffuse alpha (a fading object: below 1)
+};
+bool CensusNote(const CensusDraw& d);  // true: first time this signature is seen
+uint32_t CensusCount(const CensusDraw& d);
+void CensusReport();

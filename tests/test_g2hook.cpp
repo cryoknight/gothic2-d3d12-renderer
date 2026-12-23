@@ -34,6 +34,7 @@
 #include "vob_probe.h"
 #include "vob_mesh.h"
 #include "vob_frame.h"
+#include "probe1e.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -1502,6 +1503,17 @@ static void test_material_water_info_reads_fake_material() {
     CHECK(w.waveSpeed == 1.5f && w.waveMaxAmp == 30.0f && w.waveGrid == 100.0f);
     CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
     CHECK(!ReadMaterialWaterInfo(nullptr, &w));
+}
+static void test_census_groups_draws_by_signature() {
+    CensusDraw a = {"object", "WEB.3DS", 0x112, 4, 30, 5, 6, 0, 2, 128, 128, 1.0f}, faded = a;
+    faded.alpha = 0.4f;
+    CHECK(CensusNote(a));
+    CHECK(!CensusNote(a));
+    a.nv = 99;                       // the vertex count is not part of the signature
+    CHECK(!CensusNote(a) && CensusCount(a) == 3);
+    CHECK(CensusNote(faded) && CensusCount(faded) == 1);
+    CensusReport();
+    CHECK(CensusCount(a) == 0 && !CensusNote(a) && CensusCount(a) == 1);   // counted again, not "new" again
 }
 static void test_vob_wind_reads_fake_vob() {
     alignas(4) uint8_t vob[0x120] = {};
@@ -3083,6 +3095,7 @@ int main() {
     // and may fault the camera item 3 times (disabled) depending on memory layout
     RUN(test_model_header_reads_fake_model);
     RUN(test_faded_vob_left_to_stream);
+    RUN(test_census_groups_draws_by_signature);
     RUN(test_vob_wind_reads_fake_vob);
     RUN(test_identity_draw_becomes_wind_instance);
     RUN(test_identity_draw_without_vob_world_left_to_stream);
