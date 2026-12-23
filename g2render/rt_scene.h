@@ -50,7 +50,13 @@ bool RtBuild();
 void RtNone();                        // this frame has no rays
 D3D12_GPU_VIRTUAL_ADDRESS RtTlas();
 D3D12_GPU_VIRTUAL_ADDRESS RtGeometryTable();
-ID3D12RootSignature* RtRoot();        // b0; t0, t1; the texture and buffer tables; u0
+ID3D12RootSignature* RtRoot();        // 0 b0; 1 t0 scene; 2 t1 table; 3 textures and buffers; 4 u0; 5 a pass's own 16 textures and 8 targets; 6 t2
+ID3D12DescriptorHeap* RtHeap();
+const float* RtCamera();              // position, alpha reference at [7], dirX at [4], dirY at [8], dir0 at [12]
+constexpr uint32_t kRtPasses = 16;    // tables of 24: t0..t15 in space 3, u0..u7 in space 1
+D3D12_CPU_DESCRIPTOR_HANDLE RtPassSrv(uint32_t pass, uint32_t i);
+D3D12_CPU_DESCRIPTOR_HANDLE RtPassUav(uint32_t pass, uint32_t i);
+D3D12_GPU_DESCRIPTOR_HANDLE RtPassTable(uint32_t pass);
 
 void WantRays(bool on);               // tests: without the ray-traced light (world.cpp)
 struct RtHit { float t; uint32_t mask, geometry, prim; };   // t: view-space z, negative: nothing hit

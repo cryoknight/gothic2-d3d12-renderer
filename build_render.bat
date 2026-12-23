@@ -40,9 +40,12 @@ fxc /nologo /T ps_5_0 /E PSMain /DGBUFFER /O3 /Fh world_g_ps.h /Vn g_worldGPS "%
 fxc /nologo /T vs_5_0 /E VSClutter /DGBUFFER /O3 /Fh clutter_g_vs.h /Vn g_clutterGVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /DGBUFFER /O3 /Fh vobs_g_ps.h /Vn g_vobGPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /DGBUFFER /DKIND=3 /O3 /Fh models_g_ps.h /Vn g_modelGPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
+dxc /nologo /T cs_6_5 /E CSDirect /O3 /Fh rt_direct_cs.h /Vn g_rtDirectCS "%ROOT%g2render\rt_light.hlsl" >nul || ( popd & exit /b 1 )
+dxc /nologo /T vs_6_5 /E VSScreen /O3 /Fh rt_screen_vs.h /Vn g_rtScreenVS "%ROOT%g2render\rt_light.hlsl" >nul || ( popd & exit /b 1 )
+dxc /nologo /T ps_6_5 /E PSCompose /O3 /Fh rt_compose_ps.h /Vn g_rtComposePS "%ROOT%g2render\rt_light.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_debug_cs.h /Vn g_rtDebugCS "%ROOT%g2render\rt_debug.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_skin_cs.h /Vn g_rtSkinCS "%ROOT%g2render\rt_skin.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\rt_light.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib
 rem DLSS and FSR: built in when their headers are in third_party\ (README: Upscaling), left out otherwise
 set UP=

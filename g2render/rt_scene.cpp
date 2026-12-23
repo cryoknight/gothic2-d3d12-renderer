@@ -18,6 +18,7 @@ constexpr uint32_t kSlots = 3;                      // frames on their way (worl
 constexpr uint32_t kMaxInstances = 8192, kMaxGeometry = 65536, kMaxMoved = 600000;   // moved: character vertices a frame
 constexpr uint64_t kScratch = 32ull << 20, kBlock = 16ull << 20, kCharacters = 64ull << 20;
 constexpr uint32_t kWait = 60;                      // frames an object waits for its textures
+constexpr uint32_t kPassSlots = 24, kPassAt = kRtSlots - kRtPasses * kPassSlots;
 constexpr uint32_t kFirstMeshSlot = 1;              // 0: the moved character vertices
 
 struct GeoGpu { uint32_t vb, ib, vbByte, ibByte, tex, stride, flags, pad; };
@@ -92,7 +93,7 @@ uint32_t SlotOfBuffer(ID3D12Resource* r) {          // its raw view, relative to
     if (it != g_slotOf.end()) return it->second;
     uint32_t s;
     if (!g_freeSlots.empty()) { s = g_freeSlots.back(); g_freeSlots.pop_back(); }
-    else if (g_nextSlot < kRtSlots) s = g_nextSlot++;
+    else if (g_nextSlot < kPassAt) s = g_nextSlot++;
     else return UINT32_MAX;
     D3D12_SHADER_RESOURCE_VIEW_DESC v = {DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     v.Buffer = {0, (UINT)(r->GetDesc().Width / 4), 0, D3D12_BUFFER_SRV_FLAG_RAW};
@@ -264,18 +265,23 @@ bool RtSetup(ID3D12DescriptorHeap* heap, uint32_t texSlots) {
     };
     {
         const D3D12_DESCRIPTOR_RANGE r[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0}};
-        D3D12_ROOT_PARAMETER p[5] = {};
+        const D3D12_DESCRIPTOR_RANGE own[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 16, 0, 3, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 8, 0, 1, 16}};
+        D3D12_ROOT_PARAMETER p[7] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         p[2].Descriptor.ShaderRegister = 1;
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[3].DescriptorTable = {2, r};
         p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[5].DescriptorTable = {2, own};
+        p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[6].Descriptor.ShaderRegister = 2;
         D3D12_STATIC_SAMPLER_DESC s = {};
         s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         s.MaxLOD = D3D12_FLOAT32_MAX;
-        if (!root({5, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE}, &g_root)) return Fail("root signature failed");
+        if (!root({7, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE}, &g_root)) return Fail("root signature failed");
     }
     {
         D3D12_ROOT_PARAMETER p[5] = {};
@@ -486,6 +492,19 @@ void RtNone() { g_ready = 0; }
 D3D12_GPU_VIRTUAL_ADDRESS RtTlas() { return g_ready; }
 D3D12_GPU_VIRTUAL_ADDRESS RtGeometryTable() { return g_table ? g_table->GetGPUVirtualAddress() + (uint64_t)sizeof(GeoGpu) * kMaxGeometry * g_slot : 0; }
 ID3D12RootSignature* RtRoot() { return g_root.Get(); }
+ID3D12DescriptorHeap* RtHeap() { return g_heap; }
+const float* RtCamera() { return g_camera; }
+D3D12_CPU_DESCRIPTOR_HANDLE RtPassSrv(uint32_t pass, uint32_t i) {
+    auto h = g_heap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += (SIZE_T)(g_base + kPassAt + pass * kPassSlots + i) * g_inc;
+    return h;
+}
+D3D12_CPU_DESCRIPTOR_HANDLE RtPassUav(uint32_t pass, uint32_t i) { return RtPassSrv(pass, 16 + i); }
+D3D12_GPU_DESCRIPTOR_HANDLE RtPassTable(uint32_t pass) {
+    auto h = g_heap->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += (UINT64)(g_base + kPassAt + pass * kPassSlots) * g_inc;
+    return h;
+}
 
 bool ReadBackRays(uint32_t n, RtHit* out) {
     if (!g_ready || !n) return false;

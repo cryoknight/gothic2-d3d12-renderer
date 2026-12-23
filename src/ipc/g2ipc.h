@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 21u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 22u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -98,6 +98,8 @@ struct FramePacket {
     uint32_t upscale;             // G2Upscale(): DLSS or FSR; its quality then sets the size, renderScale is not used
     uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
     float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
+    uint32_t rays;                // Phase 3: 1 = ray-traced light instead of the baked one, where the card can (0: the present light)
+    uint32_t reserved;
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -377,6 +379,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320 + 40 + 128, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

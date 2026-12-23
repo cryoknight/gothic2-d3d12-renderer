@@ -34,6 +34,7 @@
 #include "lights.h"
 #include "water.h"
 #include "rt_scene.h"
+#include "rt_light.h"
 #include "models.h"
 #include "sky_map_ps.h"
 #include "sky_vs.h"
@@ -741,9 +742,10 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_solidMotion.Get(), nullptr, Rtv(6));
     Device()->CreateRenderTargetView(g_reactive.Get(), nullptr, Rtv(7));
     Device()->CreateRenderTargetView(g_motionRT.Get(), nullptr, Rtv(8));
-    if (g_psoG && RtAvailable() && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
+    if (g_psoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
         Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
         Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
+        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get())) g_gAlbedo.Reset();
     } else g_gAlbedo.Reset();
     const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
     Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -899,6 +901,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     Submit();
     WaitIdle();
     RtNewLevel();
+    RtLightNewLevel();
     // the GPU is idle: meshes of other worlds go, then textures neither this world nor its meshes use
     for (auto it = g_meshes.begin(); it != g_meshes.end();) it = it->second.worldSeq == h.worldSeq ? std::next(it) : g_meshes.erase(it);
     std::unordered_set<uint32_t> used;
@@ -1570,7 +1573,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
             g_models.in.clear();
             if (modelSlot && p.modelCount) CopyModels(p, modelSlot);
-            g_gbuffer = g_rays && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
+            g_gbuffer = (g_rays || p.rays) && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
             if (g_gbuffer) {
                 const D3D12_CPU_DESCRIPTOR_HANDLE all[5] = {rtv[0], rtv[1], rtv[2], Rtv(9), Rtv(10)};
                 cl->ClearRenderTargetView(all[3], zero, 0, nullptr);
@@ -1649,7 +1652,16 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
-            if (g_gbuffer) cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
+            if (g_gbuffer) {   // Phase 3: the light by rays, then the picture
+                const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                ID3D12Resource* const in[3] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get()};
+                for (ID3D12Resource* r : in) Barrier(r, rt, sr);
+                RtFrame rf = {&p, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp, {jitterNdc[0], jitterNdc[1]}, {}, roomFog, rtv[0], g_fi};
+                memcpy(rf.fogColor, c.fogColor, sizeof(rf.fogColor));
+                RtLightDraw(cl, rf);
+                for (ID3D12Resource* r : in) Barrier(r, sr, rt);
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
+            }
             if (p.sky.on) {
                 DrawSky(cl, p, c, jitterNdc);
             }
@@ -1763,6 +1775,27 @@ static float Half(uint16_t h) {
     const int e = (h >> 10) & 31, m = h & 1023;
     const float v = e ? ldexpf((float)(1024 + m), e - 25) : ldexpf((float)m, -24);
     return h & 0x8000 ? -v : v;
+}
+bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3]) {
+    ID3D12Resource* const src = RtDirectLight();
+    if (!g_gbuffer || !src || x >= g_rw || y >= g_rh) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    const D3D12_RESOURCE_STATES sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Barrier(src, sr, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION s = {src, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    d.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, 1, 256};
+    const D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+    cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+    Barrier(src, D3D12_RESOURCE_STATE_COPY_SOURCE, sr);
+    Submit();
+    WaitIdle();
+    uint16_t* q = nullptr;
+    rb->Map(0, nullptr, (void**)&q);
+    for (int i = 0; i < 3; ++i) rgb[i] = Half(q[i]);
+    rb->Unmap(0, nullptr);
+    return true;
 }
 bool ReadBackGBuffer(uint32_t x, uint32_t y, uint32_t* albedo, float normal[3]) {
     if (!g_gbuffer || !g_gAlbedo || x >= g_rw || y >= g_rh) return false;
@@ -1885,6 +1918,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
+    RtLightReset();
     RtReset();
     FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();

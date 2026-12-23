@@ -8,6 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include <vector>
+#include <array>
 #include "lights.h"
 #include "water.h"
 #include "ipc/g2ipc.h"
@@ -1341,6 +1342,106 @@ static void test_gbuffer_marks_grass() {
     CHECK(grass > 4 && !wrong);
     g2r::WantRays(false);
 }
+static FramePacket Next(FramePacket p);
+// Phase 3: a grey wall at depth 90 that fills the picture
+static std::vector<uint8_t> WallWorld(uint32_t seq, uint32_t baked) {
+    auto w = MakeWorld(seq, 90, baked, 0);
+    WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
+    const float at[3][3] = {{-900, -300, 90}, {0, 900, 90}, {900, -300, 90}};
+    for (int i = 0; i < 3; ++i) memcpy(v[i].pos, at[i], 12);
+    return w;
+}
+struct Lit { float r = 0, g = 0, b = 0; };
+static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48) {
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
+    p.lightCount = count;
+    p.rays = 1;
+    std::vector<Lit> sum(px.size());
+    for (int f = 0; f < frames; ++f) {
+        CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
+        for (size_t i = 0; i < px.size(); ++i) {
+            float c[3] = {};
+            CHECK(g2r::ReadBackLight(px[i][0], px[i][1], c));
+            sum[i].r += c[0] / frames; sum[i].g += c[1] / frames; sum[i].b += c[2] / frames;
+        }
+    }
+    return sum;
+}
+static void test_wall_shadows_the_lamp() {
+    if (!g2r::RtAvailable()) return;
+    auto w = WallWorld(420, 0xFF101010);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0xA020, 420, 0);
+    VobInstance in = InstanceAt(0xA020, 45, 0);
+    in.world[0] = in.world[5] = 0.2f;                       // 20 cm wide: its shadow falls on x 40..80, y -20..20
+    WorldLight lamp = {{-60, 0, 0}, 600, {1, 0.7f, 0.4f}, 7};
+    const auto l = LightAt(VobPacket(420, 1), &in, &lamp, 1, {{53, 32}, {53, 14}});
+    printf("  in the shadow %.3f, beside it %.3f %.3f %.3f\n", l[0].r, l[1].r, l[1].g, l[1].b);
+    CHECK(l[1].r > 0.05f && l[1].r > l[1].g && l[1].g > l[1].b);
+    CHECK(l[0].r < 0.02f * l[1].r);
+    lamp.pos[2] = 100;                                      // behind the wall
+    const auto dark = LightAt(VobPacket(420, 0), nullptr, &lamp, 1, {{53, 14}}, 8);
+    CHECK(dark[0].r == 0);
+    uint32_t lit = 0, unlit = 0; float d;                  // and the picture shows it
+    lamp.pos[2] = 0;
+    LightAt(VobPacket(420, 1), &in, &lamp, 1, {{53, 14}}, 4);
+    CHECK(g2r::ReadBack(53, 14, &lit, &d) && g2r::ReadBack(53, 32, &unlit, &d));
+    printf("  picture: %08X in the light, %08X in the shadow\n", lit, unlit);
+    CHECK(Ch(lit, 0) > Ch(unlit, 0) + 20);
+}
+static int SunEdge(uint32_t seq, float occluderZ) {        // pixels of the shadow's edge that are neither dark nor bright
+    FramePacket p = Packet(128, 128, seq);
+    IdentityLut(p);
+    p.instanceCount = 1;
+    p.sky = SkyAt(12);
+    const float s[3] = {-0.6f, 0.5f, -0.6245f}, t = (occluderZ - 90) / s[2];   // from the left: the blocker is not in front of its shadow
+    memcpy(p.sky.sunDir, s, 12);
+    VobInstance in = InstanceAt(0xA021, occluderZ, 0);
+    in.world[12] = t * s[0] - 50; in.world[13] = t * s[1];
+    std::vector<std::array<int, 2>> px;
+    for (int x = 40; x < 100; ++x) px.push_back({x, 64});
+    const auto l = LightAt(p, &in, nullptr, 0, px);
+    float hi = 0; int n = 0;
+    for (auto& c : l) hi = fmaxf(hi, c.r);
+    for (auto& c : l) n += c.r > 0.05f * hi && c.r < 0.95f * hi;
+    CHECK(hi > 0.3f && l[0].r < 0.05f * hi && l[59].r > 0.95f * hi);
+    return n;
+}
+static void test_sun_shadow_edge_softens_with_distance() {
+    if (!g2r::RtAvailable()) return;
+    static std::vector<Targets> keep;
+    keep.push_back(MakeTargets(421, 128, 128));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 421, 128, 128));
+    auto w = WallWorld(421, 0xFF101010);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0xA021, 421, 0);
+    const int nearEdge = SunEdge(421, 60), farEdge = SunEdge(421, -900);
+    printf("  soft pixels: %d behind something near, %d far\n", nearEdge, farEdge);
+    CHECK(nearEdge <= 3 && farEdge >= 8 && farEdge <= 40);
+    keep.push_back(MakeTargets(422, 64, 64));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 422, 64, 64));
+}
+static void test_baked_light_has_no_effect_with_ray_tracing() {
+    if (!g2r::RtAvailable()) return;
+    uint32_t c[2][2] = {}; float d;
+    for (int i = 0; i < 2; ++i) {
+        auto w = WallWorld(423 + i, i ? 0xFFFFFFFF : 0xFF101010);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = VobPacket(423 + i, 0);
+        p.exposure = 0.6f;
+        p.sky = SkyAt(14);
+        const float s[3] = {0.3f, 0.5f, -0.812404f};
+        memcpy(p.sky.sunDir, s, 12);
+        CHECK(g2r::RenderFrame(p) && g2r::ReadBack(32, 40, &c[i][0], &d));       // the baked light
+        p.rays = 1;
+        CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(32, 40, &c[i][1], &d));
+    }
+    printf("  baked dark/bright: %08X %08X, traced: %08X %08X\n", c[0][0], c[1][0], c[0][1], c[1][1]);
+    CHECK(Ch(c[1][0], 0) > Ch(c[0][0], 0) + 100);
+    for (int k = 0; k < 3; ++k) CHECK(Near(Ch(c[0][1], k), Ch(c[1][1], k), 2));
+    CHECK(Ch(c[0][1], 0) > 120 && Ch(c[0][1], 0) < 250);
+}
 static void test_ray_passes_through_a_hole() {
     if (!g2r::RtAvailable()) return;
     g2r::WantRays(true);
@@ -2310,6 +2411,9 @@ int main(int argc, char** argv) {
     RUN(test_ray_passes_through_a_hole);
     RUN(test_gbuffer_holds_texture_and_normal);
     RUN(test_gbuffer_marks_grass);
+    RUN(test_wall_shadows_the_lamp);
+    RUN(test_sun_shadow_edge_softens_with_distance);
+    RUN(test_baked_light_has_no_effect_with_ray_tracing);
     RUN(test_ray_scene_follows_a_level_change);
     RUN(test_swaying_leaf_motion);
     RUN(test_water_moves_as_its_surface);

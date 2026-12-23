@@ -1,0 +1,140 @@
+// Phase 3: constants and helpers of the ray-traced light. All light here is linear: 1 leaves a texture as it is.
+cbuffer RtLight : register(b0) {
+    float3 cam; uint frame;
+    float3 dirX; float alphaRef;
+    float3 dirY; float skyOn;
+    float3 dir0; float roomFog;
+    float4 viewport;                 // x, y, w, h of the drawn picture
+    float2 jitterNdc; float2 depthToZ;
+    float3 sunDir; float discSize;   // tangent of the sun's radius
+    float3 sunCol; float shineOn;
+    float3 moonDir; float pad1;
+    float3 moonCol; float pad2;
+    float3 ambient; float pad3;
+    float4 fogColor;                 // a: on
+    float2 fogRange; uint2 size;
+};
+#include "rt_common.hlsli"
+ByteAddressBuffer lightGrid : register(t2);   // lights.h
+Texture2D<float> gDepth : register(t0, space3);
+Texture2D<float4> gNormal : register(t1, space3);
+Texture2D<float4> gAlbedo : register(t2, space3);
+Texture2D<float4> gLight : register(t3, space3);
+RWTexture2D<float4> outLight : register(u0, space1);
+
+#define KIND_SOLID 0
+#define KIND_LEAF 1
+#define KIND_GRASS 2
+#define KIND_CHARACTER 3
+struct Surface { float3 pos, n; float z; uint kind; bool room; float shine; bool any; };
+
+float3 RayDir(float2 px) {
+    const float2 ndc = (px - viewport.xy) / viewport.zw * float2(2, -2) + float2(-1, 1) - jitterNdc;
+    return dir0 + ndc.x * dirX + ndc.y * dirY;
+}
+Surface Load(uint2 px) {
+    Surface s = (Surface)0;
+    const float d = gDepth[px];
+    if (d >= 1) return s;
+    s.any = true;
+    s.z = depthToZ.y / (d - depthToZ.x);
+    s.pos = cam + RayDir(px + 0.5) * s.z;
+    s.n = normalize(gNormal[px].xyz * 2 - 1);
+    const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
+    s.kind = f & 3; s.room = (f & 4) != 0; s.shine = (f >> 3) / 31.0;
+    return s;
+}
+uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return (w >> 22) ^ w; }
+struct Rng { uint s; };
+float Next(inout Rng r) { r.s = Hash(r.s); return (r.s >> 8) / 16777216.0; }
+Rng Seed(uint2 px, uint f) { Rng r; r.s = Hash(px.x + Hash(px.y + Hash(f))); return r; }
+float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float2 Disc(inout Rng r) { const float a = 6.2831853 * Next(r), q = sqrt(Next(r)); return q * float2(cos(a), sin(a)); }
+void Basis(float3 n, out float3 a, out float3 b) {
+    a = normalize(abs(n.y) < 0.9 ? cross(n, float3(0, 1, 0)) : cross(n, float3(1, 0, 0)));
+    b = cross(n, a);
+}
+
+// How much of the light from l a surface takes. Leaves let some through; grass stands in all directions.
+float Takes(float3 n, uint kind, float3 l) {
+    const float d = dot(n, l);
+    if (kind == KIND_LEAF) return max(d, 0) + 0.4 * max(-d, 0);
+    if (kind == KIND_GRASS) return max(0.25 + 0.75 * d, 0);
+    return max(d, 0);
+}
+// Where a ray from the surface starts. Trees are still in the ray scene and sway in the picture: leaves need more room.
+float3 Leave(Surface s, float3 l) {
+    const float b = 1.0 + 0.0015 * s.z;
+    if (s.kind == KIND_LEAF) return s.pos + l * (12 + b);
+    return s.pos + s.n * (s.kind == KIND_CHARACTER ? 1.5 + b : b) + l * 0.5 * b;
+}
+bool Blocked(float3 from, float3 dir, float dist, uint mask) {
+    if (dist <= 0) return false;
+    RayDesc r;
+    r.Origin = from; r.Direction = dir; r.TMin = 0; r.TMax = dist;
+    return RtTrace(r, mask, alphaRef, true).t >= 0;
+}
+
+struct Lamp { float3 pos; float range; float3 color; };
+static const uint kLightCells = 64, kLightAt = 4 + kLightCells * kLightCells, kLightListAt = kLightAt + 512 * 8;
+Lamp LampAt(uint i) {
+    const uint at = (kLightAt + i * 8) * 4;
+    const float4 pr = asfloat(lightGrid.Load4(at));
+    Lamp l; l.pos = pr.xyz; l.range = pr.w; l.color = asfloat(lightGrid.Load3(at + 16));
+    return l;
+}
+// The lamps that may reach a place: first index into the list << 8 | how many
+uint LampsAt(float3 p) {
+    const uint4 head = lightGrid.Load4(0);
+    if (head.w == 0) return 0;
+    const int2 cell = (int2)floor((p.xz - asfloat(head.xy)) / asfloat(head.z));
+    if (any(cell < 0) || any(cell >= (int)kLightCells)) return 0;
+    return lightGrid.Load((4 + cell.y * kLightCells + cell.x) * 4);
+}
+uint LampIndex(uint list, uint i) { return lightGrid.Load((kLightListAt + (list >> 8) + i) * 4); }
+// Strong close by, exactly 0 at the range, no step anywhere
+float Falloff(float d, float range) {
+    const float x = saturate(d / range), w = 1 - x * x;
+    return w * w * (1 + 0.0) / (1 + 10 * x * x);
+}
+// One lamp chosen by how much light it would give, its shadow traced: right on average.
+float3 LampLight(Surface s, inout Rng rng) {
+    const uint list = LampsAt(s.pos), count = list & 255;
+    float sum = 0;
+    float3 best = 0;
+    Lamp chosen = (Lamp)0;
+    for (uint i = 0; i < count; ++i) {
+        const Lamp l = LampAt(LampIndex(list, i));
+        const float3 to = l.pos - s.pos;
+        const float d = length(to);
+        if (d >= l.range) continue;
+        const float3 c = l.color * Falloff(d, l.range) * Takes(s.n, s.kind, to / max(d, 1e-3));
+        const float w = Lum(c);
+        if (w <= 0) continue;
+        sum += w;
+        if (Next(rng) * sum < w) { best = c / w; chosen = l; }
+    }
+    if (sum <= 0) return 0;
+    float3 a, b;
+    const float3 mid = normalize(chosen.pos - s.pos);
+    Basis(mid, a, b);
+    const float2 q = Disc(rng) * 8;                       // a flame is about this wide (cm)
+    const float3 to = chosen.pos + a * q.x + b * q.y - s.pos, dir = normalize(to), from = Leave(s, dir);
+    const float d = dot(chosen.pos + a * q.x + b * q.y - from, dir);
+    if (Blocked(from, dir, d - 2, 1) || Blocked(from, dir, d - 35, 6)) return 0;   // its own fixture does not shade a lamp
+    return best * sum;
+}
+// Sun or moon, whichever chance picks by strength
+float3 SkyLamp(Surface s, inout Rng rng) {
+    const float3 sun = sunCol * Takes(s.n, s.kind, sunDir), moon = moonCol * Takes(s.n, s.kind, moonDir);
+    const float ws = Lum(sun), wm = Lum(moon);
+    if (ws + wm <= 0) return 0;
+    const bool pick = Next(rng) * (ws + wm) < ws;
+    float3 a, b;
+    const float3 to = pick ? sunDir : moonDir;
+    Basis(to, a, b);
+    const float2 q = Disc(rng) * discSize;
+    const float3 dir = normalize(to + a * q.x + b * q.y);
+    if (Blocked(Leave(s, dir), dir, 1e6, 7)) return 0;
+    return pick ? sun * (ws + wm) / ws : moon * (ws + wm) / wm;
+}
