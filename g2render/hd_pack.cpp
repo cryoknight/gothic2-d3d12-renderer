@@ -123,7 +123,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
     m.name = r.Name();
     m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>(); m.trees = r.Get<uint32_t>(); m.foliage = r.Get<uint32_t>(); m.foliageTris = r.Get<uint32_t>();
     const uint32_t tris = r.Get<uint32_t>(), lods = r.Get<uint32_t>(), tex = r.Get<uint32_t>();
-    bool ok = lods >= 1 && lods <= 8 && tex <= 64 && m.foliageTris <= tris;
+    bool ok = lods >= 1 && lods <= 8 && tex <= 64 && m.foliageTris <= tris && m.foliage <= WORLD_CROWN_SUNNY;
     for (uint32_t i = 0; ok && i < tex; ++i) m.tex.push_back(r.Name());
     if (ok) r.Many(&m.orig, (uint64_t)tris * 15);
     for (uint32_t i = 0; ok && r.ok && i < lods; ++i) {

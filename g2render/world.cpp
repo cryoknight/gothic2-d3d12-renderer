@@ -107,7 +107,7 @@ ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGla
 ComPtr<ID3D12RootSignature> g_rayRoot;                 // g_root and rt_draw.hlsli's parameters
 ComPtr<ID3D12PipelineState> g_vobRayPso[4];            // the same four, lit by rays
 struct Mesh;
-struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
+struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; uint32_t detailed; };   // cb: its constants' index in the frame's slot; detailed: kHdDetailed or 0
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
@@ -1442,7 +1442,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & kHdDetailed});
         if (fading) continue;
         const float depth = in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3];
         for (int k = 0; k < parts.n; ++k) {
@@ -1509,7 +1509,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
         cl->SetPipelineState(pso);
         for (const MeshSub& sb : s.mesh->subs) {
             if ((sb.alphaMode == WORLD_BLEND) != glass) continue;
-            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
+            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb) | s.detailed;
             const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
             memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
             const HdTexDraw td = DrawTex(sb.texId, fabsf(s.viewZ));

@@ -15,6 +15,14 @@ LEAFY = {'NW_NATURE_BIGTREE_356P': (CROWN, ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS'], 
          'NW_NATURE_BIGTREE_SUNNY_356P': (CROWN_SUNNY, ['HD_MAPLE_BARK', 'HD_MAPLE_SUNNY_TWIGS'], 'NW_NATURE_TREE_01', 260, 150, 1.6)}
 MODELS = FIRS + list(LEAFY)
 TEXTURES = TEX + ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS', 'HD_MAPLE_SUNNY_TWIGS']
+PICTURES = ['NW_NATURE_' + n for n in ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04')]     # the game's, looked at by these scripts
+def without(lacking):
+    """models and textures, less those that need a file of the game this version of it does not have"""
+    gone = [n for n in MODELS if lacking(n + '.MRM') or n in LEAFY and any(lacking(p + '-C.TEX') for p in PICTURES)]
+    models = [n for n in MODELS if n not in gone]
+    need = {t for n in models for t in (LEAFY[n][1] if n in LEAFY else TEX)}
+    return models, [t for t in TEXTURES if t in need], gone
+MODELS, TEXTURES, GONE = without(lambda f: f not in mrm.catalog())
 MESH, TEXTURE = 0x44483247, 0x54483247
 VERSION = {MESH: 2, TEXTURE: 1}       # g2render/hd_pack.h
 
@@ -40,7 +48,7 @@ def read_mesh_file(b):
     p = b[12:12 + size]
     assert (magic, version, len(b)) == (MESH, VERSION[MESH], size + 16) and struct.unpack_from('<I', b, 12 + size)[0] == zlib.crc32(p)
     name, (ov, oi, trees, kind, carried, tris, lods, nt) = p[:64].rstrip(b'\0').decode(), struct.unpack_from('<8I', p, 64)
-    assert 0 < carried < tris and kind in (NEEDLES, CROWN, CROWN_SUNNY)
+    assert 0 < carried < tris
     q = 96
     tex = [p[q + 64 * k:q + 64 * k + 64].rstrip(b'\0').decode() for k in range(nt)]
     q += 64 * nt
@@ -53,7 +61,7 @@ def read_mesh_file(b):
         out.append((until, np.frombuffer(p, '<f4', v * 8, q).reshape(-1, 8), np.frombuffer(p, '<u4', i, q + v * 32), [struct.unpack_from('<4I2f', p, q + v * 32 + i * 4 + 24 * k) for k in range(s)]))
         q += v * 32 + i * 4 + s * 24
     assert q == size
-    return name, ov, oi, trees, tex, orig, out
+    return name, ov, oi, trees, tex, orig, out, kind, carried
 
 def png(path):
     with open(path, 'rb') as f: b = f.read()
@@ -171,10 +179,13 @@ def selftest():
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
         for name, m, versions, trees in ex.map(one, MODELS):
             bad += outline(name, m, versions)
-            n, ov, oi, t, tex, orig, back = read_mesh_file(mesh_file(m, versions, trees, LEAFY[name][1] if name in LEAFY else TEX))
+            n, ov, oi, t, tex, orig, back, kind, carried = read_mesh_file(mesh_file(m, versions, trees, LEAFY[name][1] if name in LEAFY else TEX))
             same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, LEAFY[name][1] if name in LEAFY else TEX) and len(orig) * 3 == oi * 15 and len(back) == 4
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
+            pics = {t for t, a in m.parts if 'BARK' not in t}
+            want = CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
+            if kind != want or carried != sum(len(a) for t, a in m.parts if 'BARK' not in t): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
             if trees != (9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
     with tempfile.TemporaryDirectory() as d:
@@ -188,6 +199,8 @@ def selftest():
         os.remove(os.path.join(d, 'meshes', FIRS[3] + '.g2hd'))
         now.append(up_to_date(d))
         if now != [True, False, False]: bad.append('a damaged or missing file is not noticed: %s' % now)
+    models, textures, gone = without(lambda f: f == 'NW_NATURE_TREE_01-C.TEX' or f == FIRS[0] + '.MRM')
+    if FIRS[0] not in gone or any(n in models for n in LEAFY) or FIRS[1] not in models or textures != TEX: bad.append('missing game files: %s' % gone)
     a = np.zeros((8, 16, 4))
     a[2:5, 3:9] = [10, 200, 30, 255]
     l = levels(a.copy(), True)
@@ -202,6 +215,8 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read())
     for n in MODELS: h.update(mrm.read(n + '.MRM'))
+    if any(n in LEAFY for n in MODELS):
+        for n in PICTURES: h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 
 def up_to_date(out):
@@ -225,6 +240,7 @@ def main():
     mark = os.path.join(a.out, 'made-from.txt')
     if a.check:                                             # 0: nothing to do
         return not up_to_date(a.out)
+    for n in GONE: print('Your game does not have all the files for %s: it stays as it is.' % n)
     if os.path.exists(mark): os.remove(mark)
     for n in TEXTURES:
         t = picture(n, a.textures)

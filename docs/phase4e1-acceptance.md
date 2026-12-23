@@ -10,9 +10,9 @@ twigs, triangle limits, file format. The model format is now 2; enlarged texture
 ## In the levels
 | Level | Dark crowns | Firs |
 |---|---|---|
-| Khorinis | 249 found exactly, 79 by one of the same height and reach; every crown triangle replaced | 356 and 241, as before |
+| Khorinis | 249 found exactly, 49 by one of the same height and reach; 95 % of the crown triangles replaced | 356 exactly, 204 by size; 99 % of the needles |
 
-The search takes 3.9 s in the background (1.7 s before).
+The search takes 4.2 s in the background (1.7 s before).
 
 ## Cost (hill by the town wall, 600-frame averages)
 | | off | on |
@@ -30,7 +30,20 @@ The search takes 3.9 s in the background (1.7 s before).
 | Then its bare branches hung there | branches are a part of their own and fade with the leaves; trunks do not | by eye |
 | All enlarged textures refused | the formats of models and textures have a number each | the tests write both as the tools do |
 
+## Review (independent, read-only): no critical, five important findings, all fixed
+| Finding | Fix | Check |
+|---|---|---|
+| A tree replaced by size stood at its lowest leaf, and the old trunk stayed, when a bush grew into it | trunks are worked out first; each leaf belongs to the nearest one | test_unmatched_crown_with_a_bush_in_its_tree |
+| Leaves left beside a found tree became a tree in mid-air | no trunk, no tree | test_leaves_beside_a_found_tree_make_no_other |
+| Other kinds of tree with the same leaves became maples | leaf and bark area must be like the maple's; limits from Khorinis' 87 trunks | test_unlike_crown_stays |
+| One kind of tree could take the trunk of another | each trunk is one tree's | test_two_unmatched_kinds_in_one_tree |
+| The tests could not see these | the four above, each seen failing first | |
+
+Smaller ones, fixed too: the pack notices changed game textures; a missing game file leaves out that model only; the self-test compares kind and
+leaf count; leaves of a fading tree thin out as well; an unknown kind of foliage is refused.
+
 ## Rulings
+- About 5 % of Khorinis' crown triangles stay as they were: other kinds of tree (three to four times the bark), or pieces of crowns without a trunk.
 - Dark and light trees are told apart by the leaf texture only (`LevelTreePart`), four names. Another mod's textures: its trees stay as they are.
 - The trunk keeps the game's bark texture, so it matches the trees that stay.
 

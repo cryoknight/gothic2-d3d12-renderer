@@ -214,3 +214,9 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Not rounded: the level, leaves, see-through and fading things. Edges stay sharp by angle, by shading, beside much narrower faces, and where long strips meet; no list of names was needed so far.
 - Rays keep meeting the original meshes. Cost if wrong: shadows with corners from round things.
 - Details, known flaws and what was not checked: docs/phase4d-acceptance.md.
+
+## Phase 4E, group 1 (big broad-leaved trees)
+- Kinds of level trees are told apart by four leaf textures. By size, a crown is replaced only on a trunk of its own whose leaf and bark areas are
+  like the maple's; about 5 % of Khorinis' crown triangles (other kinds of tree, pieces without a trunk) stay as they were.
+- Leaves and thin branches of detailed trees thin out from 3.2 m to 0.8 m in front of the camera; trunks do not.
+- Details and what was not checked: `phase4e1-acceptance.md`.

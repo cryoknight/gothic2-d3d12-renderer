@@ -151,10 +151,10 @@ static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& p
     Add(f, ~c);
     return f;
 }
-static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}) {
+static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}, uint32_t foliage = WORLD_NEEDLES) {
     std::vector<uint8_t> p;
     AddName(p, name);
-    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, (uint32_t)WORLD_NEEDLES); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15 * 4 / 5); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, foliage); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15 * 4 / 5); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
     if (tex) AddName(p, tex);
     for (int i = 0; orig.empty() && i < 15; ++i) Add(p, (float)i);
     for (float f : orig) Add(p, f);
@@ -222,6 +222,9 @@ static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an i
     bad[good.size() / 2] ^= 4;
     Put(p, bad);
     std::string why;
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
+    why.clear();
+    Put(p, HdFile("FIR", 86, 297, {HdQuad(1200, 3)}, "BARK", {}, 9));   // foliage of a kind there is not
     CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
     auto l = HdQuad(1200, 3);
     l.i[4] = 4;
@@ -1193,6 +1196,54 @@ static void test_unmatched_crown_and_bush() {   // a crown no model has: one as 
     const auto none = g2r::MatchTrees(tris, {&fir}, g_go);
     CHECK(none.trees.empty() && Gone(none) == 0);
 }
+static float HighOf(const g2r::FoundTree& t) { return (t.maxY - t.minY) * t.world[5]; }
+static const g2r::FoundTree* TreeAt(const g2r::TreeMatch& m, float x, float y, float z) {
+    for (auto& t : m.trees) if (Off(t, x, y, z) < 30) return &t;
+    return nullptr;
+}
+static void test_unmatched_crown_with_a_bush_in_its_tree() {   // the new one stands on the trunk's foot, and the old trunk goes
+    const g2r::HdModel dark = MadeFir("M", 1000, 500, 2, WORLD_CROWN), bush = MadeFir("B", 200, 200, 5, WORLD_LEAVES);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, dark, 1, 1.2f, 900, 40, 800, 4, 1, true);
+    Plant(&tris, bush, 0, 1, 1150, 40, 800, 4);
+    for (size_t i = 72; i < 80; ++i) tris[i].part = WORLD_LEAVES;   // no wood of its own
+    const auto m = g2r::MatchTrees(tris, {&dark}, g_go);
+    const g2r::FoundTree* t = TreeAt(m, 900, 40, 800);
+    CHECK(m.trees.size() == 1 && t && fabsf(HighOf(*t) - 1200) < 60 && Gone(m) == 40);
+    for (size_t i = 40; i < 80; ++i) CHECK(!m.gone[i]);
+}
+static void test_two_unmatched_kinds_in_one_tree() {   // each on its own trunk
+    const g2r::HdModel fir = MadeFir("A", 1000, 500, 1), dark = MadeFir("M", 1000, 500, 2, WORLD_CROWN);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, fir, 1, 1.2f, 0, 0, 0, 4, 1, true);
+    Plant(&tris, dark, 2, 0.9f, 700, 10, 0, 4, 1, true);
+    const auto m = g2r::MatchTrees(tris, {&fir, &dark}, g_go);
+    const g2r::FoundTree *a = TreeAt(m, 0, 0, 0), *b = TreeAt(m, 700, 10, 0);
+    CHECK(m.trees.size() == 2 && a && b && Gone(m) == 80);
+    if (a && b) CHECK(a->model == 0 && b->model == 1 && fabsf(HighOf(*a) - 1200) < 60 && fabsf(HighOf(*b) - 900) < 45);
+}
+static void test_leaves_beside_a_found_tree_make_no_other() {   // a neighbour's twigs, no wood below: no tree in mid-air
+    for (uint32_t kind : {WORLD_NEEDLES, WORLD_CROWN}) {
+        const g2r::HdModel a = MadeFir("A", 1000, 500, 1, kind), other = MadeFir("O", 1000, 500, 8, kind);
+        std::vector<g2r::TreeTri> tris;
+        Plant(&tris, a, 0.4f, 1, 0, 0, 0, 3);
+        Plant(&tris, other, 0, 1, 600, 300, 0, 3);
+        tris.resize(72);                       // its leaves only
+        const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+        CHECK(m.trees.size() == 1 && m.trees[0].exact && Gone(m) == 40);
+    }
+}
+static void test_unlike_crown_stays() {   // the same leaves on another kind of tree: much more wood, or few leaves
+    const g2r::HdModel dark = MadeFir("M", 1000, 500, 2, WORLD_CROWN);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, dark, 1, 1.2f, 0, 0, 0, 4, 1, true);
+    for (int k = 0; k < 4; ++k) for (size_t i = 32; i < 40; ++i) { auto t = tris[i]; for (auto& p : t.pos) p[1] += 10.0f * (k + 1); tris.push_back(t); }
+    const size_t first = tris.size();
+    Plant(&tris, dark, 1, 1.2f, 5000, 0, 0, 5, 1, true);
+    tris.erase(tris.begin() + first + 14, tris.begin() + first + 32);
+    const auto m = g2r::MatchTrees(tris, {&dark}, g_go);
+    CHECK(m.trees.empty() && Gone(m) == 0);
+}
 static void test_match_no_firs() {
     const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
     CHECK(g2r::MatchTrees({}, {&a}, g_go).trees.empty());
@@ -1661,6 +1712,12 @@ static void test_hd_leaves_thin_out_before_the_camera() {
             CHECK(green == 0);
             ++k;
         }
+        s.in.world[14] = 60;                       // the same while the game fades the whole thing
+        s.in.transparency = 0.3f;
+        s.Draw(true);
+        uint32_t c = 0; float d = 0;
+        CHECK(g2r::ReadBack(32, 32, &c, &d));
+        CHECK(cut ? (c >> 8 & 255) > 250 : (c >> 8 & 255) < 100);   // red over a white wall, or the wall alone
     }
     printf("  leaves %d %d %d, wood %d %d %d\n", seen[1][0], seen[1][1], seen[1][2], seen[0][0], seen[0][1], seen[0][2]);
     CHECK(seen[1][0] == 0 && seen[0][0] > 2500);
@@ -3801,6 +3858,7 @@ int main(int argc, char** argv) {
     RUN(test_match_leaves_others);
     RUN(test_match_each_to_its_kind);
     RUN(test_unmatched_crown_and_bush);
+    RUN(test_unmatched_crown_with_a_bush_in_its_tree); RUN(test_two_unmatched_kinds_in_one_tree); RUN(test_leaves_beside_a_found_tree_make_no_other); RUN(test_unlike_crown_stays);
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);

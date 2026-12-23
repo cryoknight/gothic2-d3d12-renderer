@@ -102,7 +102,7 @@ bool Fit(const std::vector<V3>& from, const std::vector<V3>& to, Place* out) {
     return true;
 }
 struct Known { int model; uint32_t tri; int order[3]; };
-struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1; };   // the middles of its triangles, its box, how far it gets from its trunk
+struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1, leaves = 0, wood = 0; };   // the middles of its triangles, its box, how far it gets from its trunk, areas
 void Grow(V3* lo, V3* hi, V3 p) {
     lo->x = (std::min)(lo->x, p.x); lo->y = (std::min)(lo->y, p.y); lo->z = (std::min)(lo->z, p.z);
     hi->x = (std::max)(hi->x, p.x); hi->y = (std::max)(hi->y, p.y); hi->z = (std::max)(hi->z, p.z);
@@ -123,6 +123,61 @@ void Put(const Place& p, float out[16]) {
     memcpy(out, m, sizeof(m));
 }
 constexpr float kNear = 16;              // cm: as good as the same triangle
+
+struct Trunk {
+    V3 foot = {};
+    std::vector<uint32_t> wood, own;         // -> tris: its bark, and the leaves of the kind looked for
+    size_t others = 0, above = 0;            // other leaves; of those, higher than a bush at its foot
+    bool bare = false, stands = false;       // nothing on it; a tree already found
+};
+float ToEdge(V3 p, V3 a, V3 b) {
+    const V3 u = b - a;
+    const float l = Dot(u, u), t = l > 0 ? (std::min)((std::max)(Dot(p - a, u) / l, 0.0f), 1.0f) : 0;
+    return Len(p - (a + u * t));
+}
+// Bark in one piece, and pieces that start on another one or beside its foot, make a trunk with its branches.
+std::vector<Trunk> Trunks(const std::vector<TreeTri>& tris, const std::vector<uint32_t>& bark) {
+    std::vector<uint32_t> up(bark.size());
+    for (uint32_t i = 0; i < up.size(); ++i) up[i] = i;
+    auto root = [&](uint32_t i) { while (up[i] != i) i = up[i] = up[up[i]]; return i; };
+    std::unordered_map<uint64_t, uint32_t> at;
+    for (uint32_t i = 0; i < bark.size(); ++i)
+        for (int k = 0; k < 3; ++k) {
+            const float* p = tris[bark[i]].pos[k];
+            const uint64_t c = Grid::Cell((int)lroundf(p[0]), (int)lroundf(p[1]), (int)lroundf(p[2]));
+            auto r = at.emplace(c, i);
+            if (!r.second) up[root(i)] = root(r.first->second);
+        }
+    std::map<uint32_t, std::vector<uint32_t>> pieces;
+    for (uint32_t i = 0; i < bark.size(); ++i) pieces[root(i)].push_back(bark[i]);
+    struct Piece { V3 foot; float top; std::vector<uint32_t>* t; };
+    std::vector<Piece> ps;
+    for (auto& kv : pieces) {
+        float low = 1e9f, top = -1e9f, x = 0, z = 0;
+        int n = 0;
+        for (uint32_t i : kv.second) for (int k = 0; k < 3; ++k) { low = (std::min)(low, tris[i].pos[k][1]); top = (std::max)(top, tris[i].pos[k][1]); }
+        for (uint32_t i : kv.second) for (int k = 0; k < 3; ++k) if (tris[i].pos[k][1] < low + 30) { x += tris[i].pos[k][0]; z += tris[i].pos[k][2]; ++n; }
+        ps.push_back({{x / n, low, z / n}, top, &kv.second});
+    }
+    std::sort(ps.begin(), ps.end(), [](const Piece& a, const Piece& b) { return a.foot.y != b.foot.y ? a.foot.y < b.foot.y : a.foot.x < b.foot.x; });
+    std::vector<Trunk> out;
+    std::vector<float> top;
+    for (const Piece& p : ps) {
+        int to = -1;
+        float best = 60;                     // cm
+        for (size_t t = 0; t < out.size(); ++t) {
+            float d = hypotf(p.foot.x - out[t].foot.x, p.foot.z - out[t].foot.z);
+            for (uint32_t i : out[t].wood)
+                for (int k = 0; k < 3 && d >= best; ++k) d = (std::min)(d, ToEdge(p.foot, At(tris[i].pos[k]), At(tris[i].pos[(k + 1) % 3])));
+            if (d < best) { best = d; to = (int)t; }
+        }
+        if (to < 0) { to = (int)out.size(); out.emplace_back(); out.back().foot = p.foot; top.push_back(p.top); }
+        out[to].wood.insert(out[to].wood.end(), p.t->begin(), p.t->end());
+        top[to] = (std::max)(top[to], p.top);
+    }
+    for (size_t t = 0; t < out.size(); ++t) out[t].bare = top[t] - out[t].foot.y < 80;   // a stump, a root
+    return out;
+}
 }  // namespace
 
 static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, const std::vector<const HdModel*>& models, const std::atomic<bool>& stop, TreeMatch* res) {
@@ -151,6 +206,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             float far_ = 0;
             for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(v[5 * k], v[5 * k + 2]));
             if (t < models[m]->foliageTris && far_ > 60) reach.push_back(far_);
+            (t < models[m]->foliageTris ? s.leaves : s.wood) += Len(Cross(At(v + 5) - At(v), At(v + 10) - At(v))) / 2;
         }
         s.reach = Most(reach);
     }
@@ -245,81 +301,121 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
         }
     }
 
-    // 2. what is left of a tree: remains of those found go too; else a fir as high and wide as it stands there
+    // 2. what is left: each trunk with the leaves nearest to it. A trunk with enough leaves of this kind gets a tree as high
+    // and wide as that one; remains of those found go too
     std::map<uint32_t, std::vector<size_t>> found;
     for (size_t i = before; i < out.trees.size(); ++i) found[out.trees[i].tree].push_back(i);
+    auto inside = [&](V3 p, const FoundTree& t) {   // its box, a tenth larger
+        const Shape& s = shapes[t.model];
+        const float w = 0.55f * (std::max)(s.hi.x - s.lo.x, s.hi.z - s.lo.z) * Len(At(t.world)), h = (s.hi.y - s.lo.y) * Len(At(t.world + 4));
+        const float dx = p.x - t.world[12], dy = p.y - t.world[13], dz = p.z - t.world[14];
+        return dx * dx + dz * dz < w * w && dy > -0.1f * h && dy < 1.1f * h;
+    };
+    std::vector<uint32_t> strays;            // leaves without a trunk of their own
     for (auto& kv : byTree) {
         if (stop) return false;
         const auto here = found.find(kv.first);
-        auto inside = [&](V3 p) {        // the box of a tree found here, a tenth larger
-            if (here == found.end()) return false;
-            for (size_t i : here->second) {
-                const FoundTree& t = out.trees[i];
-                const Shape& s = shapes[t.model];
-                const float w = 0.55f * (std::max)(s.hi.x - s.lo.x, s.hi.z - s.lo.z) * Len(At(t.world)), h = (s.hi.y - s.lo.y) * Len(At(t.world + 4));
-                const float dx = p.x - t.world[12], dy = p.y - t.world[13], dz = p.z - t.world[14];
-                if (dx * dx + dz * dz < w * w && dy > -0.1f * h && dy < 1.1f * h) return true;
-            }
-            return false;
-        };
-        std::vector<uint32_t> needles, bark;
-        bool mixed = false;
+        const bool had = here != found.end();
+        std::vector<uint32_t> own, others, bark;
         for (uint32_t i : kv.second) {
             if (out.gone[i]) continue;
-            if (tris[i].part != kind && tris[i].part != WORLD_BARK) mixed = true;
-            if (tris[i].part == kind) needles.push_back(i);
-            if (tris[i].part == WORLD_BARK) bark.push_back(i);
+            if (tris[i].part == WORLD_BARK) { bark.push_back(i); continue; }
+            if (tris[i].part != kind) { others.push_back(i); continue; }
+            bool in = false;
+            if (had) for (size_t k : here->second) in = in || inside(mid[i], out.trees[k]);
+            if (in) out.gone[i] = 1; else own.push_back(i);
         }
-        std::vector<uint32_t> rest;
-        for (uint32_t i : needles) { if (inside(mid[i])) out.gone[i] = 1; else rest.push_back(i); }
-        const bool had = here != found.end();
-        if (needles.empty() && !had) continue;               // none of this kind
-        if (rest.size() < 12) {
-            if (had) for (uint32_t i : rest) out.gone[i] = 1;
-            if (had && !mixed) for (uint32_t i : bark) out.gone[i] = 1;
-            continue;
+        if (own.empty() && !had) continue;                   // none of this kind
+        std::vector<Trunk> trunks = Trunks(tris, bark);
+        const size_t wood = trunks.size();
+        if (had) for (size_t k : here->second) { Trunk t; t.foot = At(out.trees[k].world + 12); t.stands = true; trunks.push_back(t); }
+        for (bool again = true; again;) {                    // a trunk with next to nothing on it is a part of another tree
+            again = false;
+            for (Trunk& t : trunks) { t.own.clear(); t.others = t.above = 0; }
+            auto give = [&](uint32_t i, bool mine) {
+                Trunk* best = nullptr;
+                float d2 = 1e18f;
+                for (Trunk& t : trunks) {
+                    const float dx = mid[i].x - t.foot.x, dz = mid[i].z - t.foot.z;
+                    if (!t.bare && dx * dx + dz * dz < d2) { d2 = dx * dx + dz * dz; best = &t; }
+                }
+                if (best) { if (mine) best->own.push_back(i); else { ++best->others; best->above += mid[i].y > best->foot.y + 300; } } else if (mine) strays.push_back(i);
+            };
+            for (uint32_t i : own) give(i, true);
+            for (uint32_t i : others) give(i, false);
+            for (Trunk& t : trunks) if (!t.bare && !t.stands && t.own.size() + t.others < 12) { t.bare = true; again = true; break; }
+            if (again) strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
         }
-        V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
-        Light light;
-        for (uint32_t i : rest) { for (int k = 0; k < 3; ++k) Grow(&lo, &hi, At(tris[i].pos[k])); light.Add(tris[i].color); }
-        V3 foot = {(lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2};
-        if (!mixed && !had && !bark.empty()) {               // the trunk's foot
-            float low = 1e9f, x = 0, z = 0;
-            int n = 0;
-            for (uint32_t i : bark) for (int k = 0; k < 3; ++k) low = (std::min)(low, tris[i].pos[k][1]);
-            for (uint32_t i : bark) for (int k = 0; k < 3; ++k) if (tris[i].pos[k][1] < low + 30) { x += tris[i].pos[k][0]; z += tris[i].pos[k][2]; ++n; }
-            x /= n; z /= n;
-            if (x > lo.x && x < hi.x && z > lo.z && z < hi.z) foot = {x, low, z};
+        if (!wood && !had && kind == WORLD_NEEDLES && others.empty()) {   // needles down to the ground: that is where it stands
+            Trunk t;
+            V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
+            for (uint32_t i : own) for (int k = 0; k < 3; ++k) Grow(&lo, &hi, At(tris[i].pos[k]));
+            t.foot = {(lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2};
+            t.own = own;
+            trunks.push_back(t);
+            strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
         }
-        const float high = hi.y - foot.y;
-        std::vector<float> reach;        // from the trunk: a box would change with the turn
-        for (uint32_t i : rest) {
-            float far_ = 0;
-            for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(tris[i].pos[k][0] - foot.x, tris[i].pos[k][2] - foot.z));
-            reach.push_back(far_);
+        for (Trunk& t : trunks) {
+            if (t.stands) {
+                if (t.own.size() < 12) for (uint32_t i : t.own) out.gone[i] = 1;
+                else strays.insert(strays.end(), t.own.begin(), t.own.end());
+                continue;
+            }
+            if (t.bare) {                                    // of one that was found
+                bool in = false;
+                if (had) for (size_t k : here->second) in = in || inside(t.foot, out.trees[k]);
+                if (in) for (uint32_t i : t.wood) out.gone[i] = 1;
+                continue;
+            }
+            if (t.own.size() < 12 || t.above > t.own.size()) continue;   // another kind's
+            V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
+            Light light;
+            for (uint32_t i : t.own) { for (int k = 0; k < 3; ++k) Grow(&lo, &hi, At(tris[i].pos[k])); light.Add(tris[i].color); }
+            const float high = hi.y - t.foot.y;
+            std::vector<float> reach;    // from the trunk: a box would change with the turn
+            for (uint32_t i : t.own) {
+                float far_ = 0;
+                for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(tris[i].pos[k][0] - t.foot.x, tris[i].pos[k][2] - t.foot.z));
+                reach.push_back(far_);
+            }
+            const float wide = Most(reach);
+            float leaves = 0, bark_ = 0;
+            auto area = [&](uint32_t i) { return Len(Cross(At(tris[i].pos[1]) - At(tris[i].pos[0]), At(tris[i].pos[2]) - At(tris[i].pos[0]))) / 2; };
+            for (uint32_t i : t.own) leaves += area(i);
+            for (uint32_t i : t.wood) bark_ += area(i);
+            int pick = -1;
+            float off = 1e9f, mh = 1, mw = 1;
+            for (int m = 0; m < (int)models.size(); ++m) {
+                if (!ours(models[m])) continue;
+                const Shape& s = shapes[m];
+                const float h = s.hi.y - s.lo.y, w = s.reach;
+                if (models[m]->trees != 1 || h < 1 || w < 1) continue;
+                if (kind != WORLD_NEEDLES) {                 // these leaves hang on other trees too: enough of them, on about as much wood
+                    // (areas: the level's compiler has cut many of the triangles)
+                    const float as = high / h * wide / w, l = leaves / (as * (std::max)(s.leaves, 1.0f)), b = bark_ / (as * (std::max)(s.wood, 1.0f));
+                    // Khorinis: the big maples have 0.55 to 1.7 times the bark and 1.2 to 4.1 times the leaves (double, or with a
+                    // neighbour's), other kinds 2.4 to 4.1 times the bark, lone pieces of crowns less than 0.3
+                    if (l < 0.5f || l > 4.5f || b < 0.5f || b > 2) continue;
+                }
+                const float d = fabsf(logf(high / wide) - logf(h / w));
+                if (d < off) { off = d; pick = m; mh = h; mw = w; }
+            }
+            if (pick < 0 || high < 50 || wide < 20) continue;
+            const float a = t.foot.x * 0.013f + t.foot.z * 0.017f, sy = high / mh, sx = (std::min)((std::max)(wide / mw, 0.7f * sy), 1.4f * sy);   // each turned its own way
+            const Shape& s = shapes[pick];
+            Place p = {{cosf(a) * sx, 0, -sinf(a) * sx}, {0, sy, 0}, {sinf(a) * sx, 0, cosf(a) * sx}, {}};
+            p.o = t.foot - p.y * s.lo.y;
+            FoundTree ft = {pick};
+            Put(p, ft.world);
+            ft.tree = kv.first; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
+            out.trees.push_back(ft);
+            for (uint32_t i : t.own) out.gone[i] = 1;
+            for (uint32_t i : t.wood) out.gone[i] = 1;
         }
-        const float wide = Most(reach);
-        int pick = -1;
-        float off = 1e9f, mh = 1, mw = 1;
-        for (int m = 0; m < (int)models.size(); ++m) {
-            if (!ours(models[m])) continue;
-            const Shape& s = shapes[m];
-            const float h = s.hi.y - s.lo.y, w = s.reach;
-            if (models[m]->trees != 1 || h < 1 || w < 1) continue;
-            const float d = fabsf(logf(high / wide) - logf(h / w));
-            if (d < off) { off = d; pick = m; mh = h; mw = w; }
-        }
-        if (pick < 0 || high < 50 || wide < 20) continue;
-        const float a = foot.x * 0.013f + foot.z * 0.017f, sy = high / mh, sx = (std::min)((std::max)(wide / mw, 0.7f * sy), 1.4f * sy);   // each turned its own way
-        const Shape& s = shapes[pick];
-        Place p = {{cosf(a) * sx, 0, -sinf(a) * sx}, {0, sy, 0}, {sinf(a) * sx, 0, cosf(a) * sx}, {}};
-        p.o = foot - p.y * s.lo.y;
-        FoundTree ft = {pick};
-        Put(p, ft.world);
-        ft.tree = kv.first; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
-        out.trees.push_back(ft);
-        for (uint32_t i : rest) out.gone[i] = 1;
-        if (!mixed) for (uint32_t i : bark) out.gone[i] = 1;
+    }
+    for (uint32_t i : strays) {              // twigs of a neighbour that has been replaced
+        if (stop) return false;
+        for (size_t k = before; k < out.trees.size() && !out.gone[i]; ++k) if (inside(mid[i], out.trees[k])) out.gone[i] = 1;
     }
     return true;
 }
