@@ -6,6 +6,7 @@
 #pragma once
 #include <stdint.h>
 #include "ipc/g2ipc.h"
+#include "effect_frame.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -18,6 +19,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
     uint8_t* (*modelSlot)(uint32_t frameSeq);          // Phase 1D: ModelInstance[], nodes, morph; null: no models
     uint8_t* (*previewSlot)(uint32_t frameSeq);        // Phase 1E: PreviewInstance[]; null: no previews
+    uint8_t* (*effectSlot)(uint32_t frameSeq);         // Phase 1H: EffectDraw[], EffectVertex[]; null: no effects
 };
 
 struct WorldDrawInfo {
@@ -70,6 +72,9 @@ uint32_t WorldFrameComposites();
 // Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
 // fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
 bool WorldFrameAfterWorldBsp();
+// Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
+bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 

@@ -1,0 +1,43 @@
+// Phase 1H: particles, decals, trails and see-through level polygons, in the order the engine sorted them.
+cbuffer Effect : register(b0) {
+    row_major float4x4 viewProj;
+    float4 fogColor;
+    float2 fogRange;      // start, end (view-space z)
+    float2 depthToZ;      // view z = depthToZ.y / (depth - depthToZ.x)
+    uint flags;           // EffectFlags
+    uint kind;            // 0: covers what is behind, 1: adds light, 2: darkens
+};
+Texture2D<float4> tex : register(t0);
+Texture2D<float> depth : register(t1);
+SamplerState texSampler : register(s0);
+
+struct VIn { float3 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD; float soft : SOFT; };
+struct VOut { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; nointerpolation float soft : SOFT; };
+struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; };
+
+VOut VSMain(VIn i) {
+    VOut o;
+    o.pos = mul(float4(i.pos, 1), viewProj);
+    o.col = i.col;
+    o.uv = i.uv;
+    o.soft = i.soft;
+    return o;
+}
+
+POut PSMain(VOut i) {
+    const float4 t = tex.Sample(texSampler, i.uv);
+    float4 c = i.col;
+    if (flags & 1) c.rgb *= t.rgb;
+    if (flags & 2) c.a *= t.a;
+    const float z = i.pos.w;
+    if (flags & 4) c.rgb = lerp(fogColor.rgb, c.rgb, saturate((fogRange.y - z) / max(fogRange.y - fogRange.x, 1e-4)));
+    if (i.soft > 0) {
+        const float d = depth.Load(int3(i.pos.xy, 0));
+        const float behind = d < 1 ? depthToZ.y / (d - depthToZ.x) - z : i.soft;
+        c.a *= saturate(behind / i.soft);
+    }
+    POut o;
+    o.color = c;
+    o.glow = float4(kind == 0 ? float3(0, 0, 0) : c.rgb, c.a);
+    return o;
+}

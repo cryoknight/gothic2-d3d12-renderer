@@ -32,6 +32,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Clutter]` | `Materials` | `GRASS,WIESE,MOOS,WALDBODEN,FOREST` | parts of the ground texture names that grass grows on |
 | `[Sky]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the sky from the game's clock and weather (Phase 1G): atmosphere, sun, moon, stars, clouds, rain, snow; `stream` shows the game's own sky (needs `[World] Source=engine`) |
 | `[Sky]` | `Clouds` | `1.0` (0 to 1) | how strong the clouds are; 0 = clear sky |
+| `[Effects]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw particles, fire, smoke, spells, decals and see-through level polygons, with soft edges (Phase 1H; needs `[Sky] Source=engine`); `stream` leaves them to the game |
+| `[Effects]` | `Glow` | `1.0` (0 to 4) | light around bright effects; 0 = none |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |

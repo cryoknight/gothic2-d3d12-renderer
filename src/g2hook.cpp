@@ -118,6 +118,13 @@ static void InitOnce() {
     IniStr("Sky", "Clouds", "1.0", cloudAmount, sizeof(cloudAmount));
     SkyStateEnable(sky, (float)atof(cloudAmount));   // Phase 1G
     Log("sky: %s", sky ? "g2render draws it" : "the game draws it");
+    char effectSource[16], glow[16];
+    IniStr("Effects", "Source", "engine", effectSource, sizeof(effectSource));
+    IniStr("Effects", "Glow", "1.0", glow, sizeof(glow));
+    const bool effects = sky && _stricmp(effectSource, "engine") == 0;   // over the game's own sky g2render's picture has no pixels
+    EffectFrameEnable(effects);   // Phase 1H
+    WorldFrameSetGlow((float)atof(glow));
+    Log("effects: %s", effects ? "g2render draws them" : "the game draws them");
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;

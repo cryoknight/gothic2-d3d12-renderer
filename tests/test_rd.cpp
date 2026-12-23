@@ -1373,6 +1373,177 @@ static void test_in_world_bsp_only_inside_published_pass() {
     CHECK(!WorldFrameInWorldBsp());
 }
 
+// ---- Phase 1H: effects caught from the stream, turned back into world space
+struct RhwVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+static EffectCamera TiltedCamera() {   // somewhere in a level, looking along a slope, 16:9
+    EffectCamera c = {};
+    const float a = 0.7f, b = 0.3f, cam[3] = {53017, 1603, -21581};
+    const float r[3] = {cosf(a), 0, -sinf(a)}, f[3] = {sinf(a) * cosf(b), sinf(b), cosf(a) * cosf(b)};
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    for (int i = 0; i < 3; ++i) { c.view[i * 4] = r[i]; c.view[i * 4 + 1] = u[i]; c.view[i * 4 + 2] = f[i]; }
+    for (int i = 0; i < 3; ++i) c.view[12 + i] = -(cam[0] * c.view[i] + cam[1] * c.view[4 + i] + cam[2] * c.view[8 + i]);
+    c.view[15] = 1;
+    c.proj[0] = 1.1f; c.proj[5] = 1.95f; c.proj[10] = 1.001f; c.proj[11] = 1; c.proj[14] = -10;
+    c.viewport[0] = 40; c.viewport[1] = 20; c.viewport[2] = 1920; c.viewport[3] = 1080;
+    return c;
+}
+static RhwVertex Projected(const EffectCamera& c, const float w[3], uint32_t color = 0xFFFFFFFF) {
+    float v[3];
+    for (int i = 0; i < 3; ++i) v[i] = w[0] * c.view[i] + w[1] * c.view[4 + i] + w[2] * c.view[8 + i] + c.view[12 + i];
+    return {c.viewport[0] + (v[0] * c.proj[0] / v[2] + 1) * 0.5f * c.viewport[2], c.viewport[1] + (1 - v[1] * c.proj[5] / v[2]) * 0.5f * c.viewport[3],
+            (v[2] * c.proj[10] + c.proj[14]) / v[2], 1 / v[2], color, 0.25f, 0.75f};
+}
+static EffectInput SmokeDraw(const RhwVertex* v, uint32_t n) {   // the states the engine draws smoke with
+    EffectInput e = {};
+    e.verts = (const uint8_t*)v; e.fvf = 0x144; e.count = n;
+    Identity(e.worldView);
+    e.blend = 1; e.srcBlend = 5; e.dstBlend = 6; e.zEnable = 1; e.zFunc = 2; e.fog = 1; e.cull = 1; e.factor = 0xFFFFFFFF; e.nextOp = 1;
+    e.op[0] = e.op[1] = 4; e.arg1[0] = e.arg1[1] = 2;   // texture x diffuse
+    return e;
+}
+static std::vector<uint8_t> g_effSlots[3];
+static uint8_t* FEffectSlot(uint32_t seq) { auto& s = g_effSlots[seq % 3]; s.resize((size_t)G2EffectSlotBytes()); return s.data(); }
+static const WorldLinkOps kFakeEffectOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, nullptr, nullptr, FEffectSlot};
+static const EffectDraw* SlotDraws(uint8_t* s) { return (const EffectDraw*)s; }
+static const EffectVertex* SlotVerts(uint8_t* s) { return (const EffectVertex*)(s + kG2MaxEffectDraws * sizeof(EffectDraw)); }
+static uint8_t* CommitEffects(uint32_t* draws, uint32_t* verts) {
+    EffectFrameBegin();
+    uint8_t* s = FEffectSlot(0);
+    *draws = EffectFrameCommit(s, verts);
+    return s;
+}
+static void test_effect_corners_return_to_the_world() {
+    EffectFrameReset(); EffectFrameEnable(true);
+    const EffectCamera c = TiltedCamera();
+    float w[3][3];   // 50 m ahead
+    for (int k = 0; k < 3; ++k)
+        for (int i = 0; i < 3; ++i) w[k][i] = 53017.0f * (i == 0) + 1603.0f * (i == 1) - 21581.0f * (i == 2) + 5000 * c.view[i * 4 + 2] + (k == 1 ? 90 : 0) * c.view[i * 4] + (k == 2 ? 60 : 0) * c.view[i * 4 + 1];
+    RhwVertex v[3] = {Projected(c, w[0], 0x80FF4020), Projected(c, w[1]), Projected(c, w[2])};
+    EffectFrameNote(SmokeDraw(v, 3), c);
+    uint32_t nd = 0, nv = 0;
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && nv == 3);
+    if (nd == 1 && nv == 3) {
+        float worst = 0;
+        for (int k = 0; k < 3; ++k) for (int i = 0; i < 3; ++i) worst = fmaxf(worst, fabsf(SlotVerts(s)[k].pos[i] - w[k][i]));
+        printf("  worst error %.3f cm at 50 m, fade %.1f cm\n", worst, SlotVerts(s)[0].soft);
+        CHECK(worst < 1.0f);
+        CHECK(SlotVerts(s)[0].color == 0x80FF4020 && SlotVerts(s)[0].uv[0] == 0.25f && SlotVerts(s)[0].uv[1] == 0.75f);
+        CHECK(SlotVerts(s)[0].soft > 4);   // it faces the camera: a particle, fades into walls
+        CHECK(SlotDraws(s)[0].srcBlend == 5 && SlotDraws(s)[0].dstBlend == 6 && SlotDraws(s)[0].flags == EFFECT_FOG);   // no texture bound
+    }
+    for (int i = 0; i < 3; ++i) w[2][i] += 40 * c.view[i * 4 + 2];   // leans away: a mark on a surface
+    v[2] = Projected(c, w[2]);
+    EffectFrameNote(SmokeDraw(v, 3), c);
+    s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && SlotVerts(s)[0].soft == 0);
+    EffectFrameEnable(false);
+}
+static void test_effect_colour_sources_and_states() {
+    EffectFrameReset(); EffectFrameEnable(true);
+    const EffectCamera c = TiltedCamera();
+    const float at[3] = {c.view[2] * 500 + 53017, c.view[6] * 500 + 1603, c.view[10] * 500 - 21581};
+    RhwVertex v[3] = {Projected(c, at, 0xFF804020), Projected(c, at, 0xFF804020), Projected(c, at, 0xFF804020)};
+    v[1].x += 30; v[2].y += 30;
+    EffectInput e = SmokeDraw(v, 3);
+    e.op[1] = 3; e.arg2[1] = 3; e.factor = 0x40FFFFFF;   // alpha from the texture factor
+    EffectFrameNote(e, c);
+    uint32_t nd = 0, nv = 0;
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && SlotVerts(s)[0].color == 0x40804020);
+    // the engine's interface, solid polygons, water's second stage and odd combiners stay with the game
+    EffectInput bad[7] = {SmokeDraw(v, 3), SmokeDraw(v, 3), SmokeDraw(v, 3), SmokeDraw(v, 3), SmokeDraw(v, 3), SmokeDraw(v, 3), SmokeDraw(v, 3)};
+    bad[0].zEnable = 0; bad[1].zFunc = 8; bad[2].blend = 0; bad[3].nextOp = 4; bad[4].op[0] = 5; bad[5].zWrite = 1; bad[6].fvf = 0x1C4;
+    for (auto& b : bad) CHECK(!EffectFrameNote(b, c));
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 0 && nv == 0);
+    EffectFrameEnable(false);
+}
+static void test_level_polygon_effect_keeps_its_corners_and_drops_backs() {
+    EffectFrameReset(); EffectFrameEnable(true);
+    const EffectCamera c = TiltedCamera();
+    struct V { float p[3]; uint32_t color; float u, v; } v[6] = {};
+    for (int i = 0; i < 3; ++i) {
+        const float o = (i == 0 ? 53017.0f : i == 1 ? 1603.0f : -21581.0f) + 800 * c.view[i * 4 + 2];
+        v[0].p[i] = v[3].p[i] = o; v[1].p[i] = v[5].p[i] = o + 100 * c.view[i * 4 + 1]; v[2].p[i] = v[4].p[i] = o + 100 * c.view[i * 4];
+    }
+    v[0].u = 0.5f;
+    EffectInput e = SmokeDraw(nullptr, 6);
+    e.verts = (const uint8_t*)v; e.fvf = 0x142; e.zFunc = 4; e.cull = 2;   // D3DCULL_CW: the first triangle is clockwise
+    memcpy(e.worldView, c.view, 64);
+    float tm[16]; Identity(tm); tm[8] = 0.25f;   // scrolls: third row, as D3D7 2D texture matrices
+    e.texMatrix = tm;
+    EffectFrameNote(e, c);
+    uint32_t nd = 0, nv = 0;
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && nv == 3);
+    CHECK(memcmp(SlotVerts(s)[1].pos, v[4].p, 12) == 0 && SlotVerts(s)[0].uv[0] == 0.25f && SlotVerts(s)[0].soft == 0);
+    EffectFrameEnable(false);
+}
+static bool EffectShown(uint32_t* sent) {   // one frame with one untextured effect: did the game's draw go?
+    WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd();
+    *sent = g_fp[g_fc.frameSeq % 3].effectDraws;
+    RhwVertex v[3] = {{10, 10, 0.5f, 0.01f, 0xFFFFFFFF, 0, 0}, {40, 10, 0.5f, 0.01f, 0xFFFFFFFF, 1, 0}, {10, 40, 0.5f, 0.01f, 0xFFFFFFFF, 0, 1}};
+    const float vp[4] = {0, 0, (float)W, (float)H};
+    const bool drop = WorldFrameEffect(SmokeDraw(v, 3), vp);
+    WorldFrameOnPresent();
+    return drop;
+}
+static void test_effect_goes_out_with_the_next_packet() {
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeEffectOps, 20);
+    EffectFrameReset(); EffectFrameEnable(true);
+    uint32_t sent = 9;
+    EffectShown(&sent); CHECK(sent == 0);
+    CHECK(EffectShown(&sent) && sent == 1);
+    CHECK(EffectShown(&sent) && sent == 1);        // not collected twice
+    WorldFrameForceStreamOnce();                   // a frame g2render is not on
+    CHECK(!EffectShown(&sent));
+    CHECK(EffectShown(&sent) && sent == 1);
+    const float small[4] = {300, 200, 70, 70};     // an item's little viewport
+    WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd();
+    RhwVertex v[3] = {{10, 10, 0.5f, 0.01f, 0xFFFFFFFF, 0, 0}, {40, 10, 0.5f, 0.01f, 0xFFFFFFFF, 1, 0}, {10, 40, 0.5f, 0.01f, 0xFFFFFFFF, 0, 1}};
+    CHECK(!WorldFrameEffect(SmokeDraw(v, 3), small));
+    WorldFrameOnPresent();
+    const float full[4] = {0, 0, (float)W, (float)H};
+    CHECK(!WorldFrameEffect(SmokeDraw(v, 3), full));   // after Present: a menu
+    EffectFrameEnable(false);
+    CHECK(!EffectShown(&sent) && sent == 0);
+    WorldFrameInstall(nullptr, 0);
+}
+static bool EffectReader(void*, TexRecord* r, std::vector<uint8_t>* out) { r->w = r->h = r->levels = 1; r->fmt = G2TEX_BGRA8; out->assign(4, 200); return true; }
+static void test_effect_with_unsent_texture_and_overflow_stay_with_the_game() {
+    EffectFrameReset(); EffectFrameEnable(true);
+    TextureFeedReset();
+    TextureFeedSetReader(&EffectReader);
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 65536);
+    G2TexRingInit(ring.data(), ring.size());
+    const EffectCamera c = TiltedCamera();
+    RhwVertex v[3] = {{100, 100, 0.99f, 0.001f, ~0u, 0, 0}, {140, 100, 0.99f, 0.001f, ~0u, 1, 0}, {100, 140, 0.99f, 0.001f, ~0u, 0, 1}};
+    EffectInput e = SmokeDraw(v, 3);
+    static int surface;
+    e.texId = (uint32_t)(uintptr_t)&surface | 1;   // a texture known by its surface
+    CHECK(!EffectFrameNote(e, c));
+    uint32_t nd = 0, nv = 0;
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 0);
+    CHECK(!EffectFrameNote(e, c));
+    TextureFeedFlushTo(ring.data());        // at Present
+    CHECK(TextureFeedSent(e.texId));
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && SlotDraws(s)[0].texId == e.texId && SlotDraws(s)[0].flags == (EFFECT_TEX_COLOR | EFFECT_TEX_ALPHA | EFFECT_FOG));
+    CHECK(EffectFrameNote(e, c));
+    e.texId = 0;
+    uint32_t taken = 0;
+    for (uint32_t i = 0; i < kG2MaxEffectDraws + 50; ++i) { e.dstBlend = i & 1 ? 2 : 6; taken += EffectFrameNote(e, c); }
+    CHECK(taken == kG2MaxEffectDraws - 1);
+    CommitEffects(&nd, &nv);
+    CHECK(nd == kG2MaxEffectDraws);
+    std::vector<RhwVertex> many(kG2MaxEffectVerts + 3, v[0]);
+    CHECK(!EffectFrameNote(SmokeDraw(many.data(), kG2MaxEffectVerts + 3), c));
+    TextureFeedReset();
+    EffectFrameEnable(false);
+}
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
@@ -1435,6 +1606,11 @@ int main() {
     RUN(test_model_part_g2render_lacks_kept);
     RUN(test_model_swapped_texture_dropped);
     RUN(test_head_left_to_stream_keeps_its_swapped_face);
+    RUN(test_effect_corners_return_to_the_world);
+    RUN(test_effect_colour_sources_and_states);
+    RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
+    RUN(test_effect_goes_out_with_the_next_packet);
+    RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

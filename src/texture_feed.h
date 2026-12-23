@@ -3,6 +3,7 @@
 // A tracked texture is (re)sent when its surface pointer changes or the surface was re-filled (Unlock).
 #pragma once
 #include <stdint.h>
+#include <unordered_set>
 #include <vector>
 #include "ipc/g2ipc.h"
 
@@ -16,6 +17,8 @@ void TextureFeedLoadWanted();   // calls the loader; never inside Flip: the engi
 size_t TextureFeedTrackedCount();
 void TextureFeedReset();                     // forget tracked textures and what was sent
 void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses
+// Phase 1H: textures of effects are only known by the surface bound: their id is the surface | 1.
+void TextureFeedSentSurfaces(std::unordered_set<uint32_t>* out);   // those g2render has
 bool TextureFeedSent(uintptr_t texId);       // tracked, and its pixels are in the ring (g2render has or will have it)
 void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable
 void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)

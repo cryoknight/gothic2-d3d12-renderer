@@ -673,6 +673,37 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         if (taken) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;
+    if ((fvf == 0x144 || fvf == 0x142) && pt == D3DPT_TRIANGLELIST && EffectFrameEnabled() && CurrentDrawPhase() == DrawPhase::Flush &&
+        !CurrentModel() && !CurrentStaticVisual()) {   // Phase 1H: particles, decals, trails, see-through level polygons
+        EffectInput e = {v, (uint32_t)fvf, nv, index, ni};
+        const float* a = &world._11; const float* b = &view._11;
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                e.worldView[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+        if ((tss[0][D3DTSS_TEXTURETRANSFORMFLAGS] & 0xFF) == D3DTTFF_COUNT2 && fvf == 0x142) e.texMatrix = &texm[0]._11;
+        e.texId = tex[0] ? (uint32_t)(uintptr_t)tex[0]->S7() | 1 : 0;
+        e.blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE]; e.srcBlend = rs[D3DRENDERSTATE_SRCBLEND]; e.dstBlend = rs[D3DRENDERSTATE_DESTBLEND];
+        e.zEnable = rs[D3DRENDERSTATE_ZENABLE]; e.zFunc = rs[D3DRENDERSTATE_ZFUNC]; e.zWrite = rs[D3DRENDERSTATE_ZWRITEENABLE];
+        e.alphaTest = rs[D3DRENDERSTATE_ALPHATESTENABLE]; e.fog = rs[D3DRENDERSTATE_FOGENABLE]; e.cull = rs[D3DRENDERSTATE_CULLMODE];
+        e.op[0] = tss[0][D3DTSS_COLOROP]; e.arg1[0] = tss[0][D3DTSS_COLORARG1]; e.arg2[0] = tss[0][D3DTSS_COLORARG2];
+        e.op[1] = tss[0][D3DTSS_ALPHAOP]; e.arg1[1] = tss[0][D3DTSS_ALPHAARG1]; e.arg2[1] = tss[0][D3DTSS_ALPHAARG2];
+        e.nextOp = tss[1][D3DTSS_COLOROP]; e.factor = rs[D3DRENDERSTATE_TEXTUREFACTOR];
+        const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+        if (WorldFrameEffect(e, vpf)) return D3D_OK;
+    }
+    if (Probe1EEnabled() && rs[D3DRENDERSTATE_ZFUNC] != D3DCMP_ALWAYS && !CurrentModel() && !CurrentStaticVisual()) {   // Phase 1H probe: the late pass's effects
+        DDSURFACEDESC2 sd = {};
+        sd.dwSize = sizeof(sd);
+        if (tex[0]) tex[0]->S7()->GetSurfaceDesc(&sd);
+        char key[260];
+        snprintf(key, sizeof(key), "fvf %lX phase %d after %d prim %d index %d blend %lu %lu/%lu z %lu func %lu write %lu fog %lu tex %lux%lu op %lu %lu %lu a %lu %lu %lu s1 %lu alphatest %lu ttf %lu cull %lu light %lu tfactor %d",
+                 fvf, (int)CurrentDrawPhase(), WorldFrameAfterWorldBsp(), (int)pt, index != nullptr, rs[D3DRENDERSTATE_ALPHABLENDENABLE], rs[D3DRENDERSTATE_SRCBLEND],
+                 rs[D3DRENDERSTATE_DESTBLEND], rs[D3DRENDERSTATE_ZENABLE], rs[D3DRENDERSTATE_ZFUNC], rs[D3DRENDERSTATE_ZWRITEENABLE], rs[D3DRENDERSTATE_FOGENABLE],
+                 tex[0] ? sd.dwWidth : 0, tex[0] ? sd.dwHeight : 0, tss[0][D3DTSS_COLOROP], tss[0][D3DTSS_COLORARG1], tss[0][D3DTSS_COLORARG2],
+                 tss[0][D3DTSS_ALPHAOP], tss[0][D3DTSS_ALPHAARG1], tss[0][D3DTSS_ALPHAARG2], tss[1][D3DTSS_COLOROP], rs[D3DRENDERSTATE_ALPHATESTENABLE],
+                 tss[0][D3DTSS_TEXTURETRANSFORMFLAGS], rs[D3DRENDERSTATE_CULLMODE], rs[D3DRENDERSTATE_LIGHTING], tss[0][D3DTSS_ALPHAARG1] == 3 || tss[0][D3DTSS_COLORARG1] == 3);
+        Probe1EEffect(key, v, nv, &world._11, &view._11);
+    }
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) {   // Phase 1E census: a 3D draw the stream still makes
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);

@@ -516,18 +516,18 @@ static void test_alpha_test_uses_engine_reference() {
 // Final review: a new world drops the textures only the previous world used (each level change would otherwise
 // take ~1100 more of the 8192 descriptor slots until the world renders untextured) and their slots are reused.
 static void test_new_world_evicts_textures_it_does_not_use() {
-    PutTexture(0x3001, 0xFFFFFFFF);
-    auto a = MakeWorld(40, 10, 0xFFFFFFFF, 0x3001);
+    PutTexture(0x300C, 0xFFFFFFFF);
+    auto a = MakeWorld(40, 10, 0xFFFFFFFF, 0x300C);
     CHECK(g2r::LoadWorld(a.data(), a.size()));
-    CHECK(g2r::HasTexture(0x3001));
+    CHECK(g2r::HasTexture(0x300C));
     PutTexture(0x3002, 0xFFFFFFFF);            // the next world's texture (the DLL sends them after publishing)
     const uint32_t before = g2r::TextureSlotsInUse();
     auto b = MakeWorld(41, 10, 0xFFFFFFFF, 0x3002);
     CHECK(g2r::LoadWorld(b.data(), b.size()));
-    CHECK(!g2r::HasTexture(0x3001));           // only world 40 used it
+    CHECK(!g2r::HasTexture(0x300C));           // only world 40 used it
     CHECK(g2r::HasTexture(0x3002));
     CHECK(g2r::TextureSlotsInUse() < before);
-    PutTexture(0x3003, 0xFFFFFFFF);            // reuses the freed slot
+    PutTexture(0x300E, 0xFFFFFFFF);            // reuses the freed slot
     CHECK(g2r::TextureSlotsInUse() == before);
 }
 
@@ -543,6 +543,18 @@ static void test_light_lut_maps_vertex_intensity() {
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(Near(Ch(c, 0), 0xFF, 1) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x00, 1));
     printf("  centre %08X\n", c);
+}
+
+static void test_sunless_vertex_light_skips_the_day_table() {   // alpha 0: a constant light (stained-glass windows)
+    auto w = MakeWorld(14, 10, 0x00404040, 0x2004);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 14);
+    IdentityLut(p);
+    p.lightLut[0][0x40] = 0xFF101020;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Near(Ch(c, 0), 0x40, 2) && Near(Ch(c, 2), 0x40, 2));
 }
 
 static void test_texop_modulate2x() {
@@ -632,19 +644,19 @@ static void PutMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, uint32_t alp
 }
 
 static void test_mesh_ring_loads_mesh() {
-    auto a = MakeWorld(50, 10, 0xFFFFFFFF, 0x3001);
+    auto a = MakeWorld(50, 10, 0xFFFFFFFF, 0x300C);
     CHECK(g2r::LoadWorld(a.data(), a.size()));
-    PutTexture(0x5001, 0xFFFFFFFF);
-    PutMesh(0x7001, 50, 0x5001);
+    PutTexture(0x500C, 0xFFFFFFFF);
+    PutMesh(0x7001, 50, 0x500C);
     CHECK(g2r::HasMesh(0x7001));
     CHECK(!g2r::HasMesh(0x7002));
     PutTexture(0x5002, 0xFFFFFFFF);
     PutMesh(0x7002, 51, 0x5002);                // the next world's mesh arrives before that world is loaded
-    auto b = MakeWorld(51, 10, 0xFFFFFFFF, 0x3001);
+    auto b = MakeWorld(51, 10, 0xFFFFFFFF, 0x300C);
     CHECK(g2r::LoadWorld(b.data(), b.size()));
     CHECK(!g2r::HasMesh(0x7001));               // world 50's mesh is gone
     CHECK(g2r::HasMesh(0x7002));
-    CHECK(!g2r::HasTexture(0x5001));            // only world 50's mesh used it
+    CHECK(!g2r::HasTexture(0x500C));            // only world 50's mesh used it
     CHECK(g2r::HasTexture(0x5002));             // world 51's mesh uses it
 }
 
@@ -1353,6 +1365,97 @@ static int SkySheet(const char* file) {
     return 0;
 }
 
+// ---- Phase 1H: effects
+struct EffectScene {   // grey sky-less room: a wall (world triangle) at depth 50 cm, everything else empty
+    std::vector<uint8_t> slot = std::vector<uint8_t>((size_t)G2EffectSlotBytes());
+    uint32_t draws = 0, verts = 0;
+    void Quad(float x, float y, float z, float half, uint32_t color, uint32_t src, uint32_t dst, uint32_t texId = 0, float soft = 0, uint32_t flags = 0, float lean = 0) {
+        EffectVertex* v = (EffectVertex*)(slot.data() + kG2MaxEffectDraws * sizeof(EffectDraw)) + verts;
+        const float at[6][2] = {{-1, -1}, {-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}};
+        for (int i = 0; i < 6; ++i) v[i] = {{x + at[i][0] * half, y + at[i][1] * half, z + at[i][1] * lean}, color, {at[i][0], at[i][1]}, soft};
+        ((EffectDraw*)slot.data())[draws++] = {texId, verts, 6, src, dst, flags | (texId ? EFFECT_TEX_COLOR | EFFECT_TEX_ALPHA : 0)};
+        verts += 6;
+    }
+};
+static FramePacket EffectPacket(uint32_t seq, uint32_t wall = 0xFF404040) {
+    auto w = MakeWorld(seq, 50, wall, 0);
+    WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
+    const float at[3][3] = {{-300, -100, 50}, {0, 400, 50}, {300, -100, 50}};
+    for (int i = 0; i < 3; ++i) memcpy(v[i].pos, at[i], 12);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    return Packet(128, 128, seq);
+}
+static uint32_t EffectPixel(FramePacket p, const EffectScene& e, uint32_t x = 64, uint32_t y = 64) {
+    p.effectDraws = e.draws; p.effectVerts = e.verts;
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, nullptr, e.slot.data()));
+    CHECK(g2r::ReadBack(x, y, &c, &d));
+    return c;
+}
+static void test_effects_blend_as_the_engine_asked() {
+    static Targets t = MakeTargets(90, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 90, 128, 128));
+    const FramePacket p = EffectPacket(90);
+    PutTexture(0x3101, 0x80FF8000);
+    EffectScene none, alpha, add, mul, tex, hidden;
+    alpha.Quad(0, 0, 20, 5, 0x80FF0000, 5, 6);
+    add.Quad(0, 0, 20, 5, 0x80804020, 5, 2);
+    mul.Quad(0, 0, 20, 5, 0xFF808080, 9, 1);
+    tex.Quad(0, 0, 20, 5, 0xFFFFFFFF, 5, 6, 0x3101);
+    hidden.Quad(0, 0, 60, 30, 0xFFFF0000, 5, 6);
+    const uint32_t c0 = EffectPixel(p, none), c1 = EffectPixel(p, alpha), c2 = EffectPixel(p, add), c3 = EffectPixel(p, mul), c4 = EffectPixel(p, tex), c5 = EffectPixel(p, hidden);
+    printf("  none %08X alpha %08X add %08X mul %08X tex %08X hidden %08X\n", c0, c1, c2, c3, c4, c5);
+    CHECK(Near(Ch(c1, 0), 160, 3) && Near(Ch(c1, 1), 32, 3));
+    CHECK(Near(Ch(c2, 0), 128, 3) && Near(Ch(c2, 1), 96, 3) && Near(Ch(c2, 2), 80, 3));
+    CHECK(Near(Ch(c3, 0), 32, 3));
+    CHECK(Near(Ch(c4, 0), 160, 3) && Near(Ch(c4, 1), 96, 3) && Near(Ch(c4, 2), 32, 3));
+    CHECK(c5 == c0 && Ch(c1, 3) == 255);
+    uint32_t c = 0; float d0 = 0, d1 = 0;
+    EffectPixel(p, none); CHECK(g2r::ReadBack(64, 64, &c, &d0));
+    EffectPixel(p, alpha); CHECK(g2r::ReadBack(64, 64, &c, &d1));
+    CHECK(d0 == d1);   // the wall's depth stays
+}
+static void test_effect_texture_arriving_with_a_new_level_is_kept() {
+    PutTexture(0x3105, 0xFFFFFFFF);        // odd: known by its surface, sent while the level was still loading
+    EffectPacket(94);
+    CHECK(g2r::HasTexture(0x3105));
+    PutTexture(0x3107, 0xFFFFFFFF);
+    EffectPacket(95);
+    CHECK(!g2r::HasTexture(0x3105) && g2r::HasTexture(0x3107));   // not sent again since: the old level's
+}
+static void test_particle_fades_into_the_wall_behind_it() {
+    const FramePacket p = EffectPacket(91, 0xFF000000);
+    int g[4];
+    const float z[4] = {30, 45, 49.5f, 49.5f}, soft[4] = {10, 10, 10, 0};
+    for (int i = 0; i < 4; ++i) { EffectScene e; e.Quad(0, 0, z[i], 10, 0xFFC0C0C0, 5, 6, 0, soft[i]); g[i] = Ch(EffectPixel(p, e), 1); }
+    printf("  20 cm away %d, 5 cm %d, 0.5 cm %d, a mark %d\n", g[0], g[1], g[2], g[3]);
+    CHECK(g[0] > 185 && Near(g[1], g[0] / 2, 8) && g[2] < 20 && g[3] > 185);
+}
+static void test_effect_fog_follows_the_world() {
+    FramePacket p = EffectPacket(92, 0xFF000000);
+    p.fog = {1, 0xFF0000FF, 0, 40};
+    EffectScene fog, clear;
+    fog.Quad(0, 0, 20, 5, 0xFFFFFFFF, 5, 6, 0, 0, EFFECT_FOG);
+    clear.Quad(0, 0, 20, 5, 0xFFFFFFFF, 5, 6);
+    const uint32_t a = EffectPixel(p, fog), b = EffectPixel(p, clear);
+    printf("  fogged %08X clear %08X\n", a, b);
+    CHECK(Near(Ch(a, 0), 128, 4) && Ch(a, 2) > 250 && Ch(b, 0) > 250);
+}
+static void test_bright_effects_glow() {
+    FramePacket p = EffectPacket(93, 0xFF202020);
+    EffectScene none, flame, smoke;
+    flame.Quad(0, 0, 20, 2.5f, 0xFFFFA040, 5, 2);
+    smoke.Quad(0, 0, 20, 2.5f, 0xFFFFA040, 5, 6);
+    const uint32_t base = EffectPixel(p, none, 80, 64), off = EffectPixel(p, flame, 80, 64);
+    p.glow = 1;
+    const uint32_t still = EffectPixel(p, none, 80, 64), lit = EffectPixel(p, flame, 80, 64), grey = EffectPixel(p, smoke, 80, 64);
+    printf("  beside it: nothing %08X, flame without glow %08X, with %08X, smoke %08X\n", base, off, lit, grey);   // the quad ends at pixel 72
+    CHECK(off == base && still == base && grey == base);
+    CHECK(Ch(lit, 0) > Ch(base, 0) + 8 && Ch(lit, 0) > Ch(lit, 2) + 4);
+    EffectScene covered = flame;
+    covered.Quad(0, 0, 10, 5, 0xFF101010, 5, 6);   // smoke in front of the flame takes its glow
+    CHECK(Ch(EffectPixel(p, covered, 80, 64), 0) <= Ch(base, 0) + 2);
+}
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -1375,6 +1478,7 @@ int main(int argc, char** argv) {
     RUN(test_lightmap_modulates);
     RUN(test_alpha_test_material_cuts_out);
     RUN(test_light_lut_maps_vertex_intensity);
+    RUN(test_sunless_vertex_light_skips_the_day_table);
     RUN(test_texop_modulate2x);
     RUN(test_transparent_texels_cut_out_without_material_flag);
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
@@ -1415,6 +1519,11 @@ int main(int argc, char** argv) {
     RUN(test_rain_falls_outside_and_not_under_a_roof);
     RUN(test_far_rooms_in_rain_are_not_black);
     RUN(test_snow_falls_in_flakes_not_streaks);
+    RUN(test_effects_blend_as_the_engine_asked);
+    RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
+    RUN(test_particle_fades_into_the_wall_behind_it);
+    RUN(test_effect_fog_follows_the_world);
+    RUN(test_bright_effects_glow);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

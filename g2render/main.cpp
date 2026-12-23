@@ -107,7 +107,8 @@ int wmain(int argc, wchar_t** argv) {
                 if (!current) { p.worldSeq = 0; }
                 const VobInstance* inst = (const VobInstance*)(blob + G2InstanceSlotOffset(blobSize, p.frameSeq));
                 if (g2r::RenderFrame(p, inst, blob + G2ModelSlotOffset(blobSize, p.frameSeq),
-                                     (const PreviewInstance*)(blob + G2PreviewSlotOffset(blobSize, p.frameSeq))) && current) drawnWorld = p.worldSeq;
+                                     (const PreviewInstance*)(blob + G2PreviewSlotOffset(blobSize, p.frameSeq)),
+                                     blob + G2EffectSlotOffset(blobSize, p.frameSeq)) && current) drawnWorld = p.worldSeq;
             }
             QueryPerformanceCounter(&q2);
             QueryPerformanceFrequency(&qf);

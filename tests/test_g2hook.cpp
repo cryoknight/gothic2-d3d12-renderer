@@ -1819,6 +1819,27 @@ static void test_alpha_func_read_as_one_byte() {
     CHECK(WorldExtractLastSkips().blended == 0);
 }
 
+// Phase 1H: the monastery's stained-glass windows (zCMaterial +0x78 = 1, "ignore the sun") are drawn with the constant
+// light C8C8C8 at any hour; alpha 0 tells g2render to use the colour as it is, and the learner must not take
+// such a vertex for a sample of the day/night table.
+static void test_sunless_material_keeps_constant_light() {
+    FakeMat wall("WALL", 1, 0), glass("WINDOW", 1, 0);
+    FakePolyWorld::put<uint32_t>(glass.m, 0x78, 1);
+    FakeMesh mesh;
+    float x = 0;   // find a quad offset whose first corner is one the learner keeps
+    for (;; x += 100) { const float p[3] = {x, 0, 0}; if (LightKeepsPosition(p)) break; }
+    mesh.Add(wall, 3, 1e6f); mesh.Add(glass, 3, x);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    const WorldVertex* v = (const WorldVertex*)(blob.data() + h.vtxOffset);
+    int sunless = 0, lit = 0;
+    for (uint32_t i = 0; i < h.vtxCount; ++i) { sunless += v[i].color == 0x00C8C8C8u; lit += (v[i].color >> 24) == 255; }
+    CHECK(sunless == 3 && lit == 3);
+    struct { float p[3]; uint32_t dif; } s = {{x, 0, 0}, 0xFFC8C8C8u};
+    CHECK(LightSampleStream((const uint8_t*)&s, sizeof(s), 1, 12, false) == 0);
+}
+
 static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
 static const WaterBody* Bodies(const std::vector<uint8_t>& b, const WorldHeader& h) { return (const WaterBody*)(b.data() + h.waterBodyOffset); }
 
@@ -3375,6 +3396,7 @@ int main() {
     RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
+    RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);

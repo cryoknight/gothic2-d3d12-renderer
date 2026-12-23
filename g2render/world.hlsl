@@ -110,7 +110,7 @@ VOut VSMain(VIn i) {
     o.pos = mul(p, viewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
-    o.light = StaticLight(i.col.rgb, hasLightmap);
+    o.light = i.col.a == 0 ? i.col.rgb : StaticLight(i.col.rgb, hasLightmap);   // alpha 0: a constant light
     o.viewZ = dot(p, viewZ);
     return o;
 }

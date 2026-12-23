@@ -174,6 +174,14 @@ void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmappe
     g_pos[MakeKey(pos)] = e;
 }
 
+void LightExcludePosition(const float pos[3]) {
+    if (!LightKeepsPosition(pos)) return;
+    Entry e = {};
+    e.ambiguous = true;
+    auto r = g_pos.emplace(MakeKey(pos), e);
+    r.first->second.ambiguous = true;
+}
+
 static void OpenPendingDump() {
     if (g_dumpPath[0] && !g_dump) {
         _wfopen_s(&g_dump, g_dumpPath, L"w");

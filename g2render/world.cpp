@@ -21,6 +21,7 @@
 #include "post_vs.h"
 #include "post_ps.h"
 #include "rain.h"
+#include "effects.h"
 #include "sky_vs.h"
 #include "sky_ps.h"
 
@@ -29,7 +30,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr UINT kFrames = 3;
-constexpr UINT kSrvSlots = 8192;     // slot 0: white
+constexpr UINT kSrvSlots = 8192;     // slot 0: white; the last one: the frame's depth (effects)
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
 constexpr UINT kLightCB = 4096;      // per frame: lut (2048) + ops (16), 256-aligned slots
@@ -46,7 +47,7 @@ struct SkyConstants {   // see sky.hlsl
     float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; };   // cutout: some texel has alpha < 0.5
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
@@ -393,6 +394,7 @@ bool Setup() {
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_skyPso)))) { RLog("sky PSO failed"); return false; }
     }
     if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
+    if (!EffectsSetup(kSceneFormat)) RLog("effects setup failed - no particles");
     {   // post pass: 4 root constants (look, exposure), t0 = scene
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
@@ -402,7 +404,12 @@ bool Setup() {
         pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         pp[1].DescriptorTable = {1, &r};
         pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_ROOT_SIGNATURE_DESC prs = {2, pp, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        r.NumDescriptors = 2;   // the scene, the glow
+        D3D12_STATIC_SAMPLER_DESC gs = {};
+        gs.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        gs.AddressU = gs.AddressV = gs.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        gs.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC prs = {2, pp, 1, &gs, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         ComPtr<ID3DBlob> pb, pe;
         if (FAILED(D3D12SerializeRootSignature(&prs, D3D_ROOT_SIGNATURE_VERSION_1, &pb, &pe)) ||
             FAILED(dev->CreateRootSignature(0, pb->GetBufferPointer(), pb->GetBufferSize(), IID_PPV_ARGS(&g_postRoot)))) {
@@ -593,7 +600,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     if (it != g_tex.end()) slot = it->second.slot;
     else {
         if (!g_freeSlots.empty()) { slot = g_freeSlots.back(); g_freeSlots.pop_back(); }
-        else if (g_nextSlot >= kSrvSlots) { RLog("texture slots exhausted"); return false; }
+        else if (g_nextSlot >= kSrvSlots - 1) { RLog("texture slots exhausted"); return false; }
         else slot = g_nextSlot++;
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
@@ -641,6 +648,13 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_scene.Get(), nullptr, Rtv(2));
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, g_postHeap->GetCPUDescriptorHandleForHeapStart());
     Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+    Device()->CreateShaderResourceView(g_depthRT.Get(), nullptr, SrvCpu(kSrvSlots - 1));
+    D3D12_CPU_DESCRIPTOR_HANDLE glowView = g_postHeap->GetCPUDescriptorHandleForHeapStart();
+    glowView.ptr += g_srvInc;
+    D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    nv.Texture2D.MipLevels = 1;
+    Device()->CreateShaderResourceView(nullptr, &nv, glowView);
+    if (!EffectsTargets(w, h, glowView)) RLog("glow target failed - no particles");
     g_w = w; g_h = h;
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", (unsigned long)pid, gen);   // optional: without it no previews
     g_preview = OpenByName(n);
@@ -739,6 +753,8 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     size_t evicted = 0;
     for (auto it = g_tex.begin(); it != g_tex.end();) {
         if (used.count(it->first)) { ++it; continue; }
+        // an effect's texture (odd id) may have come for this very level just before it: gone at the next one if not sent again
+        if ((it->first & 1) && !it->second.old) { it->second.old = true; ++it; continue; }
         g_freeSlots.push_back(it->second.slot);
         it = g_tex.erase(it);
         ++evicted;
@@ -1152,8 +1168,14 @@ static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const C
     cl->DrawInstanced(3, 1, 0, 0);
 }
 
+static bool EffectTexture(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv) {
+    const UINT slot = SlotOf(id);
+    *srv = SrvGpu(slot);
+    return !id || slot;
+}
+
 // Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
-static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
+static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, float glow) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(0);
@@ -1169,6 +1191,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     const float exposure = p.exposure > 0 ? p.exposure : 1.0f;
     uint32_t k[4] = {p.look, 0, 0, 0};
     memcpy(&k[1], &exposure, 4);
+    memcpy(&k[2], &glow, 4);
     cl->SetGraphicsRoot32BitConstants(0, 4, k, 0);
     cl->SetGraphicsRootDescriptorTable(1, g_postHeap->GetGPUDescriptorHandleForHeapStart());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1177,7 +1200,8 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
-bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews) {
+bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
+                 const uint8_t* effectSlot) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
@@ -1194,6 +1218,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         cl->ClearRenderTargetView(rtv[0], clear, 0, nullptr);
         cl->ClearRenderTargetView(rtv[1], one, 0, nullptr);
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        float glow = 0;
         if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
             cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
             D3D12_VIEWPORT vp = {p.viewport[0], p.viewport[1], p.viewport[2], p.viewport[3], 0, 1};
@@ -1253,9 +1278,18 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
             }
             if (instances && p.instanceCount) DrawSeeThrough(cl, c);
+            if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
+                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], dsv, EffectTexture, c.viewProj, c.fogColor, g_fi};
+                if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 0.25f;
+                Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
+                cl->RSSetViewports(1, &vp);
+                cl->RSSetScissorRects(1, &sc);
+            }
             RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
         }
-        PostTonemap(cl, p);
+        PostTonemap(cl, p, glow);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
@@ -1332,7 +1366,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
-    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); g_postHeap.Reset();
+    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
