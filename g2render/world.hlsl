@@ -186,13 +186,15 @@ VOut VSMain(VIn i) {
 }
 
 #include "detail.hlsli"
+#include "relief.hlsli"
 POut PSMain(VOut i) {
     const uint hd = alphaTest | i.hd;
     Dissolve(hd, i.pos.xy);
     float4 t = SampleDetail(i.uv, (alphaTest & 1) ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
+    const float3 bump = Bumped(i.nrm, i.wpos, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent);
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent, bump);
 #else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
@@ -203,7 +205,8 @@ POut PSMain(VOut i) {
     } else {
         c = StageOp(ops.x, t.rgb, i.light);
     }
-    c += t.rgb * PointLights(i.wpos, normalize(i.nrm));
+    if (alphaTest & 4) c *= BumpShade(normalize(i.nrm), bump, hasLightmap != 0);
+    c += t.rgb * PointLights(i.wpos, normalize(bump));
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         // rooms (lightmapped) fade to the dark of a doorway: outdoor haze inside made far doors glow like the sky

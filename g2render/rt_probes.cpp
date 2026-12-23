@@ -93,6 +93,10 @@ bool ProbesTargets() {
     }
     return true;
 }
+void ProbesShare(uint32_t table) {
+    const uint32_t srv[3] = {6, 4, 5};
+    for (uint32_t i = 0; i < 3; ++i) Device()->CreateShaderResourceView(g_pic[i].Get(), nullptr, RtPassSrv(table, srv[i]));
+}
 void ProbesReset() { g_trace.Reset(); g_fold.Reset(); g_sight.Reset(); for (auto& p : g_pic) p.Reset(); ProbesNewLevel(); }
 void ProbesNewLevel() { for (Grid& g : g_grid) g.ready = false; g_count = 0; }
 

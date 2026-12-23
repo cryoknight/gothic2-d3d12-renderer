@@ -154,7 +154,7 @@ ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour
 ComPtr<ID3D12Resource> g_solidMotion, g_reactive, g_motionRT;   // Phase 2 (motion.h): Rtv 6, 7, 8; the last PIXEL_SHADER_RESOURCE between frames
 uint32_t g_rw = 0, g_rh = 0;                // their size: the output's times FramePacket::renderScale
 constexpr DXGI_FORMAT kAlbedoFormat = DXGI_FORMAT_R8G8B8A8_UNORM, kNormalFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
-ComPtr<ID3D12Resource> g_gAlbedo, g_gNormal;   // Phase 3: Rtv 9, 10; RENDER_TARGET between frames
+ComPtr<ID3D12Resource> g_gAlbedo, g_gNormal, g_gBump;   // Phase 3, 4C: Rtv 9, 10, 11; RENDER_TARGET between frames
 ComPtr<ID3D12Resource> g_skyMap;         // Phase 1F: what the water mirrors; PIXEL_SHADER_RESOURCE between frames
 ComPtr<ID3D12PipelineState> g_skyMapPso;
 ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
@@ -441,9 +441,9 @@ bool Setup() {
     auto gvariant = [&](const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps, ComPtr<ID3D12PipelineState>* out) {   // without them there is no ray-traced light
         D3D12_GRAPHICS_PIPELINE_STATE_DESC g = pd;
         g.VS = vs; g.PS = ps;
-        g.NumRenderTargets = 5;
-        g.RTVFormats[3] = kAlbedoFormat; g.RTVFormats[4] = kNormalFormat;
-        g.BlendState.RenderTarget[3].RenderTargetWriteMask = g.BlendState.RenderTarget[4].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        g.NumRenderTargets = 6;
+        g.RTVFormats[3] = kAlbedoFormat; g.RTVFormats[4] = g.RTVFormats[5] = kNormalFormat;
+        g.BlendState.RenderTarget[3].RenderTargetWriteMask = g.BlendState.RenderTarget[4].RenderTargetWriteMask = g.BlendState.RenderTarget[5].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())))) RLog("G-buffer PSO failed");
     };
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
@@ -607,7 +607,7 @@ bool Setup() {
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots + kRtSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 11};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 12};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
@@ -814,7 +814,7 @@ bool RaysReady() { return RtAvailable() && (!g_rw || g_gAlbedo); }
 static bool SizeTargets(uint32_t w, uint32_t h) {
     if (g_scene && w == g_rw && h == g_rh) return true;
     WaitIdle();
-    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset();
+    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     g_rw = g_rh = 0;
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC d = {};
@@ -841,10 +841,11 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_solidMotion.Get(), nullptr, Rtv(6));
     Device()->CreateRenderTargetView(g_reactive.Get(), nullptr, Rtv(7));
     Device()->CreateRenderTargetView(g_motionRT.Get(), nullptr, Rtv(8));
-    if (!g_refuseRays && g_psoG && g_clutterPsoG && g_vobPsoG && g_rigidPsoG && g_skinPsoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
+    if (!g_refuseRays && g_psoG && g_clutterPsoG && g_vobPsoG && g_rigidPsoG && g_skinPsoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal) && create(kNormalFormat, false, 0, &g_gBump)) {
         Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
         Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
-        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get())) g_gAlbedo.Reset();
+        Device()->CreateRenderTargetView(g_gBump.Get(), nullptr, Rtv(11));
+        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get(), g_gBump.Get())) g_gAlbedo.Reset();
     } else g_gAlbedo.Reset();
     const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
     Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -1602,6 +1603,13 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
 }
 
+// Sun or moon, whichever is up; near the horizon it has no say, so that one can take over from the other.
+void KeyLight(const SkyState& s, float out[4]) {
+    const bool sun = s.sunDir[1] >= 0;
+    const float* d = sun ? s.sunDir : s.moonDir;
+    const float w = (std::min)(1.0f, (std::max)(0.0f, d[1] * 6)) * (1 - 0.6f * s.rain);
+    out[0] = d[0]; out[1] = d[1]; out[2] = d[2]; out[3] = w;
+}
 // Fills every pixel nothing solid was drawn on. The caller sets its root signature and bindings again.
 static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Constants& c, const float jitterNdc[2]) {
     SkyConstants k = {};
@@ -1764,10 +1772,11 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             g_gbuffer = (g_rays || p.rays) && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
             GpuStepDone(cl, STEP_RAYSCENE);
             if (g_gbuffer) {
-                const D3D12_CPU_DESCRIPTOR_HANDLE all[5] = {rtv[0], rtv[1], rtv[2], Rtv(9), Rtv(10)};
+                const D3D12_CPU_DESCRIPTOR_HANDLE all[6] = {rtv[0], rtv[1], rtv[2], Rtv(9), Rtv(10), Rtv(11)};
                 cl->ClearRenderTargetView(all[3], zero, 0, nullptr);
                 cl->ClearRenderTargetView(all[4], zero, 0, nullptr);
-                cl->OMSetRenderTargets(5, all, FALSE, &dsv);
+                cl->ClearRenderTargetView(all[5], zero, 0, nullptr);
+                cl->OMSetRenderTargets(6, all, FALSE, &dsv);
             } else {
                 RtNone();
                 RtLightSkipped();
@@ -1807,8 +1816,11 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
+            KeyLight(p.sky, mc.keyLight);
             memcpy(lc + kMotionAt, &mc, sizeof(mc));
             MotionConstants plain = mc;
+            const float over[4] = {-0.40f, 0.59f, -0.70f, 0.8f};   // over the shoulder: camera space
+            memcpy(plain.keyLight, over, sizeof(over));
             plain.mipBias = plain.cutoutBias = 0;
             memcpy(lc + kMotionAt + 256, &plain, sizeof(plain));   // the previews are not scaled up
             const D3D12_GPU_VIRTUAL_ADDRESS motionCB = g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt;
@@ -1857,7 +1869,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             GpuStepDone(cl, STEP_SOLID);
             if (g_gbuffer) {   // Phase 3: the light by rays, then the picture
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-                ID3D12Resource* const in[4] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get(), g_solidMotion.Get()};
+                ID3D12Resource* const in[5] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get(), g_solidMotion.Get(), g_gBump.Get()};
                 for (ID3D12Resource* r : in) Barrier(r, rt, sr);
                 RtFrame rf = {&p, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp, {jitterNdc[0], jitterNdc[1]}, {}, roomFog, rtv[0], g_fi};
                 memcpy(rf.fogColor, c.fogColor, sizeof(rf.fogColor));
@@ -2148,7 +2160,7 @@ void ShutdownWorld() {
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
     g_skinPso.Reset(); g_rigidPso.Reset();
-    g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset();
+    g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
     g_ready = false;

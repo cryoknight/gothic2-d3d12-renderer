@@ -1326,6 +1326,63 @@ static void test_big_texture_level_change_and_close() {
     g2r::HdTexOpen(s.dir.c_str());
     CHECK(Ch(s.Late(true), 0) == 255);
 }
+// A white wall straight ahead whose relief leans along u; how bright it is with the sun on one side. mirror: u runs the other way.
+static std::vector<uint8_t> LeanFile(const char* name, uint32_t argb) {
+    std::vector<uint8_t> p;
+    TexRecord r = {};
+    r.w = r.h = r.levels = 1; r.fmt = G2TEX_BGRA8; r.bytes = 4;
+    strcpy_s(r.name, name);
+    Add(p, r); Add(p, argb);
+    return Packed(g2r::kHdTexMagic, p);
+}
+static int LeanBrightness(const char* name, uint32_t lean, float sunX, bool mirror, uint32_t rays) {
+    static uint32_t seq = 6400;
+    ++seq;
+    const std::string n = name;
+    const std::wstring dir = HdFolder(), w = dir + L"\\textures\\" + std::wstring(n.begin(), n.end());
+    Put(w + L".g2t", LeanFile(name, 0xFF808080));
+    Put(w + L"#R.g2t", LeanFile((n + "#R").c_str(), lean));
+    g2r::WaitIdle();
+    g2r::HdTexOpen(dir.c_str());
+    auto level = MakeWorld(seq, 9000, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(level.data(), level.size()));
+    PutNamedTexture(0x6404, name, 0xFF808080);
+    PutNamedMesh(0x8401, seq, 0x6404, "NO_SUCH_MODEL");
+    VobInstance in = InstanceAt(0x8401, 80, 0xFF808080);
+    if (mirror) in.world[0] = -1;
+    FramePacket p = VobPacket(seq, 1);
+    p.highDetail = 1; p.rays = rays;
+    p.sky = SkyAt(12); p.sky.on = 1;
+    const float up = 0.3f, z = -sqrtf(1 - sunX * sunX - up * up), sun[3] = {sunX, up, z};
+    memcpy(p.sky.sunDir, sun, 12);
+    uint32_t c = 0; float d; uint32_t there = 0; uint64_t bytes; bool busy = true;
+    double clock = 9000;
+    for (int i = 0; i < 400 && (busy || !there); ++i, Sleep(2)) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, &in)); g2r::HdTexStats(&there, &bytes, &busy); }
+    for (int i = 0; i < 48; ++i) { g2r::SetClock(clock += 0.02); CHECK(g2r::RenderFrame(p, &in)); }
+    CHECK(there == 1 && g2r::ReadBack(32, 32, &c, &d));
+    g2r::SetClock(-1); g2r::WaitIdle(); g2r::HdTexClose();
+    return (int)Ch(c, 1);
+}
+static void test_relief_takes_the_light_of_its_side() {
+    static const Targets own = MakeTargets(640, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 640, 64, 64));
+    const uint32_t flat = 0xFF808000, right = 0xFFC08000;   // R: how far it leans along u
+    for (uint32_t rays : {0u, 2u}) {
+        if (rays && !g2r::RaysReady()) continue;
+        const int plain = LeanBrightness("LEAN_A", flat, 0.6f, false, rays), to = LeanBrightness("LEAN_B", right, 0.6f, false, rays),
+                  from = LeanBrightness("LEAN_B", right, -0.6f, false, rays), toMirrored = LeanBrightness("LEAN_B", right, -0.6f, true, rays), fromMirrored = LeanBrightness("LEAN_B", right, 0.6f, true, rays);
+        printf("  rays %u: flat %d, towards the sun %d, away %d; mirrored %d, %d\n", rays, plain, to, from, toMirrored, fromMirrored);
+        CHECK(to > plain + 6 && from < plain - 6 && abs(toMirrored - to) < 6 && abs(fromMirrored - from) < 6);
+    }
+}
+static void test_flat_relief_changes_nothing() {
+    for (uint32_t rays : {0u, 2u}) {
+        if (rays && !g2r::RaysReady()) continue;
+        const int with = LeanBrightness("LEAN_C", 0xFF808000, 0.6f, false, rays);
+        const int halfWay = LeanBrightness("LEAN_C", 0xFF818000, 0.6f, false, rays);
+        CHECK(abs(with - halfWay) <= 2 && with > 30);
+    }
+}
 // ---- the level's firs: a green one 6 m away before a white wall; the pack has the same shape in red
 struct FirScene {
     uint32_t seq;
@@ -3402,6 +3459,8 @@ int main(int argc, char** argv) {
     RUN(test_big_texture_address_reused);
     RUN(test_big_texture_broken_or_no_room);
     RUN(test_big_texture_level_change_and_close);
+    RUN(test_relief_takes_the_light_of_its_side);
+    RUN(test_flat_relief_changes_nothing);
     RUN(test_level_fir_replaced);
     RUN(test_level_fir_sways_as_before);
     RUN(test_level_fir_toggled);

@@ -18,7 +18,7 @@ struct RtFrame {
     bool follows;                               // the frame before showed the same place
 };
 // The pictures it reads, of w x h pixels; false: no ray-traced light.
-bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion);   // motion: motion.h, of solid things
+bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump);   // motion: motion.h, of solid things
 void RtLightReset();                            // the graphics card is idle
 void RtLightNewLevel();                         // nothing of the old place in the new one
 void RtLightSkipped();                          // a frame without it: the next one follows no other

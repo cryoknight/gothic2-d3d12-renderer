@@ -17,6 +17,7 @@ struct RtConstants {                    // rt_light.hlsli
 };
 static_assert(sizeof(RtConstants) == 23 * 16, "rt_light.hlsli packs it so");
 bool ProbesTargets();                   // the grids and their views in pass table 0
+void ProbesShare(uint32_t table);       // the same views in another pass table
 void ProbesReset();
 void ProbesNewLevel();
 // Brings this frame's share of the grids up to date and leaves where they are in c. Root signature and scene are bound.
