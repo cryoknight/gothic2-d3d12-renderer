@@ -148,6 +148,8 @@ struct WorldVertex {
 // A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
 struct WorldTree { float minY, maxY, wind, phase; };
 
+enum WorldTreePart : uint32_t { WORLD_NO_TREE = 0, WORLD_NEEDLES = 1, WORLD_BARK = 2, WORLD_LEAVES = 3 };
+
 enum WorldAlphaMode : uint32_t { WORLD_OPAQUE = 0, WORLD_ALPHA_TEST = 1, WORLD_BLEND = 2 };
 
 struct WorldMaterial {
@@ -156,6 +158,7 @@ struct WorldMaterial {
     uint32_t flags;               // zCMaterial flags as stored
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
     uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
+    uint32_t treePart;            // Phase 4B: WorldTreePart
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap

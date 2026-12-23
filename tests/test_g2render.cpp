@@ -26,6 +26,7 @@
 #include "../g2render/rt_scene.h"
 #include "../g2render/hd_pack.h"
 #include "../g2render/hd_draw.h"
+#include "../g2render/tree_match.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -150,7 +151,7 @@ static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& p
 static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex) {
     std::vector<uint8_t> p;
     AddName(p, name);
-    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, 1u); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
     if (tex) AddName(p, tex);
     for (int i = 0; i < 15; ++i) Add(p, (float)i);
     for (const auto& l : lods) {
@@ -1063,6 +1064,115 @@ static void test_hd_pick_is_continuous() {
     }
     CHECK(whole && jump < 0.02f);
     CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
+}
+// ---- finding the level's firs. A made-up one: 32 needle triangles around a trunk of 8, 1000 high, 500 wide
+static g2r::HdModel MadeFir(const char* name, float high, float wide, uint32_t seed) {
+    g2r::HdModel m;
+    m.name = name;
+    srand(seed);
+    auto rnd = [] { return rand() / (float)RAND_MAX; };
+    for (int t = 0; t < 40; ++t) {
+        const float a = t * 2.4f, y = t < 32 ? 100 + (high - 100) * t / 31.0f : high * 0.7f * (t - 32) / 8, r = t < 32 ? wide / 2 * (1 - 0.9f * t / 31) : 12;
+        const float c[3] = {cosf(a) * r, y, sinf(a) * r};
+        for (int k = 0; k < 3; ++k) {
+            const float in = t < 32 ? (k == 0 ? 1.0f : 0.3f) : 1, turn = k == 2 ? 0.5f : k == 1 ? -0.5f : 0;
+            const float v[5] = {c[0] * in * cosf(turn) - c[2] * in * sinf(turn), k == 0 ? y : (std::max)(0.0f, y - 40), c[0] * in * sinf(turn) + c[2] * in * cosf(turn), rnd(), rnd()};
+            m.orig.insert(m.orig.end(), v, v + 5);
+        }
+    }
+    return m;
+}
+static void Plant(std::vector<g2r::TreeTri>* to, const g2r::HdModel& m, float yaw, float size, float x, float y, float z, uint32_t tree, float squeeze = 1, bool otherUv = false) {
+    for (size_t t = 0; t < m.orig.size() / 15; ++t) {
+        g2r::TreeTri q = {};
+        for (int k = 0; k < 3; ++k) {
+            const float* v = &m.orig[t * 15 + k * 5];
+            q.pos[k][0] = (v[0] * cosf(yaw) + v[2] * sinf(yaw)) * size * squeeze + x;
+            q.pos[k][1] = v[1] * size + y;
+            q.pos[k][2] = (v[2] * cosf(yaw) - v[0] * sinf(yaw)) * size * squeeze + z;
+            q.uv[k][0] = v[3] + 2 + (otherUv ? 0.37f * k : 0); q.uv[k][1] = v[4] - 1;   // whole turns of the texture do not matter
+        }
+        q.first = (uint32_t)to->size() * 3; q.tree = tree; q.color = 0xFF204060; q.part = t < 32 ? WORLD_NEEDLES : WORLD_BARK;
+        to->push_back(q);
+    }
+}
+static const std::atomic<bool> g_go{false};
+static float Off(const g2r::FoundTree& t, float x, float y, float z) { return sqrtf(powf(t.world[12] - x, 2) + powf(t.world[13] - y, 2) + powf(t.world[14] - z, 2)); }
+static size_t Gone(const g2r::TreeMatch& m) { size_t n = 0; for (uint8_t g : m.gone) n += g; return n; }
+static void test_match_turned_and_scaled() {
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), b = MadeFir("B", 2000, 600, 2);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, b, 1.2217f, 1.3f, 5000, -300, 70000, 7);
+    const auto m = g2r::MatchTrees(tris, {&a, &b}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    if (m.trees.size() != 1) return;
+    const g2r::FoundTree& t = m.trees[0];
+    const float size = sqrtf(t.world[0] * t.world[0] + t.world[1] * t.world[1] + t.world[2] * t.world[2]);
+    CHECK(t.model == 1 && t.exact && t.tree == 7 && Off(t, 5000, -300, 70000) < 2 && fabsf(size - 1.3f) < 0.013f);
+    CHECK(fabsf(t.world[0] / size - cosf(1.2217f)) < 0.01f && t.color == 0xFF204060 && t.minY == 0 && fabsf(t.maxY - 2000) < 1);
+}
+static void test_match_two_touching() {   // one WorldTree for both
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0.4f, 1, 0, 0, 0, 3);
+    Plant(&tris, a, 2.0f, 0.8f, 260, 20, 100, 3);
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 2 && Gone(m) == 80);
+    if (m.trees.size() == 2) CHECK((std::min)(Off(m.trees[0], 0, 0, 0), Off(m.trees[1], 0, 0, 0)) < 2 && (std::min)(Off(m.trees[0], 260, 20, 100), Off(m.trees[1], 260, 20, 100)) < 2);
+}
+static void test_unmatched_gets_same_size() {   // nobody's texture coordinates: a fir of that height and width stands there
+    g2r::HdModel a = MadeFir("A", 1000, 500, 1), slim = MadeFir("B", 1000, 250, 2), grove = MadeFir("C", 1000, 340, 3);
+    grove.trees = 3;
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 1, 1.5f, 900, 40, 800, 4, 0.7f, true);   // 1500 high, 525 wide
+    const auto m = g2r::MatchTrees(tris, {&a, &slim, &grove}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    if (m.trees.size() != 1) return;
+    const g2r::FoundTree& t = m.trees[0];
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    const g2r::HdModel& k = t.model == 0 ? a : slim;
+    float reach = 0;
+    for (size_t i = 0; i < k.orig.size(); i += 5)
+        for (int c = 0; c < 3; ++c) {
+            const float p = k.orig[i] * t.world[c] + k.orig[i + 1] * t.world[4 + c] + k.orig[i + 2] * t.world[8 + c] + t.world[12 + c];
+            lo[c] = (std::min)(lo[c], p); hi[c] = (std::max)(hi[c], p);
+            if (c == 2) reach = (std::max)(reach, hypotf(k.orig[i] * t.world[0] + k.orig[i + 2] * t.world[8], p - t.world[14]));
+        }
+    printf("  model %d, %.0f high, reaches %.0f\n", t.model, hi[1] - lo[1], reach);
+    CHECK(!t.exact && t.model != 2 && fabsf(hi[1] - lo[1] - 1500) < 75 && fabsf(reach - 262.5f) < 30);
+    CHECK(fabsf(lo[1] - 40) < 5 && fabsf(t.world[12] - 900) < 30 && fabsf(t.world[14] - 800) < 30);
+}
+static void test_match_leaves_others() {   // broad leaves in the same tree, and the bark they may hang on, stay
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), oak = MadeFir("O", 900, 700, 9);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0.4f, 1, 0, 0, 0, 3);
+    Plant(&tris, oak, 0, 1, 300, 0, 0, 3);
+    for (size_t i = 40; i < 72; ++i) tris[i].part = WORLD_LEAVES;
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    for (size_t i = 40; i < 80; ++i) CHECK(!m.gone[i]);
+}
+static void test_match_no_firs() {
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    CHECK(g2r::MatchTrees({}, {&a}, g_go).trees.empty());
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0, 1, 0, 0, 0, 3);
+    const auto m = g2r::MatchTrees(tris, {}, g_go);
+    CHECK(m.trees.empty() && Gone(m) == 0 && m.gone.size() == 40);
+}
+static void test_match_many_and_stop() {   // a level's worth: soon enough, and at once when the level goes away
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), b = MadeFir("B", 2000, 600, 2);
+    std::vector<g2r::TreeTri> tris;
+    for (int i = 0; i < 1000; ++i) Plant(&tris, i & 1 ? a : b, i * 0.7f, 0.7f + i % 7 * 0.1f, (i % 40) * 450.0f, i % 5 * 30.0f, (i / 40) * 450.0f, 1 + i);
+    ULONGLONG t0 = GetTickCount64();
+    const auto m = g2r::MatchTrees(tris, {&a, &b}, g_go);
+    size_t exact = 0;
+    for (auto& t : m.trees) exact += t.exact;
+    printf("  %zu of 1000 exact, %llu ms\n", exact, GetTickCount64() - t0);
+    CHECK(exact >= 990 && m.trees.size() <= 1005);
+    const std::atomic<bool> stop{true};
+    t0 = GetTickCount64();
+    CHECK(g2r::MatchTrees(tris, {&a, &b}, stop).trees.empty() && GetTickCount64() - t0 < 50);
 }
 struct HdScene {                         // world 6100: blue far behind; a green quad named `name`, and a pack that has it in red
     VobInstance in;
@@ -3013,6 +3123,12 @@ int main(int argc, char** argv) {
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     RUN(test_alpha_test_uses_engine_reference);
     RUN(test_new_world_evicts_textures_it_does_not_use);
+    RUN(test_match_turned_and_scaled);
+    RUN(test_match_two_touching);
+    RUN(test_unmatched_gets_same_size);
+    RUN(test_match_leaves_others);
+    RUN(test_match_no_firs);
+    RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);

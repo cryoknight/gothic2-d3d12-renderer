@@ -119,7 +119,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
     Reader r = {pay.data(), pay.size()};
     HdModel m;
     m.name = r.Name();
-    m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>();
+    m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>(); m.trees = r.Get<uint32_t>();
     const uint32_t tris = r.Get<uint32_t>(), lods = r.Get<uint32_t>(), tex = r.Get<uint32_t>();
     bool ok = lods >= 1 && lods <= 8 && tex <= 64;
     for (uint32_t i = 0; ok && i < tex; ++i) m.tex.push_back(r.Name());

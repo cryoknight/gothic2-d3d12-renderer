@@ -11,6 +11,7 @@ struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; 
 struct HdModel {
     std::string name;
     uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
+    uint32_t trees = 1;                  // a grove has more
     std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
