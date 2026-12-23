@@ -56,7 +56,7 @@ void Run(const AutoStep& s) {
             ((void(__fastcall*)(void*, void*, int, int, int))g2::oCGame_SetTime)(*(void**)g2::Var_Game, nullptr, 1, (int)s.a[0], (int)s.a[1]);
             break;
         case AutoStep::Pos:
-            ((void(__fastcall*)(void*, void*, const float*))g2::zCVob_SetPositionWorld)(hero, nullptr, s.a);
+            ((void(__fastcall*)(void*, void*, const float*))g2::oCNpc_ResetPos)(hero, nullptr, s.a);
             break;
         case AutoStep::Look: {
             alignas(4) uint8_t at[0x80] = {};   // stands in for the zCVob to face: only its position is read

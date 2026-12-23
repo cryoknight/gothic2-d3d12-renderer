@@ -86,7 +86,10 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     o.pos = mul(float4(wp, 1), viewProj);
     o.uv = uv;
     o.lmuv = 0;
-    o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0);
+    // the blade textures are darker than the ground they cover; each clump has its own shade, warmer or cooler
+    const float shade = frac(g.yaw * 7.31);
+    o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0) *
+              lerp(float3(1.2, 1.25, 1.1), float3(1.6, 1.45, 1.15), shade);
     o.viewZ = dot(float4(wp, 1), viewZ);
     return o;
 }

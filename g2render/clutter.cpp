@@ -26,6 +26,16 @@ uint64_t Mix(uint64_t h) {
     h = (h ^ (h >> 27)) * 0x94D049BB133111EBull;
     return h ^ (h >> 31);
 }
+float Unit(uint64_t h);
+// Smooth noise 0..1 over the ground, one hill per `size` cm: taller and shorter patches of grass.
+float Patch(float x, float z, float size) {
+    x /= size; z /= size;
+    const float fx = floorf(x), fz = floorf(z);
+    float u = x - fx, v = z - fz;
+    u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+    auto at = [&](int i, int k) { return Unit(Mix(CellId((int)fx + i, (int)fz + k) ^ 0x5DEECE66Dull)); };
+    return (at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) + (at(0, 1) * (1 - u) + at(1, 1) * u) * v;
+}
 float Unit(uint64_t h) { return (float)(h & 0xFFFFFF) / 16777216.0f; }
 }  // namespace
 
@@ -110,7 +120,8 @@ uint32_t ClutterGather(const float cam[3], float radius, float slack, float dens
                 for (int s = 0; s < 32; s += 8)
                     o.color |= (uint32_t)(c * ((t.color[0] >> s) & 255) + a * ((t.color[1] >> s) & 255) + b * ((t.color[2] >> s) & 255) + 0.5f) << s;
                 o.yaw = Unit(h2) * 6.2831853f;
-                o.scale = 0.8f + 0.4f * Unit(h2 >> 24);
+                const float patch = 0.65f * Patch(o.pos[0], o.pos[2], 900) + 0.35f * Patch(o.pos[0], o.pos[2], 260);
+                o.scale = (0.8f + 0.4f * Unit(h2 >> 24)) * (0.55f + 0.95f * patch);
                 o.proto = (uint32_t)((h2 >> 48) % protoCount);
                 out[n++] = o;
             }

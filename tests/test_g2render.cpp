@@ -885,8 +885,11 @@ static void test_clutter_density() {
     printf("  %zu grass (want 2400)\n", o.size());
     CHECK(o.size() >= 2280 && o.size() <= 2520);
     bool in = true, lit = true;
+    float low = 9, high = 0;                           // patches of short and tall grass
+    for (auto& i : o) { low = (std::min)(low, i.scale); high = (std::max)(high, i.scale); }
+    CHECK(low < 0.7f && high > 1.25f);
     for (auto& i : o) {
-        in = in && i.pos[0] >= 0 && i.pos[0] <= 2000 && i.pos[2] >= 0 && i.pos[2] <= 2000 && i.pos[1] == 0 && i.scale >= 0.8f && i.scale <= 1.2f;
+        in = in && i.pos[0] >= 0 && i.pos[0] <= 2000 && i.pos[2] >= 0 && i.pos[2] <= 2000 && i.pos[1] == 0 && i.scale >= 0.44f && i.scale <= 1.8f;
         lit = lit && Near((int)(i.color & 255), (int)(i.pos[2] / 2000 * 255), 2);
     }
     CHECK(in && lit);

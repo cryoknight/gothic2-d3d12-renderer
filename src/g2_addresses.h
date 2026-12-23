@@ -27,7 +27,7 @@ constexpr uintptr_t CGameManager_Menu = 0x004292D0;           // void CGameManag
 constexpr uint8_t CGameManager_Menu_prologue[7] = {0x6A, 0xFF, 0x68, 0x35, 0x9A, 0x7E, 0x00};
 constexpr uintptr_t CGameManager_Read_Savegame = 0x0042A040;  // void CGameManager::Read_Savegame(int slot) (thiscall)
 constexpr uintptr_t oCGame_SetTime = 0x006C4DE0;              // void oCGame::SetTime(int day, int hour, int minute) (thiscall)
-constexpr uintptr_t zCVob_SetPositionWorld = 0x0061BB70;      // void zCVob::SetPositionWorld(const zVEC3&) (thiscall)
+constexpr uintptr_t oCNpc_ResetPos = 0x006824D0;              // void oCNpc::ResetPos(zVEC3&) (thiscall): moves an npc and resets its physics
 constexpr uintptr_t zCVob_SetHeadingYWorld = 0x0061C450;      // void zCVob::SetHeadingYWorld(zCVob* at) (thiscall): reads only at's position
 constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
 

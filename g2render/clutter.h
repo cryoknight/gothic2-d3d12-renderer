@@ -15,7 +15,7 @@ inline float ClutterKeep(float dist) { return dist <= 1.0f ? 1e6f : (kClutterFul
 struct ClutterInstance {                      // world.hlsl VSClutter
     float pos[3];                             // world space, on the ground
     float yaw;                                // radians
-    float scale;                              // 0.8 - 1.2
+    float scale;                              // 0.44 - 1.8: 0.8 - 1.2 per clump, times 0.55 - 1.5 by patch of ground
     uint32_t color;                           // the ground's static light there (D3DCOLOR)
     uint32_t proto;                           // which prototype mesh
     float rank;                               // 0..1: which clumps stay when the grass thins out
