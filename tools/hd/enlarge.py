@@ -131,7 +131,6 @@ def finish(name, folder, k):
         a = np.frombuffer(b, np.uint8, w * h * 4).reshape(h, w, 4)[PAD * 4:-PAD * 4, PAD * 4:-PAD * 4, :3].astype(float)
         return a if k == 4 else down(a, 2)
     b = big(name)
-    if filled(t).mean() > 40 and b.mean() < .5 * filled(t).mean(): raise ValueError('%s: the enlarged picture has another brightness: %.0f, not %.0f' % (name, b.mean(), filled(t).mean()))
     c = true_colour(b, filled(t), k)
     al = np.full(c.shape[:2] + (1,), 255.0)
     if t[..., 3].min() < 250:
@@ -143,6 +142,7 @@ def finish(name, folder, k):
     if not holes(t):
         steep = next(s for p, s in STEEP if re.search(p, name))
         dds(os.path.join(folder, 'r', name + '#R.dds'), slopes_chain(relief(down(c, 2), steep)))
+    return (b.mean() + 1) / (filled(t).mean() + 1)
 
 def done_mark(name): return hashlib.sha1(MAKE.encode() + mrm.read(name + '-C.TEX')).digest()[:8]
 def is_done(name, out):
@@ -182,7 +182,8 @@ def batch(ex, names, sizes, out, work):
     run(esrgan, '-i', os.path.join(d, 'in'), '-o', os.path.join(d, 'big'), '-n', 'realesrgan-x4plus', '-s', '4', '-m', os.path.join(os.path.dirname(esrgan), 'models'))
     convert(texconv, 'R8G8B8A8_UNORM_SRGB', os.path.join(d, 'big'), os.path.join(d, 'dds'), '*.png')
     # _SRGB: the values as they stand in the picture; without it they are made linear, and darker
-    list(ex.map(finish, names, [os.path.join(d, 'dds')] * len(names), [sizes[n][2] for n in names]))
+    bright = list(ex.map(finish, names, [os.path.join(d, 'dds')] * len(names), [sizes[n][2] for n in names]))
+    if np.median(bright) < .6: sys.exit('the enlarged pictures are too dark (%.2f of the originals): another version of texconv?' % np.median(bright))
     convert(texconv, 'BC7_UNORM', os.path.join(d, 'dds', 'c'), os.path.join(d, 'dds', 'c', 'out'), '*.dds')
     convert(texconv, 'BC5_UNORM', os.path.join(d, 'dds', 'r'), os.path.join(d, 'dds', 'r', 'out'), '*.dds')
     for n in names: store(os.path.join(d, 'dds'), n, out)
@@ -190,6 +191,7 @@ def batch(ex, names, sizes, out, work):
 
 def make(names, sizes, out, work, say=print):
     os.makedirs(work, exist_ok=True)
+    for d in glob.glob(os.path.join(glob.escape(work), 'tmp*')): shutil.rmtree(d, ignore_errors=True)   # of a run that was stopped
     left, t0 = [n for n in names if not is_done(n, out)], time.time()
     say('%d textures, %d to do' % (len(names), len(left)))
     with concurrent.futures.ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 2) - 2))) as ex:
