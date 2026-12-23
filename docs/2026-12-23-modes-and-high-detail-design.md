@@ -1,6 +1,6 @@
 # Graphics modes and high-detail models: design
 
-Status: waiting for the user's approval. Follows the finished takeover plan (`2026-12-16-full-takeover-design.md`, section 11).
+Status: approved by the user 2026-12-23. Follows the finished takeover plan (`2026-12-16-full-takeover-design.md`, section 11).
 
 ## Why
 
