@@ -68,6 +68,12 @@ float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine dr
     return (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : col;
 }
 
+// 0..1, smooth over some metres: darker, lusher patches in a meadow
+float GrassPatch(float2 p) {
+    p *= 0.0034;   // rad per cm: about 18 m a wave, and a finer one across it
+    return saturate(0.5 + 0.28 * sin(p.x + 1.7 * sin(p.y * 0.63)) + 0.28 * sin(p.y * 1.9 + 1.3 * sin(p.x * 1.41)));
+}
+
 VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
     const GrassInstance g = grass[id];
     // the grass thins out with distance (clutter.h ClutterKeep): each clump grows in by itself, far away; at the edge of
@@ -89,7 +95,7 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     // the blade textures are darker than the ground they cover; each clump has its own shade, warmer or cooler
     const float shade = frac(g.yaw * 7.31);
     o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0) *
-              lerp(float3(1.2, 1.25, 1.1), float3(1.6, 1.45, 1.15), shade);
+              lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
     o.viewZ = dot(float4(wp, 1), viewZ);
     return o;
 }
@@ -123,7 +129,8 @@ POut PSMain(VOut i) {
     }
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
-        c = lerp(fogColor.rgb, c, f);
+        // rooms (lightmapped) fade to the dark of a doorway: outdoor haze inside made far doors glow like the sky
+        c = lerp(fogColor.rgb * (hasLightmap != 0 ? 0.3 : 1.0), c, f);
     }
     POut o;
     o.color = float4(c, 1);

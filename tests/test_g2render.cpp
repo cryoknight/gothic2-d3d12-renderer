@@ -282,6 +282,11 @@ static void test_lightmap_modulates() {
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(Near(Ch(c, 0), 0x80, 2) && Near(Ch(c, 1), 0x80, 2) && Near(Ch(c, 2), 0x80, 2));
     printf("  centre %08X\n", c);
+    p.fog = {1, 0xFFC8C8FF, 0.0f, 10.0f};   // indoors, fully fogged: dark, not the bright sky's colour (far doorways glowed)
+    CHECK(g2r::RenderFrame(p));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    printf("  far room %08X\n", c);
+    CHECK(Ch(c, 2) > 0x20 && Ch(c, 2) < 0x60 && Ch(c, 0) < Ch(c, 2));
 }
 
 static void test_alpha_test_material_cuts_out() {
