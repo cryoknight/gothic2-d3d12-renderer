@@ -20,6 +20,8 @@ bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, in
 bool WorldOnBspRender(void* bspTree);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
+// Phase 1E: find the level mesh's trees and let g2render sway them ([Vegetation] Source=engine, [Wind] Amplitude).
+void WorldTreesEnable(bool on, float scale);
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };

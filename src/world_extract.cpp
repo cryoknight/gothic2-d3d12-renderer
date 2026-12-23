@@ -9,6 +9,7 @@
 #include "world_extract.h"
 #include "world_light.h"
 #include "world_dump.h"
+#include "world_trees.h"
 #include "texture_feed.h"
 #include "vob_mesh.h"
 #include "render_link.h"
@@ -22,6 +23,8 @@ constexpr size_t Tex_Flags = 0x88;
 constexpr uint32_t TexFlag_HasAlpha = 0x1;
 
 uint32_t g_seq = 0;
+bool g_trees = false;
+float g_treeScale = 1.0f;
 struct TreeKey {
     const void* tree = nullptr;
     uintptr_t list = 0;
@@ -47,7 +50,7 @@ bool ReadPtr(uintptr_t list, int i, uintptr_t* out) {
 constexpr size_t Mat_Group = 0x40;
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
-struct MatInfo { bool skip, water; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; };
+struct MatInfo { bool skip, water; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
 WorldSkips g_lastSkips = {};
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
@@ -64,6 +67,10 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     char* name = out->name;
     ReadZString((const uint8_t*)mat + Obj_Name, name, sizeof(out->name));
     out->alphaFunc = alphaFunc;
+    char texName[64] = {};
+    if (out->m.texId) ReadZString((const uint8_t*)(uintptr_t)out->m.texId + Obj_Name, texName, sizeof(texName));
+    out->part = TreePartOf(texName);
+    if (out->part == TREEPART_NONE) out->part = TreePartOf(name);
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
@@ -162,7 +169,9 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::unordered_map<uint64_t, uint32_t> groupOf;      // (matIndex, lmTex) -> group
     struct G { uint32_t mat, lm, vtx, idx; };
     std::vector<G> groups;
-    struct P { uintptr_t ptr; uint32_t group; uint32_t n; };
+    struct P { uintptr_t ptr; uint32_t group; uint32_t n; uint32_t treePoly; };   // treePoly: index + 1 in treePolys
+    std::vector<TreePoly> treePolys;
+    std::vector<TreePart> matPart;                       // per mats entry
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
@@ -185,7 +194,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             if (!ReadMatInfo(wp.material, &mi)) { memset(&mi, 0, sizeof(mi)); mi.skip = true; mi.why = Unreadable; }
             if (mi.skip && !mi.water) skipMats[wp.material] = {0, mi.alphaFunc, mi.why, mi.name};
             slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
-            if (!mi.skip) mats.push_back(mi.m);
+            if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); }
             matSlot[wp.material] = slot;
         }
         if (slot == -2) {
@@ -230,11 +239,27 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         else { g = (uint32_t)groups.size(); groupOf[key] = g; groups.push_back({(uint32_t)slot, lm, 0, 0}); }
         groups[g].vtx += wp.n;
         groups[g].idx += 3u * (wp.n - 2u);
-        polys.push_back({pp, g, wp.n});
+        uint32_t tp = 0;
+        if (g_trees && matPart[slot] != TREEPART_NONE && !lm) {
+            TreePoly t;
+            t.part = matPart[slot]; t.n = wp.n;
+            memcpy(t.pos, wp.pos, (size_t)wp.n * 12);
+            treePolys.push_back(t);
+            tp = (uint32_t)treePolys.size();
+        }
+        polys.push_back({pp, g, wp.n, tp});
     }
     for (auto& kv : blended) WaterProbeNoteMaterial((const void*)kv.first, kv.second.polys, kv.second.bmin, kv.second.bmax);
     uint64_t vtxCount = 0, idxCount = 0;
     for (auto& g : groups) { vtxCount += g.vtx; idxCount += g.idx; }
+
+    std::vector<uint32_t> treeOf;
+    std::vector<WorldTree> trees;
+    const DWORD treeT0 = GetTickCount();
+    GroupTrees(treePolys, g_treeScale, &treeOf, &trees);
+    if (!treePolys.empty())
+        Log("world: %u swaying trees in the level mesh (%u polygons, %lu ms)", (unsigned)trees.size() - 1,
+            (unsigned)treePolys.size(), GetTickCount() - treeT0);
 
     WorldHeader h = {};
     h.magic = G2WORLD_MAGIC;
@@ -253,7 +278,9 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     h.waterBodyCount = (uint32_t)water.bodies.size();
     h.waterVtxOffset = at; at = Align16(at + (size_t)water.vtx * sizeof(WaterVertex));
     h.waterIdxOffset = at; at = Align16(at + (size_t)water.idx * 4);
-    h.waterBodyOffset = at; at += water.bodies.size() * sizeof(WaterBody);
+    h.waterBodyOffset = at; at = Align16(at + water.bodies.size() * sizeof(WaterBody));
+    h.treeCount = (uint32_t)trees.size();
+    h.treeOffset = at; at += trees.size() * sizeof(WorldTree);
     if (vtxCount > 0xFFFFFFF0ull || at > cap) {
         Log("world: blob too small (%llu MB needed, %llu MB available) - the world stays on the stream",
             (unsigned long long)(at >> 20) + 1, (unsigned long long)(cap >> 20));
@@ -271,6 +298,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         v += groups[g].vtx; ix += groups[g].idx;
     }
     memcpy(blob + h.matOffset, mats.data(), mats.size() * sizeof(WorldMaterial));
+    memcpy(blob + h.treeOffset, trees.data(), trees.size() * sizeof(WorldTree));
     WorldVertex* vout = (WorldVertex*)(blob + h.vtxOffset);
     uint32_t* iout = (uint32_t*)(blob + h.idxOffset);
     float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f};
@@ -291,11 +319,11 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             memcpy(o.nrm, wp.nrm[i], 12);
             o.uv[0] = wp.uv[i][0]; o.uv[1] = wp.uv[i][1];
             o.color = wp.lightStat[i];
+            o.tree = pg.treePoly ? treeOf[pg.treePoly - 1] : 0;
             if (wp.lightmap) {
                 const float q[3] = {wp.pos[i][0] - wp.lmOrigin[0], wp.pos[i][1] - wp.lmOrigin[1], wp.pos[i][2] - wp.lmOrigin[2]};
                 o.lmuv[0] = q[0] * wp.lmRight[0] + q[1] * wp.lmRight[1] + q[2] * wp.lmRight[2];
                 o.lmuv[1] = q[0] * wp.lmUp[0] + q[1] * wp.lmUp[1] + q[2] * wp.lmUp[2];
-                o.lmIndex = (uint32_t)wp.lmTexture;
             }
             LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv, (const void*)wp.feature[i]);
             for (int a = 0; a < 3; ++a) {
@@ -385,4 +413,5 @@ bool WorldOnBspRender(void* tree) {
     return WorldPublish(tree, blob + ring, size - ring, LinkControl(), 1000);
 }
 
+void WorldTreesEnable(bool on, float scale) { g_trees = on; g_treeScale = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 void WorldForget() { g_tried = TreeKey(); g_published = TreeKey(); }

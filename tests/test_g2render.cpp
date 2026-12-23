@@ -104,7 +104,42 @@ static void test_triangle_world_renders() {
     CHECK(Ch(c, 3) == 0 && d == 1.0f);
 }
 
-// Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
+// Trees built into the level mesh bend like the sway formula says; the same mesh without a tree stays put.
+static void test_level_mesh_tree_sways() {
+    auto w = MakeWorld(1, 10, 0xFF00FF00, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    h.treeCount = 2; h.treeOffset = (w.size() + 15) & ~(size_t)15;
+    w.resize((size_t)h.treeOffset + 2 * sizeof(WorldTree), 0);
+    WorldTree* t = (WorldTree*)(w.data() + h.treeOffset);
+    t[1] = {-5.0f, 5.0f, 0.03f, 0.7f};   // up to 3 units at the top of a 10-unit tree
+    int moved = 0, still = 0;
+    uint32_t seq = 900;
+    for (int tree = 0; tree < 2; ++tree) {
+        WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+        for (int i = 0; i < 3; ++i) v[i].tree = tree;
+        h.worldSeq = ++seq;
+        memcpy(w.data(), &h, sizeof(h));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        float lo = 99, hi = -99, base = 0, baseHi = -99, baseLo = 99;
+        for (int f = 0; f < 14; ++f) {
+            CHECK(g2r::RenderFrame(Packet(64, 64, seq)));
+            float d = 0; uint32_t c = 0;
+            int top = 0, topN = 0, bot = 0, botN = 0;
+            for (int x = 0; x < 64; ++x) {
+                CHECK(g2r::ReadBack(x, 20, &c, &d)); if (Ch(c, 3)) { top += x; ++topN; }
+                CHECK(g2r::ReadBack(x, 46, &c, &d)); if (Ch(c, 3)) { bot += x; ++botN; }
+            }
+            const float m = topN ? (float)top / topN : -50.0f; base = botN ? (float)bot / botN : -50.0f;
+            if (m < lo) lo = m; if (m > hi) hi = m;
+            if (base < baseLo) baseLo = base; if (base > baseHi) baseHi = base;
+            Sleep(80);
+        }
+        printf("  tree %d: top moves %.1f px, base %.1f px\n", tree, hi - lo, baseHi - baseLo);
+        if (tree) { moved = hi - lo >= 1.0f; CHECK(baseHi - baseLo < 1.0f); } else still = hi == lo;
+    }
+    CHECK(moved && still);
+}
+
 // Stall diagnosis: g2render measures each frame's graphics-card time and reads its video memory use and budget
 static void test_gpu_frame_time_and_memory_measured() {
     g2r::GpuFrameStats(true);
@@ -123,6 +158,7 @@ static void test_gpu_frame_time_and_memory_measured() {
     CHECK(usage > 0 && budget > 0);
 }
 
+// Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
 static void test_tonemap_applied_by_post() {
     FramePacket p = Packet(64, 64, 1);   // world 1 from test_triangle_world_renders: full red
     p.look = 1;
@@ -854,6 +890,7 @@ int main() {
     RUN(test_rigid_node_mesh_follows_its_node);
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);
+    RUN(test_level_mesh_tree_sways);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
     g2r::ShutdownWorld();

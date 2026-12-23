@@ -7,11 +7,13 @@ float WindSway(float time, float phase) {
     const float gust = 0.6 + 0.4 * sin(time * 0.37 + phase * 0.5);
     return gust * (0.65 * sin(time * 1.3 + phase) + 0.35 * sin(time * 3.1 + 1.7 * phase));
 }
-float3 WindOffset(float3 objPos, float minY, float maxY, float wind, float3 vobWorldPos, float time) {
-    const float h = saturate((objPos.y - minY) / max(maxY - minY, 1.0));
-    const float phase = dot(vobWorldPos.xz, float2(0.0021, 0.0017));
+float3 WindBend(float y, float minY, float maxY, float wind, float phase, float time) {
+    const float h = saturate((y - minY) / max(maxY - minY, 1.0));
     const float side = kWindAmp * wind * h * h * WindSway(time, phase);
     return float3(kWindDir.x * side, -0.15 * abs(side), kWindDir.z * side);
+}
+float3 WindOffset(float3 objPos, float minY, float maxY, float wind, float3 vobWorldPos, float time) {
+    return WindBend(objPos.y, minY, maxY, wind, dot(vobWorldPos.xz, float2(0.0021, 0.0017)), time);
 }
 // The normal of the bent surface: the bend grows with height (d side / dy), so tilt the normal against it.
 float3 WindNormal(float3 n, float3 objPos, float minY, float maxY, float wind, float3 vobWorldPos, float time) {

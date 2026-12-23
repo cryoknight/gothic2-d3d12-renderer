@@ -39,6 +39,8 @@ static_assert(sizeof(Constants) == kConstants * 4, "constants");
 struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
 
 ComPtr<ID3D12RootSignature> g_root;
+ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
+uint32_t g_treeCount = 0;
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
@@ -245,6 +247,7 @@ bool Setup() {
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 40, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TREE", 0, DXGI_FORMAT_R32_UINT, 0, 44, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = g_root.Get();
@@ -597,7 +600,8 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (h.worldSeq == g_worldSeq) return true;
     auto fits = [&](uint64_t off, uint64_t count, uint64_t size) { return off <= cap && count <= (cap - off) / size; };
     if (!fits(h.vtxOffset, h.vtxCount, sizeof(WorldVertex)) || !fits(h.idxOffset, h.idxCount, 4) ||
-        !fits(h.matOffset, h.matCount, sizeof(WorldMaterial)) || !fits(h.groupOffset, h.groupCount, sizeof(WorldGroup))) {
+        !fits(h.matOffset, h.matCount, sizeof(WorldMaterial)) || !fits(h.groupOffset, h.groupCount, sizeof(WorldGroup)) ||
+        !fits(h.treeOffset, h.treeCount, sizeof(WorldTree))) {
         RLog("world %u: offsets outside the region - not loaded", h.worldSeq);
         return false;
     }
@@ -614,12 +618,18 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, vbBytes + ibBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
     auto vb = Buffer(D3D12_HEAP_TYPE_DEFAULT, vbBytes, D3D12_RESOURCE_STATE_COPY_DEST);
     auto ib = Buffer(D3D12_HEAP_TYPE_DEFAULT, ibBytes, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!up || !vb || !ib) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
+    const uint32_t treeCount = h.treeCount ? h.treeCount : 1;   // never empty: the shader's buffer must exist
+    auto tb = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)treeCount * sizeof(WorldTree), D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!up || !vb || !ib || !tb) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
     uint8_t* p = nullptr;
     up->Map(0, nullptr, (void**)&p);
     memcpy(p, region + h.vtxOffset, (size_t)vbBytes);
     memcpy(p + vbBytes, region + h.idxOffset, (size_t)ibBytes);
     up->Unmap(0, nullptr);
+    tb->Map(0, nullptr, (void**)&p);
+    memset(p, 0, (size_t)treeCount * sizeof(WorldTree));
+    memcpy(p, region + h.treeOffset, (size_t)h.treeCount * sizeof(WorldTree));
+    tb->Unmap(0, nullptr);
     MemoryBarrier();
     if (((const volatile WorldHeader*)region)->worldSeq != h.worldSeq) { RLog("world %u changed while copying - retry", h.worldSeq); return false; }
     Begin();
@@ -644,12 +654,13 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     }
     if (evicted) RLog("world %u: %zu textures of the previous world released", h.worldSeq, evicted);
     g_vb = vb; g_ib = ib;
+    g_trees = tb; g_treeCount = treeCount;
     g_vbv = {vb->GetGPUVirtualAddress(), (UINT)vbBytes, sizeof(WorldVertex)};
     g_ibv = {ib->GetGPUVirtualAddress(), (UINT)ibBytes, DXGI_FORMAT_R32_UINT};
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
-    RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount);
+    RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
 }
 
@@ -977,8 +988,11 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
-                                      p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, 0, 0};
+                                      p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
+            const float windTime = (float)WindClock();
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
+            memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
+            cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {
                 const WorldMaterial& m = g_mats[g.matIndex];

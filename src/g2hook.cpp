@@ -21,6 +21,7 @@
 #include "model_probe.h"
 #include "model_frame.h"
 #include "vob_frame.h"
+#include "world_extract.h"
 #include "preview_frame.h"
 #include "world_frame.h"
 #include <string.h>
@@ -82,6 +83,7 @@ static void InitOnce() {
     char windAmp[16];
     IniStr("Wind", "Amplitude", "1.0", windAmp, sizeof(windAmp));
     VobFrameSetWindScale((float)atof(windAmp));
+    WorldTreesEnable(engineWorld && _stricmp(vegSource, "engine") == 0, (float)atof(windAmp));   // the level mesh's own trees
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
     char previewSource[16];
     IniStr("Previews", "Source", "stream", previewSource, sizeof(previewSource));

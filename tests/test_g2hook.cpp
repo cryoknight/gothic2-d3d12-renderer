@@ -29,6 +29,7 @@
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
+#include "world_trees.h"
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "vob_mesh.h"
@@ -1599,7 +1600,7 @@ static void test_quad_becomes_two_triangles() {
     CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f);
     CHECK(v[1].nrm[1] == 1.0f);
     CHECK(v[3].color == 0xFF404040);
-    CHECK(v[0].lmIndex == 0);
+    CHECK(v[0].tree == 0);
     CHECK(Mats(blob, h)[0].texId == (uint32_t)(uintptr_t)a.tex && Mats(blob, h)[0].alphaMode == 0);
     CHECK(h.boundsMin[0] == 0.0f && h.boundsMax[2] == 100.0f);
 }
@@ -1620,6 +1621,69 @@ static void test_materials_grouped() {
     CHECK(m[g[1 - aGroup].matIndex].alphaMode == 1);
     const uint32_t* ix = Idx(blob, h);
     for (uint32_t i = 0; i < h.idxCount; ++i) CHECK(ix[i] < h.vtxCount);
+}
+
+// Trees built into the level mesh (session 2026-12-22: the trees that never swayed): trunk, branches and leaves of
+// one tree share its base, top and phase; bark without leaves (stumps, logs) stays still.
+static void AddTreePoly(std::vector<TreePoly>& ps, TreePart part, float x, float y0, float y1, float z, float half) {
+    TreePoly p = {};
+    p.part = part; p.n = 4;
+    const float q[4][3] = {{x - half, y0, z}, {x + half, y0, z}, {x + half, y1, z + 1}, {x - half, y1, z + 1}};
+    memcpy(p.pos, q, sizeof(q));
+    ps.push_back(p);
+}
+static void test_tree_part_by_name() {
+    CHECK(TreePartOf("NW_NATURE_TREE_04.TGA") == TREEPART_LEAF);
+    CHECK(TreePartOf("nw_nature_tree_needle_03") == TREEPART_LEAF);
+    CHECK(TreePartOf("NW_NATURE_BRANCH_01") == TREEPART_LEAF);
+    CHECK(TreePartOf("NW_NATURE_BARK_04.TGA") == TREEPART_BARK);
+    CHECK(TreePartOf("NW_NATURE_STEIN_03.TGA") == TREEPART_NONE);
+    CHECK(TreePartOf("NW_CITY_STREET_01") == TREEPART_NONE);   // STREET is not a TREE
+    CHECK(TreePartOf("") == TREEPART_NONE && TreePartOf(nullptr) == TREEPART_NONE);
+}
+static void test_trees_grouped_from_level_mesh() {
+    std::vector<TreePoly> ps;
+    AddTreePoly(ps, TREEPART_BARK, 0, 100, 1100, 0, 50);         // 0 trunk A: base 100
+    AddTreePoly(ps, TREEPART_BARK, 60, 700, 900, 0, 60);         // 1 a branch of A, not welded to it
+    AddTreePoly(ps, TREEPART_LEAF, 0, 600, 1600, 0, 400);        // 2 crown of A
+    AddTreePoly(ps, TREEPART_BARK, 2000, 0, 1000, 0, 50);        // 3 trunk B: base 0
+    AddTreePoly(ps, TREEPART_LEAF, 2000, 500, 1500, 0, 400);     // 4 crown of B
+    AddTreePoly(ps, TREEPART_BARK, 5000, 0, 60, 0, 50);          // 5 a stump
+    AddTreePoly(ps, TREEPART_LEAF, 8000, 0, 150, 0, 100);        // 6 a bush, no trunk
+    std::vector<uint32_t> of;
+    std::vector<WorldTree> trees;
+    GroupTrees(ps, 1.0f, &of, &trees);
+    CHECK(of.size() == ps.size() && !trees.empty() && trees[0].wind == 0);   // entry 0: not a tree
+    CHECK(of[0] && of[0] == of[1] && of[0] == of[2]);
+    CHECK(of[3] && of[3] == of[4] && of[3] != of[0]);
+    CHECK(of[5] == 0);                                           // nothing to move
+    CHECK(of[6] && of[6] != of[0]);
+    const WorldTree a = trees[of[0]], b = trees[of[3]], bush = trees[of[6]];
+    CHECK(a.minY == 100 && a.maxY == 1600 && b.minY == 0 && b.maxY == 1500);
+    CHECK(a.wind > 0.3f && a.wind < 1.0f && a.phase != b.phase);
+    CHECK(bush.wind > 0 && bush.wind < a.wind);
+    GroupTrees(ps, 0.0f, &of, &trees);                           // [Wind] Amplitude=0: everything still
+    for (uint32_t t : of) CHECK(t == 0);
+}
+static void test_level_mesh_trees_extracted() {
+    FakeMat bark("NW_NATURE_BARK_04", 1, 0), leaf("NW_NATURE_TREE_04", 1, 1), stone("STONE", 1, 0);
+    FakeMesh mesh;
+    for (auto& v : mesh.v) v.p[1] = v.p[2] * 10;                 // stand the quad up: 0..1000
+    mesh.Add(bark, 4); mesh.Add(leaf, 4); mesh.Add(stone, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    WorldTreesEnable(true, 1.0f);
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.treeCount == 2);                                     // entry 0 + the tree
+    const WorldTree* t = (const WorldTree*)(blob.data() + h.treeOffset);
+    CHECK(t[1].minY == 0 && t[1].maxY == 1000 && t[1].wind > 0);
+    uint32_t inTree = 0;
+    for (uint32_t i = 0; i < h.vtxCount; ++i) inTree += Verts(blob, h)[i].tree == 1;
+    CHECK(h.vtxCount == 12 && inTree == 8);
+    WorldTreesEnable(false, 1.0f);                               // [Vegetation] Source=stream: as before
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.treeCount == 1);
+    for (uint32_t i = 0; i < h.vtxCount; ++i) CHECK(Verts(blob, h)[i].tree == 0);
 }
 
 static void test_blended_and_portal_polys_skipped() {
@@ -3106,6 +3170,9 @@ int main() {
     RUN(test_world_dump_writes_file);
     RUN(test_quad_becomes_two_triangles);
     RUN(test_materials_grouped);
+    RUN(test_tree_part_by_name);
+    RUN(test_trees_grouped_from_level_mesh);
+    RUN(test_level_mesh_trees_extracted);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_only_water_materials_extracted);

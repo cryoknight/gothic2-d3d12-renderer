@@ -7,9 +7,9 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 8u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 9u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
-                           // 8: extra morph meshes per model (1E)
+                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E)
 
 #pragma pack(push, 8)
 
@@ -75,8 +75,10 @@ struct WorldHeader {
     uint64_t vtxOffset, idxOffset, matOffset, groupOffset;
     float boundsMin[3], boundsMax[3];
     // Phase 1F: water (matGroup 5 materials), drawn by g2render's water pass, not the world pass
-    uint32_t waterVtxCount, waterIdxCount, waterBodyCount, pad0;
+    uint32_t waterVtxCount, waterIdxCount, waterBodyCount;
+    uint32_t treeCount;           // Phase 1E: entries of the WorldTree table (0: none; entry 0 is "does not move")
     uint64_t waterVtxOffset, waterIdxOffset, waterBodyOffset;
+    uint64_t treeOffset;
 };
 
 struct WaterVertex {
@@ -99,8 +101,11 @@ struct WorldVertex {
     float uv[2];
     float lmuv[2];                // lightmap uv (0 without lightmap)
     uint32_t color;               // static vertex light (zCVertFeature lightStat, D3DCOLOR)
-    uint32_t lmIndex;             // lightmap texture id (zCTexture*), 0 = none
+    uint32_t tree;                // index in the WorldTree table, 0 = does not move
 };
+
+// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
+struct WorldTree { float minY, maxY, wind, phase; };
 
 enum WorldAlphaMode : uint32_t { WORLD_OPAQUE = 0, WORLD_ALPHA_TEST = 1, WORLD_BLEND = 2 };
 
@@ -249,7 +254,7 @@ static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
-static_assert(sizeof(WorldHeader) == 120, "layout differs between builds");
+static_assert(sizeof(WorldHeader) == 128, "layout differs between builds");
 static_assert(sizeof(WaterVertex) == 24, "layout differs between builds");
 static_assert(sizeof(WaterBody) == 64, "layout differs between builds");
 static_assert(sizeof(TexRecord) == 32, "layout differs between builds");

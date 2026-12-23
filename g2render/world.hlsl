@@ -13,8 +13,11 @@ cbuffer Light : register(b1) {
     uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
     uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
     uint4 srcs;          // what each stage samples, same order: 1 material texture, 2 lightmap, 0 = default
-    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128
+    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table
 };
+#include "wind.hlsli"
+// Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
+StructuredBuffer<float4> trees : register(t2);
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
 SamplerState texSampler : register(s0);
@@ -26,6 +29,7 @@ struct VIn {
     float2 uv : TEXCOORD0;
     float2 lmuv : TEXCOORD1;
     float4 col : COLOR;
+    uint tree : TREE;
 };
 struct VOut {
     float4 pos : SV_Position;
@@ -54,6 +58,10 @@ struct POut {
 VOut VSMain(VIn i) {
     VOut o;
     float4 p = float4(i.pos, 1);
+    if (i.tree != 0 && i.tree < alpha.z) {
+        const float4 t = trees[i.tree];
+        p.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, asfloat(alpha.y));
+    }
     o.pos = mul(p, viewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
