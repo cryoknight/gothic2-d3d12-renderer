@@ -2,6 +2,7 @@
 #include "common.h"
 #include "hook.h"
 #include "g2_addresses.h"
+#include "world_frame.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +23,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -95,6 +96,7 @@ void Run(const AutoStep& s) {
             break;
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
+        case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
         case AutoStep::Rain:
         case AutoStep::Snow: {   // moves today's shower to now
             uint8_t* sky = *(uint8_t**)g2::OBJ_ActiveSkyController;

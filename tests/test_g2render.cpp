@@ -925,6 +925,33 @@ static void test_no_outline_on_water_beside_an_object() {   // the depth was rea
     printf("  edge at %u: %08X beside the object, %08X without it\n", edge, beside[edge], open[edge]);
     CHECK(edge > 70 && edge < 120 && off < 12);
 }
+static void test_half_scale_fills_the_output() {
+    Targets t = MakeTargets(98, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 98, 128, 128));
+    auto w = MakeSea(112, WATER_LAKE, 0, 0xFFFF8020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(112);
+    IdentityLut(p);
+    p.water = 0;
+    const uint32_t at[5][2] = {{2, 60}, {125, 60}, {64, 70}, {2, 125}, {125, 125}};   // three on the bed, two off it
+    uint32_t c[5]; float d[5];
+    for (int pass = 0; pass < 3; ++pass) {                    // full size, half, full again
+        p.renderScale = pass == 1 ? 0.5f : 0;
+        CHECK(g2r::RenderFrame(p));
+        CHECK(g2r::RenderWidth() == (pass == 1 ? 64u : 128u) && g2r::RenderHeight() == g2r::RenderWidth());
+        for (int i = 0; i < 5; ++i) {
+            uint32_t k = 0; float z = 0;
+            CHECK(g2r::ReadBack(at[i][0], at[i][1], &k, &z));
+            if (!pass) { c[i] = k; d[i] = z; CHECK((z < 1) == (i < 3) && (Ch(k, 0) > 100) == (i < 3)); continue; }
+            for (int ch = 0; ch < 4; ++ch) CHECK(Near(Ch(k, ch), Ch(c[i], ch), 3));
+            CHECK(fabsf(z - d[i]) < 0.001f);
+        }
+    }
+    p.renderScale = 0.5f; p.water = 1; p.sky = SkyAt(12, 1, 0);   // every pass at the small size
+    CHECK(g2r::RenderFrame(p));
+    p.renderScale = 0.01f;                                    // nonsense is held to a third
+    CHECK(g2r::RenderFrame(p) && g2r::RenderWidth() == 43);
+}
 // A fading object: coverage = its opacity, colour premultiplied, depth written; a nearer solid object hides it.
 static void test_nearly_gone_vob_leaves_depth_alone() {   // else the game's water behind it is cut out
     PutTexture(0x6003, 0xFF4080FF);
@@ -1715,6 +1742,7 @@ int main(int argc, char** argv) {
     RUN(test_shore_points_and_occasional_bursts);
     RUN(test_water_shows_behind_a_fading_object);
     RUN(test_no_outline_on_water_beside_an_object);
+    RUN(test_half_scale_fills_the_output);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);

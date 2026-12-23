@@ -38,6 +38,7 @@ uint8_t* LinkEffectSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2EffectSlotOffset(size, frameSeq) : nullptr;
 }
+float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
 bool g_water = false;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
@@ -214,6 +215,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
+    p->renderScale = g_renderScale;
     p->water = g_water ? 1 : 0;
     if (es) {   // the light of lamps, fires and spells, as it is now
         float cam[3];
@@ -444,5 +446,6 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 void WorldFrameSetWater(bool on) { g_water = on; }
+void WorldFrameSetRenderScale(float scale) { g_renderScale = scale > 0 && scale < 1 ? scale : 0; }
 void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

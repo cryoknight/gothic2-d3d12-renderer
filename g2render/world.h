@@ -13,6 +13,8 @@ bool HasFence();
 uint64_t LastSignal();
 uint64_t SharedFenceCompleted();
 uint32_t TargetWidth();
+uint32_t RenderWidth();    // what the last frame was drawn at (FramePacket::renderScale)
+uint32_t RenderHeight();
 uint32_t TargetHeight();
 // Uploads the world in region[0, cap) unless it is already loaded. False (the previous world stays) when the header is
 // being written (worldSeq 0), changes during the copy, or its offsets fall outside the region.

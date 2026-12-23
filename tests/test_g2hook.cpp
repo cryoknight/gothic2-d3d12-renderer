@@ -1806,6 +1806,7 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
     CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
+    CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
 }
 
 static void test_clutter_material_flag_from_names() {
