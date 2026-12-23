@@ -136,7 +136,7 @@ ComPtr<ID3D12PipelineState> g_skyMapPso;
 ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
 ComPtr<ID3D12PipelineState> g_skyPso;
 ComPtr<ID3D12PipelineState> g_postPso;
-ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene
+ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene, [1] glow, [2] depth, [3] scene as drawn; [4] to [7] the same with the upscaled picture first
 uint32_t g_w = 0, g_h = 0;
 ComPtr<ID3D12Fence> g_shared;
 
@@ -697,16 +697,16 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     D3D12_RESOURCE_DESC d = {};
     d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
     d.SampleDesc.Count = 1;
-    auto create = [&](DXGI_FORMAT format, bool depth, float clear, ComPtr<ID3D12Resource>* out) {
+    auto create = [&](DXGI_FORMAT format, bool depth, float clear, ComPtr<ID3D12Resource>* out, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET) {
         d.Format = format; d.Flags = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         D3D12_CLEAR_VALUE cv = {format};
         if (depth) { d.Format = DXGI_FORMAT_R32_TYPELESS; cv.DepthStencil.Depth = clear; }
         else for (float& c : cv.Color) c = clear;
-        return SUCCEEDED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET,
+        return SUCCEEDED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : state,
                                                            &cv, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())));
     };
     if (!create(DXGI_FORMAT_D32_FLOAT, true, 1, &g_dsv) || !create(DXGI_FORMAT_R32_FLOAT, false, 1, &g_sceneZ) || !create(kSceneFormat, false, 0, &g_scene) ||
-        !create(kMotionFormat, false, kNoMotion, &g_solidMotion) || !create(kReactiveFormat, false, 0, &g_reactive) || !create(kMotionFormat, false, 0, &g_motionRT)) {
+        !create(kMotionFormat, false, kNoMotion, &g_solidMotion) || !create(kReactiveFormat, false, 0, &g_reactive) || !create(kMotionFormat, false, 0, &g_motionRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)) {
         RLog("scene targets %ux%u failed", w, h);
         g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
         return false;
@@ -734,7 +734,7 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     nv.Texture2D.MipLevels = 1;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView);
     D3D12_CPU_DESCRIPTOR_HANDLE glowView2 = glowView;
-    glowView2.ptr += 3 * g_srvInc;
+    glowView2.ptr += 4 * g_srvInc;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView2);
     if (!EffectsTargets(w, h, glowView, glowView2)) RLog("glow target failed - no particles");
     if (!WaterTargets(w, h, SrvCpu(kSrvSlots - 2))) RLog("water target failed - no water");

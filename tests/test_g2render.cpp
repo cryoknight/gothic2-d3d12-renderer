@@ -2170,6 +2170,29 @@ static void test_effect_fog_follows_the_world() {
     printf("  fogged %08X clear %08X\n", a, b);
     CHECK(Near(Ch(a, 0), 128, 4) && Ch(a, 2) > 250 && Ch(b, 0) > 250);
 }
+// Another quality in the settings screen: the picture stays, and flames still glow in it
+static void test_quality_changed_while_playing() {
+    static std::vector<Targets> keep;
+    for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::UpscaleAvailable() & mode)) continue;
+        keep.push_back(MakeTargets(350 + mode, 128, 128));
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 350 + mode, 128, 128));
+        FramePacket p = EffectPacket(350 + mode, 0xFF8080FF);
+        EffectScene flame;
+        flame.Quad(0, 0, 20, 2.5f, 0xFFFFA040, 5, 2);
+        for (uint32_t quality : {0u, 1u, 3u}) {
+            p.upscale = G2Upscale(mode, quality, 0);
+            uint32_t dark = 0, lit = 0;
+            p.glow = 0; for (int i = 0; i < 12; ++i) dark = EffectPixel(Next(p), flame, 84, 64);
+            p.glow = 1; for (int i = 0; i < 12; ++i) lit = EffectPixel(Next(p), flame, 84, 64);
+            printf("  %s quality %u: the wall %08X, beside a glowing flame %08X\n", mode == 1 ? "DLSS" : "FSR", quality, dark, lit);
+            CHECK(Near(Ch(dark, 0), 128, 12) && Near(Ch(dark, 1), 128, 12) && Ch(dark, 2) > 235);
+            CHECK(Ch(lit, 0) > Ch(dark, 0) + 5);
+        }
+    }
+    keep.push_back(MakeTargets(353, 128, 128));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 353, 128, 128));
+}
 static void test_bright_effects_glow() {
     FramePacket p = EffectPacket(93, 0xFF202020);
     EffectScene none, flame, smoke;
@@ -2245,6 +2268,7 @@ int main(int argc, char** argv) {
     RUN(test_dlss_between_frame_is_halfway);
     RUN(test_fsr_between_frame_is_halfway);
     RUN(test_no_between_frame_after_a_cut);
+    RUN(test_quality_changed_while_playing);
     RUN(test_missing_library_falls_back);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
