@@ -171,7 +171,7 @@ bool BuildSkinMesh(const void* softSkin, std::vector<SkinVertex>* v, std::vector
             }
             v->push_back(sv);
         }
-        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx->size(), sb.numTri * 3};
+        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx->size(), sb.numTri * 3, 0, MaterialShine(sb.material)};
         for (uint16_t t : tris) idx->push_back(base + t);
         subs->push_back(ms);
     }

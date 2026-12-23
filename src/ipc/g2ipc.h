@@ -7,9 +7,10 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 10u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 11u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
-                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E)
+                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
+                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E)
 
 #pragma pack(push, 8)
 
@@ -178,8 +179,10 @@ struct MeshVertex {
 
 struct MeshSub {                  // one draw of the mesh: indices [firstIndex, firstIndex + indexCount) of one material
     uint32_t texId;               // zCTexture*, 0 = untextured
-    uint32_t alphaMode;           // WorldAlphaMode (never WORLD_BLEND: blended submeshes stay on the stream)
+    uint32_t alphaMode;           // WorldAlphaMode (WORLD_BLEND only in MESH_STATIC meshes)
     uint32_t firstIndex, indexCount;
+    float opacity;                // WORLD_BLEND: the material's alpha, times the texture's
+    float shine;                  // reflection strength of the material (0 = none)
 };
 
 // ---- vob instances (Phase 1C): the static-mesh vobs the engine drew in the previous frame, world space. Lighting is
@@ -201,6 +204,8 @@ struct VobInstance {
     float wind;                   // the vob's wind strength (zCVob windAniModeStrength); 0 = no sway (Phase 1E)
     float world[16];              // object -> world, row-major, row vector * matrix
     VobLight lights[kG2MaxVobLights];
+    float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
+    uint32_t pad[3];
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:
@@ -250,11 +255,11 @@ inline uint64_t G2ModelSlotBytes() {
     return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
 }
 static_assert(sizeof(VobLight) == 56, "layout differs between builds");
-static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56, "layout differs between builds");
+static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56 + 16, "layout differs between builds");
 static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
-static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
+static_assert(sizeof(MeshSub) == 24, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
 static_assert(sizeof(WorldHeader) == 128, "layout differs between builds");

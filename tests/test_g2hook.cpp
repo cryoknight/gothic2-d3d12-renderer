@@ -2320,8 +2320,33 @@ static void test_mesh_record_from_fake_progmesh() {
     CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
     memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
     CHECK(sub.alphaMode == WORLD_ALPHA_TEST);
-    FakeMat glass("GLASS", 2, 0);                            // blended: stays on the stream, nothing to send
+    FakeMat glass("GLASS", 2, 0);                            // blended: sent with its material's opacity
+    FakePolyWorld::put<uint32_t>(glass.m, 0x38, 0x33FFFFFF);
     SetSubMaterial(m, glass.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_BLEND && fabsf(sub.opacity - 0.2f) < 0.001f && tex.size() == 1);
+    std::vector<MeshVertex> mv; std::vector<uint32_t> mi; std::vector<MeshSub> ms;
+    CHECK(!BuildMeshVerts(m.proto, &mv, &mi, &ms, &tex));    // a character's morph mesh: blended parts stay with the game
+    FakeMat bottle("BOTTLE", 0, 0);                          // default function, colour not opaque: the engine blends it
+    FakePolyWorld::put<uint32_t>(bottle.m, 0x38, 0x17FFFFFF);
+    SetSubMaterial(m, bottle.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_BLEND && fabsf(sub.opacity - 23 / 255.0f) < 0.001f);
+    FakeMat shiny("SHINY", 0, 0);                            // environment mapping: its strength goes along
+    FakePolyWorld::put<uint32_t>(shiny.m, 0x70, 0x141);
+    FakePolyWorld::put<float>(shiny.m, 0x6C, 0.3f);
+    SetSubMaterial(m, shiny.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_OPAQUE && sub.shine == 0.3f);
+    FakePolyWorld::put<uint32_t>(shiny.m, 0x70, 0x101);      // not switched on
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.shine == 0);
+    FakeMat glow("GLOW", 3, 0);                              // additive: stays on the stream
+    SetSubMaterial(m, glow.m);
     CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
 }
 

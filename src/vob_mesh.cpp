@@ -9,6 +9,7 @@
 #include "vob_probe.h"
 #include "world_extract.h"
 #include "model_mesh.h"
+#include "world_dump.h"
 
 namespace {
 enum class State : uint8_t { Queued, Sent, Failed };
@@ -34,6 +35,7 @@ struct Entry {
     Sig sig;
     uint32_t kind;                    // MeshKind it was built as
     std::vector<uint32_t> tex;        // texture ids of the sent submeshes
+    std::vector<uint32_t> blendTex;   // of them, those of see-through parts
     MeshRecord rec;
     std::vector<uint8_t> payload;     // until written
     bool layoutLogged = false;        // MeshFeedMorphPositions: a changed layout reported once
@@ -71,7 +73,7 @@ bool Put(uint8_t* region, const MeshRecord& r, const std::vector<uint8_t>& paylo
 }  // namespace
 
 bool BuildMeshVerts(const void* visual, std::vector<MeshVertex>* vertsOut, std::vector<uint32_t>* idxOut,
-                    std::vector<MeshSub>* subsOut, std::vector<uint32_t>* coveredTex) {
+                    std::vector<MeshSub>* subsOut, std::vector<uint32_t>* coveredTex, bool seeThrough) {
     coveredTex->clear();
     vertsOut->clear(); idxOut->clear(); subsOut->clear();
     ProgMeshView v;
@@ -84,7 +86,19 @@ bool BuildMeshVerts(const void* visual, std::vector<MeshVertex>* vertsOut, std::
         if (!sb.numTri) continue;
         WorldMaterial mat;
         bool skip = true;
-        if (!ReadWorldMaterial(sb.material, &mat, &skip) || skip) continue;   // blended/portal: the stream keeps it
+        if (!ReadWorldMaterial(sb.material, &mat, &skip)) continue;
+        const bool blended = seeThrough && ReadBlendMaterial(sb.material, &mat);
+        if (skip && !blended) {   // the stream keeps it
+            uint32_t w[4] = {};
+            char name[64] = {}, vname[96] = {};
+            SafeCopy(w, (const uint8_t*)sb.material + 0x34, 8);
+            SafeCopy(w + 2, (const uint8_t*)sb.material + 0x70, 8);
+            ReadZString((const uint8_t*)sb.material + 0x10, name, sizeof(name));
+            ReadZString((const uint8_t*)visual + 0x10, vname, sizeof(vname));
+            Log("mesh feed: part %u of %s left to the game: material %s texture %08X colour %08X flags %08X alpha function %08X",
+                s, vname, name, w[0], w[1], w[2], w[3]);
+            continue;
+        }
         std::vector<uint8_t> wedges(sb.numWedge * pm::Wedge_Size);
         std::vector<uint16_t> tris(sb.numTri * 3);
         if (!SafeCopy(wedges.data(), sb.wedge, wedges.size()) || !SafeCopy(tris.data(), sb.tri, tris.size() * 2)) return false;
@@ -99,7 +113,7 @@ bool BuildMeshVerts(const void* visual, std::vector<MeshVertex>* vertsOut, std::
             memcpy(mv.uv, wd + pm::Wedge_Uv, 8);
             verts.push_back(mv);
         }
-        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx.size(), sb.numTri * 3};
+        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx.size(), sb.numTri * 3, (mat.color >> 24) / 255.0f, MaterialShine(sb.material)};
         for (uint16_t t : tris) idx.push_back(base + t);
         subs.push_back(ms);
         if (std::find(coveredTex->begin(), coveredTex->end(), mat.texId) == coveredTex->end()) coveredTex->push_back(mat.texId);
@@ -117,13 +131,20 @@ bool MeshVertexPositions(const void* progMesh, std::vector<float>* out) {
     return true;
 }
 
+static bool BuildStaticRecord(const void* visual, uint32_t kind, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                              std::vector<uint32_t>* coveredTex);
 bool BuildMeshRecord(const void* visual, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
                      std::vector<uint32_t>* coveredTex) {
+    return BuildStaticRecord(visual, MESH_STATIC, worldSeq, r, payload, coveredTex);
+}
+// A morph mesh's vertices must match MeshFeedMorphPositions: its see-through parts stay with the game.
+static bool BuildStaticRecord(const void* visual, uint32_t kind, uint32_t worldSeq, MeshRecord* r, std::vector<uint8_t>* payload,
+                              std::vector<uint32_t>* coveredTex) {
     payload->clear();
     std::vector<MeshVertex> verts;
     std::vector<uint32_t> idx;
     std::vector<MeshSub> subs;
-    if (!BuildMeshVerts(visual, &verts, &idx, &subs, coveredTex)) return false;
+    if (!BuildMeshVerts(visual, &verts, &idx, &subs, coveredTex, kind == MESH_STATIC)) return false;
     *r = {};
     r->meshId = (uint32_t)(uintptr_t)visual;
     r->worldSeq = worldSeq;
@@ -186,11 +207,20 @@ static uint32_t Request(const void* visual, uint32_t kind) {
         e.sig = sig;
         e.kind = kind;
         const bool built = kind == MESH_SKINNED ? BuildSkinRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex)
-                                                : BuildMeshRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex);
+                                                : BuildStaticRecord(visual, kind, g_worldSeq, &e.rec, &e.payload, &e.tex);
         if (built) e.rec.kind = kind;
         e.state = built ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
+            for (uint32_t s = 0; s < e.rec.subCount; ++s) {
+                MeshSub ms;
+                memcpy(&ms, e.payload.data() + e.payload.size() - (e.rec.subCount - s) * sizeof(ms), sizeof(ms));
+                if (ms.alphaMode != WORLD_BLEND) continue;
+                e.blendTex.push_back(ms.texId);
+                char name[96] = {};
+                ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name));
+                Log("mesh feed: see-through part of %s: opacity %.2f, %u triangles", name, ms.opacity, ms.indexCount / 3);
+            }
             g_queue.push_back(id);
         }
         g_meshes.emplace(id, std::move(e));
@@ -242,6 +272,14 @@ bool MeshFeedCoversSurface(const void* visual, const void* surface) {
     if (!surface || it == g_meshes.end() || it->second.state != State::Sent) return false;
     for (uint32_t t : it->second.tex)
         if (t && TextureSurface(t) == surface && TextureFeedSent(t)) return true;
+    return false;
+}
+
+bool MeshFeedSurfaceBlends(const void* visual, const void* surface) {
+    auto it = g_meshes.find((uintptr_t)visual);
+    if (!surface || it == g_meshes.end()) return false;
+    for (uint32_t t : it->second.blendTex)
+        if (t && TextureSurface(t) == surface) return true;
     return false;
 }
 

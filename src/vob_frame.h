@@ -13,6 +13,9 @@ struct VobDraw {
     uint32_t ambient;             // D3DCOLOR
     uint32_t numLights;
     VobLight lights[kG2MaxVobLights];   // camera space
+    bool blended;                 // the engine blends this draw: a fading object's solid part, or a glass part
+    const void* surface;          // its texture's IDirectDrawSurface7 (blended draws)
+    float transparency;           // 1 - the draw's opacity (blended draws)
 };
 
 void VobFrameReset();                       // forget everything (tests, a new world)
@@ -32,6 +35,7 @@ void VobFrameUncover();                     // this frame is not composited: g2r
 // Whether this draw's pixels come from g2render this frame: its (vob, visual) was committed and the mesh has a
 // submesh with this texture.
 bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId);
+bool VobFrameCoveredVob(const void* vob, const void* visual);   // g2render drew this object this frame
 bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface);   // by the bound surface
 constexpr size_t kVobVisualOffset = 0xC8;   // zCVob::visual (zCVob::GetVisual at 0x616B20: mov eax, [ecx+0C8h])
 // zCVob wind animation (reference values: windAniMode +0xD4, windAniModeStrength +0xD8); fault-safe, null -> false.

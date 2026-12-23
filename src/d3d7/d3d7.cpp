@@ -508,6 +508,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     if (const void* cm = CurrentModel()) {   // Phase 1D: g2render drew this model into this frame - not again
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        if (blends && tss[0][D3DTSS_TEXCOORDINDEX] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR && WorldFrameDropModelShine(cm)) return D3D_OK;
         const bool drop = WorldFrameDropModelDraw(cm, tex[0] ? (const void*)tex[0]->S7() : nullptr, blends);
         if (LightDumpActive()) {   // snapshot: where each model is on screen and who drew it (tools/imgdiff.py --models)
             float wvp[16], box[4];
@@ -544,7 +545,13 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             Probe1EStaticDraw(CurrentStaticVob(), CurrentStaticVisual(), fvf, v, nv, &world._11,
                               CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp(), vpf, &proj._11);
         }
-        if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
+        // see-through draws of the usual kind (fading objects, glass): opacity = TFACTOR's alpha
+        const bool seeThrough = blends && rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_INVSRCALPHA &&
+                                tss[0][D3DTSS_ALPHAARG2] == D3DTA_TFACTOR &&
+                                (tss[0][D3DTSS_ALPHAOP] == D3DTOP_SELECTARG2 || tss[0][D3DTSS_ALPHAOP] == D3DTOP_MODULATE);
+        const bool shine = blends && tss[0][D3DTSS_TEXCOORDINDEX] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+        if (shine && fvf == 0x112 && VobFrameEnabled() && WorldFrameDropVobShine(CurrentStaticVob(), CurrentStaticVisual())) return D3D_OK;
+        if ((!blends || (seeThrough && !shine)) && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
             ProfileScope prof(kProfVobNote);
             VobDraw vd = {};
             vd.vob = CurrentStaticVob();
@@ -560,6 +567,9 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                         vd.visual, vd.vob, (int)CurrentDrawPhase(), WorldFrameInWorldBsp() ? 1 : 0,
                         WorldFrameLastComposited() ? 1 : 0, vp.dwWidth, vp.dwHeight);
             }
+            vd.blended = blends;
+            vd.surface = tex[0] ? (const void*)tex[0]->S7() : nullptr;
+            vd.transparency = blends ? 1.0f - (rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 24) / 255.0f : 0.0f;
             memcpy(vd.world, &world, sizeof(vd.world));
             vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
             for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {
@@ -574,7 +584,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
             }
             VobFrameNote(vd);
-            if (PreviewFrameEnabled() && rd::WorldPreview()) {   // Phase 1E: an inventory / chest / trade item g2render drew into its atlas cell
+            if (!blends && PreviewFrameEnabled() && rd::WorldPreview()) {   // Phase 1E: an inventory / chest / trade item g2render drew into its atlas cell
                 const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
                 PreviewQuad q;
                 const PreviewAction a = PreviewFrameNote(vd, &proj._11, vpf, &q);
@@ -685,6 +695,23 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             }
             if (CensusNote(cd)) {
                 char what[200];
+                if (CurrentStaticVisual() && (tss[0][D3DTSS_TEXCOORDINDEX] >> 16)) {   // a shine pass: which material asks for it
+                    ProgMeshView pv;
+                    if (ReadProgMesh(CurrentStaticVisual(), &pv))
+                        for (uint32_t s = 0; s < pv.numSub; ++s) {
+                            uint32_t w[16] = {};
+                            char mn[64] = {};
+                            Probe1ECopy(w, (const uint8_t*)pv.sub[s].material + 0x68, sizeof(w));
+                            ReadZString((const uint8_t*)pv.sub[s].material + 0x10, mn, sizeof(mn));
+                            Log("census shine %s part %u material %s, +68: %08X %08X flags %08X func %08X | %08X %08X %08X %08X | %08X %08X %08X %08X", name,
+                                s, mn, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+                        }
+                }
+                Log("census state %s %s tci %08lX, transform %lu, blend %u/%u: alpha op %lu a1 %lu a2 %lu, stage1 color %lu alpha %lu, tfactor %08lX, alphatest %lu func %lu ref %lu, lighting %lu, zfunc %lu, cull %lu, zbias %lu",
+                    cd.kind, name, tss[0][D3DTSS_TEXCOORDINDEX], tss[0][D3DTSS_TEXTURETRANSFORMFLAGS], cd.srcBlend, cd.dstBlend, tss[0][D3DTSS_ALPHAOP], tss[0][D3DTSS_ALPHAARG1], tss[0][D3DTSS_ALPHAARG2],
+                    tss[1][D3DTSS_COLOROP], tss[1][D3DTSS_ALPHAOP], rs[D3DRENDERSTATE_TEXTUREFACTOR], rs[D3DRENDERSTATE_ALPHATESTENABLE],
+                    rs[D3DRENDERSTATE_ALPHAFUNC], rs[D3DRENDERSTATE_ALPHAREF], rs[D3DRENDERSTATE_LIGHTING], rs[D3DRENDERSTATE_ZFUNC],
+                    rs[D3DRENDERSTATE_CULLMODE], rs[D3DRENDERSTATE_ZBIAS]);
                 snprintf(what, sizeof(what), "census draw %s %s fvf %X blend %u/%u tex %ux%u", cd.kind, name, cd.fvf, cd.srcBlend, cd.dstBlend, cd.texW, cd.texH);
                 LogGameCallers(what);
             }

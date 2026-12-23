@@ -24,6 +24,7 @@ struct CensusDraw {
     uint32_t texW, texH;               // bound texture's size (0: untextured)
     float alpha;                       // material diffuse alpha (a fading object: below 1)
 };
+bool Probe1ECopy(void* dst, const void* src, size_t n);   // fault-safe
 bool CensusNote(const CensusDraw& d);  // true: first time this signature is seen
 uint32_t CensusCount(const CensusDraw& d);
 void CensusReport();

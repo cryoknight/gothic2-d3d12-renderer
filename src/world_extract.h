@@ -31,3 +31,7 @@ bool IsClutterGround(const char* name);
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };
 WorldSkips WorldExtractLastSkips();   // the last WorldExtract's skipped polygons by reason
 bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip);
+// A material the engine alpha-blends (glass, decals): true with its texture and colour. False for solid ones, portals,
+// occluders and the add/subtract/multiply functions.
+bool ReadBlendMaterial(uintptr_t mat, WorldMaterial* m);
+float MaterialShine(uintptr_t mat);         // environment mapping strength 0..1, 0 when the material has none

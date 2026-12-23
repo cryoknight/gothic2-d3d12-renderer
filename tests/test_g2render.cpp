@@ -408,8 +408,9 @@ static std::vector<uint8_t> MeshPayload(uint32_t texId, uint32_t alphaMode, Mesh
     MeshVertex v[4] = {};
     const float p[4][2] = {{-50, -50}, {-50, 50}, {50, 50}, {50, -50}};
     for (int i = 0; i < 4; ++i) { v[i].pos[0] = p[i][0]; v[i].pos[1] = p[i][1]; v[i].nrm[2] = -1; v[i].uv[0] = (float)(i >= 2); v[i].uv[1] = (float)(i == 1 || i == 2); }
-    const uint32_t ix[6] = {0, 1, 2, 0, 2, 3};
-    const MeshSub sub = {texId, alphaMode, 0, 6};
+    const bool flip = alphaMode == WORLD_BLEND;            // the engine's front faces run counter-clockwise on screen
+    const uint32_t ix[6] = {0, flip ? 2u : 1u, flip ? 1u : 2u, 0, flip ? 3u : 2u, flip ? 2u : 3u};
+    const MeshSub sub = {texId, alphaMode, 0, 6, 0.25f};   // opacity: only for WORLD_BLEND
     std::vector<uint8_t> b(sizeof(v) + sizeof(ix) + sizeof(sub));
     memcpy(b.data(), v, sizeof(v));
     memcpy(b.data() + sizeof(v), ix, sizeof(ix));
@@ -487,6 +488,76 @@ static void test_vob_instance_drawn_at_world_matrix() {
     CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
+}
+
+// A fading object: coverage = its opacity, colour premultiplied, depth written; a nearer solid object hides it.
+static void test_fading_vob_blends_and_writes_depth() {
+    PutTexture(0x6003, 0xFF4080FF);
+    PutMesh(0x8106, 60, 0x6003);
+    VobInstance in[2] = {InstanceAt(0x8106, 80, 0xFFFFFFFF), InstanceAt(0x8106, 60, 0xFFFFFFFF)};
+    in[0].transparency = 0.5f;
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    printf("  fading %08X depth %f\n", c, d);
+    CHECK(fabsf(d - DepthAt(80)) < 0.001f);
+    in[0].transparency = 0;
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), in));
+    uint32_t solid = 0;
+    CHECK(g2r::ReadBack(32, 32, &solid, &d));
+    in[0].transparency = 0.999f;
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), in));
+    uint32_t gone = 0;
+    CHECK(g2r::ReadBack(32, 32, &gone, &d));
+    for (int k = 0; k < 3; ++k) CHECK(Near(Ch(c, k), (Ch(solid, k) + Ch(gone, k)) / 2, 3));   // halfway between
+    in[0].transparency = 0.5f;
+    CHECK(g2r::RenderFrame(VobPacket(60, 2), in));
+    uint32_t hidden = 0;
+    CHECK(g2r::ReadBack(32, 32, &hidden, &d));
+    CHECK(hidden == solid && fabsf(d - DepthAt(60)) < 0.001f);
+}
+static void PutShinyMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, float shine) {
+    MeshRecord r;
+    auto b = MeshPayload(texId, WORLD_OPAQUE, &r, id, worldSeq);
+    MeshSub s;
+    memcpy(&s, b.data() + b.size() - sizeof(s), sizeof(s));
+    s.shine = shine;
+    memcpy(b.data() + b.size() - sizeof(s), &s, sizeof(s));
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), b.data(), b.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+static void test_shiny_part_reflects_the_sky() {
+    PutTexture(0x6004, 0xFF000000);              // a black object: only its reflection shows
+    PutShinyMesh(0x8107, 60, 0x6004, 0);
+    PutShinyMesh(0x8108, 60, 0x6004, 0.5f);
+    uint32_t c[2] = {}; float d = 0;
+    for (int k = 0; k < 2; ++k) {
+        VobInstance in = InstanceAt(0x8107 + k, 80, 0xFFFFFFFF);
+        FramePacket p = VobPacket(60, 1);
+        p.fog.color = 0xFF8080FF;
+        CHECK(g2r::RenderFrame(p, &in));
+        CHECK(g2r::ReadBack(32, 32, &c[k], &d));
+    }
+    printf("  shine off %08X on %08X\n", c[0], c[1]);
+    CHECK((c[0] & 0xFFFFFF) == 0 && Ch(c[1], 2) >= 8 && Ch(c[1], 2) <= 100 && Ch(c[1], 2) >= Ch(c[1], 0));
+}
+static void test_glass_part_blends_without_depth() {
+    PutTexture(0x6002, 0xFFFFFFFF);
+    PutMesh(0x8105, 60, 0x6002, WORLD_BLEND);
+    VobInstance in[2] = {InstanceAt(0x8105, 70, 0xFFFFFFFF), InstanceAt(0x8001, 80, 0xFF000000)};
+    CHECK(g2r::RenderFrame(VobPacket(60, 2), in));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    printf("  glass over black %08X depth %f\n", c, d);
+    CHECK(Ch(c, 3) == 255 && fabsf(d - DepthAt(80)) < 0.001f);
+    int top = 0;
+    for (int k = 0; k < 3; ++k) top = (std::max)(top, (int)Ch(c, k));
+    CHECK(top >= 40 && top <= 68);                           // a quarter of the lit texture
 }
 
 static void test_vob_lighting_matches_fixed_function() {
@@ -1036,6 +1107,9 @@ int main() {
     RUN(test_new_world_evicts_textures_it_does_not_use);
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
+    RUN(test_fading_vob_blends_and_writes_depth);
+    RUN(test_glass_part_blends_without_depth);
+    RUN(test_shiny_part_reflects_the_sky);
     RUN(test_vob_lighting_matches_fixed_function);
     RUN(test_vob_alpha_test_uses_reference);
     RUN(test_vobs_occluded_by_world_depth);

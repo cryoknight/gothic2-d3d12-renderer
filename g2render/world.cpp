@@ -60,6 +60,10 @@ ClutterKey g_clutterNextKey = {};
 constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
+ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobGlassPso;
+struct Mesh;
+struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading; float viewZ; };   // cb: its constants' index in the frame's slot
+std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
 ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
@@ -80,6 +84,7 @@ struct ModelGpu {
     VobGpu v;
     uint32_t model[4];            // first node, first morph position, morph positions, node count
     float shape[4];               // fatness, scale
+    float camera[4];              // world position, for reflections
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
 constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
@@ -124,6 +129,7 @@ std::unordered_map<uint32_t, Mesh> g_meshes;
 struct StaticGpu {
     VobGpu v;
     float wind[4];
+    float camera[4];              // world position, for reflections
 };
 static_assert(sizeof(StaticGpu) <= kVobStride, "vob constants");
 double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
@@ -303,6 +309,24 @@ bool Setup() {
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
+    {   // Phase 1E: fading objects (their depth first, then their nearest surface blended) and see-through parts
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
+        q.BlendState.IndependentBlendEnable = TRUE;
+        q.BlendState.RenderTarget[0].RenderTargetWriteMask = q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso)))) { RLog("vob depth PSO failed"); return false; }
+        auto& rt = q.BlendState.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = D3D12_BLEND_SRC_ALPHA; rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D12_BLEND_OP_ADD;
+        rt.SrcBlendAlpha = D3D12_BLEND_ONE; rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the engine: D3DCULL_CW
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso)))) { RLog("vob glass PSO failed"); return false; }
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
+    }
     {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.NumRenderTargets = 1;
@@ -807,6 +831,11 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
     }
 }
 
+void CameraOf(const FramePacket& p, float* cam) {   // the view is a rotation and a translation
+    for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
+}
+uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
+
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
     cl->SetPipelineState(g_vobPso.Get());
@@ -814,7 +843,10 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
     const float windTime = (float)WindClock();
+    float cam[3];
+    CameraOf(p, cam);
     uint32_t drawn = 0, swaying = 0;
+    g_seeThrough.clear();
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         auto it = g_meshes.find(in.meshId);
@@ -827,9 +859,11 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             sg.wind[0] = m.minY; sg.wind[1] = m.maxY; sg.wind[2] = in.wind; sg.wind[3] = windTime;
             ++swaying;
         }
+        memcpy(sg.camera, cam, sizeof(cam));
         g.info[0] = in.ambient;
         g.info[1] = in.numLights < kG2MaxVobLights ? in.numLights : kG2MaxVobLights;
         g.info[2] = p.alphaRef;
+        memcpy(&g.info[3], &in.transparency, 4);
         for (uint32_t k = 0; k < g.info[1]; ++k) {
             const VobLight& l = in.lights[k];
             float* o = g.lights[k];
@@ -841,10 +875,17 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         memcpy(cpu + (size_t)drawn * kVobStride, &sg, sizeof(sg));
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)drawn * kVobStride);
         ++drawn;
+        const bool fading = in.transparency > 0;
+        bool glass = false;
+        for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
+        if (fading || glass)
+            g_seeThrough.push_back({&m, drawn - 1, fading, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+        if (fading) continue;
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
-            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            if (sb.alphaMode == WORLD_BLEND) continue;
+            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb);
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             const UINT slot = SlotOf(sb.texId);
@@ -887,12 +928,43 @@ uint32_t ModelTexture(const ModelInstance& mi, uint32_t texId) {
         if (mi.texRemap[t][0] == texId && HasTexture(mi.texRemap[t][1])) return mi.texRemap[t][1];
     return texId;
 }
+// After everything solid, far to near: a fading object writes its depth first, so only its nearest surface shows
+// through; see-through parts test the depth without writing it.
+void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
+    if (g_seeThrough.empty()) return;
+    std::sort(g_seeThrough.begin(), g_seeThrough.end(), [](const SeeThrough& a, const SeeThrough& b) { return a.viewZ > b.viewZ; });
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
+    auto draw = [&](const SeeThrough& s, ID3D12PipelineState* pso, bool glass) {
+        cl->SetPipelineState(pso);
+        for (const MeshSub& sb : s.mesh->subs) {
+            if ((sb.alphaMode == WORLD_BLEND) != glass) continue;
+            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
+            const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
+            memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            const UINT slot = SlotOf(sb.texId);
+            if (sb.texId && !slot) { NoteMissing(sb.texId, "see-through part"); continue; }
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
+    };
+    for (const SeeThrough& s : g_seeThrough) {
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)s.cb * kVobStride);
+        cl->IASetVertexBuffers(0, 1, &s.mesh->vbv);
+        cl->IASetIndexBuffer(&s.mesh->ibv);
+        if (s.fading) { draw(s, g_vobDepthPso.Get(), false); draw(s, g_vobFadePso.Get(), false); }
+        draw(s, g_vobGlassPso.Get(), true);
+    }
+    g_seeThrough.clear();
+}
+
 void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     cl->IASetIndexBuffer(&m.ibv);
     for (const MeshSub& sb : m.subs) {
+        if (sb.alphaMode == WORLD_BLEND) continue;   // glass of a held item: the stream draws it
         const uint32_t texId = ModelTexture(mi, sb.texId);
-        c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0;
+        c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb);
         c.hasLightmap = node;   // models.hlsl: drawNode
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
         const UINT slot = SlotOf(texId);
@@ -932,6 +1004,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         ModelConstants(m, morphEnd, g.model);
         g.shape[0] = m.fatness;
         g.shape[1] = m.scale;
+        CameraOf(p, g.camera);
         ModelGpu head = g;   // only the head uses the head's morph positions; the body and node meshes keep their own
         g.model[2] = 0;
         const uint32_t base = i * kModelSlotsPer;
@@ -1010,6 +1083,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
+            if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             const UINT slot = SlotOf(sb.texId);
@@ -1110,6 +1184,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
+            if (instances && p.instanceCount) DrawSeeThrough(cl, c);
         }
         PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -1192,6 +1267,7 @@ void ShutdownWorld() {
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
+    g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
     g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }

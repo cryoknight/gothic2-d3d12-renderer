@@ -155,6 +155,11 @@ void VobFrameClutterMeshes(uint32_t out[4]) {
 void VobFrameNote(const VobDraw& d) {
     if (!g_enabled) return;
     const Key k = {d.vob, d.visual};
+    if (d.blended && g_curKeys.count(k)) {   // solid part noted before: a fade covers the whole object
+        if (d.transparency > 0 && !MeshFeedSurfaceBlends(d.visual, d.surface))
+            for (Note& n : g_cur) if (n.d.vob == d.vob && n.d.visual == d.visual) n.d.transparency = d.transparency;
+        return;
+    }
     if (g_curKeys.count(k)) return;
     if (!d.worldPass) return;                   // an inventory / chest preview: not part of the world
     if (!OwnsVisual(d.vob, d.visual)) return;   // a held item: the stream keeps drawing it with its model
@@ -176,6 +181,7 @@ void VobFrameNote(const VobDraw& d) {
         if (s > 0) n.wind = sqrtf(s) * g_windScale;
     }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
+    if (!d.blended || MeshFeedSurfaceBlends(d.visual, d.surface)) n.d.transparency = 0;   // glass: its part's own opacity
     NoteGrass(d.visual);
     if (LightDumpActive()) {   // snapshot: what g2render draws, by name, with the sway it gets
         char name[96] = {}, row[256];
@@ -199,6 +205,7 @@ void VobFrameEndFrame() {
             in.meshId = (uint32_t)(uintptr_t)d.visual;
             in.ambient = d.ambient;
             in.wind = n.wind;
+            in.transparency = d.transparency > 0 ? (d.transparency < 1 ? d.transparency : 1.0f) : 0.0f;
             if (n.objToWorld) memcpy(in.world, d.world, sizeof(in.world));
             else Mul(d.world, inv, in.world);   // object -> camera -> world
             in.numLights = d.numLights < kG2MaxVobLights ? d.numLights : kG2MaxVobLights;
@@ -238,6 +245,8 @@ void VobFrameUncover() { g_covered.clear(); }
 bool VobFrameCovered(const void* vob, const void* visual, uint32_t texId) {
     return g_covered.count({vob, visual}) && MeshFeedCovers(visual, texId);
 }
+
+bool VobFrameCoveredVob(const void* vob, const void* visual) { return g_covered.count({vob, visual}) != 0; }
 
 bool VobFrameCoveredSurface(const void* vob, const void* visual, const void* surface) {
     return g_covered.count({vob, visual}) && MeshFeedCoversSurface(visual, surface);

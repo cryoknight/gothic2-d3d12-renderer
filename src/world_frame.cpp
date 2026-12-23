@@ -228,6 +228,14 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
+bool WorldFrameDropModelShine(const void* model) {
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return model && WorldFrameEnabled() && composited && ModelFrameEnabled() && ModelFrameCovers(model);
+}
+bool WorldFrameDropVobShine(const void* vob, const void* visual) {
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return WorldFrameEnabled() && composited && VobFrameCoveredVob(vob, visual);
+}
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface) {
     const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
     return WorldFrameEnabled() && composited && VobFrameCoveredSurface(vob, visual, surface);

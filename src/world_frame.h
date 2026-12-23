@@ -51,6 +51,9 @@ struct GameDrawStats { uint32_t count[(int)GameDraw::Count]; };
 bool WorldFrameNoteGameDraw(GameDraw kind);   // true: it counted (a composited frame)
 GameDrawStats WorldFrameGameDrawStats(bool reset);
 bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends);   // surface: the bound texture's
+// The engine's reflection pass over an object: g2render drew the object with its own reflection.
+bool WorldFrameDropModelShine(const void* model);
+bool WorldFrameDropVobShine(const void* vob, const void* visual);
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
 // not extract): this render's draws all stay on the stream.

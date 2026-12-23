@@ -42,6 +42,7 @@ bool ModelFrameShouldMark(const void* model, bool recorded);
 bool ModelFrameCoversPart(const void* model, const void* part);
 // a draw of this model with this texture surface bound: one of the parts g2render drew has that texture
 // (the engine's soft-skin draws carry no mesh marker, so the bound texture tells the part)
+bool ModelFrameCovers(const void* model);   // g2render drew this model this frame
 bool ModelFrameCoversSurface(const void* model, const void* surface);
 // The model whose Render is running (innermost), for the draws it issues; null outside model renders.
 void ModelMarkerPush(const void* model);

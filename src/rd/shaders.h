@@ -239,9 +239,9 @@ float4 PSComposite(BO i, out float depth : SV_Depth) : SV_Target {
     int3 p = int3(i.p.xy, 0);
     float4 c = T0.Load(p);
     float d = T1.Load(p).r;
-    if (c.a < 0.5 || d >= 1.0) discard;
+    if (c.a <= 0.0) discard;   // no world here; colour is premultiplied (see-through edges, glass over the sky)
     depth = d;
-    return float4(c.rgb, 1.0);
+    return c;
 }
 
 // ---- present: scene RT -> swap chain through the game's gamma ramp (T1 = 256x1 LUT)

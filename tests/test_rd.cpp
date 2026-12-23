@@ -358,6 +358,15 @@ static void test_composite_writes_depth() {
     CHECK(Pixel(30, 30) == 0xFF0000FF);
 }
 
+static void test_composite_blends_see_through_pixels() {   // colour is premultiplied by its coverage
+    CHECK(rd::CreateWorldTargets(W, H, 3));
+    Clear(0xFF00FF00);
+    rd::DebugFillWorld(0x80800000, 0.5f);          // half covered red
+    CHECK(rd::CompositeWorld());
+    const uint32_t c = Pixel(30, 30);
+    CHECK(((c >> 16) & 255) >= 126 && ((c >> 16) & 255) <= 130 && ((c >> 8) & 255) >= 125 && ((c >> 8) & 255) <= 129);
+}
+
 static void test_composite_keeps_sky_where_no_world() {
     Clear(0xFF00FF00);                         // the sky, drawn before the world
     rd::DebugFillWorld(0x00000000, 1.0f);      // no world pixels
@@ -768,7 +777,7 @@ struct VobScene {
         put(sub, 0x00, mat); put(sub, 0x04, tri); put32(sub, 0x08, 1); put(sub, 0x0C, wedge); put32(sub, 0x10, 3);
         for (uint16_t i = 0; i < 3; ++i) memcpy(wedge[i] + 20, &i, 2);
         put(mat, 0x18, name); put32(mat, 0x1C, 4);           // zSTRING name at +0x10 (chars +8, length +12)
-        put(mat, 0x34, tex);
+        put(mat, 0x34, tex); put32(mat, 0x38, 0xFFFFFFFF);   // an opaque colour
         put(tex, 0xD4, &surfA);                              // zCTexture -> surface
         put(vob, 0xC8, proto); put(other, 0xC8, proto);      // zCVob::visual
         put32(npc, 0xC8, 0x12345678);                        // a model: the mesh is only something it holds
@@ -862,6 +871,7 @@ static void test_blended_model_submesh_kept() {
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));
     CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, true));    // see-through parts (hair, effects) stay on the stream
+    CHECK(WorldFrameDropModelShine(&g_coverModel) && !WorldFrameDropModelShine(&sc));   // reflections: g2render has its own
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     ModelFrameEnable(false);
@@ -1064,6 +1074,66 @@ static void test_static_vob_draws_dropped_when_composited() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// A fading object (the engine blends its opaque parts with TFACTOR's alpha) is g2render's too, with its opacity.
+static void test_fading_vob_sent_with_transparency() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    for (int f = 0; f < 2; ++f) {
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        VobDraw d = sc.Draw(sc.vob);
+        d.blended = true; d.surface = &sc.surfA; d.transparency = 0.25f;
+        VobFrameNote(d);
+        if (f == 1) {
+            const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+            CHECK(p.instanceCount == 1 && g_slots[p.frameSeq % 3][0].transparency == 0.25f);
+            CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+        }
+        EndVobFrame();
+    }
+    WorldFrameInstall(nullptr, 0);
+}
+// The engine's reflection pass over a shiny object goes with the object g2render drew.
+static void test_shine_pass_dropped_with_its_object() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.vob});
+    EndVobFrame();
+    VobFrame(sc, {sc.vob});
+    CHECK(WorldFrameDropVobShine(sc.vob, sc.proto));
+    CHECK(!WorldFrameDropVobShine(sc.other, sc.proto));
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+// A glass part of a solid object: the part's own opacity is in the mesh, the object does not fade.
+static void test_glass_part_is_not_a_fade() {
+    VobScene sc;
+    VobScene::put32(sc.mat, 0x74, 2);                       // alphaFunc BLEND
+    VobScene::put32(sc.mat, 0x38, 0x33FFFFFF);
+    MeshFeedReset(11);
+    MeshFeedRequest(sc.proto);
+    MeshFeedFlushTo(sc.ring.data());
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    for (int f = 0; f < 2; ++f) {
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        VobDraw d = sc.Draw(sc.vob);
+        d.blended = true; d.surface = &sc.surfA; d.transparency = 0.8f;
+        VobFrameNote(d);
+        if (f == 1) {
+            const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+            CHECK(p.instanceCount == 1 && g_slots[p.frameSeq % 3][0].transparency == 0.0f);
+            CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+        }
+        EndVobFrame();
+    }
+    WorldFrameInstall(nullptr, 0);
+}
+
 static void test_only_covered_submesh_draws_dropped() {
     VobScene sc;
     ResetFake(11, 11);
@@ -1222,6 +1292,7 @@ int main() {
     RUN(test_draw_survives_mid_draw_ring_flush);
     RUN(test_shared_world_targets_open_in_x64);
     RUN(test_composite_writes_depth);
+    RUN(test_composite_blends_see_through_pixels);
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
@@ -1244,6 +1315,9 @@ int main() {
     RUN(test_previews_stream_switch);
     RUN(test_preview_same_item_in_two_viewports);
     RUN(test_only_covered_submesh_draws_dropped);
+    RUN(test_fading_vob_sent_with_transparency);
+    RUN(test_glass_part_is_not_a_fade);
+    RUN(test_shine_pass_dropped_with_its_object);
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_default_wind_for_unmarked_vegetation);
     RUN(test_late_pass_vob_dropped_when_composited);

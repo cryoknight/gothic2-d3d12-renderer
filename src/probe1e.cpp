@@ -130,3 +130,7 @@ void CensusReport() {
     for (size_t i = 0; i < v.size() && i < 40; ++i) Log("census: %7u %s", v[i].first, v[i].second->c_str());
     for (auto& kv : g_census) kv.second = 0;
 }
+
+bool Probe1ECopy(void* dst, const void* src, size_t n) {
+    __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}

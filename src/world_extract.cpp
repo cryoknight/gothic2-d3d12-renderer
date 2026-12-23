@@ -165,6 +165,24 @@ bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip) {
     return true;
 }
 
+float MaterialShine(uintptr_t mat) {
+    __try {
+        if (!mat || !(At<uint32_t>((void*)mat, Mat_Flags) & 0x40)) return 0;   // zCMaterial: environment mapping on
+        const float s = At<float>((void*)mat, 0x6C);
+        return s > 0 && s <= 1 ? s : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+bool ReadBlendMaterial(uintptr_t mat, WorldMaterial* m) {
+    MatInfo mi;
+    if (!mat || !ReadMatInfo(mat, &mi)) return false;
+    const bool blendFunc = mi.why == Blended && mi.alphaFunc == 2;                         // zRND_ALPHA_FUNC_BLEND
+    const bool seeThrough = !mi.skip && (mi.m.color >> 24) < 255;                          // the engine blends these too
+    if (!blendFunc && !seeThrough) return false;
+    *m = mi.m;
+    m->alphaMode = WORLD_BLEND;
+    return true;
+}
+
 WorldSkips WorldExtractLastSkips() { return g_lastSkips; }
 
 bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {

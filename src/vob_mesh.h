@@ -22,7 +22,9 @@ bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out);
 uint32_t MeshFeedRequestMorph(const void* progMesh);     // same, as a MESH_MORPH_BASE record (a head's current ProgMesh)
 // Builds a ProgMesh's vertices, indices and submeshes as BuildMeshRecord sends them (blended submeshes left out).
 bool BuildMeshVerts(const void* progMesh, std::vector<MeshVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs,
-                    std::vector<uint32_t>* coveredTex);
+                    std::vector<uint32_t>* coveredTex, bool seeThrough = false);
+// Whether the part of a sent mesh drawn with this surface is a see-through one (glass), not a solid part.
+bool MeshFeedSurfaceBlends(const void* visual, const void* surface);
 // The ProgMesh's current positions per sent vertex, in BuildMeshVerts' order (3 floats each). False when unreadable.
 bool MeshVertexPositions(const void* progMesh, std::vector<float>* out);
 uint32_t MeshFeedWorldSeq();                    // the worldSeq new records carry
