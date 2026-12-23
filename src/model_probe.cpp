@@ -14,6 +14,8 @@
 #include "model_frame.h"
 #include "vob_mesh.h"
 #include "texture_feed.h"
+#include "probe1e.h"
+#include <unordered_map>
 
 namespace {
 // zCModel (reference offsets): homeVob 0x60, modelProtoList zCArray 0x64, nodeList zCArray 0x70, meshSoftSkinList
@@ -192,10 +194,15 @@ bool SetTexAniState(const void* model) {   // what Render does first (and again,
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The textures this model shows on its soft skins; false while one is not in g2render yet (tracked: sent soon).
+bool SetHeadTexAniState(const void* morphMesh) {   // zCMorphMesh texAniState +0x40 (reference header): the face variant
+    __try { ((ThisFn)kUpdateTexList)((uint8_t*)morphMesh + 0x40, nullptr); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 bool ModelSwaps(const void* model, ModelMeshSet* set) {
     if (!SetTexAniState(model)) return false;
+    if (set->morph && (!set->morphMesh || !SetHeadTexAniState(set->morphMesh))) set->morph = 0;   // head: the stream
     std::vector<uint32_t> bases;
-    for (uint32_t s = 0; s < set->skinCount && s < 16; ++s) MeshFeedTextures((const void*)(uintptr_t)set->skin[s], &bases);
+    ModelSwapBases(*set, &bases);
     ModelTextureSwaps(bases, &AniTexture, set);
     bool sent = true;
     for (uint32_t t = 0; t < set->texRemapCount; ++t) {
@@ -205,22 +212,116 @@ bool ModelSwaps(const void* model, ModelMeshSet* set) {
     return sent;
 }
 
+std::unordered_map<const void*, std::vector<const void*>> g_headMesh;   // recorded model -> head, extra morphs' ProgMeshes
+// [Debug] Probe1E: why a model stays with the game, once per prototype name and reason
+std::unordered_set<std::string> g_whyLogged;
+bool Why(const void* model, const char* reason) {
+    if (Probe1EEnabled()) {
+        char name[64] = {};
+        ProtoName(model, name, sizeof(name));
+        if (g_whyLogged.size() < 400 && g_whyLogged.insert(std::string(name) + "|" + reason).second) {
+            ModelHeaderInfo h;
+            const bool hh = ReadModelHeader(model, &h);
+            Log("probe1e: model %s left to the game: %s (skins %u nodes %u)", name, reason, hh ? h.softSkinCount : 0, hh ? h.nodeCount : 0);
+        }
+    }
+    return false;
+}
 bool RecordModel(const void* model) {
     if (!WorldFrameInWorldBsp()) return false;   // inventory previews, other worlds: inside the published world's BSP only
     ModelHeaderInfo h;
-    if (!ReadModelHeader(model, &h) || !h.homeVob || VobFaded(h.homeVob)) return false;   // see-through: the stream
+    if (!ReadModelHeader(model, &h)) return Why(model, "header unreadable");
+    if (!h.homeVob) return Why(model, "no home vob");
+    if (VobFaded(h.homeVob)) return Why(model, "see-through");   // the stream draws it
     ModelMeshSet set;
-    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return false;   // not all sent yet: the stream draws it
-    if (!ModelSwaps(model, &set)) return false;                            // its body variant is not in g2render yet
+    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &set)) return Why(model, set.skinCount || set.rigidCount ? "meshes not all sent" : "no skin or rigid mesh");
+    if (!ModelSwaps(model, &set)) return Why(model, "texture variant not sent");
     std::vector<float> nodes;
     float world[16];
-    if (!ReadModelNodes(model, &nodes) || !ReadVobWorld(h.homeVob, world)) return false;
+    if (!ReadModelNodes(model, &nodes)) return Why(model, "nodes unreadable");
+    if (!ReadVobWorld(h.homeVob, world)) return false;
     if (!ModelFrameHasName(model)) {   // for snapshot rows
         char name[64] = {};
         ProtoName(model, name, sizeof(name));
         ModelFrameSetName(model, name);
     }
-    return ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale);
+    if (!ModelFrameRecord(model, set, world, nodes.data(), (uint32_t)(nodes.size() / 12), h.fatness, h.scale)) return false;
+    auto& hm = g_headMesh[model];
+    hm.assign(1, set.morph ? (const void*)(uintptr_t)set.morph : nullptr);
+    for (uint32_t x = 0; x < set.extraMorphCount; ++x) hm.push_back((const void*)(uintptr_t)set.extraMorph[x]);
+    return true;
+}
+// After Render: the head's positions as the engine morphed them for this frame (findings c).
+void RecordHead(const void* model) {
+    auto it = g_headMesh.find(model);
+    if (it == g_headMesh.end()) return;
+    std::vector<float> pos;
+    for (uint32_t i = 0; i < (uint32_t)it->second.size(); ++i)
+        if (it->second[i] && MeshFeedMorphPositions(it->second[i], &pos))
+            ModelFrameMorphPositions(model, pos.data(), (uint32_t)(pos.size() / 3), i);
+}
+
+// Phase 1E Task 1: the head (zCMorphMesh on a node): where its current positions live and how often they change,
+// and which texture it shows. Up to 6 models, 120 renders each, one summary line per model.
+uint32_t Checksum(const void* progMesh, uint32_t* numPos) {
+    ProgMeshView pv;
+    *numPos = 0;
+    if (!progMesh || !ReadProgMesh(progMesh, &pv)) return 0;
+    *numPos = pv.numPos;
+    uint32_t h = 2166136261u;
+    std::vector<uint8_t> b;
+    CopyUpTo(pv.pos, &b, (size_t)pv.numPos * 12);
+    for (uint8_t c : b) h = (h ^ c) * 16777619u;
+    return h;
+}
+void ProbeHead(const void* model) {
+    struct Track { uint32_t renders, protoChanged, mmChanged, lastProto, lastMm; };
+    static std::unordered_map<const void*, Track> tracks;
+    auto it = tracks.find(model);
+    if (it == tracks.end() && tracks.size() >= 6) return;
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h)) return;
+    uintptr_t morph = 0;
+    for (uint32_t n = 0; n < h.nodeCount && n < 256 && !morph; ++n) {
+        uintptr_t node = 0, visual = 0, vt = 0;
+        if (!Copy((const uint8_t*)h.nodes + 4 * n, &node, 4) || !node) continue;
+        if (!Copy((const uint8_t*)node + 0x08, &visual, 4) || !visual) continue;
+        if (Copy((const void*)visual, &vt, 4) && vt == kMorphVtable) morph = visual;
+    }
+    if (!morph) return;
+    uintptr_t proto = 0, mm = 0;
+    Copy((const uint8_t*)morph + 0x34, &proto, 4);
+    Copy((const uint8_t*)morph + 0x38, &mm, 4);
+    uint32_t np = 0, nm = 0;
+    const uint32_t cp = Checksum((const void*)proto, &np), cm = Checksum((const void*)mm, &nm);
+    char name[64] = {};
+    ProtoName(model, name, sizeof(name));
+    if (it == tracks.end()) {
+        char rp[64] = "?", rm[64] = "?";
+        uintptr_t vt = 0;
+        if (proto && Copy((const void*)proto, &vt, 4)) VtableRttiName((const void*)vt, rp, sizeof(rp));
+        if (mm && Copy((const void*)mm, &vt, 4)) VtableRttiName((const void*)vt, rm, sizeof(rm));
+        uintptr_t mat = 0, tex = 0;
+        ProgMeshView pv;
+        if (proto && ReadProgMesh((const void*)proto, &pv) && pv.numSub) mat = pv.sub[0].material;
+        if (mat) Copy((const uint8_t*)mat + 0x34, &tex, 4);
+        char tn[64] = "";
+        if (tex) ReadZString((const uint8_t*)tex + 0x10, tn, sizeof(tn));
+        const uint32_t ani = tex ? AniTexture((uint32_t)tex) : 0;
+        Log("probe1e: head %s model %p morph %p +0x34 %p %s (%u positions) +0x38 %p %s (%u positions) material %p "
+            "texture %p %s surface %p shown frame %p surface %p", name, model, (void*)morph, (void*)proto, rp, np, (void*)mm, rm,
+            nm, (void*)mat, (void*)tex, tn, TextureSurface(tex), (void*)(uintptr_t)ani, TextureSurface(ani));
+        tracks[model] = {1, 0, 0, cp, cm};
+        return;
+    }
+    Track& t = it->second;
+    if (t.renders >= 120) return;
+    if (cp != t.lastProto) ++t.protoChanged;
+    if (cm != t.lastMm) ++t.mmChanged;
+    t.lastProto = cp; t.lastMm = cm;
+    if (++t.renders == 120)
+        Log("probe1e: head %s model %p: +0x34 positions changed in %u of 119 renders, +0x38 in %u", name, model,
+            t.protoChanged, t.mmChanged);
 }
 
 using RenderFn = int(__fastcall*)(void* self, void* edx, void* ctx);
@@ -232,6 +333,8 @@ int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     if (mark) ModelMarkerPush(self);
     const int r = ((RenderFn)g_orig)(self, edx, ctx);
     if (mark) ModelMarkerPop();
+    if (rec) RecordHead(self);
+    if (Probe1EEnabled()) ProbeHead(self);
     if (g_diag) Diagnose(self, true);
     return r;
 }

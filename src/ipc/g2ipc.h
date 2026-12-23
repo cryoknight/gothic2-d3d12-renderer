@@ -7,8 +7,10 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 5u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
-                           // 5: per-model texture swaps (1D)
+#define G2IPC_VERSION 11u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+                           // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
+                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
+                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E)
 
 #pragma pack(push, 8)
 
@@ -57,7 +59,10 @@ struct FramePacket {
     uint32_t look;                // Phase 1F: bit 0 = filmic tonemap ([Look] Tonemap=filmic); 0 = clamp only
     float exposure;               // [Look] Exposure, multiplies the HDR scene before the tone curve (0 = 1.0)
     uint32_t modelCount;          // Phase 1D: model instances in slot frameSeq % kG2FramePackets of the model region
-    uint32_t pad1[3];
+    uint32_t previewCount;        // Phase 1E: PreviewInstances in slot frameSeq % kG2FramePackets of the preview region
+    float clutterDensity;         // Phase 1E: grass per square metre around the camera (0: none)
+    float clutterRadius;          // cm
+    uint32_t clutterMesh[4];      // its meshes (MESH_STATIC ids, 0 = unused)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -73,8 +78,10 @@ struct WorldHeader {
     uint64_t vtxOffset, idxOffset, matOffset, groupOffset;
     float boundsMin[3], boundsMax[3];
     // Phase 1F: water (matGroup 5 materials), drawn by g2render's water pass, not the world pass
-    uint32_t waterVtxCount, waterIdxCount, waterBodyCount, pad0;
+    uint32_t waterVtxCount, waterIdxCount, waterBodyCount;
+    uint32_t treeCount;           // Phase 1E: entries of the WorldTree table (0: none; entry 0 is "does not move")
     uint64_t waterVtxOffset, waterIdxOffset, waterBodyOffset;
+    uint64_t treeOffset;
 };
 
 struct WaterVertex {
@@ -97,8 +104,11 @@ struct WorldVertex {
     float uv[2];
     float lmuv[2];                // lightmap uv (0 without lightmap)
     uint32_t color;               // static vertex light (zCVertFeature lightStat, D3DCOLOR)
-    uint32_t lmIndex;             // lightmap texture id (zCTexture*), 0 = none
+    uint32_t tree;                // index in the WorldTree table, 0 = does not move
 };
+
+// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
+struct WorldTree { float minY, maxY, wind, phase; };
 
 enum WorldAlphaMode : uint32_t { WORLD_OPAQUE = 0, WORLD_ALPHA_TEST = 1, WORLD_BLEND = 2 };
 
@@ -107,6 +117,7 @@ struct WorldMaterial {
     uint32_t alphaMode;           // WorldAlphaMode
     uint32_t flags;               // zCMaterial flags as stored
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
+    uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap
@@ -168,8 +179,10 @@ struct MeshVertex {
 
 struct MeshSub {                  // one draw of the mesh: indices [firstIndex, firstIndex + indexCount) of one material
     uint32_t texId;               // zCTexture*, 0 = untextured
-    uint32_t alphaMode;           // WorldAlphaMode (never WORLD_BLEND: blended submeshes stay on the stream)
+    uint32_t alphaMode;           // WorldAlphaMode (WORLD_BLEND only in MESH_STATIC meshes)
     uint32_t firstIndex, indexCount;
+    float opacity;                // WORLD_BLEND: the material's alpha, times the texture's
+    float shine;                  // reflection strength of the material (0 = none)
 };
 
 // ---- vob instances (Phase 1C): the static-mesh vobs the engine drew in the previous frame, world space. Lighting is
@@ -188,16 +201,19 @@ struct VobInstance {
     uint32_t meshId;
     uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)
     uint32_t numLights;
-    uint32_t pad;
+    float wind;                   // the vob's wind strength (zCVob windAniModeStrength); 0 = no sway (Phase 1E)
     float world[16];              // object -> world, row-major, row vector * matrix
     VobLight lights[kG2MaxVobLights];
+    float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
+    uint32_t pad[3];
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:
 // ModelInstance[kG2MaxModels], then node matrices float[12][kG2MaxNodes], then morph positions float[3][kG2MaxMorphVerts].
 // Node matrix = model space of a node: 3 rows of an engine (column-vector) 3x4, p' = M * (p, 1).
 // Vertex in world = (node * p) as a row vector * world.
-static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24, kG2MaxModelTexRemap = 8;
+static const uint32_t kG2MaxModels = 256, kG2MaxNodes = 16384, kG2MaxMorphVerts = 65536, kG2MaxModelRigid = 24, kG2MaxModelTexRemap = 8,
+                      kG2MaxModelExtraMorphs = 3;
 enum ModelFlags : uint32_t { MODEL_DRAWN = 1 };   // not set: kept known off screen (later shadows), not drawn
 struct ModelInstance {
     uint32_t skin[16];            // MESH_SKINNED mesh ids
@@ -211,23 +227,42 @@ struct ModelInstance {
     VobLight lights[kG2MaxVobLights];
     uint32_t texRemap[kG2MaxModelTexRemap][2];   // {prototype texture, the texture this model shows instead} (body variants)
     uint32_t texRemapCount, pad2[3];
+    uint32_t extraMorph[kG2MaxModelExtraMorphs][4];   // Phase 1E: other zCMorphMeshes (a skull on a staff): {mesh, node,
+    uint32_t extraMorphCount, pad3[3];                  //   first morph position, positions (0: the mesh's own)}
+};
+
+// ---- inventory previews (Phase 1E): items of the inventory, chest and trade screens, each rendered by g2render into
+// its own cell of the shared atlas Local\g2r_<pid>_g<gen>_preview (kG2PreviewAtlas square, R8G8B8A8, premultiplied,
+// alpha 0 outside the item). Cell c covers ((c % kG2PreviewPerRow) * kG2PreviewCell, (c / kG2PreviewPerRow) * kG2PreviewCell).
+static const uint32_t kG2MaxPreviews = 100, kG2PreviewCell = 192, kG2PreviewPerRow = 10, kG2PreviewAtlas = 2048;
+struct PreviewInstance {
+    uint32_t meshId, cell, ambient, numLights;
+    float objToView[16];          // object -> item camera space, row-major, row vector * matrix
+    float proj[16];               // item camera space -> the cell's clip space (already remapped to the cell)
+    VobLight lights[kG2MaxVobLights];   // item camera space
 };
 
 #pragma pack(pop)
 
-static_assert(sizeof(ModelInstance) == 912, "layout differs between builds");
+static_assert(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56, "layout differs between builds");
+inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
+    out[0] = (cell % kG2PreviewPerRow) * kG2PreviewCell;
+    out[1] = (cell / kG2PreviewPerRow) * kG2PreviewCell;
+    out[2] = out[3] = kG2PreviewCell;
+}
+static_assert(sizeof(ModelInstance) == 912 + 64, "layout differs between builds");
 inline uint64_t G2ModelSlotBytes() {
     return (uint64_t)kG2MaxModels * sizeof(ModelInstance) + (uint64_t)kG2MaxNodes * 48 + (uint64_t)kG2MaxMorphVerts * 12;
 }
 static_assert(sizeof(VobLight) == 56, "layout differs between builds");
-static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56, "layout differs between builds");
+static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56 + 16, "layout differs between builds");
 static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
-static_assert(sizeof(MeshSub) == 16, "layout differs between builds");
+static_assert(sizeof(MeshSub) == 24, "layout differs between builds");
 
 static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
-static_assert(sizeof(WorldHeader) == 120, "layout differs between builds");
+static_assert(sizeof(WorldHeader) == 128, "layout differs between builds");
 static_assert(sizeof(WaterVertex) == 24, "layout differs between builds");
 static_assert(sizeof(WaterBody) == 64, "layout differs between builds");
 static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
@@ -248,7 +283,13 @@ inline uint64_t G2ModelRegion() { return (3 * G2ModelSlotBytes() + 0xFFFF) & ~0x
 inline uint64_t G2ModelSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2ModelOffset(blobSize) + (frameSeq % 3) * G2ModelSlotBytes();
 }
-inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2ModelOffset(blobSize) + G2ModelRegion(); }
+inline uint64_t G2PreviewSlotBytes() { return (uint64_t)kG2MaxPreviews * sizeof(PreviewInstance); }
+inline uint64_t G2PreviewOffset(uint64_t blobSize) { return G2ModelOffset(blobSize) + G2ModelRegion(); }
+inline uint64_t G2PreviewRegion() { return (3 * G2PreviewSlotBytes() + 0xFFFF) & ~0xFFFFull; }
+inline uint64_t G2PreviewSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
+    return G2PreviewOffset(blobSize) + (frameSeq % 3) * G2PreviewSlotBytes();
+}
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2PreviewOffset(blobSize) + G2PreviewRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;
@@ -266,6 +307,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

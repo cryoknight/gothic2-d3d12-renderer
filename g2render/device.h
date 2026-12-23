@@ -14,4 +14,6 @@ ID3D12CommandQueue* Queue();
 uint64_t Signal();             // local fence: signals the next value on the queue and returns it
 void WaitFor(uint64_t value);  // CPU-waits for a value from Signal
 void WaitIdle();
+// This process's video memory: local usage and budget, and non-local (system memory) usage. False if unknown.
+bool VideoMemory(uint64_t* usage, uint64_t* budget, uint64_t* nonLocal);
 }  // namespace g2r

@@ -1,3 +1,4 @@
+#include "wind.h"
 #include "world.h"
 #include "device.h"
 #include "log.h"
@@ -7,7 +8,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <chrono>
+#include <future>
 #include "world_vs.h"
+#include "clutter_vs.h"
+#include "clutter.h"
 #include "world_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
@@ -38,8 +43,31 @@ static_assert(sizeof(Constants) == kConstants * 4, "constants");
 struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
 
 ComPtr<ID3D12RootSignature> g_root;
+ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
+uint32_t g_treeCount = 0;
+// Phase 1E grass clutter: gathered when the camera has moved or the settings changed; the ones in view are copied to each frame's slot
+ComPtr<ID3D12PipelineState> g_clutterPso;
+ComPtr<ID3D12Resource> g_clutterBuf, g_clutterCB;
+uint8_t *g_clutterCpu = nullptr, *g_clutterCbCpu = nullptr;
+std::vector<ClutterInstance> g_clutter;
+struct ClutterKey { float cam[3], radius, density; uint32_t protos, seq; } g_clutterKey = {};
+uint32_t g_clutterStart[5] = {};
+// the next gather, made in the background while the grass gathered before is still drawn
+std::future<uint32_t> g_clutterJob;
+std::vector<ClutterInstance> g_clutterNext;
+uint32_t g_clutterNextStart[5] = {};
+ClutterKey g_clutterNextKey = {};
+constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
+ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGlassPso;
+struct Mesh;
+struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
+std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
+// Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
+ComPtr<ID3D12PipelineState> g_previewPso;
+ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
+uint8_t* g_previewCpu = nullptr;
 // per vob draw: the Instance cbuffer of vobs.hlsl (256-aligned slots, kG2MaxInstances per frame, kFrames frames)
 struct VobGpu {
     float world[16];
@@ -56,8 +84,11 @@ struct ModelGpu {
     VobGpu v;
     uint32_t model[4];            // first node, first morph position, morph positions, node count
     float shape[4];               // fatness, scale
+    float camera[4];              // world position, for reflections
 };
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
+constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
+constexpr uint32_t kModelSlots = kG2MaxModels * kModelSlotsPer;
 ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso;
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
@@ -91,8 +122,23 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     D3D12_VERTEX_BUFFER_VIEW vbv;
     D3D12_INDEX_BUFFER_VIEW ibv;
     std::vector<MeshSub> subs;
+    float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
+// Phase 1E: the vob Instance cbuffer of vobs.hlsl: VobGpu, then wind (minY, maxY, wind, time)
+struct StaticGpu {
+    VobGpu v;
+    float wind[4];
+    float camera[4];              // world position, for reflections
+};
+static_assert(sizeof(StaticGpu) <= kVobStride, "vob constants");
+double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
+    static LARGE_INTEGER f = {}, t0 = {};
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return fmod((double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart, (double)kWindPeriod);
+}
 std::vector<WorldMaterial> g_mats;
 std::vector<WorldGroup> g_groups;
 uint32_t g_worldSeq = 0;
@@ -114,9 +160,48 @@ void Barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b
     g_cl->ResourceBarrier(1, &br);
 }
 
+ComPtr<ID3D12Resource> Buffer(D3D12_HEAP_TYPE type, uint64_t size, D3D12_RESOURCE_STATES state);
+ComPtr<ID3D12QueryHeap> g_tsHeap;
+ComPtr<ID3D12Resource> g_tsRead;
+bool g_tsPending[kFrames] = {};
+GpuStats g_gpu = {};
+double g_lastGpuMs = 0;
+void ReadGpuTime(uint32_t fi) {   // the slot's fence is complete: its two timestamps are in the readback buffer
+    if (!g_tsPending[fi]) return;
+    g_tsPending[fi] = false;
+    uint64_t* t = nullptr;
+    const D3D12_RANGE r = {fi * 16, fi * 16 + 16};
+    if (FAILED(g_tsRead->Map(0, &r, (void**)&t))) return;
+    const uint64_t a = t[fi * 2], b = t[fi * 2 + 1];
+    const D3D12_RANGE none = {0, 0};
+    g_tsRead->Unmap(0, &none);
+    UINT64 freq = 0;
+    if (b < a || FAILED(Queue()->GetTimestampFrequency(&freq)) || !freq) return;
+    g_lastGpuMs = (double)(b - a) * 1000.0 / (double)freq;
+    ++g_gpu.frames;
+    g_gpu.sumMs += g_lastGpuMs;
+    if (g_lastGpuMs > g_gpu.maxMs) g_gpu.maxMs = g_lastGpuMs;
+}
+void GpuTimerBegin(ID3D12GraphicsCommandList* cl) {
+    if (!g_tsHeap) {
+        D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kFrames};
+        if (FAILED(Device()->CreateQueryHeap(&qd, IID_PPV_ARGS(&g_tsHeap)))) return;
+        g_tsRead = Buffer(D3D12_HEAP_TYPE_READBACK, 16 * kFrames, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (!g_tsRead) { g_tsHeap.Reset(); return; }
+    }
+    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2);
+}
+void GpuTimerEnd(ID3D12GraphicsCommandList* cl) {
+    if (!g_tsHeap) return;
+    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2 + 1);
+    cl->ResolveQueryData(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2, 2, g_tsRead.Get(), (UINT64)g_fi * 16);
+    g_tsPending[g_fi] = true;
+}
+
 ID3D12GraphicsCommandList* Begin() {
     g_fi = (g_fi + 1) % kFrames;
     WaitFor(g_allocFence[g_fi]);
+    if (g_tsRead) ReadGpuTime(g_fi);
     g_alloc[g_fi]->Reset();
     g_cl->Reset(g_alloc[g_fi].Get(), nullptr);
     return g_cl.Get();
@@ -146,7 +231,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[6] = {};
+    D3D12_ROOT_PARAMETER params[7] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -164,6 +249,9 @@ bool Setup() {
         params[4 + i].Descriptor.ShaderRegister = 2 + i;
         params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     }
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter)
+    params[6].Descriptor.ShaderRegister = 2;
+    params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -172,7 +260,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {6, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {7, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -185,6 +273,7 @@ bool Setup() {
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 40, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TREE", 0, DXGI_FORMAT_R32_UINT, 0, 44, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = g_root.Get();
@@ -213,10 +302,40 @@ bool Setup() {
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
+    pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
+    pd.VS = {g_clutterVS, sizeof(g_clutterVS)};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_clutterPso)))) { RLog("clutter PSO failed"); return false; }
     pd.VS = {g_vobVS, sizeof(g_vobVS)};
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
+    {   // Phase 1E: fading objects (their depth first, then their nearest surface blended) and see-through parts
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
+        q.BlendState.IndependentBlendEnable = TRUE;
+        q.BlendState.RenderTarget[0].RenderTargetWriteMask = q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso)))) { RLog("vob depth PSO failed"); return false; }
+        auto& rt = q.BlendState.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = D3D12_BLEND_SRC_ALPHA; rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D12_BLEND_OP_ADD;
+        rt.SrcBlendAlpha = D3D12_BLEND_ONE; rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the engine: D3DCULL_CW
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso)))) { RLog("vob glass PSO failed"); return false; }
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso)))) { RLog("vob faint PSO failed"); return false; }
+    }
+    {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
+        q.NumRenderTargets = 1;
+        q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
+    }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
     D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
@@ -269,8 +388,8 @@ bool Setup() {
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
-    D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4};
+    D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
     g_srvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -281,9 +400,15 @@ bool Setup() {
     g_cl->Close();
     g_lightCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kLightCB * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
+    g_clutterBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)sizeof(ClutterInstance) * kClutterMax * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_clutterCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256ull * 4 * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_clutterBuf || !g_clutterCB || FAILED(g_clutterBuf->Map(0, nullptr, (void**)&g_clutterCpu)) ||
+        FAILED(g_clutterCB->Map(0, nullptr, (void**)&g_clutterCbCpu))) { RLog("clutter buffers failed"); return false; }
     g_vobCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxInstances * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_vobCB || FAILED(g_vobCB->Map(0, nullptr, (void**)&g_vobCpu))) { RLog("vob constant buffer failed"); return false; }
-    g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxModels * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_previewCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxPreviews * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_previewCB || FAILED(g_previewCB->Map(0, nullptr, (void**)&g_previewCpu))) { RLog("preview constant buffer failed"); return false; }
+    g_modelCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kModelSlots * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_nodeBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)48 * kG2MaxNodes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_morphBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)12 * kG2MaxMorphVerts * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_modelCB || !g_nodeBuf || !g_morphBuf || FAILED(g_modelCB->Map(0, nullptr, (void**)&g_modelCpu)) ||
@@ -443,7 +568,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -479,7 +604,24 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, g_postHeap->GetCPUDescriptorHandleForHeapStart());
     Device()->CreateDepthStencilView(g_dsv.Get(), nullptr, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
     g_w = w; g_h = h;
-    RLog("targets: generation %u, %ux%u", gen, w, h);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", (unsigned long)pid, gen);   // optional: without it no previews
+    g_preview = OpenByName(n);
+    if (g_preview) {
+        const D3D12_RESOURCE_DESC pd = g_preview->GetDesc();
+        d.Width = kG2PreviewAtlas; d.Height = kG2PreviewAtlas;
+        d.Format = DXGI_FORMAT_D32_FLOAT; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if (pd.Width != kG2PreviewAtlas || pd.Height != kG2PreviewAtlas || pd.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+            FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&g_previewDsv)))) {
+            RLog("preview atlas of generation %u unusable", gen);
+            g_preview.Reset();
+        } else {
+            Device()->CreateRenderTargetView(g_preview.Get(), nullptr, Rtv(3));
+            auto dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+            dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            Device()->CreateDepthStencilView(g_previewDsv.Get(), nullptr, dsv);
+        }
+    }
+    RLog("targets: generation %u, %ux%u%s", gen, w, h, g_preview ? ", preview atlas" : "");
     return true;
 }
 
@@ -511,7 +653,8 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (h.worldSeq == g_worldSeq) return true;
     auto fits = [&](uint64_t off, uint64_t count, uint64_t size) { return off <= cap && count <= (cap - off) / size; };
     if (!fits(h.vtxOffset, h.vtxCount, sizeof(WorldVertex)) || !fits(h.idxOffset, h.idxCount, 4) ||
-        !fits(h.matOffset, h.matCount, sizeof(WorldMaterial)) || !fits(h.groupOffset, h.groupCount, sizeof(WorldGroup))) {
+        !fits(h.matOffset, h.matCount, sizeof(WorldMaterial)) || !fits(h.groupOffset, h.groupCount, sizeof(WorldGroup)) ||
+        !fits(h.treeOffset, h.treeCount, sizeof(WorldTree))) {
         RLog("world %u: offsets outside the region - not loaded", h.worldSeq);
         return false;
     }
@@ -528,12 +671,18 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, vbBytes + ibBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
     auto vb = Buffer(D3D12_HEAP_TYPE_DEFAULT, vbBytes, D3D12_RESOURCE_STATE_COPY_DEST);
     auto ib = Buffer(D3D12_HEAP_TYPE_DEFAULT, ibBytes, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (!up || !vb || !ib) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
+    const uint32_t treeCount = h.treeCount ? h.treeCount : 1;   // never empty: the shader's buffer must exist
+    auto tb = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)treeCount * sizeof(WorldTree), D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!up || !vb || !ib || !tb) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
     uint8_t* p = nullptr;
     up->Map(0, nullptr, (void**)&p);
     memcpy(p, region + h.vtxOffset, (size_t)vbBytes);
     memcpy(p + vbBytes, region + h.idxOffset, (size_t)ibBytes);
     up->Unmap(0, nullptr);
+    tb->Map(0, nullptr, (void**)&p);
+    memset(p, 0, (size_t)treeCount * sizeof(WorldTree));
+    memcpy(p, region + h.treeOffset, (size_t)h.treeCount * sizeof(WorldTree));
+    tb->Unmap(0, nullptr);
     MemoryBarrier();
     if (((const volatile WorldHeader*)region)->worldSeq != h.worldSeq) { RLog("world %u changed while copying - retry", h.worldSeq); return false; }
     Begin();
@@ -558,12 +707,17 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     }
     if (evicted) RLog("world %u: %zu textures of the previous world released", h.worldSeq, evicted);
     g_vb = vb; g_ib = ib;
+    g_trees = tb; g_treeCount = treeCount;
     g_vbv = {vb->GetGPUVirtualAddress(), (UINT)vbBytes, sizeof(WorldVertex)};
     g_ibv = {ib->GetGPUVirtualAddress(), (UINT)ibBytes, DXGI_FORMAT_R32_UINT};
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
-    RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount);
+    if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
+    ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
+                 g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
+    RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
 }
 
@@ -608,23 +762,110 @@ void ConsumeTextures(uint8_t* region) {
     lastTotal = g_tex.size();
 }
 
+// Phase 1E: grass around the camera, after the world (whose constants and light table it uses).
+void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c) {
+    if (!(p.clutterDensity > 0) || !(p.clutterRadius > 0) || ClutterWorld() != g_worldSeq || !ClutterTriangles()) return;
+    const Mesh* mesh[4];
+    uint32_t protos = 0;
+    for (uint32_t id : p.clutterMesh) {
+        auto it = id ? g_meshes.find(id) : g_meshes.end();
+        if (it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == MESH_STATIC) mesh[protos++] = &it->second;
+    }
+    if (!protos) return;
+    float cam[3];   // the camera's place: -translation * transposed rotation (the view is rigid)
+    for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
+    const float dx = cam[0] - g_clutterKey.cam[0], dz = cam[2] - g_clutterKey.cam[2];
+    const ClutterKey want = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
+    const bool changed = g_clutterKey.seq != want.seq || g_clutterKey.protos != protos || g_clutterKey.radius != want.radius ||
+                         g_clutterKey.density != want.density;
+    const float moved2 = dx * dx + dz * dz;
+    const bool stale = changed || moved2 > kClutterSlack * kClutterSlack;   // a new world, new settings, a teleport: wait for it
+    if (g_clutterJob.valid() && (stale || g_clutterJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        g_clutterNext.resize(g_clutterJob.get());
+        g_clutter.swap(g_clutterNext);
+        memcpy(g_clutterStart, g_clutterNextStart, sizeof(g_clutterStart));
+        g_clutterKey = g_clutterNextKey;
+    }
+    if (stale || (moved2 > kClutterStep * kClutterStep && !g_clutterJob.valid())) {
+        auto gather = [](ClutterKey k, std::vector<ClutterInstance>* to, uint32_t* start) {
+            to->resize(kClutterMax);
+            return ClutterGather(k.cam, k.radius, kClutterSlack, k.density, k.protos, to->data(), kClutterMax, start);
+        };
+        if (stale) {
+            g_clutter.resize(gather(want, &g_clutter, g_clutterStart));
+            g_clutterKey = want;
+        } else {
+            g_clutterNextKey = want;
+            g_clutterJob = std::async(std::launch::async, gather, want, &g_clutterNext, g_clutterNextStart);
+        }
+    }
+    const uint64_t slot = (uint64_t)g_fi * kClutterMax * sizeof(ClutterInstance);
+    uint32_t start[5];
+    const uint32_t seen = ClutterVisible(g_clutter.data(), g_clutterStart, p.view, p.proj, (ClutterInstance*)(g_clutterCpu + slot), start);
+    static uint64_t frames = 0, sum = 0, all = 0;   // diagnostics
+    sum += seen; all += g_clutter.size();
+    if (++frames % 3600 == 0) {
+        RLog("clutter: grass meshes per frame avg %llu in view of %llu gathered", (unsigned long long)(sum / 3600), (unsigned long long)(all / 3600));
+        sum = all = 0;
+    }
+    if (!seen) return;
+    cl->SetPipelineState(g_clutterPso.Get());
+    for (uint32_t k = 0; k < protos; ++k) {
+        const uint32_t n = start[k + 1] - start[k];
+        if (!n) continue;
+        const Mesh& m = *mesh[k];
+        const float cb[8] = {cam[0], cam[1], cam[2], p.clutterRadius, m.minY, m.maxY - m.minY, kClutterHeight, 0.1f};   // 10 cm at the tip
+        const uint64_t at = ((uint64_t)g_fi * 4 + k) * 256;
+        memcpy(g_clutterCbCpu + at, cb, sizeof(cb));
+        cl->SetGraphicsRootConstantBufferView(6, g_clutterCB->GetGPUVirtualAddress() + at);
+        cl->SetGraphicsRootShaderResourceView(5, g_clutterBuf->GetGPUVirtualAddress() + slot + (uint64_t)start[k] * sizeof(ClutterInstance));
+        cl->IASetVertexBuffers(0, 1, &m.vbv);
+        cl->IASetIndexBuffer(&m.ibv);
+        for (const MeshSub& sb : m.subs) {
+            const UINT tex = SlotOf(sb.texId);
+            if (sb.texId && !tex) continue;            // its texture has not arrived: no white grass
+            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            c.hasLightmap = 0;
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(tex));
+            cl->DrawIndexedInstanced(sb.indexCount, n, sb.firstIndex, 0, 0);
+        }
+    }
+}
+
+void CameraOf(const FramePacket& p, float* cam) {   // the view is a rotation and a translation
+    for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
+}
+uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
+
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
     cl->SetPipelineState(g_vobPso.Get());
     uint8_t* cpu = g_vobCpu + (size_t)g_fi * kVobStride * kG2MaxInstances;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
-    uint32_t drawn = 0;
+    const float windTime = (float)WindClock();
+    float cam[3];
+    CameraOf(p, cam);
+    uint32_t drawn = 0, swaying = 0;
+    g_seeThrough.clear();
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
-        VobGpu g = {};
+        StaticGpu sg = {};
+        VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
+        if (in.wind > 0 && in.wind < 100) {   // Phase 1E: a swaying plant
+            sg.wind[0] = m.minY; sg.wind[1] = m.maxY; sg.wind[2] = in.wind; sg.wind[3] = windTime;
+            ++swaying;
+        }
+        memcpy(sg.camera, cam, sizeof(cam));
         g.info[0] = in.ambient;
         g.info[1] = in.numLights < kG2MaxVobLights ? in.numLights : kG2MaxVobLights;
         g.info[2] = p.alphaRef;
+        memcpy(&g.info[3], &in.transparency, 4);
         for (uint32_t k = 0; k < g.info[1]; ++k) {
             const VobLight& l = in.lights[k];
             float* o = g.lights[k];
@@ -633,13 +874,20 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             o[8] = l.dir[0]; o[9] = l.dir[1]; o[10] = l.dir[2];
             o[12] = l.att[0]; o[13] = l.att[1]; o[14] = l.att[2];
         }
-        memcpy(cpu + (size_t)drawn * kVobStride, &g, sizeof(g));
+        memcpy(cpu + (size_t)drawn * kVobStride, &sg, sizeof(sg));
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)drawn * kVobStride);
         ++drawn;
+        const bool fading = in.transparency > 0;
+        bool glass = false;
+        for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
+        if (fading || glass)
+            g_seeThrough.push_back({&m, drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+        if (fading) continue;
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
-            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            if (sb.alphaMode == WORLD_BLEND) continue;
+            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb);
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             const UINT slot = SlotOf(sb.texId);
@@ -648,6 +896,11 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
         }
     }
+    static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
+    static uint32_t peak = 0;
+    sum += swaying; ++frames;
+    if (swaying > peak) peak = swaying;
+    if (frames % 3600 == 0) { RLog("vobs: swaying plants per frame avg %.1f max %u", (double)sum / 3600, peak); sum = 0; peak = 0; }
 }
 
 // Phase 1D: the models of this frame, after the vobs: soft skins, rigid node meshes, the head.
@@ -677,12 +930,43 @@ uint32_t ModelTexture(const ModelInstance& mi, uint32_t texId) {
         if (mi.texRemap[t][0] == texId && HasTexture(mi.texRemap[t][1])) return mi.texRemap[t][1];
     return texId;
 }
+// After everything solid, far to near: a fading object writes its depth first, so only its nearest surface shows
+// through; see-through parts test the depth without writing it.
+void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
+    if (g_seeThrough.empty()) return;
+    std::sort(g_seeThrough.begin(), g_seeThrough.end(), [](const SeeThrough& a, const SeeThrough& b) { return a.viewZ > b.viewZ; });
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
+    auto draw = [&](const SeeThrough& s, ID3D12PipelineState* pso, bool glass) {
+        cl->SetPipelineState(pso);
+        for (const MeshSub& sb : s.mesh->subs) {
+            if ((sb.alphaMode == WORLD_BLEND) != glass) continue;
+            c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
+            const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
+            memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            const UINT slot = SlotOf(sb.texId);
+            if (sb.texId && !slot) { NoteMissing(sb.texId, "see-through part"); continue; }
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
+    };
+    for (const SeeThrough& s : g_seeThrough) {
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)s.cb * kVobStride);
+        cl->IASetVertexBuffers(0, 1, &s.mesh->vbv);
+        cl->IASetIndexBuffer(&s.mesh->ibv);
+        if (s.fading) { draw(s, g_vobDepthPso.Get(), false); draw(s, (s.faint ? g_vobFaintPso : g_vobFadePso).Get(), false); }
+        draw(s, g_vobGlassPso.Get(), true);
+    }
+    g_seeThrough.clear();
+}
+
 void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     cl->IASetIndexBuffer(&m.ibv);
     for (const MeshSub& sb : m.subs) {
+        if (sb.alphaMode == WORLD_BLEND) continue;   // glass of a held item: the stream draws it
         const uint32_t texId = ModelTexture(mi, sb.texId);
-        c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0;
+        c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb);
         c.hasLightmap = node;   // models.hlsl: drawNode
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
         const UINT slot = SlotOf(texId);
@@ -702,13 +986,17 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         if (m.firstNode + m.nodeCount <= kG2MaxNodes && m.firstNode + m.nodeCount > nodeEnd) nodeEnd = m.firstNode + m.nodeCount;
         if (m.firstMorphVert + m.morphVertCount <= kG2MaxMorphVerts && m.firstMorphVert + m.morphVertCount > morphEnd)
             morphEnd = m.firstMorphVert + m.morphVertCount;
+        for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {
+            const uint32_t e = m.extraMorph[x][2] + m.extraMorph[x][3];
+            if (e <= kG2MaxMorphVerts && e > morphEnd) morphEnd = e;
+        }
     }
     memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
     cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 48 * kG2MaxNodes);
     cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress() + (uint64_t)g_fi * 12 * kG2MaxMorphVerts);
-    uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kG2MaxModels;
-    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxModels;
+    uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kModelSlots;
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kModelSlots;
     for (uint32_t i = 0; i < n; ++i) {
         const ModelInstance& m = in[i];
         if (!(m.flags & MODEL_DRAWN) || m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
@@ -718,8 +1006,13 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
         ModelConstants(m, morphEnd, g.model);
         g.shape[0] = m.fatness;
         g.shape[1] = m.scale;
-        memcpy(cpu + (size_t)i * kVobStride, &g, sizeof(g));
-        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)i * kVobStride);
+        CameraOf(p, g.camera);
+        ModelGpu head = g;   // only the head uses the head's morph positions; the body and node meshes keep their own
+        g.model[2] = 0;
+        const uint32_t base = i * kModelSlotsPer;
+        memcpy(cpu + (size_t)base * kVobStride, &g, sizeof(g));
+        memcpy(cpu + (size_t)(base + 1) * kVobStride, &head, sizeof(head));
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)base * kVobStride);
         auto find = [&](uint32_t id, uint32_t kind) -> const Mesh* {
             auto it = g_meshes.find(id);
             return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
@@ -732,8 +1025,76 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
         if (m.morph && m.morphNode < m.nodeCount)
-            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+            if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
+                cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
+                DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+            }
+        for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
+            const uint32_t* xm = m.extraMorph[x];
+            const Mesh* mesh = xm[1] < m.nodeCount ? find(xm[0], MESH_MORPH_BASE) : nullptr;
+            if (!mesh) continue;
+            ModelGpu gx = g;   // its own constants: its morph positions instead of the head's
+            gx.model[1] = xm[2];
+            gx.model[2] = xm[2] + xm[3] <= morphEnd ? xm[3] : 0;
+            const uint32_t at = base + 2 + x;
+            memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
+            cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
+            DrawModelMesh(cl, *mesh, c, xm[1], m);
+        }
     }
+}
+
+// Phase 1E: each preview into its atlas cell: the cell cleared to (0,0,0,0) and its own depth, then the item mesh with
+// the hook's camera (objToView, proj already remapped to the cell), vob lighting in camera space, no fog, no wind.
+void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const PreviewInstance* previews, uint32_t n) {
+    if (!g_preview || !n) return;
+    if (n > kG2MaxPreviews) n = kG2MaxPreviews;
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(3), dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    cl->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
+    cl->SetDescriptorHeaps(1, heaps);
+    cl->SetGraphicsRootSignature(g_root.Get());
+    cl->SetPipelineState(g_previewPso.Get());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
+    const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_previewCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxPreviews;
+    const float zero[4] = {0, 0, 0, 0};
+    for (uint32_t i = 0; i < n; ++i) {
+        const PreviewInstance in = previews[i];   // shared memory: one copy
+        if (in.cell >= kG2MaxPreviews) continue;
+        uint32_t r[4];
+        G2PreviewCellRect(in.cell, r);
+        const D3D12_RECT rect = {(LONG)r[0], (LONG)r[1], (LONG)(r[0] + r[2]), (LONG)(r[1] + r[3])};
+        cl->ClearRenderTargetView(rtv, zero, 1, &rect);
+        cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);
+        auto it = g_meshes.find(in.meshId);
+        if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
+        const Mesh& m = it->second;
+        const D3D12_VIEWPORT vp = {(float)r[0], (float)r[1], (float)r[2], (float)r[3], 0, 1};
+        cl->RSSetViewports(1, &vp);
+        cl->RSSetScissorRects(1, &rect);
+        StaticGpu sg = {};
+        memcpy(sg.v.world, in.objToView, sizeof(sg.v.world));
+        FillLights(sg.v, in.ambient, in.numLights, in.lights, p.alphaRef);
+        memcpy(cpu + (size_t)i * kVobStride, &sg, sizeof(sg));
+        cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)i * kVobStride);
+        Constants c = {};
+        memcpy(c.viewProj, in.proj, sizeof(c.viewProj));   // camera space is the "world" here: view = identity
+        cl->IASetVertexBuffers(0, 1, &m.vbv);
+        cl->IASetIndexBuffer(&m.ibv);
+        for (const MeshSub& sb : m.subs) {
+            if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
+            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            const UINT slot = SlotOf(sb.texId);
+            if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
+    }
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
 }
 
 // Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
@@ -761,9 +1122,10 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
-bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot) {
+bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews) {
     if (!Setup()) return false;
     ID3D12GraphicsCommandList* cl = Begin();
+    GpuTimerBegin(cl);
     const bool targets = g_color && g_depthRT && g_dsv && g_scene;
     if (targets) {
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -804,8 +1166,11 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
-                                      p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, 0, 0};
+                                      p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
+            const float windTime = (float)WindClock();
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
+            memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
+            cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {
                 const WorldMaterial& m = g_mats[g.matIndex];
@@ -818,12 +1183,16 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
             }
+            DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
+            if (instances && p.instanceCount) DrawSeeThrough(cl, c);
         }
         PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
+    GpuTimerEnd(cl);
     if (g_shared && p.fenceWait) Queue()->Wait(g_shared.Get(), p.fenceWait);
     Submit();
     if (g_shared && p.fenceSignal) {
@@ -860,8 +1229,38 @@ bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth) {
     return true;
 }
 
+bool HasPreviewAtlas() { return g_preview != nullptr; }
+bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba) {
+    if (!g_preview || x >= kG2PreviewAtlas || y >= kG2PreviewAtlas) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION s = {g_preview.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    d.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 256};
+    D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+    cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+    Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    Submit();
+    WaitIdle();
+    uint8_t* q = nullptr;
+    rb->Map(0, nullptr, (void**)&q);
+    memcpy(rgba, q, 4);
+    rb->Unmap(0, nullptr);
+    return true;
+}
+
+GpuStats GpuFrameStats(bool reset) {
+    const GpuStats s = g_gpu;
+    if (reset) g_gpu = {};
+    return s;
+}
+double LastGpuFrameMs() { return g_lastGpuMs; }
+
 void ShutdownWorld() {
     if (Device()) WaitIdle();
+    g_tsHeap.Reset(); g_tsRead.Reset();
+    for (bool& b : g_tsPending) b = false;
     g_tex.clear();
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
@@ -870,7 +1269,9 @@ void ShutdownWorld() {
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
-    g_vobPso.Reset();
+    g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobFaintPso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
+    g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
@@ -922,6 +1323,14 @@ void ConsumeMeshes(uint8_t* region) {
             m.vbv = {va, (UINT)vb, stride};
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
+            if (r.kind == MESH_STATIC && r.vtxCount) {
+                const MeshVertex* mv = (const MeshVertex*)pay;
+                m.minY = m.maxY = mv[0].pos[1];
+                for (uint32_t k = 1; k < r.vtxCount; ++k) {
+                    m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;
+                    m.maxY = mv[k].pos[1] > m.maxY ? mv[k].pos[1] : m.maxY;
+                }
+            }
             auto it = g_meshes.find(r.meshId);
             if (it != g_meshes.end()) { old.push_back(it->second.buf); replaced = true; }
             g_meshes[r.meshId] = std::move(m);

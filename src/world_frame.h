@@ -17,6 +17,7 @@ struct WorldLinkOps {   // the link (render_link.h) or a test fake
     bool (*waitAck)(DWORD ms);
     VobInstance* (*instanceSlot)(uint32_t frameSeq);   // Phase 1C; null: no vob instances
     uint8_t* (*modelSlot)(uint32_t frameSeq);          // Phase 1D: ModelInstance[], nodes, morph; null: no models
+    uint8_t* (*previewSlot)(uint32_t frameSeq);        // Phase 1E: PreviewInstance[]; null: no previews
 };
 
 struct WorldDrawInfo {
@@ -44,7 +45,15 @@ bool WorldFrameEnabled();
 // (part: the mesh whose render issued it, CurrentStaticVisual), and it does not blend.
 struct ModelDrawStats { uint32_t dropped, kept; };   // solid model draws on composited frames since the last reset
 ModelDrawStats WorldFrameModelDrawStats(bool reset);
+// Phase 1E census: 3D draws the game still makes while g2render's world is on screen (composited frames only).
+enum class GameDraw { Model, Object, ObjectBlend, World, WorldBlend, Other3D, Count };
+struct GameDrawStats { uint32_t count[(int)GameDraw::Count]; };
+bool WorldFrameNoteGameDraw(GameDraw kind);   // true: it counted (a composited frame)
+GameDrawStats WorldFrameGameDrawStats(bool reset);
 bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends);   // surface: the bound texture's
+// The engine's reflection pass over an object: g2render drew the object with its own reflection.
+bool WorldFrameDropModelShine(const void* model);
+bool WorldFrameDropVobShine(const void* vob, const void* visual);
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface);
 // zCBspTree::Render entry: the frame may composite once. publishedWorld false (another tree, or a level that did
 // not extract): this render's draws all stay on the stream.
@@ -55,7 +64,12 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the en
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
 // Phase 1F [Look]: filmic tone curve on/off and exposure, sent with every packet (defaults: on, 1.0).
 void WorldFrameSetLook(bool filmic, float exposure);
+// Phase 1E [Clutter]: grass per m2 and its radius in metres (density 0: off, the default).
+void WorldFrameSetClutter(float density, float radiusM);
 uint32_t WorldFrameComposites();
+// Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
+// fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
+bool WorldFrameAfterWorldBsp();
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 

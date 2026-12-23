@@ -13,8 +13,18 @@ cbuffer Light : register(b1) {
     uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
     uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
     uint4 srcs;          // what each stage samples, same order: 1 material texture, 2 lightmap, 0 = default
-    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128
+    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table
 };
+#include "wind.hlsli"
+// Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
+StructuredBuffer<float4> trees : register(t2);
+// Phase 1E grass clutter (clutter.h): instanced prototype meshes, lit by the ground's own static light
+cbuffer Clutter : register(b2) {
+    float4 grassCam;     // xyz camera (world), w radius (cm)
+    float4 grassMesh;    // x: mesh lowest y, y: mesh height, z: target height (cm), w: wind
+};
+struct GrassInstance { float3 pos; float yaw; float scale; uint color; uint proto; float rank; };
+StructuredBuffer<GrassInstance> grass : register(t3);
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
 SamplerState texSampler : register(s0);
@@ -26,6 +36,7 @@ struct VIn {
     float2 uv : TEXCOORD0;
     float2 lmuv : TEXCOORD1;
     float4 col : COLOR;
+    uint tree : TREE;
 };
 struct VOut {
     float4 pos : SV_Position;
@@ -51,16 +62,55 @@ struct POut {
     float depth : SV_Target1;
 };
 
+float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine draws this static light level with now
+    const uint k = (lightmapped != 0 ? 256 : 0) + (uint)round(max(col.r, max(col.g, col.b)) * 255.0);
+    const uint e = lut[k >> 2][k & 3];
+    return (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : col;
+}
+
+// 0..1, smooth over some metres: darker, lusher patches in a meadow
+float GrassPatch(float2 p) {
+    p *= 0.0034;   // rad per cm: about 18 m a wave, and a finer one across it
+    return saturate(0.5 + 0.28 * sin(p.x + 1.7 * sin(p.y * 0.63)) + 0.28 * sin(p.y * 1.9 + 1.3 * sin(p.x * 1.41)));
+}
+
+VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
+    const GrassInstance g = grass[id];
+    // the grass thins out with distance (clutter.h ClutterKeep): each clump grows in by itself, far away; at the edge of
+    // the radius all of it shrinks to nothing. The clumps that remain get wider, so that the meadow still looks covered.
+    const float dist = length(g.pos.xz - grassCam.xz);
+    const float keep = pow(2000.0 / max(dist, 1.0), 2);
+    const float fade = saturate((grassCam.w - dist) / (0.2 * grassCam.w)) * saturate((keep - g.rank) / (0.3 * keep));
+    const float wide = min(pow(saturate(keep), -0.3), 1.8);
+    const float s = g.scale * fade * grassMesh.z / max(grassMesh.y, 1.0);
+    const float c = cos(g.yaw), n = sin(g.yaw);
+    const float3 q = float3(pos.x * wide, pos.y - grassMesh.x, pos.z * wide) * s;
+    float3 wp = float3(q.x * c + q.z * n, q.y, q.z * c - q.x * n);
+    const float phase = dot(g.pos.xz, float2(0.0021, 0.0017)) + g.yaw * 0.15;
+    wp += WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, asfloat(alpha.y)) + g.pos;
+    VOut o;
+    o.pos = mul(float4(wp, 1), viewProj);
+    o.uv = uv;
+    o.lmuv = 0;
+    // the blade textures are darker than the ground they cover; each clump has its own shade, warmer or cooler
+    const float shade = frac(g.yaw * 7.31);
+    o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0) *
+              lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
+    o.viewZ = dot(float4(wp, 1), viewZ);
+    return o;
+}
+
 VOut VSMain(VIn i) {
     VOut o;
     float4 p = float4(i.pos, 1);
+    if (i.tree != 0 && i.tree < alpha.z) {
+        const float4 t = trees[i.tree];
+        p.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, asfloat(alpha.y));
+    }
     o.pos = mul(p, viewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
-    uint level = (uint)round(max(i.col.r, max(i.col.g, i.col.b)) * 255.0);
-    uint k = (hasLightmap != 0 ? 256 : 0) + level;
-    uint e = lut[k >> 2][k & 3];
-    o.light = (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : i.col.rgb;
+    o.light = StaticLight(i.col.rgb, hasLightmap);
     o.viewZ = dot(p, viewZ);
     return o;
 }
@@ -79,7 +129,8 @@ POut PSMain(VOut i) {
     }
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
-        c = lerp(fogColor.rgb, c, f);
+        // rooms (lightmapped) fade to the dark of a doorway: outdoor haze inside made far doors glow like the sky
+        c = lerp(fogColor.rgb * (hasLightmap != 0 ? 0.3 : 1.0), c, f);
     }
     POut o;
     o.color = float4(c, 1);

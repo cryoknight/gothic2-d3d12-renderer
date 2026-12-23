@@ -1,9 +1,14 @@
 #define NOMINMAX
+#include "../world_dump.h"
+#include "../crash_log.h"
 #include "draw_origin.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include "vob_probe.h"
+#include "probe1e.h"
 #include "vob_frame.h"
+#include "preview_frame.h"
+#include <set>
 #include "model_frame.h"
 #include "snapshot.h"
 #include "frame_profile.h"
@@ -503,6 +508,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
     if (const void* cm = CurrentModel()) {   // Phase 1D: g2render drew this model into this frame - not again
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        if (blends && tss[0][D3DTSS_TEXCOORDINDEX] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR && WorldFrameDropModelShine(cm)) return D3D_OK;
         const bool drop = WorldFrameDropModelDraw(cm, tex[0] ? (const void*)tex[0]->S7() : nullptr, blends);
         if (LightDumpActive()) {   // snapshot: where each model is on screen and who drew it (tools/imgdiff.py --models)
             float wvp[16], box[4];
@@ -522,18 +528,48 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 LightDumpLine(row);
             }
         }
+        if (!drop && !blends && Probe1EEnabled()) {   // Phase 1E Task 1: which model draws stay with the game
+            bool ident = true;
+            const float* w = &world._11;
+            for (int i = 0; i < 16 && ident; ++i) ident = w[i] == ((i % 5) == 0 ? 1.0f : 0.0f);
+            Probe1EModelKept(cm, ModelFrameName(cm), tex[0] ? (const void*)tex[0]->S7() : nullptr, fvf, nv, ident);
+        }
         if (drop) return D3D_OK;
     }
     if (CurrentStaticVisual()) {   // Phase 1C Task 1: draws issued by a static-mesh visual's render
         const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
                             !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
         VobProbeNoteDraw(fvf, blends);
-        if (!blends && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
+        if (Probe1EEnabled() && !blends) {   // Phase 1E Task 1
+            const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+            Probe1EStaticDraw(CurrentStaticVob(), CurrentStaticVisual(), fvf, v, nv, &world._11,
+                              CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp(), vpf, &proj._11);
+        }
+        // see-through draws of the usual kind (fading objects, glass): opacity = TFACTOR's alpha
+        const bool seeThrough = blends && rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_INVSRCALPHA &&
+                                tss[0][D3DTSS_ALPHAARG2] == D3DTA_TFACTOR &&
+                                (tss[0][D3DTSS_ALPHAOP] == D3DTOP_SELECTARG2 || tss[0][D3DTSS_ALPHAOP] == D3DTOP_MODULATE);
+        const bool shine = blends && tss[0][D3DTSS_TEXCOORDINDEX] == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+        if (shine && fvf == 0x112 && VobFrameEnabled() && WorldFrameDropVobShine(CurrentStaticVob(), CurrentStaticVisual())) return D3D_OK;
+        if ((!blends || (seeThrough && !shine)) && fvf == 0x112 && WorldFrameEnabled() && VobFrameEnabled()) {   // Phase 1C: an instance for g2render
             ProfileScope prof(kProfVobNote);
             VobDraw vd = {};
             vd.vob = CurrentStaticVob();
             vd.visual = CurrentStaticVisual();
             vd.worldPass = CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp();
+            // Phase 1E: the late poly flush after the world's BSP (fading trees, ferns, bushes) - world vobs too
+            if (!vd.worldPass && CurrentDrawPhase() == DrawPhase::Flush && WorldFrameAfterWorldBsp() && vp.dwWidth > kG2PreviewCell)
+                vd.worldPass = true;
+            if (!vd.worldPass && Probe1EEnabled() && vp.dwWidth > 192) {   // diagnostics: world objects outside the world pass
+                static std::set<const void*> seen;
+                if (seen.size() < 200 && seen.insert(vd.visual).second)
+                    Log("probe1e: outside-pass draw visual %p vob %p phase %d inWorldBsp %d lastComposited %d viewport %lux%lu",
+                        vd.visual, vd.vob, (int)CurrentDrawPhase(), WorldFrameInWorldBsp() ? 1 : 0,
+                        WorldFrameLastComposited() ? 1 : 0, vp.dwWidth, vp.dwHeight);
+            }
+            vd.blended = blends;
+            vd.surface = tex[0] ? (const void*)tex[0]->S7() : nullptr;
+            vd.transparency = blends ? 1.0f - (rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 24) / 255.0f : 0.0f;
             memcpy(vd.world, &world, sizeof(vd.world));
             vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
             for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {
@@ -548,6 +584,17 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
                 o.att[0] = l.dvAttenuation0; o.att[1] = l.dvAttenuation1; o.att[2] = l.dvAttenuation2;
             }
             VobFrameNote(vd);
+            if (!blends && PreviewFrameEnabled() && rd::WorldPreview()) {   // Phase 1E: an inventory / chest / trade item g2render drew into its atlas cell
+                const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
+                PreviewQuad q;
+                const PreviewAction a = PreviewFrameNote(vd, &proj._11, vpf, &q);
+                if (a == PreviewAction::Quad) {
+                    const RECT sr = {q.src[0], q.src[1], q.src[2], q.src[3]}, dr = {q.dst[0], q.dst[1], q.dst[2], q.dst[3]};
+                    rd::BlitPremultiplied(rd::WorldPreview(), sr, dr);
+                    return D3D_OK;
+                }
+                if (a == PreviewAction::Drop) return D3D_OK;
+            }
             // g2render drew this vob (last frame's instance) into this frame's world: the stream must not draw it again
             if (WorldFrameDropVobDraw(vd.vob, vd.visual, tex[0] ? (const void*)tex[0]->S7() : nullptr)) return D3D_OK;
         }
@@ -626,6 +673,50 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         if (taken) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;
+    if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) {   // Phase 1E census: a 3D draw the stream still makes
+        const bool blends = rs[D3DRENDERSTATE_ALPHABLENDENABLE] &&
+                            !(rs[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_ONE && rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ZERO);
+        const GameDraw kind = CurrentModel() ? GameDraw::Model
+                              : CurrentStaticVisual() ? (blends ? GameDraw::ObjectBlend : GameDraw::Object)
+                              : (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp ? (blends ? GameDraw::WorldBlend : GameDraw::World)
+                              : GameDraw::Other3D;
+        if (WorldFrameNoteGameDraw(kind) && Probe1EEnabled()) {
+            char name[96] = {};
+            if (CurrentModel()) snprintf(name, sizeof(name), "%s", ModelFrameName(CurrentModel()));
+            else if (CurrentStaticVisual()) ReadZString((const uint8_t*)CurrentStaticVisual() + 0x10, name, sizeof(name));
+            CensusDraw cd = {kind == GameDraw::Model ? "model" : CurrentStaticVisual() ? "object"
+                             : kind == GameDraw::Other3D ? "other" : "world", name, (uint32_t)fvf, (uint32_t)pt, nv,
+                             blends ? rs[D3DRENDERSTATE_SRCBLEND] : 0, blends ? rs[D3DRENDERSTATE_DESTBLEND] : 0,
+                             rs[D3DRENDERSTATE_ZWRITEENABLE], (uint32_t)CurrentDrawPhase(), 0, 0, material.diffuse.a};
+            if (tex[0]) {
+                DDSURFACEDESC2 sd = {};
+                sd.dwSize = sizeof(sd);
+                if (SUCCEEDED(tex[0]->S7()->GetSurfaceDesc(&sd))) { cd.texW = sd.dwWidth; cd.texH = sd.dwHeight; }
+            }
+            if (CensusNote(cd)) {
+                char what[200];
+                if (CurrentStaticVisual() && (tss[0][D3DTSS_TEXCOORDINDEX] >> 16)) {   // a shine pass: which material asks for it
+                    ProgMeshView pv;
+                    if (ReadProgMesh(CurrentStaticVisual(), &pv))
+                        for (uint32_t s = 0; s < pv.numSub; ++s) {
+                            uint32_t w[16] = {};
+                            char mn[64] = {};
+                            Probe1ECopy(w, (const uint8_t*)pv.sub[s].material + 0x68, sizeof(w));
+                            ReadZString((const uint8_t*)pv.sub[s].material + 0x10, mn, sizeof(mn));
+                            Log("census shine %s part %u material %s, +68: %08X %08X flags %08X func %08X | %08X %08X %08X %08X | %08X %08X %08X %08X", name,
+                                s, mn, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+                        }
+                }
+                Log("census state %s %s tci %08lX, transform %lu, blend %u/%u: alpha op %lu a1 %lu a2 %lu, stage1 color %lu alpha %lu, tfactor %08lX, alphatest %lu func %lu ref %lu, lighting %lu, zfunc %lu, cull %lu, zbias %lu",
+                    cd.kind, name, tss[0][D3DTSS_TEXCOORDINDEX], tss[0][D3DTSS_TEXTURETRANSFORMFLAGS], cd.srcBlend, cd.dstBlend, tss[0][D3DTSS_ALPHAOP], tss[0][D3DTSS_ALPHAARG1], tss[0][D3DTSS_ALPHAARG2],
+                    tss[1][D3DTSS_COLOROP], tss[1][D3DTSS_ALPHAOP], rs[D3DRENDERSTATE_TEXTUREFACTOR], rs[D3DRENDERSTATE_ALPHATESTENABLE],
+                    rs[D3DRENDERSTATE_ALPHAFUNC], rs[D3DRENDERSTATE_ALPHAREF], rs[D3DRENDERSTATE_LIGHTING], rs[D3DRENDERSTATE_ZFUNC],
+                    rs[D3DRENDERSTATE_CULLMODE], rs[D3DRENDERSTATE_ZBIAS]);
+                snprintf(what, sizeof(what), "census draw %s %s fvf %X blend %u/%u tex %ux%u", cd.kind, name, cd.fvf, cd.srcBlend, cd.dstBlend, cd.texW, cd.texH);
+                LogGameCallers(what);
+            }
+        }
+    }
     FvfLayout l;
     if (!DecodeFvf(fvf, l)) { LOG_ONCE("draw with FVF 0x%lX (no position) skipped", fvf); return DDERR_INVALIDPARAMS; }
     DWORD count = index ? ni : nv;

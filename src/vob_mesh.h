@@ -16,9 +16,21 @@ void MeshFeedReset(uint32_t worldSeq);          // a new world: forget every mes
 // The first request builds and queues the record and tracks its textures.
 uint32_t MeshFeedRequest(const void* visual);
 uint32_t MeshFeedRequestSkinned(const void* softSkin);   // same, as a MESH_SKINNED record (zCMeshSoftSkin)
+// Phase 1E: a sent morph mesh's current positions, in the order of the vertices g2render got for it; false (logged once
+// per mesh) when not sent or when its parts no longer build to the same vertex, index and submesh counts
+bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out);
+uint32_t MeshFeedRequestMorph(const void* progMesh);     // same, as a MESH_MORPH_BASE record (a head's current ProgMesh)
+// Builds a ProgMesh's vertices, indices and submeshes as BuildMeshRecord sends them (blended submeshes left out).
+bool BuildMeshVerts(const void* progMesh, std::vector<MeshVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs,
+                    std::vector<uint32_t>* coveredTex, bool seeThrough = false);
+// Whether the part of a sent mesh drawn with this surface is a see-through one (glass), not a solid part.
+bool MeshFeedSurfaceBlends(const void* visual, const void* surface);
+// The ProgMesh's current positions per sent vertex, in BuildMeshVerts' order (3 floats each). False when unreadable.
+bool MeshVertexPositions(const void* progMesh, std::vector<float>* out);
 uint32_t MeshFeedWorldSeq();                    // the worldSeq new records carry
 bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
 bool MeshFeedCoversSurface(const void* visual, const void* surface);
+bool MeshFeedTexturesSent(const void* visual);   // g2render has every texture of it
 void MeshFeedTextures(const void* visual, std::vector<uint32_t>* out);   // appends the sent submeshes' texture ids   // same, by the texture's bound surface
 void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
 size_t MeshFeedCount();

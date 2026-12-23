@@ -1,5 +1,7 @@
+#include "../src/autotest.h"
 // Unit tests for g2hook. Build: build_test.bat; run: build\test_g2hook.exe (exit code = failures).
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
 #include <windows.h>
 #include <ddraw.h>
 #include <stdio.h>
@@ -28,10 +30,12 @@
 #include "diagonal.h"
 #include "world_dump.h"
 #include "world_extract.h"
+#include "world_trees.h"
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "vob_mesh.h"
 #include "vob_frame.h"
+#include "probe1e.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include <array>
@@ -1501,6 +1505,28 @@ static void test_material_water_info_reads_fake_material() {
     CHECK(w.flow[0] == 0.01f && w.flow[1] == -0.02f);
     CHECK(!ReadMaterialWaterInfo(nullptr, &w));
 }
+static void test_census_groups_draws_by_signature() {
+    CensusDraw a = {"object", "WEB.3DS", 0x112, 4, 30, 5, 6, 0, 2, 128, 128, 1.0f}, faded = a;
+    faded.alpha = 0.4f;
+    CHECK(CensusNote(a));
+    CHECK(!CensusNote(a));
+    a.nv = 99;                       // the vertex count is not part of the signature
+    CHECK(!CensusNote(a) && CensusCount(a) == 3);
+    CHECK(CensusNote(faded) && CensusCount(faded) == 1);
+    CensusReport();
+    CHECK(CensusCount(a) == 0 && !CensusNote(a) && CensusCount(a) == 1);   // counted again, not "new" again
+}
+static void test_vob_wind_reads_fake_vob() {
+    alignas(4) uint8_t vob[0x120] = {};
+    FakePolyWorld::put<uint32_t>(vob, 0xD4, 2);
+    FakePolyWorld::put<float>(vob, 0xD8, 0.75f);
+    uint32_t mode = 0;
+    float strength = 0;
+    CHECK(ReadVobWind(vob, &mode, &strength));
+    CHECK(mode == 2 && strength == 0.75f);
+    CHECK(!ReadVobWind(nullptr, &mode, &strength));
+}
+
 static void test_faded_vob_left_to_stream() {
     // final review 2: a model the engine draws see-through (ghosts, fades) must not also be drawn solid by g2render
     alignas(4) uint8_t vob[0x120] = {};
@@ -1587,7 +1613,7 @@ static void test_quad_becomes_two_triangles() {
     CHECK(v[2].uv[0] == 1.0f && v[2].uv[1] == 1.0f);
     CHECK(v[1].nrm[1] == 1.0f);
     CHECK(v[3].color == 0xFF404040);
-    CHECK(v[0].lmIndex == 0);
+    CHECK(v[0].tree == 0);
     CHECK(Mats(blob, h)[0].texId == (uint32_t)(uintptr_t)a.tex && Mats(blob, h)[0].alphaMode == 0);
     CHECK(h.boundsMin[0] == 0.0f && h.boundsMax[2] == 100.0f);
 }
@@ -1608,6 +1634,102 @@ static void test_materials_grouped() {
     CHECK(m[g[1 - aGroup].matIndex].alphaMode == 1);
     const uint32_t* ix = Idx(blob, h);
     for (uint32_t i = 0; i < h.idxCount; ++i) CHECK(ix[i] < h.vtxCount);
+}
+
+// Trees built into the level mesh (session 2026-12-22: the trees that never swayed): trunk, branches and leaves of
+// one tree share its base, top and phase; bark without leaves (stumps, logs) stays still.
+static void AddTreePoly(std::vector<TreePoly>& ps, TreePart part, float x, float y0, float y1, float z, float half) {
+    TreePoly p = {};
+    p.part = part; p.n = 4;
+    const float q[4][3] = {{x - half, y0, z}, {x + half, y0, z}, {x + half, y1, z + 1}, {x - half, y1, z + 1}};
+    memcpy(p.pos, q, sizeof(q));
+    ps.push_back(p);
+}
+static void test_tree_part_by_name() {
+    CHECK(TreePartOf("NW_NATURE_TREE_04.TGA") == TREEPART_LEAF);
+    CHECK(TreePartOf("nw_nature_tree_needle_03") == TREEPART_LEAF);
+    CHECK(TreePartOf("NW_NATURE_BRANCH_01") == TREEPART_LEAF);
+    CHECK(TreePartOf("NW_NATURE_BARK_04.TGA") == TREEPART_BARK);
+    CHECK(TreePartOf("NW_NATURE_STEIN_03.TGA") == TREEPART_NONE);
+    CHECK(TreePartOf("NW_CITY_STREET_01") == TREEPART_NONE);   // STREET is not a TREE
+    CHECK(TreePartOf("") == TREEPART_NONE && TreePartOf(nullptr) == TREEPART_NONE);
+}
+static void test_trees_grouped_from_level_mesh() {
+    std::vector<TreePoly> ps;
+    AddTreePoly(ps, TREEPART_BARK, 0, 100, 1100, 0, 50);         // 0 trunk A: base 100
+    AddTreePoly(ps, TREEPART_BARK, 60, 700, 900, 0, 60);         // 1 a branch of A, not welded to it
+    AddTreePoly(ps, TREEPART_LEAF, 0, 600, 1600, 0, 400);        // 2 crown of A
+    AddTreePoly(ps, TREEPART_BARK, 2000, 0, 1000, 0, 50);        // 3 trunk B: base 0
+    AddTreePoly(ps, TREEPART_LEAF, 2000, 500, 1500, 0, 400);     // 4 crown of B
+    AddTreePoly(ps, TREEPART_BARK, 5000, 0, 60, 0, 50);          // 5 a stump
+    AddTreePoly(ps, TREEPART_LEAF, 8000, 0, 150, 0, 100);        // 6 a bush, no trunk
+    std::vector<uint32_t> of;
+    std::vector<WorldTree> trees;
+    GroupTrees(ps, 1.0f, &of, &trees);
+    CHECK(of.size() == ps.size() && !trees.empty() && trees[0].wind == 0);   // entry 0: not a tree
+    CHECK(of[0] && of[0] == of[1] && of[0] == of[2]);
+    CHECK(of[3] && of[3] == of[4] && of[3] != of[0]);
+    CHECK(of[5] == 0);                                           // nothing to move
+    CHECK(of[6] && of[6] != of[0]);
+    const WorldTree a = trees[of[0]], b = trees[of[3]], bush = trees[of[6]];
+    CHECK(a.minY == 100 && a.maxY == 1600 && b.minY == 0 && b.maxY == 1500);
+    CHECK(a.wind > 0.3f && a.wind < 1.0f && a.phase != b.phase);
+    CHECK(bush.wind > 0 && bush.wind < a.wind);
+    GroupTrees(ps, 0.0f, &of, &trees);                           // [Wind] Amplitude=0: everything still
+    for (uint32_t t : of) CHECK(t == 0);
+}
+static void test_level_mesh_trees_extracted() {
+    FakeMat bark("NW_NATURE_BARK_04", 1, 0), leaf("NW_NATURE_TREE_04", 1, 1), stone("STONE", 1, 0);
+    FakeMesh mesh;
+    for (auto& v : mesh.v) v.p[1] = v.p[2] * 10;                 // stand the quad up: 0..1000
+    mesh.Add(bark, 4); mesh.Add(leaf, 4); mesh.Add(stone, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    WorldTreesEnable(true, 1.0f);
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.treeCount == 2);                                     // entry 0 + the tree
+    const WorldTree* t = (const WorldTree*)(blob.data() + h.treeOffset);
+    CHECK(t[1].minY == 0 && t[1].maxY == 1000 && t[1].wind > 0);
+    uint32_t inTree = 0;
+    for (uint32_t i = 0; i < h.vtxCount; ++i) inTree += Verts(blob, h)[i].tree == 1;
+    CHECK(h.vtxCount == 12 && inTree == 8);
+    WorldTreesEnable(false, 1.0f);                               // [Vegetation] Source=stream: as before
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.treeCount == 1);
+    for (uint32_t i = 0; i < h.vtxCount; ++i) CHECK(Verts(blob, h)[i].tree == 0);
+}
+
+static void test_autotest_script_parsed() {
+    AutoScript s;
+    std::string e;
+    CHECK(ParseAutoScript("slot 1  # the town\r\nwait 2.5\npos 1 -2 3\nlook 4 5\ntime 12 30\nshot\n\nquit", &s, &e));
+    CHECK(s.slot == 1 && s.steps.size() == 6);
+    CHECK(s.steps[0].kind == AutoStep::Wait && s.steps[0].a[0] == 2.5f);
+    CHECK(s.steps[1].kind == AutoStep::Pos && s.steps[1].a[1] == -2 && s.steps[1].a[2] == 3);
+    CHECK(s.steps[3].kind == AutoStep::Time && s.steps[3].a[1] == 30 && s.steps[5].kind == AutoStep::Quit);
+    CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
+    CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
+    CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
+    CHECK(s.steps.size() == 3 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
+}
+
+static void test_clutter_material_flag_from_names() {
+    FakeMat grass("NW_GROUND_GRASS_01", 1, 0), wall("NW_CITY_WALL", 1, 0), decal("NW_NATURE_GRASS_DECAL_01", 1, 0),
+            path("NW_NATURE_TRANS_KIES_WALDBODEN_01", 1, 0), blades("NW_GRASS_BLADES", 1, 1 /* has alpha */);
+    FakeMesh mesh;
+    mesh.Add(grass, 4); mesh.Add(wall, 4); mesh.Add(decal, 4); mesh.Add(path, 4); mesh.Add(blades, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    WorldClutterMaterials(" grass, WALDBODEN ,");
+    CHECK(IsClutterGround("NW_NATURE_WALDBODEN_03.TGA") && !IsClutterGround("NW_NATURE_STEIN_03") && !IsClutterGround(nullptr));
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.matCount == 5);
+    const uint32_t want[5] = {1, 0, 0, 0, 0};
+    for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
+    WorldClutterMaterials("");
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(Mats(blob, h)[0].clutter == 0);
 }
 
 static void test_blended_and_portal_polys_skipped() {
@@ -1734,6 +1856,22 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+// Review 1E: textures of the level left behind must not be asked for again, even when the new level is not published.
+static void test_failed_extraction_forgets_old_textures() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(TextureFeedTrackedCount() == 1);
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), 64, &c, 1));
+    CHECK(TextureFeedTrackedCount() == 0);
+    WorldForget();
 }
 
 static void test_water_textures_tracked_at_publish() {
@@ -1863,6 +2001,53 @@ static void test_texture_feed_reports_unsent() {
     TextureFeedFlushTo(region.data());
     u = TextureFeedUnsent(1);
     CHECK(u.unreadable == 0 && u.noSurface == 1);   // sent now
+}
+static std::vector<uintptr_t> g_loadAsked;
+static void test_texture_feed_asks_for_unloaded_textures() {   // rooms seen through a far doorway were white
+    TextureFeedReset();
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedSetReader(&FakeReader);
+    g_loadAsked.clear();
+    TextureFeedSetLoader([](uintptr_t id) { g_loadAsked.push_back(id); });
+    alignas(4) static uint8_t t[3][0x100];
+    memset(t, 0, sizeof(t));
+    for (auto& x : t) TextureFeedTrack((uintptr_t)x);
+    for (int i = 0; i < 60; ++i) TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.empty());                       // the game gets a second to load them by itself
+    TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.empty());                       // never while flushing (inside Flip): the engine would hang
+    TextureFeedLoadWanted();
+    TextureFeedLoadWanted();
+    CHECK(g_loadAsked.size() == 1);                   // one a frame
+    auto frames = [&](int n) { for (int i = 0; i < n; ++i) { TextureFeedFlushTo(region.data()); TextureFeedLoadWanted(); } };
+    frames(2);
+    CHECK(g_loadAsked.size() == 3);                   // each once
+    frames(300);
+    CHECK(g_loadAsked.size() == 3);
+    frames(400);
+    CHECK(g_loadAsked.size() == 6);                   // still not there: asked again later
+    TextureFeedSetLoader(nullptr);
+    TextureFeedReset();
+}
+static void test_texture_request_kept_until_loaded() {   // menus flush without ever rendering a level
+    TextureFeedReset();
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedSetReader(&FakeReader);
+    g_loadAsked.clear();
+    TextureFeedSetLoader([](uintptr_t id) { g_loadAsked.push_back(id); });
+    alignas(4) static uint8_t t[2][0x100];
+    memset(t, 0, sizeof(t));
+    for (auto& x : t) TextureFeedTrack((uintptr_t)x);
+    for (int i = 0; i < 70; ++i) TextureFeedFlushTo(region.data());   // nothing takes the request
+    TextureFeedLoadWanted();
+    TextureFeedFlushTo(region.data());
+    TextureFeedLoadWanted();
+    CHECK(g_loadAsked.size() == 2);
+    CHECK(g_loadAsked.size() == 2 && g_loadAsked[0] == (uintptr_t)t[0] && g_loadAsked[1] == (uintptr_t)t[1]);
+    TextureFeedSetLoader(nullptr);
+    TextureFeedReset();
 }
 static void test_view_from_camera_vob() {
     alignas(4) uint8_t vob[0x120] = {};
@@ -2200,8 +2385,33 @@ static void test_mesh_record_from_fake_progmesh() {
     CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
     memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
     CHECK(sub.alphaMode == WORLD_ALPHA_TEST);
-    FakeMat glass("GLASS", 2, 0);                            // blended: stays on the stream, nothing to send
+    FakeMat glass("GLASS", 2, 0);                            // blended: sent with its material's opacity
+    FakePolyWorld::put<uint32_t>(glass.m, 0x38, 0x33FFFFFF);
     SetSubMaterial(m, glass.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_BLEND && fabsf(sub.opacity - 0.2f) < 0.001f && tex.size() == 1);
+    std::vector<MeshVertex> mv; std::vector<uint32_t> mi; std::vector<MeshSub> ms;
+    CHECK(!BuildMeshVerts(m.proto, &mv, &mi, &ms, &tex));    // a character's morph mesh: blended parts stay with the game
+    FakeMat bottle("BOTTLE", 0, 0);                          // default function, colour not opaque: the engine blends it
+    FakePolyWorld::put<uint32_t>(bottle.m, 0x38, 0x17FFFFFF);
+    SetSubMaterial(m, bottle.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_BLEND && fabsf(sub.opacity - 23 / 255.0f) < 0.001f);
+    FakeMat shiny("SHINY", 0, 0);                            // environment mapping: its strength goes along
+    FakePolyWorld::put<uint32_t>(shiny.m, 0x70, 0x141);
+    FakePolyWorld::put<float>(shiny.m, 0x6C, 0.3f);
+    SetSubMaterial(m, shiny.m);
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.alphaMode == WORLD_OPAQUE && sub.shine == 0.3f);
+    FakePolyWorld::put<uint32_t>(shiny.m, 0x70, 0x101);      // not switched on
+    CHECK(BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
+    memcpy(&sub, pay.data() + 4 * sizeof(MeshVertex) + 24, sizeof(sub));
+    CHECK(sub.shine == 0);
+    FakeMat glow("GLOW", 3, 0);                              // additive: stays on the stream
+    SetSubMaterial(m, glow.m);
     CHECK(!BuildMeshRecord(m.proto, 7, &r, &pay, &tex));
 }
 
@@ -2325,6 +2535,112 @@ struct FakeModel {   // zCModel with 2 nodes (node 1 holds a rigid ProgMesh) and
         FakePolyWorld::put<float>(model, 0x12C, 1.0f);
     }
 };
+
+struct FakeHead {   // a zCMorphMesh: RTTI-named vtable, its current ProgMesh at +0x38 (findings c)
+    FakeRtti rtti{".?AVzCMorphMesh@@"};
+    FakeMat mat{"HEAD", 0, 0};
+    FakeProgMesh mesh;
+    alignas(4) uint8_t obj[0x100] = {};
+    FakeHead() {
+        SetSubMaterial(mesh, mat.m);
+        const uint32_t vt = rtti.vt();
+        memcpy(obj, &vt, 4);
+        FakePolyWorld::put<void*>(obj, 0x38, mesh.proto);
+    }
+};
+
+static void test_morph_base_from_fake_morph_mesh() {
+    FakeHead h;
+    std::vector<MeshVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildMorphBase(h.obj, &v, &idx, &subs));
+    CHECK(v.size() == 4 && idx.size() == 6 && subs.size() == 1);
+    CHECK(v[1].uv[0] == 1.0f && v[1].uv[1] == 0.0f);
+    CHECK(v[0].pos[0] == 0.0f && v[0].pos[1] == 100.0f);       // wedge 0 uses position 3
+    for (uint32_t i = 0; i < 6; ++i) CHECK(idx[i] == h.mesh.tri[i]);
+    std::vector<float> pos;
+    h.mesh.pos[3][2] = 7.0f;                                     // the engine morphed position 3 this frame
+    CHECK(MeshVertexPositions(h.mesh.proto, &pos));
+    CHECK(pos.size() == 12 && pos[2] == 7.0f && pos[3 * 3 + 0] == 0.0f && pos[3 * 1 + 0] == 100.0f);
+    uint8_t notMorph[0x40] = {};
+    CHECK(!BuildMorphBase(notMorph, &v, &idx, &subs));
+}
+
+static void test_ensure_finds_the_head() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)head.mesh.proto && set.morphNode == 0 && set.morphMesh == head.obj);
+    int morphs = 0;
+    for (const auto& r : RingRecords(region.data())) morphs += r.kind == MESH_MORPH_BASE;
+    CHECK(morphs == 1);
+}
+
+// Phase 1E: a second zCMorphMesh on another node (the skull of a staff on the back) is drawn by g2render too
+static void test_ensure_collects_extra_morphs() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 32768);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head, skull;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    FakePolyWorld::put<void*>(m.node[1], 0x08, skull.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)head.mesh.proto && set.morphNode == 0);
+    CHECK(set.extraMorphCount == 1 && set.extraMorph[0] == (uint32_t)(uintptr_t)skull.mesh.proto);
+    CHECK(set.extraMorphNode[0] == 1 && set.extraMorphMesh[0] == skull.obj);
+}
+
+// Phase 1E: a morph mesh's positions are used only while they still line up with the vertices g2render got for it;
+// a layout change after sending (a part now skipped or included) would put every later vertex in the wrong place
+static void test_morph_positions_only_when_layout_matches_sent_mesh() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeHead skull;
+    MeshFeedReset(5);
+    std::vector<float> pos;
+    CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));          // not sent yet
+    MeshFeedRequestMorph(skull.mesh.proto);
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequestMorph(skull.mesh.proto) != 0);
+    CHECK(MeshFeedMorphPositions(skull.mesh.proto, &pos) && pos.size() == 12);
+    uint32_t three = 3;
+    memcpy(skull.mesh.sub + pm::Sub_NumWedges, &three, 4);            // the layout changed since it was sent
+    CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));
+}
+
+static uint32_t g_swapFrom = 0, g_swapTo = 0;
+static uint32_t SwapOne(uint32_t t) { return t == g_swapFrom ? g_swapTo : t; }
+static void test_head_texture_variant_swapped() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeModel m;
+    FakeHead head;
+    FakePolyWorld::put<void*>(m.node[0], 0x08, head.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    ModelFeedEnsure(m.model, 5, &set);
+    MeshFeedFlushTo(region.data());
+    CHECK(ModelFeedEnsure(m.model, 5, &set));
+    std::vector<uint32_t> bases;
+    ModelSwapBases(set, &bases);
+    const uint32_t headTex = (uint32_t)(uintptr_t)head.mat.tex;
+    CHECK(std::find(bases.begin(), bases.end(), headTex) != bases.end());
+    g_swapFrom = headTex; g_swapTo = 0xB0B0;
+    CHECK(ModelTextureSwaps(bases, &SwapOne, &set) == 1);
+    CHECK(set.texRemap[0][0] == headTex && set.texRemap[0][1] == 0xB0B0);
+}
 
 static void test_ensure_sends_each_mesh_once() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 8192);
@@ -2673,6 +2989,80 @@ static void test_one_instance_per_vob_per_frame() {
     CHECK(VobFrameCommit(slot, 4) == 0);
 }
 
+// Phase 1E Task 3: a wind vob's draw (WORLD = identity, the engine bent it) becomes an instance with the vob's own
+// object -> world (zCVob +0x3C, column-vector) and its wind strength (+0xD8, mode +0xD4).
+static void PutVobTrafo(FakeVobBuf& vob, float tx, float ty, float tz) {
+    float m[16] = {1, 0, 0, tx, 0, 1, 0, ty, 0, 0, 1, tz, 0, 0, 0, 1};
+    memcpy(vob.b + 0x3C, m, 64);
+}
+static VobDraw IdentityDrawOf(FakeVobBuf* vob, const void* visual, uint32_t mode, float strength) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual;
+    memcpy(vob->b + kVobVisualOffset, &v, 4);
+    memcpy(vob->b + 0xD4, &mode, 4);
+    memcpy(vob->b + 0xD8, &strength, 4);
+    VobDraw d = {};
+    d.vob = vob; d.visual = visual; d.worldPass = true;
+    Ident4(d.world);
+    return d;
+}
+static void test_identity_draw_becomes_wind_instance() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;
+    PutVobTrafo(vob, 100, 0, 50);
+    VobFrameReset();
+    VobFrameEnableVegetation(true);
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 1);
+    CHECK(slot[0].world[12] == 100.0f && slot[0].world[13] == 0.0f && slot[0].world[14] == 50.0f && slot[0].world[15] == 1.0f);
+    CHECK(slot[0].world[0] == 1.0f && slot[0].world[5] == 1.0f && fabsf(slot[0].wind - sqrtf(0.5f)) < 1e-6f);   // ruling b
+    VobFrameSetWindScale(2.0f);                              // [Wind] Amplitude
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.25f));
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 1 && fabsf(slot[0].wind - 1.0f) < 1e-6f);
+    VobFrameSetWindScale(1.0f);
+    CHECK(VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameSetView(view);                                   // an ordinary vob draw carries no wind
+    VobFrameNote(DrawOf(&vob, sm.m.proto, view, view));
+    VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 4) == 1 && slot[0].wind == 0.0f);
+    VobFrameEnableVegetation(false);
+}
+static void test_identity_draw_without_vob_world_left_to_stream() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;                                          // its trafo is all zero: not an object -> world
+    VobFrameReset();
+    VobFrameEnableVegetation(true);
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 0);
+    CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
+    VobFrameEnableVegetation(false);
+}
+static void test_vegetation_stream_switch() {
+    SentMesh sm;
+    float view[16];
+    TestView(view);
+    FakeVobBuf vob;
+    PutVobTrafo(vob, 100, 0, 50);
+    VobFrameReset();
+    VobFrameEnableVegetation(false);                         // [Vegetation] Source=stream
+    VobFrameSetView(view);
+    VobFrameNote(IdentityDrawOf(&vob, sm.m.proto, 1, 0.5f));
+    VobFrameEndFrame();
+    VobInstance slot[4];
+    CHECK(VobFrameCommit(slot, 4) == 0);
+}
+
 static void test_instance_world_matrix_from_draw() {
     SentMesh sm;
     float view[16], obj[16];
@@ -2827,6 +3217,11 @@ int main() {
     // and may fault the camera item 3 times (disabled) depending on memory layout
     RUN(test_model_header_reads_fake_model);
     RUN(test_faded_vob_left_to_stream);
+    RUN(test_census_groups_draws_by_signature);
+    RUN(test_vob_wind_reads_fake_vob);
+    RUN(test_identity_draw_becomes_wind_instance);
+    RUN(test_identity_draw_without_vob_world_left_to_stream);
+    RUN(test_vegetation_stream_switch);
     RUN(test_material_water_info_reads_fake_material);
     RUN(test_camera_without_vob_is_not_a_fault);
     RUN(test_identify_checksum);
@@ -2910,6 +3305,11 @@ int main() {
     RUN(test_world_dump_writes_file);
     RUN(test_quad_becomes_two_triangles);
     RUN(test_materials_grouped);
+    RUN(test_tree_part_by_name);
+    RUN(test_trees_grouped_from_level_mesh);
+    RUN(test_level_mesh_trees_extracted);
+    RUN(test_autotest_script_parsed);
+    RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_only_water_materials_extracted);
@@ -2921,6 +3321,8 @@ int main() {
     RUN(test_texture_unlock_same_pixels_not_resent);
     RUN(test_texture_ring_full_defers);
     RUN(test_texture_feed_reports_unsent);
+    RUN(test_texture_feed_asks_for_unloaded_textures);
+    RUN(test_texture_request_kept_until_loaded);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
     RUN(test_light_unseen_levels_follow_the_sky);
@@ -2932,6 +3334,7 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_failed_extraction_forgets_old_textures);
     RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);
@@ -2941,6 +3344,11 @@ int main() {
     RUN(test_skin_weights_over_four_renormalised);
     RUN(test_skin_normals_follow_solved_bind);
     RUN(test_ensure_sends_each_mesh_once);
+    RUN(test_morph_base_from_fake_morph_mesh);
+    RUN(test_ensure_finds_the_head);
+    RUN(test_ensure_collects_extra_morphs);
+    RUN(test_morph_positions_only_when_layout_matches_sent_mesh);
+    RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);
     RUN(test_model_budget_overflow_leaves_rest_to_stream);

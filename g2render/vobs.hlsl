@@ -6,8 +6,8 @@ cbuffer Frame : register(b0) {
     float4 viewZ;        // column 2 of the view matrix
     float4 fogColor;     // rgb; a > 0: linear fog on
     float2 fogRange;
-    uint alphaTest;      // 1: discard texels with alpha below info.z
-    uint unused;
+    uint alphaTest;      // bit 0: discard texels with alpha below info.z; bits 8-15: reflection strength * 255
+    float blendAlpha;    // 0: solid; else a see-through part or a fading object: its material's opacity (1 when solid)
 };
 struct Light {
     float4 colorType;    // rgb diffuse, w: 1 point, 2 spot (lit as a point), 3 directional
@@ -17,9 +17,12 @@ struct Light {
 };
 cbuffer Instance : register(b1) {
     row_major float4x4 world;   // object -> world
-    uint4 info;                 // x ambient (D3DCOLOR), y light count, z alpha reference (0 = 128)
+    uint4 info;                 // x ambient (D3DCOLOR), y light count, z alpha reference (0 = 128), w asuint(transparency)
     Light lights[8];
+    float4 wind;                // Phase 1E: x minY, y maxY (object space), z wind (0: still), w time (s)
+    float4 camera;              // world position; w 1: reflections on (not in the models' constants)
 };
+#include "wind.hlsli"
 #include "classic.hlsli"
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
@@ -34,6 +37,9 @@ struct VOut {
     float2 uv : TEXCOORD0;
     float3 light : COLOR;
     float viewZ : TEXCOORD2;
+    float3 toEye : TEXCOORD3;   // world, camera - vertex
+    float3 nrm : TEXCOORD4;
+    float3 back : COLOR1;       // the light on the other side, for leaf cards
 };
 struct POut {
     float4 color : SV_Target0;
@@ -42,25 +48,45 @@ struct POut {
 
 VOut VSMain(VIn i) {
     VOut o;
-    const float4 wp = mul(float4(i.pos, 1), world);
-    const float3 n = normalize(mul(i.nrm, (float3x3)world));
+    float4 wp = mul(float4(i.pos, 1), world);
+    float3 n = normalize(mul(i.nrm, (float3x3)world));
+    if (wind.z > 0) {   // height from the mesh (object space), bend along the world's wind direction
+        const float3 vp = float3(world[3][0], world[3][1], world[3][2]);
+        wp.xyz += WindOffset(i.pos, wind.x, wind.y, wind.z, vp, wind.w);
+        n = WindNormal(n, i.pos, wind.x, wind.y, wind.z, vp, wind.w);
+    }
     o.light = ClassicLight(wp.xyz, n);
+    o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
     o.uv = i.uv;
     o.viewZ = dot(wp, viewZ);
+    o.toEye = camera.xyz - wp.xyz;
+    o.nrm = n;
     return o;
 }
 
 POut PSMain(VOut i) {
     const float4 t = tex.Sample(texSampler, i.uv);
-    if (alphaTest != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
-    float3 c = t.rgb * i.light;
+    if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
+    const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
+    float3 c = t.rgb * light;
+    const float shine = ((alphaTest >> 8) & 255) / 255.0;
+    if (shine > 0) {   // the open sky (the fog's colour, brighter upwards) or dark ground, stronger at glancing angles
+        const float3 v = normalize(i.toEye);
+        float3 n = normalize(i.nrm);
+        if (dot(n, v) < 0) n = -n;
+        const float up = reflect(-v, n).y;
+        const float3 env = lerp(fogColor.rgb * 0.25, fogColor.rgb * 1.2 + 0.1, smoothstep(-0.3, 0.6, up)) *
+                           saturate(0.2 + dot(i.light, 0.4));
+        const float k = shine * (0.3 + 0.6 * pow(1 - saturate(dot(n, v)), 4));
+        c = lerp(c, env, saturate(k));
+    }
     if (fogColor.a > 0) {
         const float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         c = lerp(fogColor.rgb, c, f);
     }
     POut o;
-    o.color = float4(c, 1);
+    o.color = float4(c, blendAlpha > 0 ? blendAlpha * t.a * (1 - asfloat(info.w)) : 1);
     o.depth = i.pos.z;
     return o;
 }

@@ -828,6 +828,16 @@ static void test_focus_grab_policy() {
     CHECK(AllowFocusGrab(false, true));
     CHECK(!AllowFocusGrab(true, false));
 }
+// 2026-12-22: alt-tabbed, the event loop left fullscreen (GetForegroundWindow: another program) and re-entered it
+// (GetActiveWindow: still the game) every 3 s, rebuilding the renderer each time until the game died.
+static void test_event_loop_never_sees_another_program_in_front() {
+    HWND game = (HWND)0x1234, other = (HWND)0x5678;
+    CHECK(ForegroundForGame(other, game, true) == game);     // the event loop's check: stay in fullscreen
+    CHECK(ForegroundForGame(nullptr, game, true) == game);   // nothing in front, mid-switch
+    CHECK(ForegroundForGame(game, game, true) == game);
+    CHECK(ForegroundForGame(other, nullptr, true) == other); // no game window yet
+    CHECK(ForegroundForGame(other, game, false) == other);   // every other caller gets the truth
+}
 static void test_focus_guard_show_window_does_not_activate_when_refused() {
     CHECK(GuardedShowCmd(SW_RESTORE, false) == SW_SHOWNOACTIVATE);
     CHECK(GuardedShowCmd(SW_SHOW, false) == SW_SHOWNA);
@@ -1050,6 +1060,7 @@ int main() {
     RUN(test_video_frame_is_stretched_on_unlock);
     RUN(test_patch_import_redirects_calls);
     RUN(test_focus_grab_policy);
+    RUN(test_event_loop_never_sees_another_program_in_front);
     RUN(test_focus_guard_show_window_does_not_activate_when_refused);
     RUN(test_primary_without_window_keeps_presenting);
     RUN(test_renderer_recreate_does_not_leak);

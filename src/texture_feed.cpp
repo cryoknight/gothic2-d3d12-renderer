@@ -12,7 +12,7 @@
 namespace {
 constexpr size_t Tex_Surface = 0xD4;   // zCTexture -> IDirectDrawSurface7* (zCTex_D3D)
 
-struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; uint64_t hash; uint32_t waits; const char* why; };
+struct Tracked { uintptr_t id; void* sent; bool pending; uint32_t sends; bool newSurface, unlocked; uint64_t hash; uint32_t waits; const char* why; uint32_t askAt = 60; };
 // FNV-1a over the record header and pixels: the game's texture cache rewrites textures with identical pixels as it
 // cycles them (session 1C-4), and those are not resent.
 uint64_t Hash(const TexRecord& r, const std::vector<uint8_t>& b) {
@@ -26,6 +26,10 @@ uint64_t Hash(const TexRecord& r, const std::vector<uint8_t>& b) {
 // Diagnostics (session 1C-4: ~280 textures resent every flush): why each resend happened, logged per 600 flushes.
 uint32_t g_flushes = 0, g_sendNew = 0, g_sendUnlocked = 0, g_sendFirst = 0;
 TexReader g_reader = nullptr;
+TexLoader g_loader = nullptr;
+double g_loadMs = 0, g_loadMax = 0;
+uint32_t g_loads = 0;
+uintptr_t g_wanted = 0;    // the texture the next TextureFeedLoadWanted loads
 const char* g_readWhy = nullptr;
 std::vector<Tracked> g_tracked;
 std::unordered_map<uintptr_t, size_t> g_index;
@@ -62,6 +66,18 @@ bool Put(uint8_t* region, const TexRecord& r, const std::vector<uint8_t>& payloa
 }  // namespace
 
 void TextureFeedSetReader(TexReader reader) { g_reader = reader; }
+void TextureFeedSetLoader(TexLoader loader) { g_loader = loader; }
+void TextureFeedLoadWanted() {
+    if (!g_wanted || !g_loader) return;
+    const uintptr_t id = g_wanted;
+    g_wanted = 0;
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+    g_loader(id);
+    QueryPerformanceCounter(&b);
+    const double ms = 1000.0 * (b.QuadPart - a.QuadPart) / f.QuadPart;
+    g_loadMs += ms; g_loadMax = ms > g_loadMax ? ms : g_loadMax; ++g_loads;
+}
 void TextureFeedNoteReadFailure(const char* why) { g_readWhy = why; }
 TexFeedUnsent TextureFeedUnsent(uint32_t minFlushes) {
     TexFeedUnsent u = {};
@@ -80,12 +96,13 @@ void* TextureSurface(uintptr_t texId) {
 
 size_t TextureFeedTrackedCount() { return g_tracked.size(); }
 
-void TextureFeedReset() { g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
+void TextureFeedReset() { g_wanted = 0; g_tracked.clear(); g_index.clear(); g_dirty.clear(); }
 
 void TextureFeedTrack(uintptr_t id) {
     if (!id || g_index.count(id)) return;
     g_index[id] = g_tracked.size();
-    g_tracked.push_back({id, nullptr, false, 0, false, false, 0, 0, nullptr});
+    Tracked t = {id, nullptr, false, 0, false, false, 0, 0, nullptr};
+    g_tracked.push_back(t);
 }
 
 bool TextureFeedSent(uintptr_t id) {
@@ -101,7 +118,14 @@ void TextureFeedFlushTo(uint8_t* region) {
     for (Tracked& t : g_tracked) {
         void* s = nullptr;
         if (!SurfaceOf(t.id, &s) || !s) {
-            if (!t.sends) { ++t.waits; t.why = nullptr; }
+            if (!t.sends) {
+                ++t.waits;
+                t.why = nullptr;
+                if (g_loader && !g_wanted && t.waits > t.askAt) {   // one at a time, kept until it is loaded
+                    t.askAt = t.waits + 600;
+                    g_wanted = t.id;
+                }
+            }
             continue;
         }
         if (s != t.sent || g_dirty.count(s)) {
@@ -142,6 +166,10 @@ void TextureFeedFlushTo(uint8_t* region) {
         t.pending = false;
     }
     g_dirty.clear();
+    if ((g_flushes + 1) % 600 == 0 && g_loads) {
+        Log("texture feed: %u textures loaded for g2render, %.2f ms each, at most %.2f ms", g_loads, g_loadMs / g_loads, g_loadMax);
+        g_loads = 0; g_loadMs = g_loadMax = 0;
+    }
     if ((g_flushes + 1) % 3600 == 0) {   // session DM-3: textured polygons drawn white - which textures never went, why
         const TexFeedUnsent u = TextureFeedUnsent(600);
         if (u.n) {

@@ -8,6 +8,7 @@
 #include "input_hook.h"
 #include "input_trace.h"
 #include "draw_origin.h"
+#include "texture_feed.h"
 #include "common.h"
 #include "hook.h"
 #include "g2_addresses.h"
@@ -72,7 +73,11 @@ void __fastcall D_BspRender(void* self, void*) {
     // runs after this call, from its own matrix
     CameraActivateBegin(ActiveCamera());
     struct End { ~End() { CameraActivateEnd(); } } end;
-    if (g_engineWorld) WorldFrameBspBegin(WorldOnBspRender(self));
+    if (g_engineWorld) {
+        const bool level = WorldOnBspRender(self);   // first: a new level forgets the old one's textures
+        if (level) TextureFeedLoadWanted();          // here, where the engine loads its own
+        WorldFrameBspBegin(level);
+    }
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
         g_dumpedTree = self;

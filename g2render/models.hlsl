@@ -21,6 +21,7 @@ cbuffer Instance : register(b1) {
     Light lights[8];
     uint4 model;                // x first node, y first morph position, z morph positions this frame (0: use the mesh's), w node count
     float4 shape;               // x fatness, y scale
+    float4 camera;              // world position, for reflections
 };
 StructuredBuffer<float4> nodes : register(t2);
 StructuredBuffer<float3> morphPos : register(t3);
@@ -32,6 +33,9 @@ struct VOut {
     float2 uv : TEXCOORD0;
     float3 light : COLOR;
     float viewZ : TEXCOORD2;
+    float3 toEye : TEXCOORD3;
+    float3 nrm : TEXCOORD4;
+    float3 back : COLOR1;       // the light on the other side, for leaf cards
 };
 
 float3 NodeXform(uint n, float3 p, float w) {
@@ -48,9 +52,12 @@ VOut Finish(float3 mp, float3 mn, float2 uv) {
     const float len = length(n);
     n = len > 1e-6 ? n / len : float3(0, 1, 0);
     o.light = ClassicLight(wp.xyz, n);
+    o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
     o.uv = uv;
     o.viewZ = dot(wp, viewZ);
+    o.toEye = camera.xyz - wp.xyz;
+    o.nrm = n;
     return o;
 }
 

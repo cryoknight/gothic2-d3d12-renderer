@@ -9,6 +9,10 @@
 // Fills r->w/h/levels/fmt and *bytes (all levels, packed) from a surface; false if it holds no pixels yet.
 using TexReader = bool (*)(void* surface, TexRecord* r, std::vector<uint8_t>* bytes);
 void TextureFeedSetReader(TexReader reader);
+// Asks the engine to load a texture that has no surface: rooms the game does not draw never load theirs.
+using TexLoader = void (*)(uintptr_t texId);
+void TextureFeedSetLoader(TexLoader loader);
+void TextureFeedLoadWanted();   // calls the loader; never inside Flip: the engine holds its texture flag there and would wait for itself
 size_t TextureFeedTrackedCount();
 void TextureFeedReset();                     // forget tracked textures and what was sent
 void TextureFeedTrack(uintptr_t texId);      // a zCTexture* the world uses

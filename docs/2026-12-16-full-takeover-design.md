@@ -146,3 +146,22 @@ Settled by me after the builder check (correctable):
 - IPC layout extensions (mesh ring, per-frame bone/morph/particle regions) and budgets.
 - Wave model, cloud technique, foam/spray parameters, grass density and its draw distance.
 - How each step is split into tasks and acceptance sessions.
+
+### Settings screen (Phase 2), requested by the user
+
+- **Grass Distance** slider (2026-12-22): sets `[Clutter] Radius`, 10 to 200 m, default 120; applies at once.
+
+## 11. Requested for after the full plan (user, 2026-12-22; not designed yet)
+
+After Phase 3, as options in the settings screen, which the user calls the Enhanced Settings panel:
+
+- **Graphics mode:** a choice between Vanilla, Enhanced and RTX. Enhanced and RTX exclude each other: choosing RTX
+  disables the Enhanced settings, and choosing Enhanced disables RTX.
+- **High-detail models:** a toggle for higher-poly meshes and better textures for everything (landscape, trees,
+  plants, animals, characters, items): more realistic, but keeping the tone of the game.
+
+Open, to settle when this is designed:
+- whether the high-detail models can also be used in RTX mode;
+- whether Vanilla means the game's own drawing (`Source=stream`) or g2render with the original look;
+- where water, sky, wind, grass and DLSS/FSR belong among the modes;
+- how the high-detail assets are made. Files derived from the game's own art are not committed to this public repo.

@@ -87,6 +87,7 @@ void GetTexSize(Tex* t, UINT& w, UINT& h);
 void Draw(const DrawState& s, const Vtx* v, UINT nv, const uint16_t* idx, UINT ni);
 void Clear(const RECT* rects, UINT n, bool color, uint32_t argb, bool depth, float z);
 void Blit(Tex* src, const RECT& srcRect, const RECT& dstRect, bool keyed, bool linear);
+void BlitPremultiplied(Tex* src, const RECT& srcRect, const RECT& dstRect);   // Phase 1E: blended, point-sampled
 // Bytes left in this frame's upload ring before the next allocation flushes the frame (diagnostics and tests).
 UINT64 RingSpaceLeft();
 // The window the swap chain presents to.
@@ -106,6 +107,7 @@ void Shutdown();
 // between uses.
 bool CreateWorldTargets(UINT w, UINT h, uint32_t gen);
 Tex* WorldColor();   // null before CreateWorldTargets
+Tex* WorldPreview();   // Phase 1E: the shared inventory preview atlas; null when it failed
 Tex* WorldDepth();
 uint64_t AdapterLuid();
 // Signals the shared fence once rd's submitted work no longer uses the world targets; returns the value (the

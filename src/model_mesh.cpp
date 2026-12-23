@@ -8,6 +8,9 @@
 #include "vob_probe.h"
 #include "world_extract.h"
 #include "model_probe.h"
+#include "probe1e.h"
+#include <set>
+#include <utility>
 #include "vob_mesh.h"
 
 namespace {
@@ -168,11 +171,31 @@ bool BuildSkinMesh(const void* softSkin, std::vector<SkinVertex>* v, std::vector
             }
             v->push_back(sv);
         }
-        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx->size(), sb.numTri * 3};
+        MeshSub ms = {mat.texId, mat.alphaMode, (uint32_t)idx->size(), sb.numTri * 3, 0, MaterialShine(sb.material)};
         for (uint16_t t : tris) idx->push_back(base + t);
         subs->push_back(ms);
     }
     return !subs->empty();
+}
+
+const void* MorphProgMesh(const void* morphMesh) {
+    uintptr_t vt = 0, mesh = 0;
+    char name[64];
+    if (!morphMesh || !Copy(&vt, morphMesh, 4) || !VtableRttiName((const void*)vt, name, sizeof(name)) ||
+        strcmp(name, ".?AVzCMorphMesh@@") != 0 || !Copy(&mesh, (const uint8_t*)morphMesh + 0x38, 4))
+        return nullptr;
+    return (const void*)mesh;
+}
+
+bool BuildMorphBase(const void* morphMesh, std::vector<MeshVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs) {
+    const void* mesh = MorphProgMesh(morphMesh);
+    std::vector<uint32_t> tex;
+    return mesh && BuildMeshVerts(mesh, v, idx, subs, &tex);
+}
+
+void ModelSwapBases(const ModelMeshSet& set, std::vector<uint32_t>* bases) {
+    for (uint32_t s = 0; s < set.skinCount && s < 16; ++s) MeshFeedTextures((const void*)(uintptr_t)set.skin[s], bases);
+    if (set.morph) MeshFeedTextures((const void*)(uintptr_t)set.morph, bases);
 }
 
 bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
@@ -194,7 +217,35 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
         if (!Copy(&visual, (const uint8_t*)node + Node_Visual, 4) || !visual) continue;
         if (!Copy(&vt, (const void*)visual, 4)) continue;
         char name[64];
-        if (!VtableRttiName((const void*)vt, name, sizeof(name)) || strcmp(name, ".?AVzCProgMeshProto@@") != 0) continue;
+        if (!VtableRttiName((const void*)vt, name, sizeof(name))) continue;
+        if (Probe1EEnabled()) {   // diagnostics: which node visuals a model has (the morph chosen as its head)
+            static std::set<std::pair<const void*, uintptr_t>> logged;
+            if (logged.size() < 600 && logged.insert({model, visual}).second) {
+                const bool morph = strcmp(name, ".?AVzCMorphMesh@@") == 0;
+                const void* pm = morph ? MorphProgMesh((const void*)visual) : nullptr;
+                Log("probe1e: model %p node %u of %u visual %p %s%s%s", model, n, h.nodeCount, (void*)visual, name,
+                    morph ? (out->morphMesh ? " morph, not the head (one already chosen)" : " morph, chosen as the head") : "",
+                    morph && !pm ? " (no current mesh)" : "");
+            }
+        }
+        if (strcmp(name, ".?AVzCMorphMesh@@") == 0) {   // the head: drawn when sent, else the stream keeps it (not "all")
+            if (const void* mesh = MorphProgMesh((const void*)visual)) {
+                if (!out->morphMesh) {
+                    out->morph = MeshFeedRequestMorph(mesh);
+                    out->morphNode = (uint16_t)n;
+                    out->morphMesh = (const void*)visual;
+                } else if (out->extraMorphCount < kG2MaxModelExtraMorphs) {   // another one (a skull on a staff)
+                    const uint32_t id = MeshFeedRequestMorph(mesh);
+                    if (id) {
+                        out->extraMorph[out->extraMorphCount] = id;
+                        out->extraMorphNode[out->extraMorphCount] = (uint16_t)n;
+                        out->extraMorphMesh[out->extraMorphCount++] = (const void*)visual;
+                    }
+                }
+            }
+            continue;
+        }
+        if (strcmp(name, ".?AVzCProgMeshProto@@") != 0) continue;
         if (out->rigidCount >= 24) { all = false; break; }
         const uint32_t id = MeshFeedRequest((const void*)visual);
         out->rigid[out->rigidCount++] = {id, (uint16_t)n};
@@ -202,3 +253,4 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
     }
     return all && (out->skinCount || out->rigidCount);
 }
+

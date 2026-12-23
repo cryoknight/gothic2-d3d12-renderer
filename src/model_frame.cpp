@@ -1,4 +1,5 @@
 #include "model_frame.h"
+#include <algorithm>
 #include "vob_mesh.h"
 #include "texture_feed.h"
 #include <windows.h>
@@ -50,6 +51,8 @@ struct Entry {
     ModelMeshSet set;
     float world[16];
     std::vector<float> nodes;
+    std::vector<float> morphPos;          // this frame's head positions (3 per vertex of set.morph)
+    std::vector<float> extraPos[kG2MaxModelExtraMorphs];   // the extra morph meshes' positions
     float fatness, scale;
     uint32_t ambient = 0, numLights = 0;
     VobLight lights[kG2MaxVobLights];   // camera space while recorded, world space once ready
@@ -195,10 +198,19 @@ void ModelFrameEndFrame(double nowMs) {
     g_curIndex.clear();   // the view stays: a frame without world draws keeps the last camera
 }
 
+uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t count, uint32_t index) {
+    auto it = g_curIndex.find(model);
+    if (it == g_curIndex.end() || !pos || !count || count > kG2MaxMorphVerts) return 0;
+    Entry& e = g_cur[it->second];
+    if (index == 0) e.morphPos.assign(pos, pos + 3 * (size_t)count);
+    else if (index <= e.set.extraMorphCount && index <= kG2MaxModelExtraMorphs) e.extraPos[index - 1].assign(pos, pos + 3 * (size_t)count);
+    else return 0;
+    return count;
+}
+
 uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
-    (void)morph;
     g_covered.clear(); g_coveredSwaps.clear();
-    uint32_t count = 0, nodeAt = 0;
+    uint32_t count = 0, nodeAt = 0, morphAt = 0;
     std::vector<float> fresh;
     for (int pass = 0; pass < 2; ++pass)
         for (Entry& e : g_ready) {
@@ -221,8 +233,23 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             for (uint32_t r = 0; r < in.rigidCount; ++r) { in.rigid[r][0] = e.set.rigid[r].meshId; in.rigid[r][1] = e.set.rigid[r].node; }
             in.texRemapCount = e.set.texRemapCount < kG2MaxModelTexRemap ? e.set.texRemapCount : kG2MaxModelTexRemap;
             memcpy(in.texRemap, e.set.texRemap, sizeof(in.texRemap));
-            in.morph = e.set.morph;
-            in.morphNode = e.set.morphNode;
+            const uint32_t mc = (uint32_t)(e.morphPos.size() / 3);
+            if (e.set.morph && morph && mc && morphAt + mc <= kG2MaxMorphVerts) {   // else the head stays with the stream
+                in.morph = e.set.morph;
+                in.morphNode = e.set.morphNode;
+                in.firstMorphVert = morphAt;
+                in.morphVertCount = mc;
+                memcpy(morph + 3 * (size_t)morphAt, e.morphPos.data(), 12 * (size_t)mc);
+                morphAt += mc;
+            }
+            for (uint32_t x = 0; x < e.set.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // else it stays with the stream
+                const uint32_t xc = (uint32_t)(e.extraPos[x].size() / 3);
+                if (!e.set.extraMorph[x] || !morph || !xc || morphAt + xc > kG2MaxMorphVerts) continue;
+                uint32_t* o = in.extraMorph[in.extraMorphCount++];
+                o[0] = e.set.extraMorph[x]; o[1] = e.set.extraMorphNode[x]; o[2] = morphAt; o[3] = xc;
+                memcpy(morph + 3 * (size_t)morphAt, e.extraPos[x].data(), 12 * (size_t)xc);
+                morphAt += xc;
+            }
             in.firstNode = nodeAt;
             in.nodeCount = n;
             memcpy(nodes + 12 * (size_t)nodeAt, src, 48 * (size_t)n);
@@ -239,15 +266,22 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 auto& parts = g_covered[e.model];
                 for (uint32_t k = 0; k < in.skinCount && k < 16; ++k) parts.insert(in.skin[k]);
                 for (uint32_t r = 0; r < in.rigidCount; ++r) parts.insert(in.rigid[r][0]);
+                if (in.morph) parts.insert(in.morph);
+                for (uint32_t x = 0; x < in.extraMorphCount; ++x) parts.insert(in.extraMorph[x][0]);
                 auto& swaps = g_coveredSwaps[e.model];
                 swaps.clear();
-                for (uint32_t t = 0; t < in.texRemapCount; ++t) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});
+                std::vector<uint32_t> used;   // a head left to the stream keeps its face there
+                for (uint32_t id : parts) MeshFeedTextures((const void*)(uintptr_t)id, &used);
+                for (uint32_t t = 0; t < in.texRemapCount; ++t)
+                    if (std::find(used.begin(), used.end(), in.texRemap[t][0]) != used.end()) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});
             }
         }
     return count;
 }
 
 void ModelFrameUncover() { g_covered.clear(); g_coveredSwaps.clear(); }
+bool ModelFrameCovers(const void* model) { return g_covered.count(model) != 0; }
+
 bool ModelFrameCoversSurface(const void* model, const void* surface) {
     auto it = g_covered.find(model);
     if (!surface || it == g_covered.end()) return false;
@@ -277,3 +311,4 @@ namespace { std::vector<const void*> g_marks; }
 void ModelMarkerPush(const void* model) { g_marks.push_back(model); }
 void ModelMarkerPop() { if (!g_marks.empty()) g_marks.pop_back(); }
 const void* CurrentModel() { return g_marks.empty() ? nullptr : g_marks.back(); }
+

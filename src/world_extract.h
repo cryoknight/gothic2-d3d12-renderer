@@ -20,8 +20,18 @@ bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, in
 bool WorldOnBspRender(void* bspTree);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
+// Phase 1E: find the level mesh's trees and let g2render sway them ([Vegetation] Source=engine, [Wind] Amplitude).
+void WorldTreesEnable(bool on, float scale);
+// Phase 1E: comma-separated parts of ground texture or material names that grass grows on ("" = none). Decals, grass
+// blades and transition strips (DECAL, SPITZEN, TRANS) never match.
+void WorldClutterMaterials(const char* list);
+bool IsClutterGround(const char* name);
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };
 WorldSkips WorldExtractLastSkips();   // the last WorldExtract's skipped polygons by reason
 bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip);
+// A material the engine alpha-blends (glass, decals): true with its texture and colour. False for solid ones, portals,
+// occluders and the add/subtract/multiply functions.
+bool ReadBlendMaterial(uintptr_t mat, WorldMaterial* m);
+float MaterialShine(uintptr_t mat);         // environment mapping strength 0..1, 0 when the material has none

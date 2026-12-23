@@ -23,6 +23,13 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[World]` | `Source` | `engine` (default), `stream` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh, falling back to the game's draws for any frame it cannot deliver in time; `stream`: the game's draws only (as Phase 1A) |
 | `[Vobs]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: g2render also draws static objects (rocks, trees, furniture, items; Phase 1C) from the engine's meshes; `stream` leaves every object to the game's own draws |
 | `[Models]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: `engine` has g2render animate and draw characters and animals (Phase 1D) from the engine's skeletons and meshes; see-through parts and inventory previews stay with the game; `stream` leaves them all to the game |
+| `[Vegetation]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the trees, bushes and grass the game sways in the wind (Phase 1E), from their own meshes with its own wind; `stream` leaves them to the game |
+| `[Previews]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the items of the inventory, chest and trade screens into a picture atlas the game then shows (Phase 1E; needs `[World] Source=engine`); items larger than 192 px, or not yet rendered, stay with the game |
+| `[Wind]` | `Amplitude` | `1.0` (0 to 10) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
+| `[Clutter]` | `Enable` | `1` (default), `0` | grass scattered by g2render on meadow and forest ground around the player (Phase 1E; visual only) |
+| `[Clutter]` | `Density` | `6` (0 to 50) | grass meshes per square metre close to the player |
+| `[Clutter]` | `Radius` | `120` (1 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
+| `[Clutter]` | `Materials` | `GRASS,WIESE,MOOS,WALDBODEN,FOREST` | parts of the ground texture names that grass grows on |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 16..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
@@ -36,6 +43,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `DrawOrigins` | `0` (default), `1` | log which engine code issues each draw, and write the level's world mesh to `gothic_d3d12_world.bin` (read it with `tools/world_dump.py`) |
 | `[Debug]` | `VobProbe` | `0` (default), `1` | Phase 1C probe: hook static-mesh rendering, log how objects are drawn and lit, write up to 300 object meshes to `gothic_d3d12_vobmesh.bin` (read it with `tools/vobmesh_dump.py`); snapshot pairs gain `#vob` rows in `-light.csv` |
 | `[Debug]` | `WaterProbe` | `0` (default), `1` | Phase 1F probe: at each world load, log every blended material the world leaves to the game (water and others): texture, material group, wave and flow values, polygon count, bounds; read-only |
+| `[Debug]` | `Probe1E` | `0` (default), `1` | Phase 1E probe: log the draws the game sways itself (wind mode and strength, vertices), inventory/chest preview draws (viewport, projection), model draws the game still draws, and how heads store their current shape and face texture; read-only |
 | `[Debug]` | `ModelProbe` | `0` (default), `1` | Phase 1D probe: hook skeletal model rendering, log each model type once (nodes, soft-skin meshes, which node fields hold visuals) and write up to 8 models before and after rendering to `gothic_d3d12_modeldump.bin` (read with `tools/modeldump.py`); read-only |
 | `[Look]` | `Tonemap` | `filmic` (default), `off` | Phase 1F: g2render renders in HDR and tonemaps its image with a filmic curve (unchanged below 85% brightness, highlights roll off); `off` clamps instead |
 | `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
@@ -48,6 +56,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 
 Alt-tab: Gothic pulls focus back to itself (SetForegroundWindow + AttachThreadInput). On the 2.6 fix exe, in both
 modes, those calls are refused while another program is in front (`focus: ... ignored` in the log); `[Window] FocusGuard=0` turns this off.
+In the d3d12 renderer the guard also keeps Gothic from leaving fullscreen after alt-tab: its window stays borderless, and
+the switch used to repeat every few seconds and rebuild the renderer each time. The game keeps running in the background.
 While another program is in front the game no longer re-centres the mouse cursor. Known issue: the mouse can still be
 held by the game in the background (open; `[Window] PauseInBackground=1` pauses the game but freezes the mouse).
 

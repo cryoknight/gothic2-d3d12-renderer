@@ -14,6 +14,7 @@
 #include "texture_feed.h"
 #include "vob_probe.h"
 #include "model_frame.h"
+#include "preview_frame.h"
 #include <string>
 #include <wchar.h>
 
@@ -357,6 +358,15 @@ static void test_composite_writes_depth() {
     CHECK(Pixel(30, 30) == 0xFF0000FF);
 }
 
+static void test_composite_blends_see_through_pixels() {   // colour is premultiplied by its coverage
+    CHECK(rd::CreateWorldTargets(W, H, 3));
+    Clear(0xFF00FF00);
+    rd::DebugFillWorld(0x80800000, 0.5f);          // half covered red
+    CHECK(rd::CompositeWorld());
+    const uint32_t c = Pixel(30, 30);
+    CHECK(((c >> 16) & 255) >= 126 && ((c >> 16) & 255) <= 130 && ((c >> 8) & 255) >= 125 && ((c >> 8) & 255) <= 129);
+}
+
 static void test_composite_keeps_sky_where_no_world() {
     Clear(0xFF00FF00);                         // the sky, drawn before the world
     rd::DebugFillWorld(0x00000000, 1.0f);      // no world pixels
@@ -492,6 +502,103 @@ static void test_packet_carries_models() {
     WorldFrameInstall(nullptr, 0);
 }
 
+
+static void test_extra_morph_positions_reach_the_instance() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9; set.morphNode = 0;
+    set.extraMorph[0] = 11; set.extraMorphNode[0] = 1; set.extraMorphCount = 1;
+    const float node[24] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    const float head[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, skull[6] = {20, 21, 22, 23, 24, 25};
+    CHECK(ModelFrameRecord(&model, set, w, node, 2, 0, 1));
+    CHECK(ModelFrameMorphPositions(&model, head, 4) == 4);
+    CHECK(ModelFrameMorphPositions(&model, skull, 2, 1) == 2);
+    CHECK(ModelFrameMorphPositions(&model, skull, 2, 2) == 0);   // there is no second extra morph
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const uint8_t* slot = g_modelSlots[p.frameSeq % 3].data();
+    const ModelInstance* in = (const ModelInstance*)slot;
+    const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
+    CHECK(p.modelCount == 1 && in[0].extraMorphCount == 1);
+    CHECK(in[0].extraMorph[0][0] == 11 && in[0].extraMorph[0][1] == 1 && in[0].extraMorph[0][3] == 2);
+    CHECK(morph[3 * in[0].extraMorph[0][2]] == 20.0f && morph[3 * in[0].extraMorph[0][2] + 5] == 25.0f);
+    CHECK(morph[3 * in[0].firstMorphVert + 4] == 5.0f);           // the head's positions are untouched
+    CHECK(ModelFrameCoversPart(&model, (const void*)(uintptr_t)11));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+static void test_morph_positions_reach_the_instance() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t model;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9; set.morphNode = 0;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    const float pos[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    CHECK(ModelFrameRecord(&model, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&model, pos, 4) == 4);
+    static uint8_t notRecorded;
+    CHECK(ModelFrameMorphPositions(&notRecorded, pos, 4) == 0);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const uint8_t* slot = g_modelSlots[p.frameSeq % 3].data();
+    const ModelInstance* in = (const ModelInstance*)slot;
+    const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
+    CHECK(p.modelCount == 1 && in[0].morph == 9 && in[0].morphVertCount == 4);
+    CHECK(morph[3 * in[0].firstMorphVert + 4] == 5.0f);
+    CHECK(ModelFrameCoversPart(&model, (const void*)(uintptr_t)9));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
+
+static void test_morph_budget_overflow_leaves_head_to_stream() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    static uint8_t big, small;
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;
+    set.morph = 9;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    std::vector<float> many(3 * (size_t)(kG2MaxMorphVerts - 2), 1.0f);
+    CHECK(ModelFrameRecord(&big, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&big, many.data(), kG2MaxMorphVerts - 2) == kG2MaxMorphVerts - 2);
+    set.morph = 11;
+    CHECK(ModelFrameRecord(&small, set, w, node, 1, 0, 1));
+    CHECK(ModelFrameMorphPositions(&small, many.data(), 4) == 4);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    const ModelInstance* in = (const ModelInstance*)g_modelSlots[p.frameSeq % 3].data();
+    CHECK(p.modelCount == 2 && in[0].morph == 9 && in[1].morph == 0 && in[1].morphVertCount == 0);
+    CHECK(ModelFrameCovered(&small) && ModelFrameCoversPart(&small, (const void*)(uintptr_t)5));
+    CHECK(!ModelFrameCoversPart(&small, (const void*)(uintptr_t)11));   // its head stays with the game
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
 
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
@@ -670,7 +777,7 @@ struct VobScene {
         put(sub, 0x00, mat); put(sub, 0x04, tri); put32(sub, 0x08, 1); put(sub, 0x0C, wedge); put32(sub, 0x10, 3);
         for (uint16_t i = 0; i < 3; ++i) memcpy(wedge[i] + 20, &i, 2);
         put(mat, 0x18, name); put32(mat, 0x1C, 4);           // zSTRING name at +0x10 (chars +8, length +12)
-        put(mat, 0x34, tex);
+        put(mat, 0x34, tex); put32(mat, 0x38, 0xFFFFFFFF);   // an opaque colour
         put(tex, 0xD4, &surfA);                              // zCTexture -> surface
         put(vob, 0xC8, proto); put(other, 0xC8, proto);      // zCVob::visual
         put32(npc, 0xC8, 0x12345678);                        // a model: the mesh is only something it holds
@@ -764,12 +871,40 @@ static void test_blended_model_submesh_kept() {
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));
     CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfA, true));    // see-through parts (hair, effects) stay on the stream
+    CHECK(WorldFrameDropModelShine(&g_coverModel) && !WorldFrameDropModelShine(&sc));   // reflections: g2render has its own
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     ModelFrameEnable(false);
     WorldFrameInstall(nullptr, 0);
 }
 
+static void test_head_left_to_stream_keeps_its_swapped_face() {   // else the character has no head
+    VobScene sc;
+    alignas(4) static uint8_t face[0x100];
+    VobScene::put(face, 0xD4, &sc.surfB);
+    TextureFeedTrack((uintptr_t)face);
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;                       // the body: some other mesh
+    set.morph = (uint32_t)(uintptr_t)sc.proto;                // the head: no positions this frame, so not in the packet
+    set.texRemap[0][0] = (uint32_t)(uintptr_t)sc.tex; set.texRemap[0][1] = (uint32_t)(uintptr_t)face; set.texRemapCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(ModelFrameCovers(&g_coverModel));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfB, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_swapped_texture_dropped() {   // a body drawn with the NPC's variant texture (surfB) is g2render's too
     VobScene sc;
     alignas(4) static uint8_t tex2[0x100];
@@ -823,6 +958,152 @@ static const FramePacket& VobFrame(VobScene& sc, std::initializer_list<const voi
 }
 static void EndVobFrame() { WorldFrameBspEnd(); WorldFrameOnPresent(); VobFrameEndFrame(); }
 
+// ---- Phase 1E Task 6: inventory previews replaced by g2render's atlas cell
+static PreviewInstance g_pslots[3][kG2MaxPreviews];
+static uint8_t* FPreviewSlot(uint32_t seq) { return (uint8_t*)g_pslots[seq % 3]; }
+static const WorldLinkOps kFakePreviewOps = {FAlive, FControl, FNext, FSend, FWaitAck, FInstanceSlot, nullptr, FPreviewSlot};
+static VobDraw PreviewDraw(VobScene& sc, const void* vob) { VobDraw d = sc.Draw(vob); d.worldPass = false; return d; }
+static const float kItemVp[4] = {300, 200, 70, 70};
+// One frame: the world draw (packet with last frame's previews, composite), then the previews the engine draws.
+static const FramePacket& PreviewFrame() { WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd(); return g_fp[g_fc.frameSeq % 3]; }
+static void EndPreviewFrame() { WorldFrameOnPresent(); VobFrameEndFrame(); PreviewFrameEndFrame(); }
+static void StartPreviews(VobScene& sc, bool on) {
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakePreviewOps, 20);
+    PreviewFrameReset();
+    PreviewFrameEnable(on);
+}
+static void StopPreviews() { PreviewFrameEnable(false); WorldFrameInstall(nullptr, 0); }
+static void test_preview_without_rendered_cell_left_to_stream() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);   // its second submesh
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_replaced_after_cell_rendered() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q);
+    EndPreviewFrame();
+    const FramePacket& p = PreviewFrame();
+    CHECK(p.previewCount == 1);
+    const PreviewInstance& pi = g_pslots[p.frameSeq % 3][0];
+    CHECK(pi.meshId == (uint32_t)(uintptr_t)sc.proto && pi.cell == 0);
+    CHECK(fabsf(pi.objToView[14] - 50) < 1e-6f);                 // the draw's WORLD (object -> item camera)
+    const float s = 70.0f / kG2PreviewCell;                       // the 70 px viewport onto the cell's top-left 70 px
+    CHECK(fabsf(pi.proj[0] - s) < 1e-6f && fabsf(pi.proj[5] - s) < 1e-6f);
+    CHECK(fabsf(pi.proj[12] - (s - 1)) < 1e-6f && fabsf(pi.proj[13] - (1 - s)) < 1e-6f);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Quad);
+    CHECK(q.cell == 0 && q.dst[0] == 300 && q.dst[1] == 200 && q.dst[2] == 370 && q.dst[3] == 270);
+    CHECK(q.src[0] == 0 && q.src[1] == 0 && q.src[2] == 70 && q.src[3] == 70);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Drop);   // the rest of it
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_waits_for_its_textures() {   // else g2render's cell shows the item white
+    VobScene sc;
+    TextureFeedReset();
+    TextureFeedTrack((uintptr_t)sc.tex);   // known, but its pixels are not over there yet
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    for (int i = 0; i < 2; ++i) {
+        const FramePacket& p = PreviewFrame();
+        CHECK(p.previewCount == 0);
+        CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+        EndPreviewFrame();
+    }
+    TextureFeedFlushTo(sc.texRing.data());
+    CHECK(PreviewFrame().previewCount == 1);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_larger_than_cell_left_to_stream() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    const float big[4] = {0, 0, 200, 90};
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 0);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_world_draw_not_a_preview() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(sc.Draw(sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);   // drawn in the world pass
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_cells_freed_when_unused() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q);
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    EndPreviewFrame();
+    PreviewFrame(); EndPreviewFrame();                            // absent one frame: kept
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == 0);
+    PreviewFrame(); EndPreviewFrame();                            // absent two frames: freed
+    CHECK(PreviewFrameCellOf(sc.vob, sc.proto) == -1);
+    PreviewFrame();
+    PreviewFrameNote(PreviewDraw(sc, sc.other), proj, kItemVp, &q);
+    CHECK(PreviewFrameCellOf(sc.other, sc.proto) == 0);           // the freed cell is reused
+    EndPreviewFrame();
+    StopPreviews();
+}
+// The selected item: the same vob drawn again in a larger viewport in the same frame - its own cell, its own quad.
+static void test_preview_same_item_in_two_viewports() {
+    VobScene sc;
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    const float big[4] = {1105, 887, 163, 163};
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 2);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Quad && q.dst[2] == 370);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Quad);
+    CHECK(q.dst[0] == 1105 && q.dst[1] == 887 && q.dst[2] == 1268 && q.dst[3] == 1050 && q.src[2] - q.src[0] == 163);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Drop);   // its second submesh
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_previews_stream_switch() {
+    VobScene sc;
+    StartPreviews(sc, false);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    PreviewFrame();
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    CHECK(PreviewFrame().previewCount == 0);
+    CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+    EndPreviewFrame();
+    StopPreviews();
+}
+
 static void test_static_vob_draws_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
@@ -835,6 +1116,66 @@ static void test_static_vob_draws_dropped_when_composited() {
     CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
     CHECK(!WorldFrameDropVobDraw(sc.other, sc.proto, &sc.surfA)); // newly in view: the stream draws it this frame
     EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+
+// A fading object (the engine blends its opaque parts with TFACTOR's alpha) is g2render's too, with its opacity.
+static void test_fading_vob_sent_with_transparency() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    for (int f = 0; f < 2; ++f) {
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        VobDraw d = sc.Draw(sc.vob);
+        d.blended = true; d.surface = &sc.surfA; d.transparency = 0.25f;
+        VobFrameNote(d);
+        if (f == 1) {
+            const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+            CHECK(p.instanceCount == 1 && g_slots[p.frameSeq % 3][0].transparency == 0.25f);
+            CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+        }
+        EndVobFrame();
+    }
+    WorldFrameInstall(nullptr, 0);
+}
+// The engine's reflection pass over a shiny object goes with the object g2render drew.
+static void test_shine_pass_dropped_with_its_object() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    VobFrame(sc, {sc.vob});
+    EndVobFrame();
+    VobFrame(sc, {sc.vob});
+    CHECK(WorldFrameDropVobShine(sc.vob, sc.proto));
+    CHECK(!WorldFrameDropVobShine(sc.other, sc.proto));
+    EndVobFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+// A glass part of a solid object: the part's own opacity is in the mesh, the object does not fade.
+static void test_glass_part_is_not_a_fade() {
+    VobScene sc;
+    VobScene::put32(sc.mat, 0x74, 2);                       // alphaFunc BLEND
+    VobScene::put32(sc.mat, 0x38, 0x33FFFFFF);
+    MeshFeedReset(11);
+    MeshFeedRequest(sc.proto);
+    MeshFeedFlushTo(sc.ring.data());
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    for (int f = 0; f < 2; ++f) {
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        VobDraw d = sc.Draw(sc.vob);
+        d.blended = true; d.surface = &sc.surfA; d.transparency = 0.8f;
+        VobFrameNote(d);
+        if (f == 1) {
+            const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+            CHECK(p.instanceCount == 1 && g_slots[p.frameSeq % 3][0].transparency == 0.0f);
+            CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+        }
+        EndVobFrame();
+    }
     WorldFrameInstall(nullptr, 0);
 }
 
@@ -852,6 +1193,44 @@ static void test_only_covered_submesh_draws_dropped() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// Phase 1E: trees, bushes and plants the level gave no wind still sway in g2render (user: some trees never moved)
+static void test_default_wind_for_unmarked_vegetation() {
+    CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > 0);
+    CHECK(DefaultVegetationWind("nw_nature_tanne_p1.3ds") > 0);
+    CHECK(DefaultVegetationWind("OW_BUSH_01.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_CITY_STREETLAMP_01.3DS") == 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_FARN_01.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_PLANT_05.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > DefaultVegetationWind("OW_BUSH_01.3DS"));
+    CHECK(DefaultVegetationWind("NW_NATURE_TREESTUMP_01.3DS") == 0);   // stumps, trunks and logs stay still
+    CHECK(DefaultVegetationWind("NW_NATURE_TREETRUNK_01.3DS") == 0);
+    CHECK(DefaultVegetationWind("NW_CITY_HOUSE_01.3DS") == 0);
+    CHECK(DefaultVegetationWind("") == 0 && DefaultVegetationWind(nullptr) == 0);
+}
+
+// Phase 1E grass clutter: the level's own grass meshes are its prototypes, per world
+static void test_clutter_uses_the_worlds_grass_meshes() {
+    VobScene sc;
+    uint32_t id[4] = {9, 9, 9, 9};
+    VobFrameNote(sc.Draw(sc.vob));                                // a rock
+    VobFrameClutterMeshes(id);
+    CHECK(!id[0] && !id[1] && !id[2] && !id[3]);
+    VobScene g;
+    char name[] = "nw_nature_grassgroup_01.3ds";
+    VobScene::put(g.proto, 0x18, name); VobScene::put32(g.proto, 0x1C, (uint32_t)strlen(name));   // zCObject::objectName
+    MeshFeedReset(12);
+    MeshFeedRequest(g.proto);
+    MeshFeedFlushTo(g.ring.data());
+    TextureFeedFlushTo(g.texRing.data());
+    VobFrameNote(g.Draw(g.vob));
+    VobFrameNote(g.Draw(g.other));                                // the same mesh once
+    VobFrameClutterMeshes(id);
+    CHECK(id[0] == (uint32_t)(uintptr_t)g.proto && !id[1]);
+    MeshFeedReset(13);                                            // another level: its meshes are not sent yet
+    VobFrameClutterMeshes(id);
+    CHECK(!id[0]);
+}
+
 static void test_vob_draws_kept_on_fallback_frame() {
     VobScene sc;
     ResetFake(11, 11);
@@ -865,6 +1244,56 @@ static void test_vob_draws_kept_on_fallback_frame() {
     WorldFrameInstall(nullptr, 0);
 }
 
+// Phase 1E: the engine draws some vobs (fading trees, ferns, bushes) in the poly flush after the world's
+// zCBspTree::Render: they are world vobs too, sent to g2render and dropped from the stream like the others.
+static void LateVobFrame(VobScene& sc) {
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    CHECK(WorldFrameAfterWorldBsp());
+    VobFrameNote(sc.Draw(sc.vob));
+}
+static void test_late_pass_vob_dropped_when_composited() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    LateVobFrame(sc);
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: no instance yet
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    CHECK(!WorldFrameAfterWorldBsp());                            // Present ends the frame's late pass
+    LateVobFrame(sc);
+    CHECK(WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    g_ackNow = false;                                             // g2render misses this frame
+    LateVobFrame(sc);
+    CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));
+    WorldFrameOnPresent(); VobFrameEndFrame();
+    WorldFrameInstall(nullptr, 0);
+}
+// Phase 1E census: every 3D draw the game still makes while g2render's world is on screen, by kind
+static void test_game_draw_census_counts_composited_frames_only() {
+    VobScene sc;
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameGameDrawStats(true);
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameNoteGameDraw(GameDraw::ObjectBlend);
+    WorldFrameBspEnd();
+    WorldFrameNoteGameDraw(GameDraw::Other3D);                    // the late pass of a composited frame counts too
+    WorldFrameOnPresent();
+    WorldFrameNoteGameDraw(GameDraw::Other3D);                    // after Present: outside any world frame
+    g_ackNow = false;
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    WorldFrameNoteGameDraw(GameDraw::Model);                      // a stream frame: the game draws everything anyway
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    const GameDrawStats s = WorldFrameGameDrawStats(true);
+    CHECK(s.count[(int)GameDraw::ObjectBlend] == 1 && s.count[(int)GameDraw::Other3D] == 1 && s.count[(int)GameDraw::Model] == 0);
+    CHECK(WorldFrameGameDrawStats(false).count[(int)GameDraw::ObjectBlend] == 0);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_draws_never_dropped() {
     VobScene sc;
     ResetFake(11, 11);
@@ -909,19 +1338,38 @@ int main() {
     RUN(test_draw_survives_mid_draw_ring_flush);
     RUN(test_shared_world_targets_open_in_x64);
     RUN(test_composite_writes_depth);
+    RUN(test_composite_blends_see_through_pixels);
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);
+    RUN(test_morph_positions_reach_the_instance);
+    RUN(test_extra_morph_positions_reach_the_instance);
+    RUN(test_morph_budget_overflow_leaves_head_to_stream);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_repeated_misses_back_off);
     RUN(test_static_vob_draws_dropped_when_composited);
+    RUN(test_preview_without_rendered_cell_left_to_stream);
+    RUN(test_preview_replaced_after_cell_rendered);
+    RUN(test_preview_waits_for_its_textures);
+    RUN(test_preview_larger_than_cell_left_to_stream);
+    RUN(test_preview_world_draw_not_a_preview);
+    RUN(test_preview_cells_freed_when_unused);
+    RUN(test_previews_stream_switch);
+    RUN(test_preview_same_item_in_two_viewports);
     RUN(test_only_covered_submesh_draws_dropped);
+    RUN(test_fading_vob_sent_with_transparency);
+    RUN(test_glass_part_is_not_a_fade);
+    RUN(test_shine_pass_dropped_with_its_object);
     RUN(test_vob_draws_kept_on_fallback_frame);
+    RUN(test_default_wind_for_unmarked_vegetation);
+    RUN(test_late_pass_vob_dropped_when_composited);
+    RUN(test_clutter_uses_the_worlds_grass_meshes);
+    RUN(test_game_draw_census_counts_composited_frames_only);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);
     RUN(test_model_draws_dropped_when_composited);
@@ -930,6 +1378,7 @@ int main() {
     RUN(test_blended_model_submesh_kept);
     RUN(test_model_part_g2render_lacks_kept);
     RUN(test_model_swapped_texture_dropped);
+    RUN(test_head_left_to_stream_keeps_its_swapped_face);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

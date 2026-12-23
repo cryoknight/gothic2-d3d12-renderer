@@ -1,9 +1,11 @@
 #include "world_frame.h"
+#include "probe1e.h"
 #include "render_link.h"
 #include "rd/renderer.h"
 #include "world_light.h"
 #include "vob_frame.h"
 #include "model_frame.h"
+#include "preview_frame.h"
 static uint64_t g_modelSum = 0;   // models in the packets since the last frames line
 static uint32_t g_modelMax = 0;
 #include "frame_profile.h"
@@ -12,6 +14,7 @@ static uint32_t g_modelMax = 0;
 #include <math.h>
 #include <string.h>
 
+static float g_clutterDensity = 0.0f, g_clutterRadius = 12000.0f;   // Phase 1E [Clutter]
 namespace {
 VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
     size_t size = 0;
@@ -23,7 +26,13 @@ uint8_t* LinkModelSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2ModelSlotOffset(size, frameSeq) : nullptr;
 }
-const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot};
+uint8_t* LinkPreviewSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? blob + G2PreviewSlotOffset(size, frameSeq) : nullptr;
+}
+const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
+                               LinkPreviewSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -61,7 +70,7 @@ void NoteMiss() {
     Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for the next %d frames",
         kMissesBeforeBackoff, kBackoffFrames);
 }
-bool g_forceStream = false, g_lastComposited = false;
+bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -147,11 +156,18 @@ bool StartFrame(const WorldDrawInfo& d) {
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
+    p->clutterDensity = g_clutterDensity;
+    p->clutterRadius = g_clutterRadius;
+    if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);
+    else memset(p->clutterMesh, 0, sizeof(p->clutterMesh));
     // Phase 1D: models with the pose of this frame (read again from the engine at commit)
     uint8_t* ms = g_ops->modelSlot ? g_ops->modelSlot(seq) : nullptr;
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
                                           (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
                        : 0;
+    // Phase 1E: last frame's inventory previews, rendered into their atlas cells
+    uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
+    p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;
     g_modelSum += p->modelCount;
     if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
@@ -190,6 +206,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (acked > g_ackMax) g_ackMax = acked;
     if (done > g_doneMax) g_doneMax = done;
     if (!rd::CompositeWorld()) return false;
+    PreviewFrameCover();
     ++g_composites;
     g_missesInRow = 0;
     memcpy(g_frameView, d.worldView, sizeof(g_frameView));
@@ -211,11 +228,36 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
+bool WorldFrameDropModelShine(const void* model) {
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return model && WorldFrameEnabled() && composited && ModelFrameEnabled() && ModelFrameCovers(model);
+}
+bool WorldFrameDropVobShine(const void* vob, const void* visual) {
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return WorldFrameEnabled() && composited && VobFrameCoveredVob(vob, visual);
+}
 bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surface) {
-    return WorldFrameEnabled() && g_bspIsWorld && g_frame == Frame::Composited && VobFrameCoveredSurface(vob, visual, surface);
+    const bool composited = g_bspIsWorld && (g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited));
+    return WorldFrameEnabled() && composited && VobFrameCoveredSurface(vob, visual, surface);
 }
 
 static ModelDrawStats g_modelDraws = {};
+static GameDrawStats g_gameDraws = {};
+void WorldFrameSetClutter(float density, float radiusM) {
+    g_clutterDensity = density > 0 && density <= 50 ? density : 0.0f;
+    g_clutterRadius = (radiusM >= 1 && radiusM <= 200 ? radiusM : 120.0f) * 100.0f;
+}
+bool WorldFrameNoteGameDraw(GameDraw kind) {
+    if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return false;
+    if (g_frame != Frame::Composited && !(g_afterWorldBsp && g_lastComposited)) return false;
+    ++g_gameDraws.count[(int)kind];
+    return true;
+}
+GameDrawStats WorldFrameGameDrawStats(bool reset) {
+    const GameDrawStats s = g_gameDraws;
+    if (reset) g_gameDraws = {};
+    return s;
+}
 ModelDrawStats WorldFrameModelDrawStats(bool reset) {
     const ModelDrawStats s = g_modelDraws;
     if (reset) g_modelDraws = {};
@@ -229,11 +271,13 @@ bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {
+    g_afterWorldBsp = false;
     g_bspIsWorld = publishedWorld;
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
     VobFrameUncover();   // until this frame's packet commits its instances
     ModelFrameUncover();
+    PreviewFrameUncover();
     if (g_backoff > 0) --g_backoff;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
@@ -244,6 +288,13 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
+        {
+            const GameDrawStats gs = WorldFrameGameDrawStats(true);
+            Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "
+                "world %u, see-through world %u, other 3D (sky, particles, effects) %u",
+                gs.count[0], gs.count[1], gs.count[2], gs.count[3], gs.count[4], gs.count[5]);
+            CensusReport();
+        }
         g_modelSum = 0;
         g_modelMax = 0;
         g_ackSum = g_ackMax = g_doneSum = g_doneMax = 0;
@@ -256,11 +307,13 @@ void WorldFrameBspEnd() {
     g_inWorldBsp = false;
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
     g_lastComposited = g_frame == Frame::Composited;
+    g_afterWorldBsp = true;
     g_frame = Frame::Idle;
     ProfileScope prof(kProfWorldEnd);
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
+bool WorldFrameAfterWorldBsp() { return g_afterWorldBsp; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
 
@@ -284,6 +337,7 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
 }
 
 void WorldFrameOnPresent() {
+    g_afterWorldBsp = false;
     // not while g2render may still signal: rd's release must come after (above) g2render's last signal
     if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_pendingSignal || g_released) return;
     g_released = rd::ReleaseWorldTargets();

@@ -106,7 +106,8 @@ int wmain(int argc, wchar_t** argv) {
                 const bool current = p.worldSeq && p.worldSeq == g2r::LoadedWorldSeq();
                 if (!current) { p.worldSeq = 0; }
                 const VobInstance* inst = (const VobInstance*)(blob + G2InstanceSlotOffset(blobSize, p.frameSeq));
-                if (g2r::RenderFrame(p, inst, blob + G2ModelSlotOffset(blobSize, p.frameSeq)) && current) drawnWorld = p.worldSeq;
+                if (g2r::RenderFrame(p, inst, blob + G2ModelSlotOffset(blobSize, p.frameSeq),
+                                     (const PreviewInstance*)(blob + G2PreviewSlotOffset(blobSize, p.frameSeq))) && current) drawnWorld = p.worldSeq;
             }
             QueryPerformanceCounter(&q2);
             QueryPerformanceFrequency(&qf);
@@ -116,9 +117,23 @@ int wmain(int argc, wchar_t** argv) {
             texSum += tex; drawSum += draw;
             if (tex > texMax) texMax = tex;
             if (draw > drawMax) drawMax = draw;
+            static uint32_t slowLogged = 0;   // stall diagnosis: a frame the graphics card took long over
+            const double gpuMs = g2r::LastGpuFrameMs();
+            uint64_t vmUse = 0, vmBudget = 0, vmSys = 0;
+            if (gpuMs > 15.0 && slowLogged < 20) {
+                ++slowLogged;
+                g2r::VideoMemory(&vmUse, &vmBudget, &vmSys);
+                RLog("frame %u: slow on the graphics card: %.1f ms (instances %u, models %u, previews %u); video memory %llu of %llu MB, "
+                     "system memory %llu MB", seq, gpuMs, p.instanceCount, p.modelCount, p.previewCount, (unsigned long long)(vmUse >> 20),
+                     (unsigned long long)(vmBudget >> 20), (unsigned long long)(vmSys >> 20));
+            }
             if (++timed == 3600) {
-                RLog("frame %u: last 3600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms", seq,
-                     texSum / timed, texMax, drawSum / timed, drawMax);
+                const g2r::GpuStats gs = g2r::GpuFrameStats(true);
+                g2r::VideoMemory(&vmUse, &vmBudget, &vmSys);
+                RLog("frame %u: last 3600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms, graphics card "
+                     "avg %.2f max %.2f ms; video memory %llu of %llu MB, system memory %llu MB", seq, texSum / timed, texMax,
+                     drawSum / timed, drawMax, gs.frames ? gs.sumMs / gs.frames : 0.0, gs.maxMs, (unsigned long long)(vmUse >> 20),
+                     (unsigned long long)(vmBudget >> 20), (unsigned long long)(vmSys >> 20));
                 texSum = texMax = drawSum = drawMax = 0;
                 timed = 0;
             }
