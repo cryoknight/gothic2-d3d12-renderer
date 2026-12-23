@@ -14,6 +14,8 @@ std::vector<EffectVertex> g_verts[2];
 int g_now = 0;
 bool g_committed = false;                // this frame's packet took the last frame's effects
 std::unordered_set<uint32_t> g_ready;    // textures g2render had at this frame's commit
+struct Shown { float at[3]; uint32_t blend; };
+std::vector<Shown> g_shown;              // what this frame's packet carried and no draw of the game's has been matched with yet
 
 enum : uint32_t { kZero = 1, kOne = 2, kDestAlpha = 7, kInvDestAlpha = 8, kInvDestColor = 10 };   // D3DBLEND
 enum : uint32_t { kDisable = 1, kArg1 = 2, kArg2 = 3, kModulate = 4 };                             // D3DTOP
@@ -60,6 +62,11 @@ void ToWorld(const float view[16], const float v[3], float w[3]) {   // view = r
     const float d[3] = {v[0] - view[12], v[1] - view[13], v[2] - view[14]};
     for (int i = 0; i < 3; ++i) w[i] = d[0] * view[i * 4] + d[1] * view[i * 4 + 1] + d[2] * view[i * 4 + 2];
 }
+Shown Mark(const EffectDraw& d, const EffectVertex* v) {
+    Shown s = {{}, d.srcBlend << 8 | d.dstBlend};
+    for (uint32_t i = 0; i < d.count; ++i) for (int k = 0; k < 3; ++k) s.at[k] += v[i].pos[k] / d.count;
+    return s;
+}
 float Dist(const float a[3], const float b[3]) {
     const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
     return sqrtf(x * x + y * y + z * z);
@@ -72,12 +79,14 @@ void EffectFrameReset() {
     for (int i = 0; i < 2; ++i) { g_draws[i].clear(); g_verts[i].clear(); }
     g_committed = false;
     g_ready.clear();
+    g_shown.clear();
 }
 void EffectFrameBegin() {
     g_now ^= 1;
     g_draws[g_now].clear();
     g_verts[g_now].clear();
     g_committed = false;
+    g_shown.clear();
 }
 
 bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
@@ -148,7 +157,18 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
         d.count += 3;
     }
     if (d.count) draws.push_back(d);
-    return g_committed && (!texId || g_ready.count(texId));
+    if (!g_committed) return false;
+    const bool ready = !texId || g_ready.count(texId);
+    if (d.count) {   // an animated flame whose next picture is not here yet: the packet still shows the last one, two would be too bright
+        const Shown s = Mark(d, out.data() + d.first);
+        for (size_t i = 0; i < g_shown.size(); ++i)
+            if (g_shown[i].blend == s.blend && Dist(g_shown[i].at, s.at) < 100) {
+                g_shown[i] = g_shown.back();
+                g_shown.pop_back();
+                return true;
+            }
+    }
+    return ready;
 }
 
 uint32_t EffectFrameCommit(uint8_t* slot, uint32_t* vertices) {
@@ -164,6 +184,7 @@ uint32_t EffectFrameCommit(uint8_t* slot, uint32_t* vertices) {
         d[n] = e;
         d[n++].first = at;
         memcpy(v + at, verts.data() + e.first, e.count * sizeof(EffectVertex));
+        g_shown.push_back(Mark(e, verts.data() + e.first));
         at += e.count;
     }
     // what was sent by now, not only what the last frame showed: an animated flame changes its texture every few frames

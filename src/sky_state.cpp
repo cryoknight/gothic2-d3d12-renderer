@@ -69,8 +69,11 @@ float SkyClock() {   // from the first call on, so that a float stays exact; the
     QueryPerformanceCounter(&t);
     return (float)(first + (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart);
 }
+static void (*g_source)(SkyState*) = nullptr;
+void SkyStateSetSource(void (*source)(SkyState*)) { g_source = source; }
 void SkyStateForFrame(SkyState* out) {
     memset(out, 0, sizeof(*out));
+    if (g_source) { g_source(out); return; }
     void* controller = nullptr;
     if (!g_on || !Copy(&controller, (const void*)g2::OBJ_ActiveSkyController, 0, sizeof(controller)) || !SkyControllerIsOutdoor(controller)) return;
     if (!ReadSkyState(controller, out)) return;

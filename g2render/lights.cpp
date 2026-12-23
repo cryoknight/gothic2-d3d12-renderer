@@ -24,7 +24,7 @@ uint32_t BuildLightGrid(const WorldLight* lights, uint32_t count, const float ca
             for (int x = x0; x <= x1; ++x) cells[z * kLightCells + x].push_back(i);
     }
     uint32_t n = 0;
-    for (uint32_t c = 0; c < cells.size(); ++c) {   // nearest lights first: what has no room is the farthest
+    for (uint32_t c = 0; c < cells.size(); ++c) {   // nearest lights first. The list has room for far more than any level needs
         uint32_t k = (uint32_t)cells[c].size();
         if (k > 255) k = 255;
         if (k > kLightList - n) k = kLightList - n;

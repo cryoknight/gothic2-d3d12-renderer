@@ -1,5 +1,6 @@
 #include <thread>
 // Tests for the D3D12 backend (rd::): renders into a hidden window's scene target and reads pixels back.
+#include "sky_state.h"
 #include "common.h"
 #include "rd/renderer.h"
 #include "rd/formats.h"
@@ -1508,14 +1509,20 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     WorldFrameBspEnd();
     WorldFrameOnPresent();
 }
+static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
+    SkyStateSetSource(&OpenSky);
     WorldFrameInstall(&kFakeEffectOps, 20);
     EffectFrameReset(); EffectFrameEnable(true);
     uint32_t sent = 9;
     EffectShown(&sent); CHECK(sent == 0);
     CHECK(EffectShown(&sent) && sent == 1);
     CHECK(EffectShown(&sent) && sent == 1);        // not collected twice
+    SkyStateSetSource(nullptr);                    // under water, in odd levels: g2render's picture has holes where nothing solid is
+    CHECK(!EffectShown(&sent) && sent == 0);
+    SkyStateSetSource(&OpenSky);
+    CHECK(EffectShown(&sent) && sent == 1);
     WorldFrameForceStreamOnce();                   // a frame g2render is not on
     CHECK(!EffectShown(&sent));
     CHECK(EffectShown(&sent) && sent == 1);
@@ -1528,6 +1535,7 @@ static void test_effect_goes_out_with_the_next_packet() {
     CHECK(!WorldFrameEffect(SmokeDraw(v, 3), full));   // after Present: a menu
     EffectFrameEnable(false);
     CHECK(!EffectShown(&sent) && sent == 0);
+    SkyStateSetSource(nullptr);
     WorldFrameInstall(nullptr, 0);
 }
 static bool EffectReader(void*, TexRecord* r, std::vector<uint8_t>* out) { r->w = r->h = r->levels = 1; r->fmt = G2TEX_BGRA8; out->assign(4, 200); return true; }
@@ -1552,10 +1560,21 @@ static void test_effect_with_unsent_texture_and_overflow_stay_with_the_game() {
     uint8_t* s = CommitEffects(&nd, &nv);
     CHECK(nd == 1 && SlotDraws(s)[0].texId == e.texId && SlotDraws(s)[0].flags == (EFFECT_TEX_COLOR | EFFECT_TEX_ALPHA | EFFECT_FOG));
     CHECK(EffectFrameNote(e, c));
+    CommitEffects(&nd, &nv);
+    static int nextPicture;
+    e.texId = (uint32_t)(uintptr_t)&nextPicture | 1;   // a flame at its next picture, not here yet: the packet shows the flame already
+    CHECK(EffectFrameNote(e, c));
+    RhwVertex far1[3] = {v[0], v[1], v[2]};
+    for (auto& q : far1) q.x += 900;
+    EffectInput other = e;
+    other.verts = (const uint8_t*)far1;                // another flame, which it does not show
+    CHECK(!EffectFrameNote(other, c));
+    CHECK(!EffectFrameNote(e, c));                     // one drawn effect stands for one of the game's
+    CommitEffects(&nd, &nv);
     e.texId = 0;
     uint32_t taken = 0;
     for (uint32_t i = 0; i < kG2MaxEffectDraws + 50; ++i) { e.dstBlend = i & 1 ? 2 : 6; taken += EffectFrameNote(e, c); }
-    CHECK(taken == kG2MaxEffectDraws - 1);
+    CHECK(taken == kG2MaxEffectDraws);
     CommitEffects(&nd, &nv);
     CHECK(nd == kG2MaxEffectDraws);
     std::vector<RhwVertex> many(kG2MaxEffectVerts + 3, v[0]);

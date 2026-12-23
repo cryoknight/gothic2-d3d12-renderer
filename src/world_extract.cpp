@@ -443,6 +443,7 @@ bool WorldOnBspRender(void* tree) {
     size_t size = 0;
     uint8_t* blob = LinkBlob(&size);
     const size_t ring = (size_t)G2WorldRegionOffset(size);
+    if (!blob || ring >= size) return false;
     return WorldPublish(tree, blob + ring, size - ring, LinkControl(), 1000);
 }
 

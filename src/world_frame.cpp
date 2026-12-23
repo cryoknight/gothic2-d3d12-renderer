@@ -204,7 +204,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
     p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;
     uint8_t* es = g_ops->effectSlot ? g_ops->effectSlot(seq) : nullptr;   // Phase 1H: last frame's effects
-    p->effectDraws = es ? EffectFrameCommit(es, &p->effectVerts) : 0;
+    // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
+    p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
     if (es) {   // the light of lamps, fires and spells, as it is now
         float cam[3];

@@ -337,6 +337,7 @@ inline uint64_t G2EffectRegion() { return (3 * G2EffectSlotBytes() + 0xFFFF) & ~
 inline uint64_t G2EffectSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2EffectOffset(blobSize) + (frameSeq % 3) * G2EffectSlotBytes();
 }
+static const uint32_t kG2MinBlobMB = 128;   // [World] BlobMB below this is raised to it
 inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2EffectOffset(blobSize) + G2EffectRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {

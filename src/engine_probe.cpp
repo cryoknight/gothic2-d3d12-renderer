@@ -335,9 +335,10 @@ void EngineProbeInstall(bool probe) {
         {g2::zCWorld_LoadWorld, (void*)&D_LoadWorld, g2::zCWorld_LoadWorld_prologue, sizeof(g2::zCWorld_LoadWorld_prologue), &t_load, "zCWorld::LoadWorld"},
         {g2::zCModel_AdvanceAnis, (void*)&D_AdvanceAnis, g2::zCModel_AdvanceAnis_prologue, sizeof(g2::zCModel_AdvanceAnis_prologue), &t_anis, "zCModel::AdvanceAnis"},
     };
-    const int n = probe ? (int)(sizeof(hooks) / sizeof(hooks[0])) : 3;
-    bool ok = InstallHookSet(hooks, n);   // all or none: a partial set would leak vobs across loads
-    for (int i = 0; i < n; ++i) Log("probe hook %s %08X: %s", hooks[i].name, (unsigned)hooks[i].target, ok ? "installed" : "not installed");
-    Log("probe: %d of %d hooks installed, sampling every %d frames", ok ? n : 0, n, g_every);
+    const int kVobHooks = 3, all = (int)(sizeof(hooks) / sizeof(hooks[0])), n = probe ? all : kVobHooks;
+    // each set all or none (a partial one would leak vobs across loads); the lights do not depend on the probe's own hooks
+    const bool vobs = InstallHookSet(hooks, kVobHooks), rest = probe && InstallHookSet(hooks + kVobHooks, all - kVobHooks);
+    for (int i = 0; i < n; ++i) Log("probe hook %s %08X: %s", hooks[i].name, (unsigned)hooks[i].target, (i < kVobHooks ? vobs : rest) ? "installed" : "not installed");
+    Log("probe: %d of %d hooks installed, sampling every %d frames", (vobs ? kVobHooks : 0) + (rest ? all - kVobHooks : 0), n, g_every);
 #endif
 }

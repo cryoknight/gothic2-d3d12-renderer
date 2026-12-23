@@ -13,3 +13,7 @@ not drawn; an effect whose texture g2render does not have yet is drawn by the ga
 g2render's effects in front of it until stage 1F; effects blended ONE/ONE have no soft edge.
 
 Not checked: spells, blood, fights, campfires close up, long play.
+
+Independent review: no critical findings. Fixed: effects cut off where nothing solid is behind them under water; an animated flame
+drawn twice for a frame at each new picture; a crash on level load with `[World] BlobMB` below 24 (the minimum is now 128); lamp
+light no longer depends on the probe's own hooks.
