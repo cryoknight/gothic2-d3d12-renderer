@@ -9,6 +9,7 @@
 #include <math.h>
 #include <vector>
 #include <array>
+#include "shape.h"
 #include "lights.h"
 #include "water.h"
 #include "ipc/g2ipc.h"
@@ -32,7 +33,8 @@
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_failed; } } while (0)
-#define RUN(t) do { printf("%s\n", #t); t(); } while (0)
+static const char* g_only = nullptr;   // test_g2render.exe only <part of a name>
+#define RUN(t) do { if (g_only && !strstr(#t, g_only)) break; printf("%s\n", #t); t(); } while (0)
 
 struct Shared { ComPtr<ID3D12Resource> res; HANDLE h = nullptr; };
 static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
@@ -3414,10 +3416,146 @@ static void test_bright_effects_glow() {
     printf("  reactive: flame %.2f, beside %.2f\n", here, beside);
     CHECK(here > 0.5f && beside == 0);
 }
+// ---- Phase 4D: rounded shapes
+struct RoundM { std::vector<MeshVertex> v; std::vector<uint32_t> i; };
+// every triangle has its own three points, with the normal given or its own
+static void RoundTri(RoundM& m, const float a[3], const float b[3], const float c[3]) {
+    const float u[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]}, w[3] = {c[0]-a[0], c[1]-a[1], c[2]-a[2]};
+    float n[3] = {u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]};
+    const float l = sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+    for (const float* p : {a, b, c}) { MeshVertex x = {}; memcpy(x.pos, p, 12); for (int k = 0; k < 3; ++k) x.nrm[k] = n[k] / l; m.i.push_back((uint32_t)m.v.size()); m.v.push_back(x); }
+}
+static RoundM Barrel(int sides, float r, float h, bool smooth) {   // closed at both ends
+    RoundM m;
+    for (int k = 0; k < sides; ++k) {
+        const float a = 6.2831853f * k / sides, b = 6.2831853f * (k + 1) / sides;
+        const float p[4][3] = {{r*cosf(a),0,r*sinf(a)},{r*cosf(b),0,r*sinf(b)},{r*cosf(b),h,r*sinf(b)},{r*cosf(a),h,r*sinf(a)}}, o[3] = {0,0,0}, t[3] = {0,h,0};
+        RoundTri(m, p[0], p[2], p[1]); RoundTri(m, p[0], p[3], p[2]);
+        if (smooth) for (size_t q = m.v.size() - 6; q < m.v.size(); ++q) { MeshVertex& x = m.v[q]; x.nrm[0] = x.pos[0] / r; x.nrm[1] = 0; x.nrm[2] = x.pos[2] / r; }
+        RoundTri(m, o, p[0], p[1]); RoundTri(m, t, p[2], p[3]);
+    }
+    return m;
+}
+static RoundM Box(float s) {
+    RoundM m;
+    for (int ax = 0; ax < 3; ++ax) for (int sg = 0; sg < 2; ++sg) {
+        float p[4][3];
+        for (int k = 0; k < 4; ++k) { const int u = (k == 1 || k == 2), w = k > 1; p[k][ax] = sg ? s : 0; p[k][(ax+1)%3] = u ? s : 0; p[k][(ax+2)%3] = w ? s : 0; }
+        if (sg) { RoundTri(m, p[0], p[1], p[2]); RoundTri(m, p[0], p[2], p[3]); } else { RoundTri(m, p[0], p[2], p[1]); RoundTri(m, p[0], p[3], p[2]); }
+    }
+    return m;
+}
+static void test_round_shape_of_a_barrel() {
+    CHECK(g2r::RoundShape(Box(50).v.data(), 36, Box(50).i.data(), 36, {}).empty());
+    const RoundM f = Barrel(8, 30, 80, false);   // a faceted column stays one
+    CHECK(g2r::RoundShape(f.v.data(), (uint32_t)f.v.size(), f.i.data(), (uint32_t)f.i.size(), {}).empty());
+    const RoundM b = Barrel(8, 30, 80, true);
+    const auto s = g2r::RoundShape(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), {});
+    CHECK(s.size() == b.i.size() / 3);
+    float most = 0, worst = 0, gap = 0;
+    for (size_t t = 0; t < s.size(); ++t) for (int e = 0; e < 3; ++e) {
+        const float* p = b.v[b.i[t*3+e]].pos; const float* q = b.v[b.i[t*3+(e+1)%3]].pos;
+        float mid[3];
+        for (int k = 0; k < 3; ++k) mid[k] = (p[k]+q[k])/2 + 0.375f*(s[t].c[e*2][k]+s[t].c[e*2+1][k]);
+        const float rim = sqrtf(mid[0]*mid[0]+mid[2]*mid[2]);
+        if (p[1] == q[1] && fabsf(p[0]*p[0]+p[2]*p[2]-900) < 1 && fabsf(q[0]*q[0]+q[2]*q[2]-900) < 1) { most = fmaxf(most, rim); worst = fmaxf(worst, fabsf(rim-30)); CHECK(fabsf(mid[1]-p[1]) < 0.01f); }
+        for (size_t t2 = 0; t2 < s.size(); ++t2) for (int e2 = 0; e2 < 3; ++e2) {
+            const float* p2 = b.v[b.i[t2*3+e2]].pos; const float* q2 = b.v[b.i[t2*3+(e2+1)%3]].pos;
+            if (!memcmp(p, q2, 12) && !memcmp(q, p2, 12)) for (int k = 0; k < 3; ++k) gap = fmaxf(gap, fmaxf(fabsf(s[t].c[e*2][k]-s[t2].c[e2*2+1][k]), fabsf(s[t].c[e*2+1][k]-s[t2].c[e2*2][k])));
+        }
+    }
+    printf("barrel: rim middle %.2f (straight 27.72, round 30), off %.2f, gap %.4f\n", most, worst, gap);
+    CHECK(worst < 0.4f); CHECK(gap < 1e-3f);
+    const std::vector<bool> flat(b.i.size() / 3, true);
+    CHECK(g2r::RoundShape(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), flat).empty());
+}
+static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, bool skinned) {
+    const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
+    std::vector<uint8_t> pay;
+    for (const MeshVertex& v : m.v) {
+        if (!skinned) { Add(pay, v); continue; }
+        SkinVertex s = {};
+        memcpy(s.local[0], v.pos, 12); memcpy(s.localNrm[0], v.nrm, 12);
+        s.weight[0] = 1; s.uv[0] = v.uv[0]; s.uv[1] = v.uv[1];
+        Add(pay, s);
+    }
+    for (uint32_t i : m.i) Add(pay, i);
+    const MeshSub sub = {0, WORLD_OPAQUE, 0, ni, 1.0f};
+    Add(pay, sub);
+    MeshRecord r = {id, seq, n, ni, 1, (uint32_t)pay.size(), skinned ? (uint32_t)MESH_SKINNED : (uint32_t)MESH_STATIC, 0};
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + pay.size() + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
+    memcpy(ring.data() + sizeof(TexRingHeader) + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+struct RoundScene {                      // something standing before a far wall; how many pixels of the middle row, and of all, it covers
+    double clock = 12000;
+    int all = 0, holes = 0;
+    bool skinned;
+    explicit RoundScene(const RoundM& m, bool skin) : skinned(skin) {
+        static const Targets own = MakeTargets(650, 64, 64);
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 650, 64, 64));
+        auto w = MakeWorld(6500, 99, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutRound(0x8501, 6500, m, skin);
+    }
+    ~RoundScene() { g2r::SetClock(-1); g2r::WaitIdle(); }
+    void Draw(bool on, double step) {
+        g2r::SetClock(clock += step);
+        FramePacket p = VobPacket(6500, skinned ? 0 : 1);
+        p.highDetail = on;
+        VobInstance in = InstanceAt(0x8501, 62, 0xFFFFFFFF);
+        in.world[13] = -40;
+        ModelSlotBuf s;
+        s.inst()[0] = ModelAt(62);
+        s.inst()[0].world[13] = -40;
+        s.inst()[0].skin[0] = 0x8501; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1;
+        NodeAt(s.nodes(), 0, 0, 0);
+        if (skinned) p.modelCount = 1;
+        CHECK(g2r::RenderFrame(p, &in, skinned ? s.b.data() : nullptr));
+    }
+    int Width(bool on, double step = 1.0 / 60, bool more = false) {   // reading a pixel back takes a while
+        Draw(on, step);
+        int row = 0; all = holes = 0;
+        for (int y = more ? 16 : 32; y <= (more ? 48 : 32); y += 8) {
+            int first = -1, last = -1, n = 0;
+            for (int x = 0; x < 64; ++x) { uint32_t c; float d = 1; g2r::ReadBack(x, y, &c, &d); if (ViewZ(d) < 97) { if (first < 0) first = x; last = x; ++n; } }
+            all += n; if (n) holes += last - first + 1 - n;
+            if (y == 32) row = n;
+        }
+        return row;
+    }
+    int Late(bool on) { for (int i = 0; i < 40; ++i) { Draw(on, 0.05); Sleep(3); } return Width(on, 0.05, true); }
+};
+static void test_round_things_drawn_round() {
+    for (bool skin : {false, true}) {
+        RoundScene s(Barrel(6, 30, 80, true), skin);
+        const int off = s.Late(false), offAll = s.all;
+        int last = off, jump = 0;
+        for (int i = 0; i < 40; ++i) { const int w = s.Width(true, 1.0 / 40); jump = (std::max)(jump, abs(w - last)); last = w; }
+        const int on = s.Late(true), onAll = s.all, holes = s.holes;
+        printf("  %s: %d pixels wide, %d when round, by %d at once; %d and %d in all, %d holes\n", skin ? "skinned" : "object", off, on, jump, offAll, onAll, holes);
+        CHECK(on >= off + 3 && jump <= 2 && onAll > offAll && holes == 0);
+        CHECK(s.Late(false) == off && s.all == offAll);
+    }
+}
+static void test_box_stays_and_a_new_mesh_has_no_old_curves() {
+    RoundScene s(Barrel(6, 30, 80, true), false);
+    CHECK(s.Late(true) > 0);
+    RoundM b = Box(50);
+    for (MeshVertex& v : b.v) { v.pos[0] -= 25; v.pos[2] -= 25; }
+    PutRound(0x8501, 6500, b, false);     // at the same address
+    const int first = s.Width(true, 1.0 / 60, true), firstAll = s.all;
+    CHECK(s.Late(true) == first && s.all == firstAll && s.Late(false) == first && s.all == firstAll);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
     if (argc == 3 && strcmp(argv[1], "sky") == 0) return SkySheet(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "only") == 0) g_only = argv[2];
     RUN(test_hd_file_round_trip);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
@@ -3515,6 +3653,9 @@ int main(int argc, char** argv) {
     RUN(test_hd_unusable_texture_keeps_original);
     RUN(test_hd_fading_object_stays_detailed);
     RUN(test_hd_rays_meet_original);
+    RUN(test_round_shape_of_a_barrel);
+    RUN(test_round_things_drawn_round);
+    RUN(test_box_stays_and_a_new_mesh_has_no_old_curves);
     RUN(test_big_texture_comes_and_goes);
     RUN(test_big_texture_address_reused);
     RUN(test_big_texture_broken_or_no_room);
