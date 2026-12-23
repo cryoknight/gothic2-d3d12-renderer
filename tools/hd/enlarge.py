@@ -7,7 +7,7 @@ from pack import CUT, OUT, TEXTURE, name64, packed, write
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.normpath(os.path.join(HERE, '..', '..', 'build', 'tools'))
-MAKE = '2'                                                  # raise it when the results change: everything is made again
+MAKE = '3'                                                  # raise it when the results change: everything is made again
 PAD = 16                                                    # texels of the other side around the picture, so that it still tiles
 BC5, BC7 = 4, 5                                             # g2ipc.h
 # menus, fonts, maps, sky, water, light effects: not surfaces, or drawn from pictures of their own
@@ -130,7 +130,9 @@ def finish(name, folder, k):
         w, h, _, b = undds(os.path.join(folder, n + '.dds'))
         a = np.frombuffer(b, np.uint8, w * h * 4).reshape(h, w, 4)[PAD * 4:-PAD * 4, PAD * 4:-PAD * 4, :3].astype(float)
         return a if k == 4 else down(a, 2)
-    c = true_colour(big(name), filled(t), k)
+    b = big(name)
+    if filled(t).mean() > 40 and b.mean() < .5 * filled(t).mean(): raise ValueError('%s: the enlarged picture has another brightness: %.0f, not %.0f' % (name, b.mean(), filled(t).mean()))
+    c = true_colour(b, filled(t), k)
     al = np.full(c.shape[:2] + (1,), 255.0)
     if t[..., 3].min() < 250:
         al = true_colour(big(name + '#A')[..., :1], t[..., 3:], k)
@@ -178,7 +180,8 @@ def batch(ex, names, sizes, out, work):
     for s in ('in', 'big', 'dds/c', 'dds/r'): os.makedirs(os.path.join(d, s))
     list(ex.map(prepare, names, [os.path.join(d, 'in')] * len(names)))
     run(esrgan, '-i', os.path.join(d, 'in'), '-o', os.path.join(d, 'big'), '-n', 'realesrgan-x4plus', '-s', '4', '-m', os.path.join(os.path.dirname(esrgan), 'models'))
-    convert(texconv, 'R8G8B8A8_UNORM', os.path.join(d, 'big'), os.path.join(d, 'dds'), '*.png')
+    convert(texconv, 'R8G8B8A8_UNORM_SRGB', os.path.join(d, 'big'), os.path.join(d, 'dds'), '*.png')
+    # _SRGB: the values as they stand in the picture; without it they are made linear, and darker
     list(ex.map(finish, names, [os.path.join(d, 'dds')] * len(names), [sizes[n][2] for n in names]))
     convert(texconv, 'BC7_UNORM', os.path.join(d, 'dds', 'c'), os.path.join(d, 'dds', 'c', 'out'), '*.dds')
     convert(texconv, 'BC5_UNORM', os.path.join(d, 'dds', 'r'), os.path.join(d, 'dds', 'r', 'out'), '*.dds')
