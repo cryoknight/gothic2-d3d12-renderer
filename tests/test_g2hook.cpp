@@ -3330,6 +3330,22 @@ static void test_flame_without_light_gets_one() {
     ProbeOnDispose(kW1);
     RayVobsSetClassReader(nullptr);
 }
+static void test_flame_fades_with_distance() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame edge("FIRE.TGA", 9900), mid("FIRE.TGA", 8300), near0("FIRE.TGA", 5000);
+    for (FakeFlame* f : {&edge, &mid, &near0}) RayVobAdded(kW1, f->vob.b);
+    VobInstance none[1];
+    WorldLight l[8];
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(l, 8, cam); }
+    CHECK(n == 3 && l[0].pos[0] == 5000 && l[0].color[0] == 1);           // the nearest first
+    CHECK(l[1].color[0] > 0.3f && l[1].color[0] < 0.7f && l[2].color[0] < 0.02f);
+    n = RayFlames(l, 2, cam);                        // too many: the last one taken is on its way out
+    CHECK(n == 2 && l[0].color[0] == 1 && l[1].pos[0] == 8300 && l[1].color[0] < 0.5f);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
 static void test_vegetation_stream_switch() {
     SentMesh sm;
     float view[16];
@@ -3877,6 +3893,7 @@ int main() {
     RUN(test_models_behind_the_camera_keep_their_shadow);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
+    RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);

@@ -1633,6 +1633,52 @@ static void test_glass_is_dark_in_a_dark_room() {
     printf("  glass: as baked %08X, no light %08X, lamp %08X\n", c[0], c[1], c[2]);
     CHECK(Ch(c[1], 0) < 50 && Ch(c[2], 0) > Ch(c[1], 0) + 40);     // 45: the least light there is anywhere
 }
+static void test_no_memory_for_the_light_is_told_to_the_game() {   // or it would send the lamps on top of the baked light
+    if (!g2r::RtAvailable()) return;
+    auto w = WallWorld(4371, 0xFF404040);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(64, 64, 4371);
+    p.rays = 2;
+    CHECK(g2r::RenderFrame(p) && g2r::RaysReady());
+    g2r::RefuseRayTargets(true);
+    p.renderScale = 0.5f;
+    CHECK(g2r::RenderFrame(p) && !g2r::RaysReady());
+    g2r::RefuseRayTargets(false);
+    p.renderScale = 1;
+    CHECK(g2r::RenderFrame(p) && g2r::RaysReady());
+}
+static void test_bark_in_the_wind_does_not_shade_itself() {   // the rays know the tree only as it stands without wind
+    if (!g2r::RtAvailable()) return;
+    auto w = MakeWorld(4372, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0xA031, 4372, 0);
+    VobInstance in = InstanceAt(0xA031, 80, 0);
+    in.wind = 0.3f;
+    FramePacket p = VobPacket(4372, 1);
+    p.sky = SkyAt(12);
+    const float sun[3] = {0, 0.5f, -0.866f};
+    memcpy(p.sky.sunDir, sun, 12);
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < 30; ++i) {
+        g2r::SetClock(20 + i * 0.4);
+        const float l = Bright(LightAt(p, &in, nullptr, 0, {{32, 22}}, 2)[0]);
+        lo = fminf(lo, l); hi = fmaxf(hi, l);
+    }
+    g2r::SetClock(-1);
+    printf("  darkest %.3f, brightest %.3f\n", lo, hi);
+    CHECK(hi > 0.5f && lo > 0.8f * hi);
+}
+static void test_teleport_into_a_closed_room_brings_no_daylight() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(4373, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = RoomPacket(4373, true), far0 = p;
+    far0.view[14] = 90000;                           // 900 m behind the room
+    LightAt(far0, nullptr, nullptr, 0, {{32, 60}}, 40);
+    const float first = Bright(LightAt(p, nullptr, nullptr, 0, {{32, 60}}, 1)[0]);
+    printf("  first frame in the room: %.5f\n", first);
+    CHECK(first < 0.004f);
+}
 static void test_ray_passes_through_a_hole() {
     if (!g2r::RtAvailable()) return;
     g2r::WantRays(true);
@@ -2672,6 +2718,9 @@ int main(int argc, char** argv) {
     RUN(test_skinned_motion_uses_last_bones);
     RUN(test_ray_hits_level_object_and_character);
     RUN(test_glass_is_dark_in_a_dark_room);
+    RUN(test_no_memory_for_the_light_is_told_to_the_game);
+    RUN(test_bark_in_the_wind_does_not_shade_itself);
+    RUN(test_teleport_into_a_closed_room_brings_no_daylight);
     RUN(test_ray_passes_through_a_hole);
     RUN(test_gbuffer_holds_texture_and_normal);
     RUN(test_gbuffer_marks_grass);

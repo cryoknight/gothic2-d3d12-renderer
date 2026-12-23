@@ -306,8 +306,8 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
                SUCCEEDED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out->ReleaseAndGetAddressOf())));
     };
     if (!root(7, 2, &g_root)) return false;
-    const bool rays = RtAvailable();
-    if (rays) { RtDrawParams(rp + 7); if (!root(7 + kRtDrawParams, 3, &g_rayRoot)) return false; }
+    bool rays = RtAvailable();
+    if (rays) { RtDrawParams(rp + 7); if (!root(7 + kRtDrawParams, 3, &g_rayRoot)) { RtRefuse("no root signature for water"); rays = false; } }
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
     q.pRootSignature = g_root.Get();
@@ -342,7 +342,7 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
         g.pRootSignature = g_rayRoot.Get();
         g.VS = {g_waterRVS, sizeof(g_waterRVS)}; g.HS = {g_waterRHS, sizeof(g_waterRHS)};
         g.DS = {g_waterRDS, sizeof(g_waterRDS)}; g.PS = {g_waterRPS, sizeof(g_waterRPS)};
-        if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_rayPso)))) return false;
+        if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_rayPso)))) { RtRefuse("water shaders refused"); rays = false; }
     }
     q.InputLayout = {};
     q.HS = q.DS = {};
@@ -358,7 +358,7 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     if (rays) {
         q.pRootSignature = g_rayRoot.Get();
         q.VS = {g_sprayRVS, sizeof(g_sprayRVS)}; q.PS = {g_sprayRPS, sizeof(g_sprayRPS)};
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_raySprayPso)))) return false;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_raySprayPso)))) RtRefuse("spray shaders refused");
     }
     g_frameBuf = Upload(kSlotStride * kFrames);
     return g_frameBuf && SUCCEEDED(g_frameBuf->Map(0, nullptr, (void**)&g_frameCpu));

@@ -52,6 +52,8 @@ bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive);
 bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3], bool smooth = false);   // smooth: as the picture uses it
 // Tests, with ray tracing: the texture colour and flags of the solid thing at a pixel, and its world normal.
 bool ReadBackGBuffer(uint32_t x, uint32_t y, uint32_t* albedo, float normal[3]);
+bool RaysReady();                     // the light can be ray-traced: the card can, and there was memory for it
+void RefuseRayTargets(bool on);       // tests: as if there were no memory for the light from the next size change on
 void WantMotion(bool on);             // the motion picture is only made when somebody reads it
 void SetJitter(float x, float y);     // of the next frames, in render pixels
 void SetClock(double seconds);        // of wind and waves; negative: the real one

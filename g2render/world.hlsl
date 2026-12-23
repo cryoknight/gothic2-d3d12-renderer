@@ -52,6 +52,7 @@ struct VOut {
 #ifdef GBUFFER
     float3 tint : TINT;           // of the texture (grass)
     nointerpolation uint kind : KIND;
+    float bent : BENT;            // how far the wind has moved it
 #endif
 };
 
@@ -118,6 +119,7 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     o.light = 0;
     o.tint = lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
     o.kind = KIND_GRASS;
+    o.bent = 0;                   // grass is not in the ray scene
 #endif
     return o;
 }
@@ -143,6 +145,7 @@ VOut VSMain(VIn i) {
     if (i.col.a != 0) o.light = 0;   // the rays light it; a constant light shines by itself
     o.tint = i.col.a != 0 ? 1 : 0;
     o.kind = alphaTest ? KIND_LEAF : KIND_SOLID;
+    o.bent = length(p.xyz - i.pos);
 #endif
     return o;
 }
@@ -151,7 +154,7 @@ POut PSMain(VOut i) {
     float4 t = tex.SampleBias(texSampler, i.uv, alphaTest ? cutoutBias : mipBias);
     if (alphaTest != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
 #ifdef GBUFFER
-    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip));
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), i.bent);
 #else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)

@@ -36,7 +36,7 @@ RWTexture2D<float4> outLight : register(u0, space1);
 #define KIND_LEAF 1
 #define KIND_GRASS 2
 #define KIND_CHARACTER 3
-struct Surface { float3 pos, n; float z; uint kind; bool room; float shine; bool any; };
+struct Surface { float3 pos, n; float z; uint kind; bool room; float shine; bool any; float bent; };   // bent: gbuffer.hlsli
 
 float3 RayDir(float2 px) {
     const float2 ndc = (px - viewport.xy) / viewport.zw * float2(2, -2) + float2(-1, 1) - jitterNdc;
@@ -49,7 +49,9 @@ Surface Load(uint2 px) {
     s.any = true;
     s.z = depthToZ.y / (d - depthToZ.x);
     s.pos = cam + RayDir(px + 0.5) * s.z;
-    s.n = normalize(gNormal[px].xyz * 2 - 1);
+    const float4 n = gNormal[px];
+    s.n = normalize(n.xyz * 2 - 1);
+    s.bent = n.a > 0.8 ? 100 : n.a > 0.5 ? 30 : n.a > 0.2 ? 10 : 0;
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
     s.kind = f & 3; s.room = (f & 4) != 0; s.shine = (f >> 3) / 31.0;
     return s;
@@ -74,11 +76,11 @@ float Takes(float3 n, uint kind, float3 l) {
     if (kind == KIND_GRASS) return max(0.25 + 0.75 * d, 0);
     return max(d, 0);
 }
-// Where a ray from the surface starts. Trees are still in the ray scene and sway in the picture: leaves need more room.
+// Where a ray from the surface starts. Trees stand still in the ray scene and sway in the picture: from outside their still self.
 float3 Leave(Surface s, float3 l) {
     const float b = 1.0 + 0.0015 * s.z;
-    if (s.kind == KIND_LEAF) return s.pos + l * (12 + b);
-    return s.pos + s.n * (s.kind == KIND_CHARACTER ? 1.5 + b : b) + l * 0.5 * b;
+    if (s.kind == KIND_LEAF) return s.pos + l * (max(12, s.bent) + b);
+    return s.pos + s.n * (s.kind == KIND_CHARACTER ? 1.5 + b : s.bent + b) + l * 0.5 * b;
 }
 bool Blocked(float3 from, float3 dir, float dist, uint mask) {
     if (dist <= 0) return false;

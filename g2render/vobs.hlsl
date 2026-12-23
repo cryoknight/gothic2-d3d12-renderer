@@ -46,6 +46,7 @@ struct VOut {
     float3 nrm : TEXCOORD4;
     float3 back : COLOR1;       // the light on the other side, for leaf cards
     float4 prevClip : PREVCLIP; // Phase 2
+    float bent : BENT;          // how far the wind has moved it
 };
 #ifdef GBUFFER
 #include "gbuffer.hlsli"
@@ -70,6 +71,7 @@ VOut VSMain(VIn i) {
         was.xyz += WindOffset(i.pos, wind.x, wind.y, wind.z, float3(prevWorld[3][0], prevWorld[3][1], prevWorld[3][2]), prevTime);
         n = WindNormal(n, i.pos, wind.x, wind.y, wind.z, vp, wind.w);
     }
+    o.bent = length(wp.xyz - mul(float4(i.pos, 1), world).xyz);
     o.light = ClassicLight(wp.xyz, n);
     o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
@@ -85,7 +87,7 @@ POut PSMain(VOut i) {
     const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
 #ifdef GBUFFER
-    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip));
+    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), i.bent);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));

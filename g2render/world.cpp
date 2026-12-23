@@ -356,7 +356,7 @@ bool Setup() {
         const D3D12_ROOT_SIGNATURE_DESC ray = {9 + kRtDrawParams, params, 3, samp, rs.Flags};
         blob.Reset();
         if (FAILED(D3D12SerializeRootSignature(&ray, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-            FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_rayRoot)))) { RLog("root signature for rays failed"); return false; }
+            FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_rayRoot)))) RtRefuse("no root signature for see-through things");
     }
     D3D12_INPUT_ELEMENT_DESC il[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -417,14 +417,15 @@ bool Setup() {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.BlendState.IndependentBlendEnable = TRUE;
         for (int i = 0; i < 3; ++i) q.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
-        auto lit = [&](int i) {
-            if (!g_rayRoot) return true;
+        auto lit = [&](int i) {   // without them there is no ray-traced light
+            if (!g_rayRoot) return;
             D3D12_GRAPHICS_PIPELINE_STATE_DESC g = q;
             g.pRootSignature = g_rayRoot.Get();
             g.VS = {g_vobRVS, sizeof(g_vobRVS)}; g.PS = {g_vobRPS, sizeof(g_vobRPS)};
-            return SUCCEEDED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_vobRayPso[i])));
+            if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_vobRayPso[i])))) RtRefuse("shaders for see-through things refused");
         };
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso))) || !lit(0)) { RLog("vob depth PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso)))) { RLog("vob depth PSO failed"); return false; }
+        lit(0);
         auto& rt = q.BlendState.RenderTarget[0];
         rt.BlendEnable = TRUE;
         rt.SrcBlend = D3D12_BLEND_SRC_ALPHA; rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D12_BLEND_OP_ADD;
@@ -432,13 +433,16 @@ bool Setup() {
         rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the engine: D3DCULL_CW
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso))) || !lit(3)) { RLog("vob glass PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso)))) { RLog("vob glass PSO failed"); return false; }
+        lit(3);
         q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso))) || !lit(1)) { RLog("vob fade PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
+        lit(1);
         q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso))) || !lit(2)) { RLog("vob faint PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso)))) { RLog("vob faint PSO failed"); return false; }
+        lit(2);
     }
     {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
@@ -605,7 +609,7 @@ bool Setup() {
     D3D12_TEXTURE_COPY_LOCATION src = {up.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, dst = {g_white.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     src.PlacedFootprint.Footprint = {DXGI_FORMAT_B8G8R8A8_UNORM, 1, 1, 1, 256};
     g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    Barrier(g_white.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(g_white.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     Submit();
     WaitIdle();
     dev->CreateShaderResourceView(g_white.Get(), nullptr, SrvCpu(0));
@@ -721,7 +725,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
         t.SubresourceIndex = l;
         g_cl->CopyTextureRegion(&t, 0, 0, 0, &s, nullptr);
     }
-    Barrier(res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(res.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);   // the rays read them from other shaders
     keep.push_back(up);
     auto it = g_tex.find(r.id);
     UINT slot;
@@ -740,6 +744,9 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 }
 }  // namespace
 
+static bool g_refuseRays = false;
+void RefuseRayTargets(bool on) { g_refuseRays = on; }
+bool RaysReady() { return RtAvailable() && (!g_rw || g_gAlbedo); }
 // Everything the scene is drawn into, at the render size; the shared targets keep the output size.
 static bool SizeTargets(uint32_t w, uint32_t h) {
     if (g_scene && w == g_rw && h == g_rh) return true;
@@ -771,7 +778,7 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_solidMotion.Get(), nullptr, Rtv(6));
     Device()->CreateRenderTargetView(g_reactive.Get(), nullptr, Rtv(7));
     Device()->CreateRenderTargetView(g_motionRT.Get(), nullptr, Rtv(8));
-    if (g_psoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
+    if (!g_refuseRays && g_psoG && g_clutterPsoG && g_vobPsoG && g_rigidPsoG && g_skinPsoG && RtSetup(g_srvHeap.Get(), kSrvSlots) && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
         Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
         Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
         if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get())) g_gAlbedo.Reset();

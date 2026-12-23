@@ -239,6 +239,7 @@ bool BuildObject(Blas& b) {
 bool Fail(const char* what) { RLog("rays: %s - the light stays as it was", what); g_failed = true; g_ready = 0; return false; }
 }  // namespace
 
+void RtRefuse(const char* why) { Fail(why); }
 bool RtAvailable() {
     if (g_can < 0) {
         if (!Device()) return false;

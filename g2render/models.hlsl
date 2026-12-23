@@ -40,6 +40,7 @@ struct VOut {
     float3 nrm : TEXCOORD4;
     float3 back : COLOR1;       // the light on the other side, for leaf cards
     float4 prevClip : PREVCLIP; // Phase 2
+    float bent : BENT;          // vobs.hlsl's
 };
 
 float3 NodeOf(uint first, uint n, float3 p, float w) {
@@ -61,6 +62,7 @@ VOut Finish(float3 mp, float3 mn, float2 uv, float3 was) {
     o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
     o.prevClip = mul(mul(float4(was * s, 1), prevWorld), prevViewProj);
+    o.bent = 0;
     o.uv = uv;
     o.viewZ = dot(wp, viewZ);
     o.toEye = camera.xyz - wp.xyz;

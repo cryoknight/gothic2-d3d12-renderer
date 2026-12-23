@@ -29,6 +29,7 @@ struct RtDeform {                     // a mesh the graphics card moves into mod
     std::vector<RtPart> parts;
 };
 
+void RtRefuse(const char* why);       // something they need could not be made: no rays until the next start
 bool RtAvailable();                   // the card and the driver can trace rays from a compute shader
 // heap: shader-visible, its first texSlots descriptors are world.cpp's, the kRtSlots after them this file's.
 constexpr uint32_t kRtSlots = 8192;

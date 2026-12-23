@@ -140,7 +140,7 @@ bool EffectsSetup(DXGI_FORMAT scene) {
     if (RtAvailable()) {
         const D3D12_STATIC_SAMPLER_DESC both[2] = {wrap, RtDrawSampler()};
         RtDrawParams(rp + 3);
-        if (!Root({3 + kRtDrawParams, rp, 2, both, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT}, &g_rayRoot)) return false;
+        if (!Root({3 + kRtDrawParams, rp, 2, both, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT}, &g_rayRoot)) RtRefuse("no root signature for effects");
     }
     rp[0].Constants.Num32BitValues = 4;
     if (!Root({2, rp, 1, &clamp, D3D12_ROOT_SIGNATURE_FLAG_NONE}, &g_glowRoot)) return false;

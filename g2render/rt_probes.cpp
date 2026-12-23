@@ -21,6 +21,8 @@ ComPtr<ID3D12PipelineState> g_trace, g_fold, g_sight;
 ComPtr<ID3D12Resource> g_pic[3];        // rays, light, sight
 struct Grid { int first[3]; bool ready; } g_grid[kGrids] = {};
 uint32_t g_count = 0;
+float g_from[3];                        // where the camera was; farther than a jump of kJump away nothing near is known
+constexpr float kJump = 1500;
 
 bool Make(int i, uint32_t w, uint32_t h) {
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
@@ -95,6 +97,9 @@ void ProbesReset() { g_trace.Reset(); g_fold.Reset(); g_sight.Reset(); for (auto
 void ProbesNewLevel() { for (Grid& g : g_grid) g.ready = false; g_count = 0; }
 
 void ProbesUpdate(ID3D12GraphicsCommandList* cl, RtConstants* c, PutConstants constants, uint32_t quality) {
+    float moved = 0;
+    for (int k = 0; k < 3; ++k) { moved += (c->cam[k] - g_from[k]) * (c->cam[k] - g_from[k]); g_from[k] = c->cam[k]; }
+    if (moved > kJump * kJump) ProbesNewLevel();
     for (uint32_t l = 0; l < kGrids; ++l) {
         c->probeStep[l] = kStep[l];
         for (int k = 0; k < 3; ++k) c->probeNow[l][k] = g_grid[l].first[k];

@@ -1,5 +1,7 @@
 #include "ray_vobs.h"
+#include <algorithm>
 #include <ctype.h>
+#include <math.h>
 #include <string.h>
 #include <unordered_map>
 #include <vector>
@@ -118,12 +120,23 @@ uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
 }
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]) {
     World* w = Level();
-    uint32_t n = 0;
+    static std::vector<std::pair<float, WorldLight>> found;
+    found.clear();
     float at[16];
     if (w)
         for (const Item& i : w->items) {
-            if (!i.close || i.kind != Kind::Flame || n == max || !Place(i.vob, at) || !Within(at + 12, cam, kRayVobReach)) continue;
-            out[n++] = {{at[12], at[13] + 15, at[14]}, 500, {1.0f, 0.62f, 0.30f}, (uint32_t)(uintptr_t)i.vob | 1};
+            if (!i.close || i.kind != Kind::Flame || !Place(i.vob, at) || !Within(at + 12, cam, kRayVobReach)) continue;
+            const float x = at[12] - cam[0], y = at[13] - cam[1], z = at[14] - cam[2];
+            found.push_back({sqrtf(x * x + y * y + z * z), {{at[12], at[13] + 15, at[14]}, 500, {1.0f, 0.62f, 0.30f}, (uint32_t)(uintptr_t)i.vob | 1}});
         }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second.id < b.second.id; });
+    // As the lamps (DynLightsCommit): gone by the reach, or by the first one there is no room for
+    const float reach = found.size() > max ? found[max].first : kRayVobReach;
+    const uint32_t n = (uint32_t)std::min<size_t>(found.size(), max);
+    for (uint32_t i = 0; i < n; ++i) {
+        out[i] = found[i].second;
+        const float t = std::max(0.0f, std::min(1.0f, reach > 0 ? found[i].first * 3 / reach - 2 : 1.0f));
+        for (float& c : out[i].color) c *= 1 - t * t * (3 - 2 * t);
+    }
     return n;
 }
