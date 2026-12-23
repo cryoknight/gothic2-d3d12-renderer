@@ -154,6 +154,7 @@ void TextureFeedFlushTo(uint8_t* region) {
             continue;
         }
         r.id = (uint32_t)t.id;
+        if (!(t.id & 1)) ReadObjectName((const void*)t.id, r.name);   // odd: only a surface is known (effects)
         r.bytes = (uint32_t)g_bytes.size();
         const uint64_t hash = Hash(r, g_bytes);
         if (t.sends && hash == t.hash) {   // same pixels as g2render already has

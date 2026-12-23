@@ -149,6 +149,7 @@ static bool BuildStaticRecord(const void* visual, uint32_t kind, uint32_t worldS
     *r = {};
     r->meshId = (uint32_t)(uintptr_t)visual;
     r->worldSeq = worldSeq;
+    if (kind == MESH_STATIC) ReadObjectName(visual, r->name);
     r->vtxCount = (uint32_t)verts.size();
     r->idxCount = (uint32_t)idx.size();
     r->subCount = (uint32_t)subs.size();

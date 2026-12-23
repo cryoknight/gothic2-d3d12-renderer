@@ -97,6 +97,13 @@ bool ReadZString(const void* zs, char* buf, size_t cap) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { buf[0] = 0; return false; }
 }
 
+void ReadObjectName(const void* object, char (&out)[64]) {
+    out[0] = 0;
+    if (!object || !ReadZString((const uint8_t*)object + Obj_Name, out, sizeof(out))) return;
+    if (char* dot = strrchr(out, '.')) *dot = 0;
+    for (char* c = out; *c; ++c) if (*c >= 'a' && *c <= 'z') *c -= 32;
+}
+
 uint32_t DumpWorld(const void* tree, const wchar_t* path) {
     uintptr_t list = 0;
     int n = 0;

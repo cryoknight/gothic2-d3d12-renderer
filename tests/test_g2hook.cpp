@@ -2176,7 +2176,7 @@ static void test_texture_ring_full_defers() {
     alignas(4) uint8_t tex[0x100] = {};
     FakeSurf s = {{5, 6, 7, 8}};
     FakePolyWorld::put<void*>(tex, 0xD4, &s);
-    std::vector<uint8_t> region(sizeof(TexRingHeader) + 64);   // room for one 48-byte record
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 160);   // room for one 112-byte record
     G2TexRingInit(region.data(), region.size());
     TextureFeedReset();
     TextureFeedSetReader(&FakeReader);
@@ -3117,6 +3117,47 @@ static void test_mesh_sent_once_per_world() {
     CHECK(recs.size() == 1 && recs[0].worldSeq == 3);
 }
 
+// Phase 4B: g2render finds detailed files by these names
+static void PutName(uint8_t* object, const char* name) {   // zCObject::objectName at +0x10: text at +8, length at +12
+    FakePolyWorld::put<const char*>(object, 0x18, name);
+    FakePolyWorld::put<uint32_t>(object, 0x1C, (uint32_t)strlen(name));
+}
+static void test_mesh_record_has_name() {
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    PutName(m.proto, "nw_nature_tanne_100p.3DS");
+    MeshRecord r;
+    std::vector<uint8_t> pay;
+    std::vector<uint32_t> tex;
+    CHECK(BuildMeshRecord(m.proto, 1, &r, &pay, &tex) && !strcmp(r.name, "NW_NATURE_TANNE_100P"));
+}
+static void test_long_name_is_cut() {
+    alignas(4) uint8_t object[0x40] = {};
+    const std::string s(80, 'a');
+    PutName(object, s.c_str());
+    char out[64];
+    ReadObjectName(object, out);
+    CHECK(strlen(out) == 63 && out[0] == 'A');
+    ReadObjectName(nullptr, out);
+    CHECK(!out[0]);
+}
+static void test_texture_record_has_name() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    PutName(tex, "NW_NATURE_BARK_02.TGA");
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    auto recs = ReadRing(region.data());
+    CHECK(recs.size() == 1 && !strcmp(recs[0].first.name, "NW_NATURE_BARK_02"));
+    TextureFeedReset();
+}
+
 static void test_mesh_id_reused_after_world_change_resends() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
@@ -3156,7 +3197,7 @@ static void test_vanilla_collects_no_meshes() {
     TextureFeedReset();
 }
 static void test_mesh_waits_for_ring_room() {
-    std::vector<uint8_t> region(sizeof(TexRingHeader) + 256);   // room for one 32+184-byte record
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 320);   // room for one 96+184-byte record
     G2TexRingInit(region.data(), region.size());
     FakeProgMesh a, b;
     FakeMat mat("ROCK", 0, 0);
@@ -4042,6 +4083,9 @@ int main() {
     RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
+    RUN(test_mesh_record_has_name);
+    RUN(test_long_name_is_cut);
+    RUN(test_texture_record_has_name);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
     RUN(test_vanilla_sends_no_textures_and_forgets_no_change);

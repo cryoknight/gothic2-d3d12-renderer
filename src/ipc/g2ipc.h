@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 22u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 23u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -182,6 +182,7 @@ struct TexRecord {
     uint32_t fmt;                 // G2TexFmt; levels packed tightly, largest first (BC: 4x4 blocks)
     uint32_t bytes;               // payload size
     uint32_t pad[2];
+    char name[64];                // the texture's, as MeshRecord::name
 };
 
 // ---- mesh ring (static-mesh vob visuals, Phase 1C). Same rules as the texture ring; a record with meshId 0 means
@@ -193,6 +194,7 @@ struct MeshRecord {
     uint32_t bytes;               // payload size
     uint32_t kind;                // MeshKind
     uint32_t pad;
+    char name[64];                // the visual's, upper case without extension; empty: unknown (Phase 4B)
 };
 // MESH_STATIC: MeshVertex[]; MESH_SKINNED: SkinVertex[] (zCMeshSoftSkin); MESH_MORPH_BASE: MeshVertex[] whose positions
 // are replaced per frame (zCMorphMesh head). Then indices and MeshSub[] as for static meshes.
@@ -320,7 +322,7 @@ inline uint64_t G2ModelSlotBytes() {
 }
 static_assert(sizeof(VobLight) == 56, "layout differs between builds");
 static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56 + 16, "layout differs between builds");
-static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
+static_assert(sizeof(MeshRecord) == 96, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 24, "layout differs between builds");
@@ -329,7 +331,7 @@ static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
 static_assert(sizeof(WorldHeader) == 128, "layout differs between builds");
 static_assert(sizeof(WaterVertex) == 24, "layout differs between builds");
 static_assert(sizeof(WaterBody) == 64, "layout differs between builds");
-static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
+static_assert(sizeof(TexRecord) == 96, "layout differs between builds");
 
 inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }
