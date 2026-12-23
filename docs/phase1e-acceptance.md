@@ -11,7 +11,7 @@ harbour town, the monastery and a waterfall. The user checked trees, weapons, in
 | Far rooms | textured, and dark instead of white or sky-coloured |
 | Graphics card | 2.6 ms average, 8.8 ms at most, about 300 MB of video memory |
 
-Not checked in these sessions: inventory, chest and trade screens after the see-through change, a level change, a
+Not checked in these sessions: inventory, chest and trade screens after the see-through change, a
 fight, and long play. They are on the list for the user's final pass.
 
 Known limits: glass on held items and in inventory previews is still drawn by the game; sky, particles and water
@@ -19,3 +19,5 @@ belong to stages 1G, 1H and 1F.
 
 Lesson: the engine holds its texture flag (0x9FC9F8) during `Flip`. Engine texture code called from Present waits for
 itself forever.
+
+After the final review (2026-12-22): five loads across two worlds in one unattended session, normal; the review's six findings are fixed, each with a test.
