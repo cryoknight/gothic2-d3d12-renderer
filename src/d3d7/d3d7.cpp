@@ -3,6 +3,7 @@
 #include "../crash_log.h"
 #include "draw_origin.h"
 #include "world_frame.h"
+#include "world_extract.h"
 #include "world_light.h"
 #include "vob_probe.h"
 #include "probe1e.h"
@@ -623,6 +624,17 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.fvf = fvf;
         wd.inBsp = true;
         if (WorldFrameOnDraw(wd)) return D3D_OK;
+    }
+    if (WorldFrameEnabled() && fvf == 0x252 && CurrentDrawPhase() == DrawPhase::Flush && rs[D3DRENDERSTATE_ALPHABLENDENABLE] && !CurrentModel() && !CurrentStaticVisual()) {
+        WorldDrawInfo wd = {};   // Phase 1F: water
+        wd.fvf = fvf;
+        wd.blend = true;
+        wd.srcBlend = rs[D3DRENDERSTATE_SRCBLEND];
+        wd.dstBlend = rs[D3DRENDERSTATE_DESTBLEND];
+        wd.waterTex = WorldIsWaterSurface(tex[0]);
+        if (WorldFrameOnDraw(wd)) return D3D_OK;
+        static bool kept = false;
+        if (!kept && WorldFrameLastComposited() && !wd.waterTex && wd.srcBlend == 5) { kept = true; Log("world: late see-through polygons that are not water stay with the game"); }
     }
     if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
         // [World] Source=engine: the static world comes from g2render (composited at the first such draw)

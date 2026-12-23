@@ -34,6 +34,7 @@ struct WorldDrawInfo {
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
     uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
     uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
+    bool waterTex;       // late draws: stage 0 has a texture of the level's water (WorldIsWaterSurface)
 };
 
 // ops null: the real link. deadlineMs <= 0 turns the driver off.
@@ -74,6 +75,7 @@ uint32_t WorldFrameComposites();
 bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
 void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)

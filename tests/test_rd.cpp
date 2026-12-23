@@ -1490,6 +1490,22 @@ static bool EffectShown(uint32_t* sent) {   // one frame with one untextured eff
     WorldFrameOnPresent();
     return drop;
 }
+static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room is drawn first, its fog black; then what is outside
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldDrawInfo open = WorldDraw(), room = WorldDraw(0x242);
+    open.fog = {1, 0x0042538B, 2462, 8205};
+    room.fog = {1, 0, 2462, 8205};
+    auto frame = [&](const WorldDrawInfo& a, const WorldDrawInfo& b) -> const FramePacket& {
+        WorldFrameBspBegin(); WorldFrameOnDraw(a); WorldFrameOnDraw(b); WorldFrameBspEnd(); WorldFrameOnPresent();
+        return g_fp[g_fc.frameSeq % 3];
+    };
+    CHECK(frame(open, open).fog.color == 0x0042538B && frame(open, open).darkRooms == 0);
+    const FramePacket& in = frame(room, open);
+    CHECK(in.fog.color == 0x0042538B && in.fog.start == 2462 && in.darkRooms == 1);
+    g_fc.worldSeq = 12; g_reportWorld = 12;        // a level without open air
+    CHECK(frame(room, room).fog.color == 0);
+}
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
     WorldFrameInstall(&kFakeEffectOps, 20);
@@ -1500,14 +1516,33 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     CHECK(WorldFrameOnDraw(WorldDraw(0x252, true)));    // the detail and shine passes on top of it
     CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));
     WorldFrameBspEnd();
-    CHECK(!WorldFrameOnDraw(WorldDraw(0x252, true)));   // water, after the level: still the game's
+    WorldDrawInfo late = WorldDraw(0x252, true);        // water, after the level
+    late.inBsp = false; late.waterTex = true; late.srcBlend = 5; late.dstBlend = 6;
+    CHECK(!WorldFrameOnDraw(late));                     // [Water] Source=stream: the game's
+    WorldFrameSetWater(true);
+    CHECK(WorldFrameOnDraw(late));
+    WorldDrawInfo shine = late;                         // its detail and shine passes have other textures
+    shine.waterTex = false; shine.srcBlend = 9; shine.dstBlend = 3;
+    CHECK(WorldFrameOnDraw(shine));
+    shine.srcBlend = 5; shine.dstBlend = 2;
+    CHECK(WorldFrameOnDraw(shine));
+    WorldDrawInfo pane = late;                          // a shining glass pane of the level: g2render does not draw it
+    pane.waterTex = false;
+    CHECK(!WorldFrameOnDraw(pane));
+    CHECK(!WorldFrameOnDraw(shine));                    // nor its shine
+    CHECK(WorldFrameOnDraw(late) && WorldFrameOnDraw(shine));
+    late.blend = 0;
+    CHECK(!WorldFrameOnDraw(late));
+    late.blend = 1;
     WorldFrameOnPresent();
     WorldFrameForceStreamOnce();
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // the game draws this frame itself
     WorldFrameBspEnd();
+    CHECK(!WorldFrameOnDraw(late));
     WorldFrameOnPresent();
+    WorldFrameSetWater(false);
 }
 static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_effect_goes_out_with_the_next_packet() {
@@ -1647,6 +1682,7 @@ int main() {
     RUN(test_effect_corners_return_to_the_world);
     RUN(test_effect_colour_sources_and_states);
     RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
+    RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
     RUN(test_two_texture_level_polygons_go_with_the_level);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);

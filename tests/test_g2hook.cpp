@@ -1888,15 +1888,49 @@ static void test_only_water_materials_extracted() {
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(h.vtxCount == 3 && h.matCount == 1);                    // the world itself is unchanged
     CHECK(h.waterBodyCount == 1 && h.waterVtxCount == 4 && h.waterIdxCount == 6);
+    {
+        FakePolyWorld::put<uint32_t>(water.m, 0x7C, 2);
+        std::vector<uint8_t> waves(1 << 16);
+        WorldHeader wh = {};
+        CHECK(WorldExtract(mesh.Tree(), waves.data(), waves.size(), &wh) && Bodies(waves, wh)[0].waveAmp == 30.0f);
+    }
     const WaterBody& b = Bodies(blob, h)[0];
     CHECK(b.texId == (uint32_t)(uintptr_t)water.tex && b.firstIndex == 0 && b.indexCount == 6);
-    CHECK(b.level == 0 && b.waveAmp == 30.0f && b.kind == WATER_POND);   // 1 m across: a pond
+    CHECK(b.level == 0 && b.waveAmp == 0 && b.kind == WATER_POND);   // 1 m across: a pond, and it has no wave mode
     const WaterVertex* wv = (const WaterVertex*)(blob.data() + h.waterVtxOffset);
     const uint32_t* wi = (const uint32_t*)(blob.data() + h.waterIdxOffset);
     for (int i = 0; i < 6; ++i) CHECK(wi[i] < 4);
     CHECK(wv[2].pos[0] == 100 && wv[2].pos[2] == 100);
 }
 
+static void test_water_surface_known_once_published() {
+    FakeMat rock("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    int waterPixels = 0, rockPixels = 0;
+    FakePolyWorld::put<void*>((uint8_t*)water.tex, 0xD4, &waterPixels);
+    FakePolyWorld::put<void*>((uint8_t*)rock.tex, 0xD4, &rockPixels);
+    // the sea's texture is animated: frames linked at +0x58, back to the first
+    FakeMat frame1("", 2, 0), frame2("", 2, 0);   // only the first frame is marked as animated
+    int pixels1 = 0, pixels2 = 0;
+    FakePolyWorld::put<void*>((uint8_t*)frame1.tex, 0xD4, &pixels1);
+    FakePolyWorld::put<void*>((uint8_t*)frame2.tex, 0xD4, &pixels2);
+    FakeMesh mesh;
+    mesh.Add(rock, 3); mesh.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(!WorldIsWaterSurface(&waterPixels));
+    CHECK(WorldPublish(mesh.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(WorldIsWaterSurface(&waterPixels) && !WorldIsWaterSurface(&rockPixels) && !WorldIsWaterSurface(nullptr));
+    CHECK(!WorldIsWaterSurface(&pixels1));   // the frames are linked when the texture is loaded, often after the level
+    FakePolyWorld::put<uint32_t>((uint8_t*)water.tex, 0x88, 2);
+    FakePolyWorld::put<void*>((uint8_t*)water.tex, 0x58, frame1.tex);
+    FakePolyWorld::put<void*>((uint8_t*)frame1.tex, 0x58, frame2.tex);
+    FakePolyWorld::put<void*>((uint8_t*)frame2.tex, 0x58, water.tex);
+    CHECK(WorldIsWaterSurface(&pixels1) && WorldIsWaterSurface(&pixels2));
+    WorldForget();
+    CHECK(!WorldIsWaterSurface(&waterPixels));
+}
 static void test_water_bodies_split_by_connectivity() {
     FakeMat water("NW_WATER", 2, 0);
     WaterMat(water);
@@ -3435,6 +3469,7 @@ int main() {
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
+    RUN(test_water_surface_known_once_published);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);
     RUN(test_blob_too_small_fails_cleanly);

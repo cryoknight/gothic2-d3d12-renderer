@@ -19,7 +19,7 @@
 namespace {
 constexpr size_t Tree_PolyArray = 0x10, Tree_NumPolys = 0x24;
 constexpr size_t Obj_Name = 0x10, Mat_Texture = 0x34, Mat_Color = 0x38, Mat_Flags = 0x70, Mat_AlphaFunc = 0x74;
-constexpr size_t Tex_Flags = 0x88;
+constexpr size_t Tex_Flags = 0x88, Tex_NextFrame = 0x58;
 constexpr uint32_t TexFlag_HasAlpha = 0x1;
 
 uint32_t g_seq = 0;
@@ -132,7 +132,7 @@ void BuildWaterBodies(WaterBuild* w) {
         b.texId = ReadWorldMaterial(w->polys[m[0]].mat, &wm, &skip) ? wm.texId : 0;
         b.firstIndex = w->idx;
         b.flow[0] = mi.flow[0]; b.flow[1] = mi.flow[1];
-        b.waveSpeed = mi.waveSpeed; b.waveAmp = mi.waveMaxAmp; b.waveGrid = mi.waveGrid;
+        b.waveSpeed = mi.waveSpeed; b.waveAmp = mi.waveMode ? mi.waveMaxAmp : 0; b.waveGrid = mi.waveGrid;
         for (int k = 0; k < 3; ++k) { b.boundsMin[k] = 3e38f; b.boundsMax[k] = -3e38f; }
         double ySum = 0; uint32_t yN = 0;
         for (uint32_t i : m) {
@@ -409,6 +409,14 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
+static std::vector<uint32_t> g_waterTex;   // the published world's water textures (the first frame of an animated one)
+static uint32_t NextAniFrame(uint32_t tex, bool first) {   // 0: not animated (only the first frame says), no more, unreadable
+    __try {
+        const uint8_t* t = (const uint8_t*)(uintptr_t)tex;
+        return !first || (*(const uint32_t*)(t + Tex_Flags) & 2) ? *(const uint32_t*)(t + Tex_NextFrame) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int minPolys) {
     TreeKey k;
     k.tree = tree;
@@ -430,12 +438,31 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     for (uint32_t i = 0; i < h.matCount; ++i) if (mats[i].texId) TextureFeedTrack(mats[i].texId);
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
     const WaterBody* bodies = (const WaterBody*)(world + h.waterBodyOffset);
-    for (uint32_t i = 0; i < h.waterBodyCount; ++i) if (bodies[i].texId) TextureFeedTrack(bodies[i].texId);
+    g_waterTex.clear();
+    for (uint32_t i = 0; i < h.waterBodyCount; ++i) {
+        if (!bodies[i].texId) continue;
+        TextureFeedTrack(bodies[i].texId);
+        if (std::find(g_waterTex.begin(), g_waterTex.end(), bodies[i].texId) == g_waterTex.end()) g_waterTex.push_back(bodies[i].texId);
+    }
     MemoryBarrier();
     c->worldSeq = h.worldSeq;
     g_published = k;
     Log("world: published world %u in %lu ms", h.worldSeq, GetTickCount() - t0);
     return true;
+}
+
+bool WorldIsWaterSurface(void* surface) {
+    if (!surface || !g_published.tree) return false;
+    // the game draws an animated texture with one of its frames, linked one to the next when it is loaded
+    for (uint32_t id : g_waterTex) {
+        uint32_t frame = id;
+        for (int n = 0; frame && n < 256; ++n) {
+            if (TextureSurface(frame) == surface) return true;
+            frame = NextAniFrame(frame, n == 0);
+            if (frame == id) break;
+        }
+    }
+    return false;
 }
 
 bool WorldOnBspRender(void* tree) {

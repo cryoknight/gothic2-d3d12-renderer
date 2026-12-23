@@ -18,6 +18,8 @@ bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, in
 // Called at zCBspTree::Render entry with [World] Source=engine: WorldPublish into the link's blob (minPolys 1000).
 // True when this tree's draws may be replaced by g2render's world (pass it to WorldFrameBspBegin).
 bool WorldOnBspRender(void* bspTree);
+// Phase 1F: whether a DirectDraw surface is the texture of the published world's water (null: no).
+bool WorldIsWaterSurface(void* surface);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
 // Phase 1E: find the level mesh's trees and let g2render sway them ([Vegetation] Source=engine, [Wind] Amplitude).
