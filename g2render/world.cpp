@@ -15,6 +15,11 @@
 #include "clutter_vs.h"
 #include "clutter.h"
 #include "world_ps.h"
+#include "world_g_vs.h"
+#include "world_g_ps.h"
+#include "clutter_g_vs.h"
+#include "vobs_g_ps.h"
+#include "models_g_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
 #include "models_skin_vs.h"
@@ -79,6 +84,9 @@ ClutterKey g_clutterNextKey = {};
 constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
+// Phase 3: the same passes writing the G-buffer (gbuffer.hlsli) for the ray-traced light
+ComPtr<ID3D12PipelineState> g_psoG, g_clutterPsoG, g_vobPsoG, g_rigidPsoG, g_skinPsoG;
+bool g_gbuffer = false;               // this frame's solid passes write it
 ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGlassPso;
 struct Mesh;
 struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
@@ -131,6 +139,8 @@ constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour
 ComPtr<ID3D12Resource> g_solidMotion, g_reactive, g_motionRT;   // Phase 2 (motion.h): Rtv 6, 7, 8; the last PIXEL_SHADER_RESOURCE between frames
 uint32_t g_rw = 0, g_rh = 0;                // their size: the output's times FramePacket::renderScale
+constexpr DXGI_FORMAT kAlbedoFormat = DXGI_FORMAT_R8G8B8A8_UNORM, kNormalFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+ComPtr<ID3D12Resource> g_gAlbedo, g_gNormal;   // Phase 3: Rtv 9, 10; RENDER_TARGET between frames
 ComPtr<ID3D12Resource> g_skyMap;         // Phase 1F: what the water mirrors; PIXEL_SHADER_RESOURCE between frames
 ComPtr<ID3D12PipelineState> g_skyMapPso;
 ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
@@ -355,7 +365,16 @@ bool Setup() {
     pd.RTVFormats[2] = kMotionFormat;
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
+    auto gvariant = [&](const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps, ComPtr<ID3D12PipelineState>* out) {   // without them there is no ray-traced light
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC g = pd;
+        g.VS = vs; g.PS = ps;
+        g.NumRenderTargets = 5;
+        g.RTVFormats[3] = kAlbedoFormat; g.RTVFormats[4] = kNormalFormat;
+        g.BlendState.RenderTarget[3].RenderTargetWriteMask = g.BlendState.RenderTarget[4].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())))) RLog("G-buffer PSO failed");
+    };
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
+    gvariant({g_worldGVS, sizeof(g_worldGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_psoG);
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     D3D12_INPUT_ELEMENT_DESC vil[] = {   // MeshVertex
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -365,10 +384,12 @@ bool Setup() {
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     pd.VS = {g_clutterVS, sizeof(g_clutterVS)};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_clutterPso)))) { RLog("clutter PSO failed"); return false; }
+    gvariant({g_clutterGVS, sizeof(g_clutterGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_clutterPsoG);
     pd.VS = {g_vobVS, sizeof(g_vobVS)};
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
+    gvariant(pd.VS, {g_vobGPS, sizeof(g_vobGPS)}, &g_vobPsoG);
     {   // Phase 1E: fading objects (their depth first, then their nearest surface blended) and see-through parts
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.BlendState.IndependentBlendEnable = TRUE;
@@ -398,6 +419,7 @@ bool Setup() {
     }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
+    gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_rigidPsoG);
     D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
         {"LOCAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"LOCAL", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -414,6 +436,7 @@ bool Setup() {
     pd.VS = {g_skinVS, sizeof(g_skinVS)};
     pd.InputLayout = {sil, (UINT)(sizeof(sil) / sizeof(sil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_skinPso)))) { RLog("skin PSO failed"); return false; }
+    gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_skinPsoG);
 
     {   // the sky: root constants only (SkyConstants), behind everything solid
         D3D12_ROOT_PARAMETER sp = {};
@@ -497,7 +520,7 @@ bool Setup() {
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots + kRtSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 9};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 11};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
@@ -691,7 +714,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
 static bool SizeTargets(uint32_t w, uint32_t h) {
     if (g_scene && w == g_rw && h == g_rh) return true;
     WaitIdle();
-    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
+    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset();
     g_rw = g_rh = 0;
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC d = {};
@@ -718,6 +741,10 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_solidMotion.Get(), nullptr, Rtv(6));
     Device()->CreateRenderTargetView(g_reactive.Get(), nullptr, Rtv(7));
     Device()->CreateRenderTargetView(g_motionRT.Get(), nullptr, Rtv(8));
+    if (g_psoG && RtAvailable() && create(kAlbedoFormat, false, 0, &g_gAlbedo) && create(kNormalFormat, false, 0, &g_gNormal)) {
+        Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
+        Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
+    } else g_gAlbedo.Reset();
     const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
     Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
     MotionTargets(g_solidMotion.Get(), g_sceneZ.Get(), g_dsv.Get());
@@ -994,7 +1021,7 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
         sum = all = 0;
     }
     if (!seen) return;
-    cl->SetPipelineState(g_clutterPso.Get());
+    cl->SetPipelineState((g_gbuffer ? g_clutterPsoG : g_clutterPso).Get());
     for (uint32_t k = 0; k < protos; ++k) {
         const uint32_t n = start[k + 1] - start[k];
         if (!n) continue;
@@ -1025,7 +1052,7 @@ uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
-    cl->SetPipelineState(g_vobPso.Get());
+    cl->SetPipelineState((g_gbuffer ? g_vobPsoG : g_vobPso).Get());
     uint8_t* cpu = g_vobCpu + (size_t)g_fi * kVobStride * kG2MaxInstances;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
@@ -1167,12 +1194,14 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
     }
 }
-void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8_t* slot, Constants c) {
+struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
+void CopyModels(const FramePacket& p, const uint8_t* slot) {
     const ModelInstance* models = (const ModelInstance*)slot;
     const float* nodes = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance));
     const float* morph = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48);
     const uint32_t n = p.modelCount < kG2MaxModels ? p.modelCount : kG2MaxModels;
-    std::vector<ModelInstance> in(models, models + n);   // shared memory: one copy
+    std::vector<ModelInstance>& in = g_models.in;
+    in.assign(models, models + n);   // shared memory: one copy
     uint32_t nodeEnd = 0, morphEnd = 0;
     for (const ModelInstance& m : in) {
         if (m.firstNode + m.nodeCount <= kG2MaxNodes && m.firstNode + m.nodeCount > nodeEnd) nodeEnd = m.firstNode + m.nodeCount;
@@ -1185,6 +1214,11 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
     }
     memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
+    g_models.nodeEnd = nodeEnd; g_models.morphEnd = morphEnd;
+}
+void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c) {
+    const std::vector<ModelInstance>& in = g_models.in;
+    const uint32_t nodeEnd = g_models.nodeEnd, morphEnd = g_models.morphEnd, n = (uint32_t)in.size();
     // the whole buffers: the shader reads the frame before's slot too, for the motion
     cl->SetGraphicsRootShaderResourceView(4, g_nodeBuf->GetGPUVirtualAddress());
     cl->SetGraphicsRootShaderResourceView(5, g_morphBuf->GetGPUVirtualAddress());
@@ -1236,10 +1270,10 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
             auto it = g_meshes.find(id);
             return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
         };
-        cl->SetPipelineState(g_skinPso.Get());
+        cl->SetPipelineState((g_gbuffer ? g_skinPsoG : g_skinPso).Get());
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
             if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m);
-        cl->SetPipelineState(g_rigidPso.Get());
+        cl->SetPipelineState((g_gbuffer ? g_rigidPsoG : g_rigidPso).Get());
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
@@ -1264,7 +1298,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
     }
 }
 
-// Phase 3: this frame's scene for the rays; after DrawModels, whose node and morph buffers it reads.
+// Phase 3: this frame's scene for the rays; after CopyModels.
 RtPart RayPart(uint32_t texId, uint32_t alphaMode, uint32_t firstIndex, uint32_t indexCount) {
     const UINT slot = SlotOf(texId);
     return {firstIndex, indexCount, slot, alphaMode == WORLD_ALPHA_TEST || TexCutout(texId), !texId || slot != 0};
@@ -1293,8 +1327,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
         if (in.transparency <= 0.5f && object(in.meshId)) RtObject(in.meshId, in.world, RT_OBJECT);
     }
     const float* nodes = modelSlot ? (const float*)(modelSlot + (size_t)kG2MaxModels * sizeof(ModelInstance)) : nullptr;
-    for (uint32_t i = 0; modelSlot && i < p.modelCount && i < kG2MaxModels; ++i) {
-        const ModelInstance m = ((const ModelInstance*)modelSlot)[i];
+    for (const ModelInstance& m : g_models.in) {
         const float dx = m.world[12] - cam[0], dy = m.world[13] - cam[1], dz = m.world[14] - cam[2];
         if (!m.nodeCount || m.firstNode > kG2MaxNodes || m.nodeCount > kG2MaxNodes - m.firstNode || !(dx * dx + dy * dy + dz * dz < kRayModels * kRayModels)) continue;
         float world[16];
@@ -1535,7 +1568,18 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
         float glow = 0;
         if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
-            cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
+            g_models.in.clear();
+            if (modelSlot && p.modelCount) CopyModels(p, modelSlot);
+            g_gbuffer = g_rays && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
+            if (g_gbuffer) {
+                const D3D12_CPU_DESCRIPTOR_HANDLE all[5] = {rtv[0], rtv[1], rtv[2], Rtv(9), Rtv(10)};
+                cl->ClearRenderTargetView(all[3], zero, 0, nullptr);
+                cl->ClearRenderTargetView(all[4], zero, 0, nullptr);
+                cl->OMSetRenderTargets(5, all, FALSE, &dsv);
+            } else {
+                RtNone();
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
+            }
             const float sx = (float)g_rw / g_w, sy = (float)g_rh / g_h;
             D3D12_VIEWPORT vp = {p.viewport[0] * sx, p.viewport[1] * sy, p.viewport[2] * sx, p.viewport[3] * sy, 0, 1};
             if (vp.Width <= 0 || vp.Height <= 0) vp = {0, 0, (float)g_rw, (float)g_rh, 0, 1};
@@ -1545,7 +1589,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
             cl->SetDescriptorHeaps(1, heaps);
             cl->SetGraphicsRootSignature(g_root.Get());
-            cl->SetPipelineState(g_pso.Get());
+            cl->SetPipelineState((g_gbuffer ? g_psoG : g_pso).Get());
             cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             cl->IASetVertexBuffers(0, 1, &g_vbv);
             cl->IASetIndexBuffer(&g_ibv);
@@ -1604,8 +1648,8 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             }
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
-            if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
-            if (!g_rays || !GatherRays(cl, p, instances, modelSlot, cam)) RtNone();
+            if (!g_models.in.empty()) DrawModels(cl, p, c);
+            if (g_gbuffer) cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             if (p.sky.on) {
                 DrawSky(cl, p, c, jitterNdc);
             }
@@ -1720,6 +1764,32 @@ static float Half(uint16_t h) {
     const float v = e ? ldexpf((float)(1024 + m), e - 25) : ldexpf((float)m, -24);
     return h & 0x8000 ? -v : v;
 }
+bool ReadBackGBuffer(uint32_t x, uint32_t y, uint32_t* albedo, float normal[3]) {
+    if (!g_gbuffer || !g_gAlbedo || x >= g_rw || y >= g_rh) return false;
+    auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 1024, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!rb) return false;
+    ID3D12GraphicsCommandList* cl = Begin();
+    ID3D12Resource* src[2] = {g_gAlbedo.Get(), g_gNormal.Get()};
+    for (int i = 0; i < 2; ++i) {
+        Barrier(src[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION s = {src[i], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, d = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        d.PlacedFootprint.Offset = (UINT64)i * 512;
+        d.PlacedFootprint.Footprint = {i ? kNormalFormat : kAlbedoFormat, 1, 1, 1, 256};
+        const D3D12_BOX box = {x, y, 0, x + 1, y + 1, 1};
+        cl->CopyTextureRegion(&d, 0, 0, 0, &s, &box);
+        Barrier(src[i], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    Submit();
+    WaitIdle();
+    uint8_t* q = nullptr;
+    uint32_t n = 0;
+    rb->Map(0, nullptr, (void**)&q);
+    memcpy(albedo, q, 4);
+    memcpy(&n, q + 512, 4);
+    rb->Unmap(0, nullptr);
+    for (int i = 0; i < 3; ++i) normal[i] = (n >> (10 * i) & 1023) / 1023.0f * 2 - 1;
+    return true;
+}
 bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive) {
     if (!g_motionRT || x >= g_rw || y >= g_rh) return false;
     auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 512, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1831,6 +1901,7 @@ void ShutdownWorld() {
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
     g_skinPso.Reset(); g_rigidPso.Reset();
+    g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
     g_ready = false;

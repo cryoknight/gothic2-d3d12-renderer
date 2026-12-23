@@ -1283,6 +1283,64 @@ static void test_ray_hits_level_object_and_character() {
     CHECK(RaysSeeWhatIsDrawn("later", &kinds));
     g2r::WantRays(false);
 }
+struct GPixel { uint32_t albedo = 0; float n[3] = {}; };
+static GPixel GAt(uint32_t x, uint32_t y) { GPixel g; CHECK(g2r::ReadBackGBuffer(x, y, &g.albedo, g.n)); return g; }
+static bool IsColour(uint32_t rgba, int r, int g, int b) { return Near(Ch(rgba, 0), r, 1) && Near(Ch(rgba, 1), g, 1) && Near(Ch(rgba, 2), b, 1); }
+static void test_gbuffer_holds_texture_and_normal() {
+    if (!g2r::RtAvailable()) return;
+    g2r::WantRays(true);
+    auto w = MakeWorld(410, 90, 0xFF101010, 0x7B02);              // baked nearly black: it must not matter
+    CHECK(g2r::LoadWorld(w.data(), w.size()));                   // lets go of textures the level does not use
+    PutTexture(0x7B02, 0xFF3366CC); PutTexture(0x7B04, 0xFF20C040); PutTexture(0x7B06, 0xFFC08040);
+    PutMesh(0xA010, 410, 0x7B04);
+    PutSkinQuad(0xA110, 410, 0x7B06, {{0, 1.0f}});
+    VobInstance in = InstanceAt(0xA010, 70, 0xFF000000);
+    in.world[0] = 0.24f; in.world[2] = 0.18f; in.world[8] = -0.6f; in.world[10] = 0.8f; in.world[5] = 0.3f; in.world[12] = -45; in.world[13] = -40;
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(60);
+    s.inst()[0].scale = 0.2f; s.inst()[0].world[12] = 45; s.inst()[0].world[13] = -40; s.inst()[0].ambient = 0;
+    s.inst()[0].skin[0] = 0xA110; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1; s.inst()[0].modelId = 78;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(410, 1);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(p, &in, s.b.data()));
+    const GPixel level = GAt(32, 32), object = GAt(32 - 20, 32 + 18), man = GAt(32 + 24, 32 + 21);
+    for (const GPixel& g : {level, object, man}) printf("  %08X normal %.2f %.2f %.2f\n", g.albedo, g.n[0], g.n[1], g.n[2]);
+    CHECK(IsColour(level.albedo, 0x33, 0x66, 0xCC) && level.n[2] < -0.99f);
+    CHECK(IsColour(object.albedo, 0x20, 0xC0, 0x40) && fabsf(object.n[0] - 0.6f) < 0.01f && fabsf(object.n[2] + 0.8f) < 0.01f);
+    CHECK(IsColour(man.albedo, 0xC0, 0x80, 0x40) && man.n[2] < -0.99f);
+    CHECK((Ch(level.albedo, 3) & 3) == 0 && (Ch(object.albedo, 3) & 3) == 0 && (Ch(man.albedo, 3) & 3) == 3);
+    for (int i = 0; i < 3; ++i) { in.world[i] = -in.world[i]; in.world[8 + i] = -in.world[8 + i]; }   // turned round: seen from behind
+    CHECK(g2r::RenderFrame(p, &in, s.b.data()));
+    CHECK(GAt(32 - 20, 32 + 18).n[2] < -0.79f);                    // the side one sees counts
+    g2r::WantRays(false);
+}
+static void test_gbuffer_marks_grass() {
+    if (!g2r::RtAvailable()) return;
+    auto w = MakeWorld(411, 10, 0xFFFFFFFF, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+    const float q[3][3] = {{-300, -20, -100}, {300, -20, -100}, {0, -20, 400}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[1] = 1; v[i].nrm[2] = 0; }
+    ((WorldMaterial*)(w.data() + h.matOffset))->clutter = 1;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x9105, 0xFF008000);
+    PutMesh(0x9205, 411, 0x9105);
+    FramePacket p = Packet(64, 64, 411);
+    p.clutterDensity = 40; p.clutterRadius = 300; p.clutterMesh[1] = 0x9205;
+    g2r::WantRays(true);
+    CHECK(g2r::RenderFrame(p));
+    int grass = 0, wrong = 0;
+    for (int y = 2; y < 64; y += 6) for (int x = 2; x < 64; x += 6) {
+        const GPixel g = GAt(x, y);
+        if ((Ch(g.albedo, 3) & 3) != 2) continue;
+        ++grass;
+        wrong += Ch(g.albedo, 0) > 2 || Ch(g.albedo, 1) < 60 || g.n[1] < 0.99f;
+    }
+    printf("  %d samples of grass, %d wrong\n", grass, wrong);
+    CHECK(grass > 4 && !wrong);
+    g2r::WantRays(false);
+}
 static void test_ray_passes_through_a_hole() {
     if (!g2r::RtAvailable()) return;
     g2r::WantRays(true);
@@ -2250,6 +2308,8 @@ int main(int argc, char** argv) {
     RUN(test_skinned_motion_uses_last_bones);
     RUN(test_ray_hits_level_object_and_character);
     RUN(test_ray_passes_through_a_hole);
+    RUN(test_gbuffer_holds_texture_and_normal);
+    RUN(test_gbuffer_marks_grass);
     RUN(test_ray_scene_follows_a_level_change);
     RUN(test_swaying_leaf_motion);
     RUN(test_water_moves_as_its_surface);

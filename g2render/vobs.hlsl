@@ -44,11 +44,18 @@ struct VOut {
     float3 back : COLOR1;       // the light on the other side, for leaf cards
     float4 prevClip : PREVCLIP; // Phase 2
 };
+#ifdef GBUFFER
+#include "gbuffer.hlsli"
+#ifndef KIND
+#define KIND (alphaTest & 1 ? KIND_LEAF : KIND_SOLID)
+#endif
+#else
 struct POut {
     float4 color : SV_Target0;
     float depth : SV_Target1;
     float2 motion : SV_Target2;
 };
+#endif
 
 VOut VSMain(VIn i) {
     VOut o;
@@ -74,6 +81,9 @@ VOut VSMain(VIn i) {
 POut PSMain(VOut i) {
     const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
+#ifdef GBUFFER
+    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip));
+#else
     const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
     float3 c = t.rgb * light;
     const float shine = ((alphaTest >> 8) & 255) / 255.0;
@@ -96,4 +106,5 @@ POut PSMain(VOut i) {
     o.depth = i.pos.z;
     o.motion = PixelMotion(i.pos.xy, i.prevClip);
     return o;
+#endif
 }
