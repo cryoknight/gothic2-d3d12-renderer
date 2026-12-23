@@ -166,6 +166,7 @@ def stamp(out):
     """what the pack was made from: these scripts and the game's archives"""
     h = hashlib.sha1()
     for f in sorted(glob.glob(os.path.join(HERE, '*.py'))):
+        if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read())
     for n in FIRS: h.update(mrm.read(n + '.MRM'))
     return h.hexdigest()
