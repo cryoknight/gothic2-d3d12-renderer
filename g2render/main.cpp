@@ -18,7 +18,7 @@
 #include "framegen.h"
 #include "log.h"
 
-static uint32_t Abilities() { return g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2 | (g2r::RaysReady() ? 16u : 0u); }   // ControlBlock::upscalers
+static uint32_t Abilities() { return g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2 | (g2r::RaysReady() ? 16u : 0u) | 32u; }   // ControlBlock::upscalers
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(c->message, sizeof(c->message), fmt, ap);

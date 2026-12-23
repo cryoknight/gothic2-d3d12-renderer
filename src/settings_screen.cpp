@@ -220,6 +220,7 @@ void SettingsScreenMouse(DWORD offset, DWORD data) {
 }
 void SettingsScreenFrame(const wchar_t* gameDir, double nowMs) {
     g_now = nowMs;
+    SettingsFrame();
     SettingsScreenKeepF10();
     if (!g_gate.open) return;
     if (!rd::Ready() || !LoadArt(gameDir)) { SettingsScreenOpen(false); return; }

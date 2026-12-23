@@ -29,7 +29,7 @@ struct ControlBlock {
     uint32_t rendererWorldSeq;    // the world drawn in that frame (0: none - targets cleared only)
     uint64_t blobSize;            // bytes of the blob region
     char message[256];            // renderer's last error, NUL-terminated
-    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing
+    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing, bit 5 these are known
     char fsrName[36];             // with its version
     // Phase 2, frame generation: ddraw.dll's finished picture lies in the "final" target; g2render makes the one before it.
     // A request of its own beside the frame packets, by the same events.

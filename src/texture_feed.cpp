@@ -34,6 +34,7 @@ const char* g_readWhy = nullptr;
 std::vector<Tracked> g_tracked;
 std::unordered_map<uintptr_t, size_t> g_index;
 std::unordered_set<void*> g_dirty;
+bool g_paused = false;
 std::vector<uint8_t> g_bytes;
 
 bool SurfaceOf(uintptr_t tex, void** out) {
@@ -118,8 +119,14 @@ void TextureFeedSentSurfaces(std::unordered_set<uint32_t>* out) {
 
 void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirty.insert(surface); }
 
+void TextureFeedPause(bool on) { g_paused = on; }
 void TextureFeedFlushTo(uint8_t* region) {
     if (!g_reader || !region) return;
+    if (g_paused) {
+        if (!g_dirty.empty()) for (Tracked& t : g_tracked) if (t.sent && g_dirty.count(t.sent)) t.pending = t.unlocked = true;
+        g_dirty.clear();
+        return;
+    }
     bool full = false;
     for (Tracked& t : g_tracked) {
         void* s = nullptr;

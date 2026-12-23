@@ -12,11 +12,15 @@ struct Setting {
     const char* def;
 };
 struct SettingsHost { bool world, sky; };   // g2render draws the world; and the sky, which effects, clouds and water need
+enum class GraphicsMode { Vanilla, Enhanced, Rtx };
 void SettingsLoad(const SettingsHost& host);   // reads the ini and applies everything
+GraphicsMode SettingsMode();                   // the one in effect: RTX without ray tracing is Enhanced
+void SettingsFrame();                          // each frame: g2render may have found out what the card can do
 int SettingCount();
 const Setting& SettingAt(int i);
 int SettingFind(const char* section, const char* key);   // -1: none
 const char* SettingValue(int i);               // as in the ini
+const char* SettingInUse(int i);               // what is applied: RTX has its own values for the Enhanced settings
 const char* SettingText(int i);                // as on the screen
 float SettingPosition(int i);                  // Slider: 0..1
 void SettingSet(int i, const char* value);     // applied at once; into the ini with SettingsSave

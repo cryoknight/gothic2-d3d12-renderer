@@ -6,6 +6,8 @@
 #include "render_link.h"
 #include "rd/renderer.h"
 #include "world_light.h"
+#include "texture_feed.h"
+#include "vob_mesh.h"
 #include "vob_frame.h"
 #include "model_frame.h"
 #include "preview_frame.h"
@@ -100,7 +102,7 @@ void NoteMiss() {
 double g_sentAt = 0;                // the packet under way
 // the game alone may draw several frames in the time g2render has for one
 void StillBusy() { if (NowMs() - g_sentAt > g_deadline) g_answers = 0; }
-bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
+bool g_vanilla = false, g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
 bool g_lateIsWater = false;   // the last late polygons drawn through once (the shine passes that follow belong to them)
 bool g_viewLogged = false;
@@ -387,7 +389,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
     EffectFrameBegin();
     g_drawSeen = false;
     if (g_backingOff) ++g_backoffAge;
-    g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
+    g_frame = g_forceStream || g_vanilla ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
         Log("world: %u frames: %u composited, %u deadline misses, %u late fence signals; g2render answer avg %.1f max %.1f ms, "
@@ -438,6 +440,12 @@ bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
 bool WorldFrameAfterWorldBsp() { return g_afterWorldBsp; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
+void WorldFrameSetVanilla(bool on) {
+    g_vanilla = on;
+    TextureFeedPause(on);
+    MeshFeedPause(on);
+}
+bool WorldFrameVanilla() { return g_vanilla; }
 
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too

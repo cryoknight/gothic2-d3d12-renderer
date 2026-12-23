@@ -23,6 +23,7 @@ bool TextureFeedSent(uintptr_t texId);       // tracked, and its pixels are in t
 void* TextureSurface(uintptr_t texId);       // its DirectDraw surface (zCTexture+0xD4), null if none/unreadable
 void TextureFeedDirty(void* surface);        // a texture surface was written (Unlock)
 void TextureFeedFlushTo(uint8_t* ringRegion);   // writes pending records into the ring (TexRingHeader at the start)
+void TextureFeedPause(bool on);              // Vanilla: g2render reads nothing; changes are only remembered
 void TextureFeedFlush();
 // Diagnostics: the reader names why a surface had no readable pixels (a static string).
 void TextureFeedNoteReadFailure(const char* why);

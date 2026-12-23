@@ -815,6 +815,38 @@ static void test_force_stream_frame_for_paired_snapshot() {
     WorldFrameOnPresent();
 }
 
+// Phase 4A
+static void test_vanilla_leaves_every_frame_to_the_game() {
+    ResetFake(7, 7);
+    CHECK(PlainFrame() && g_sent == 1);
+    WorldFrameSetVanilla(true);
+    CHECK(WorldFrameVanilla());
+    for (int i = 0; i < 2; ++i) {
+        CHECK(!PlainFrame());
+        CHECK(!WorldFrameLastComposited());
+        rd::Present();
+    }
+    WorldFrameBspBegin();                                 // looking at the sky: no level polygon
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameLastComposited() && g_sent == 1);
+    WorldFrameOnPresent();
+    WorldFrameSetVanilla(false);
+    CHECK(PlainFrame() && g_sent == 2);
+}
+static void test_vanilla_with_a_packet_under_way() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
+    g_ackNow = false;
+    CHECK(!PlainFrame() && g_sent == 1);                  // missed: g2render is still at it
+    WorldFrameSetVanilla(true);
+    g_ackNow = true;
+    CHECK(!PlainFrame());
+    FakeRender();                                         // answers while the game draws
+    CHECK(!PlainFrame() && g_sent == 1);
+    WorldFrameSetVanilla(false);
+    CHECK(PlainFrame() && g_sent == 2);
+}
+
 // An ack whose fence signal never comes must not hang rd: the frame draws the stream's world, no new packet goes
 // out until the signal arrives (fence values never go backwards), and rd's frames keep completing.
 static void test_missing_fence_signal_does_not_hang() {
@@ -1830,9 +1862,11 @@ int main() {
     RUN(test_extra_morph_positions_reach_the_instance);
     RUN(test_morph_budget_overflow_leaves_head_to_stream);
     RUN(test_force_stream_frame_for_paired_snapshot);
+    RUN(test_vanilla_leaves_every_frame_to_the_game);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
+    RUN(test_vanilla_with_a_packet_under_way);
     RUN(test_fence_wait_after_a_late_frame);
     RUN(test_repeated_misses_back_off);
     RUN(test_frame_without_level_draws_composites);
