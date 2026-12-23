@@ -531,6 +531,23 @@ static void PutShinyMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, float s
     ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
     g2r::ConsumeMeshes(ring.data());
 }
+static void test_leaf_seen_from_behind_is_lit() {   // a leaf card is lit on the side you see; a solid part is not
+    PutTexture(0x6005, 0xFFFFFFFF);
+    PutMesh(0x8109, 60, 0x6005, WORLD_ALPHA_TEST);
+    PutMesh(0x810A, 60, 0x6005, WORLD_OPAQUE);
+    for (int k = 0; k < 2; ++k) {
+        VobInstance in = InstanceAt(0x8109 + k, 80, 0xFF000000);
+        in.world[0] = in.world[10] = -1;         // turned round: its normal points away from the camera
+        in.numLights = 1;
+        in.lights[0].type = VOBLIGHT_DIRECTIONAL;
+        in.lights[0].dir[2] = 1;
+        in.lights[0].color[0] = in.lights[0].color[1] = in.lights[0].color[2] = 0.5f;
+        CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
+        uint32_t c = 0; float d = 0;
+        CHECK(g2r::ReadBack(32, 32, &c, &d));
+        CHECK(k == 0 ? Near(Ch(c, 0), 128, 2) : Ch(c, 0) <= 1);
+    }
+}
 static void test_shiny_part_reflects_the_sky() {
     PutTexture(0x6004, 0xFF000000);              // a black object: only its reflection shows
     PutShinyMesh(0x8107, 60, 0x6004, 0);
@@ -1110,6 +1127,7 @@ int main() {
     RUN(test_fading_vob_blends_and_writes_depth);
     RUN(test_glass_part_blends_without_depth);
     RUN(test_shiny_part_reflects_the_sky);
+    RUN(test_leaf_seen_from_behind_is_lit);
     RUN(test_vob_lighting_matches_fixed_function);
     RUN(test_vob_alpha_test_uses_reference);
     RUN(test_vobs_occluded_by_world_depth);

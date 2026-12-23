@@ -39,6 +39,7 @@ struct VOut {
     float viewZ : TEXCOORD2;
     float3 toEye : TEXCOORD3;   // world, camera - vertex
     float3 nrm : TEXCOORD4;
+    float3 back : COLOR1;       // the light on the other side, for leaf cards
 };
 struct POut {
     float4 color : SV_Target0;
@@ -55,6 +56,7 @@ VOut VSMain(VIn i) {
         n = WindNormal(n, i.pos, wind.x, wind.y, wind.z, vp, wind.w);
     }
     o.light = ClassicLight(wp.xyz, n);
+    o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
     o.uv = i.uv;
     o.viewZ = dot(wp, viewZ);
@@ -66,7 +68,8 @@ VOut VSMain(VIn i) {
 POut PSMain(VOut i) {
     const float4 t = tex.Sample(texSampler, i.uv);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
-    float3 c = t.rgb * i.light;
+    const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
+    float3 c = t.rgb * light;
     const float shine = ((alphaTest >> 8) & 255) / 255.0;
     if (shine > 0) {   // the open sky (the fog's colour, brighter upwards) or dark ground, stronger at glancing angles
         const float3 v = normalize(i.toEye);

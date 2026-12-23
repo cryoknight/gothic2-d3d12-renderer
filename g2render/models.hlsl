@@ -35,6 +35,7 @@ struct VOut {
     float viewZ : TEXCOORD2;
     float3 toEye : TEXCOORD3;
     float3 nrm : TEXCOORD4;
+    float3 back : COLOR1;       // the light on the other side, for leaf cards
 };
 
 float3 NodeXform(uint n, float3 p, float w) {
@@ -51,6 +52,7 @@ VOut Finish(float3 mp, float3 mn, float2 uv) {
     const float len = length(n);
     n = len > 1e-6 ? n / len : float3(0, 1, 0);
     o.light = ClassicLight(wp.xyz, n);
+    o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
     o.uv = uv;
     o.viewZ = dot(wp, viewZ);
