@@ -599,6 +599,17 @@ static void test_automatic_upscaler_is_the_best_there_is() {
     CHECK(SentUpscale(G2Upscale(3, 2, 0), 0) == 0);                   // neither: the plain picture at full size
     CHECK(SentUpscale(G2Upscale(2, 2, 0), 3) == G2Upscale(2, 2, 0));  // named: that one
 }
+static void test_rays_only_where_the_card_can() {
+    for (uint32_t have : {0u, 16u}) for (int on = 0; on < 2; ++on) {
+        ResetFake(7, 7);
+        WorldFrameInstall(&kFakeOps, kPatient);
+        WorldFrameSetRays(on != 0);
+        g_fc.upscalers = have;
+        CHECK(PlainFrame());
+        CHECK(g_fp[g_fc.frameSeq % 3].rays == (on && have ? 1u : 0u));
+    }
+    WorldFrameSetRays(false);
+}
 static void test_packet_carries_look() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -935,6 +946,26 @@ static void test_repeated_misses_back_off() {
     printf("  used again after %d more frames\n", until);
     CHECK(until < 5);
     WorldFrameInstall(nullptr, 0);   // off
+}
+// The game alone may draw a frame faster than g2render: answers within the deadline count, however many frames pass meanwhile.
+static void test_back_off_ends_while_the_game_is_faster() {
+    ResetFake(9, 9);
+    WorldFrameInstall(&kFakeOps, 400);                          // far longer than these frames take
+    g_ackNow = false;
+    for (int i = 0; i < 3; ++i) CHECK(!BackoffFrame(true));
+    int rounds = 0;
+    const int before = LogCount("answers in time again");
+    for (; rounds < 30; ++rounds) {
+        BackoffFrame(false);
+        const int sent = g_sent;
+        BackoffFrame(false);                                     // still busy
+        CHECK(g_sent == sent);
+        FakeRender();
+        if (LogCount("answers in time again") > before) break;
+    }
+    printf("  back after %d rounds\n", rounds);
+    CHECK(rounds < 20);
+    WorldFrameInstall(nullptr, 0);
 }
 // A renderer that stays silent is not sent more; one that is always just too late is tried less and less often.
 static void test_back_off_silent_or_always_late() {
@@ -1793,6 +1824,7 @@ int main() {
     RUN(test_pacing);
     RUN(test_automatic_upscaler_is_the_best_there_is);
     RUN(test_packet_carries_look);
+    RUN(test_rays_only_where_the_card_can);
     RUN(test_packet_carries_models);
     RUN(test_morph_positions_reach_the_instance);
     RUN(test_extra_morph_positions_reach_the_instance);
@@ -1804,6 +1836,7 @@ int main() {
     RUN(test_fence_wait_after_a_late_frame);
     RUN(test_repeated_misses_back_off);
     RUN(test_frame_without_level_draws_composites);
+    RUN(test_back_off_ends_while_the_game_is_faster);
     RUN(test_back_off_silent_or_always_late);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);

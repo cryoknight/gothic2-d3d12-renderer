@@ -23,7 +23,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -98,6 +98,7 @@ void Run(const AutoStep& s) {
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
         case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
+        case AutoStep::Rays: WorldFrameSetRays((uint32_t)s.a[0]); break;
         case AutoStep::FrameGen: WorldFrameSetFrameGen((uint32_t)s.a[0]); break;
         case AutoStep::Upscale: WorldFrameSetUpscale(G2Upscale((uint32_t)s.a[0], (uint32_t)s.a[1], (uint32_t)s.a[2])); break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;

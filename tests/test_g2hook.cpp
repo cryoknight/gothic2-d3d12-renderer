@@ -15,6 +15,7 @@
 #include "g2hook_init.h"
 #include "engine_probe.h"
 #include "dyn_lights.h"
+#include "ray_vobs.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -1344,6 +1345,35 @@ static void test_moving_lights_are_committed_fresh_and_fade_with_distance() {
     ProbeOnDispose(kW1);
     CHECK(DynLightsCommit(out, 4, cam) == 0);
 }
+static void test_static_lights_are_sent_for_ray_tracing() {
+    const float cam[3] = {};
+    WorldLight out[4];
+    FakeObj baked(g2::ClassDef_zCVobLight);
+    SetLight(baked, 500, 400, 0xFF800000u, 0x12B);
+    ProbeOnVobAdded(kW1, baked.ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 0);                          // in the baked light already
+    DynLightsWantStatic(true);
+    CHECK(DynLightsCommit(out, 4, cam) == 1 && out[0].range == 400);
+    DynLightsWantStatic(false);
+    CHECK(DynLightsCommit(out, 4, cam) == 0);
+    ProbeOnDispose(kW1);
+}
+static void test_light_strength_is_continuous_over_distance() {        // no step above 3 % within a metre
+    const float cam[3] = {};
+    WorldLight out[1];
+    FakeObj lamp(g2::ClassDef_zCVobLight);
+    SetLight(lamp, 0, 400, 0xFFFFFFFFu, 0x2A);
+    ProbeOnVobAdded(kW1, lamp.ptr());
+    float before = 1, worst = 0;
+    for (float x = 0; x < kDynLightReach + 500; x += 100) {
+        lamp.set<float>(g2::Vob_WorldPosX, x);
+        const float now = DynLightsCommit(out, 1, cam) ? out[0].color[0] : 0;
+        worst = fmaxf(worst, fabsf(now - before));
+        before = now;
+    }
+    CHECK(worst < 0.03f && before == 0);
+    ProbeOnDispose(kW1);
+}
 static void test_lights_without_room_leave_smoothly() {   // the first one left out has strength 0, its neighbour hardly any
     const float cam[3] = {};
     std::vector<FakeObj*> l;
@@ -1793,7 +1823,7 @@ static void test_sky_state_rejects_bad_controllers() {
     CHECK(!ReadSkyState(nan.b, &s) && s.on == 0);
     CHECK(!ReadSkyState(empty.b, &s) && s.on == 0);
     CHECK(ReadSkyState(wet.b, &s) && s.rain == 1);
-    CHECK(!ReadSkyState(dive.b, &s) && s.on == 0);
+    CHECK(ReadSkyState(dive.b, &s) && s.on == 0 && fabsf(s.sunDir[0]) + fabsf(s.sunDir[1]) > 0.5f);   // no sky to draw, but its light goes on
     CHECK(!SkyControllerIsOutdoor(wild.b) && !SkyControllerIsOutdoor(nullptr));
 }
 
@@ -1866,6 +1896,7 @@ static void test_alpha_func_read_as_one_byte() {
 static void test_sunless_material_keeps_constant_light() {
     FakeMat wall("WALL", 1, 0), glass("WINDOW", 1, 0);
     FakePolyWorld::put<uint32_t>(glass.m, 0x78, 1);
+    FakePolyWorld::put<uint32_t>(wall.m, 0x78, 0xCDCDCDFEu);   // the game sets bit 0 only (zCMaterial::InitValues): the rest is what was in memory
     FakeMesh mesh;
     float x = 0;   // find a quad offset whose first corner is one the learner keeps
     for (;; x += 100) { const float p[3] = {x, 0, 0}; if (LightKeepsPosition(p)) break; }
@@ -2970,6 +3001,25 @@ static void test_models_kept_known_off_screen() {
     CHECK(s.Commit() == 0);
 }
 
+static void test_models_behind_the_camera_keep_their_shadow() {
+    ModelFrameFresh();
+    static uint8_t a, b;
+    const auto m = NodeMats(2, 0);
+    float w[16];
+    At(w, 1000, 0, 0);
+    ModelFrameKeepNear(true);
+    ModelFrameRecord(&a, OneSkin(1), w, m.data(), 2, 0, 1);
+    ModelFrameRecord(&b, OneSkin(2), w, m.data(), 2, 0, 1);
+    ModelFrameEndFrame(0);
+    ModelSlot s;
+    ModelFrameEndFrame(60000);
+    CHECK(s.Commit() == 2);
+    ModelFrameForget(&a);
+    CHECK(s.Commit() == 1 && s.inst[0].modelId == (uint32_t)(uintptr_t)&b);
+    ModelFrameKeepNear(false);
+    ModelFrameEndFrame(60001);
+    CHECK(s.Commit() == 0);
+}
 static void test_model_pose_read_at_commit() {
     ModelFrameFresh();
     static uint8_t a;
@@ -3204,6 +3254,98 @@ static void test_identity_draw_without_vob_world_left_to_stream() {
     CHECK(!VobFrameCovered(&vob, sm.m.proto, sm.tex()));
     VobFrameEnableVegetation(false);
 }
+static bool FakeClass(const void* visual, char* name, size_t cap) {   // the first byte tells
+    strcpy_s(name, cap, *(const uint8_t*)visual == 0xF1 ? ".?AVzCParticleFX@@" : ".?AVzCProgMeshProto@@");
+    return true;
+}
+static void PutVisual(FakeVobBuf& vob, const void* visual) {
+    const uint32_t v = (uint32_t)(uintptr_t)visual, shown = 1;
+    memcpy(vob.b + kVobVisualOffset, &v, 4); memcpy(vob.b + g2::Vob_Flags, &shown, 4);
+}
+static void test_out_of_view_objects_cast_shadows() {
+    SentMesh sm;
+    float view[16], obj[16];
+    TestView(view);
+    Ident4(obj);
+    const float cam[3] = {};
+    FakeVobBuf behind, far_, hidden, drawn;
+    PutVobTrafo(behind, 100, 0, 50); PutVobTrafo(far_, kRayVobReach + 100, 0, 0); PutVobTrafo(hidden, 100, 0, 0); PutVobTrafo(drawn, 0, 0, 0);
+    for (FakeVobBuf* v : {&behind, &far_, &hidden, &drawn}) PutVisual(*v, sm.m.proto);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    RayVobsSetClassReader(FakeClass);
+    for (FakeVobBuf* v : {&behind, &far_, &hidden, &drawn}) RayVobAdded(kW1, v->b);
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobFrameNote(DrawOf(&drawn, sm.m.proto, obj, view));
+    VobFrameEndFrame();
+    VobInstance slot[8];
+    const uint32_t n = VobFrameCommit(slot, 8);
+    CHECK(n == 1);
+    uint32_t extra = 0;
+    for (int i = 0; i < 20; ++i) extra = RayVobsCommit(slot + n, 8 - n, cam);   // the level is looked through in parts
+    CHECK(extra == 1);
+    CHECK(slot[1].flags == VOB_RAYS_ONLY && slot[1].world[12] == 100 && slot[1].world[14] == 50 && slot[1].world[15] == 1);
+    CHECK(slot[1].meshId == (uint32_t)(uintptr_t)sm.m.proto);
+    PutVobTrafo(behind, 200, 0, 50);                                            // it moves: seen at once
+    CHECK(RayVobsCommit(slot + n, 8 - n, cam) == 1 && slot[1].world[12] == 200);
+    CHECK(RayVobsCommit(slot + n, 0, cam) == 0);
+    RayVobRemoved(kW1, behind.b);
+    CHECK(RayVobsCommit(slot + n, 8 - n, cam) == 0);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+struct FakeFlame {                                          // vob -> effect -> emitter -> texture -> name
+    FakeVobBuf vob;
+    alignas(4) uint8_t fx[0x60] = {0xF1}, emitter[0x360] = {}, texture[0x30] = {};
+    char name[32];
+    FakeFlame(const char* n, float x) {
+        strcpy_s(name, n);
+        const uint32_t e = (uint32_t)(uintptr_t)emitter, t = (uint32_t)(uintptr_t)texture, c = (uint32_t)(uintptr_t)name, len = (uint32_t)strlen(name);
+        memcpy(fx + 0x54, &e, 4); memcpy(emitter + 0x318, &t, 4);
+        memcpy(texture + 0x10 + 8, &c, 4); memcpy(texture + 0x10 + 12, &len, 4);   // zSTRING: vtable, allocator, ptr, length
+        PutVobTrafo(vob, x, 0, 0);
+        PutVisual(vob, fx);
+    }
+};
+static void test_flame_without_light_gets_one() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame alone("FIREFLARE_A0.TGA", 1000), lit("FLAME.TGA", 3000), smoke("SMOKE.TGA", 100);
+    for (FakeFlame* f : {&alone, &lit, &smoke}) RayVobAdded(kW1, f->vob.b);
+    FakeObj lamp(g2::ClassDef_zCVobLight);
+    SetLight(lamp, 3100, 400, 0xFFFFFFFFu, 0x2A);
+    ProbeOnVobAdded(kW1, lamp.ptr());
+    WorldLight flames[8], out[8];
+    uint32_t n = 0;
+    VobInstance none[1];
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(flames, 8, cam); }
+    CHECK(n == 2);
+    DynLightsFlames(flames, n);
+    CHECK(DynLightsCommit(out, 8, cam) == 2);
+    CHECK(out[0].pos[0] == 1000 && out[0].range > 200 && out[0].color[0] > out[0].color[1] && out[0].color[1] > out[0].color[2]);
+    CHECK(out[1].pos[0] == 3100 && out[1].range == 400);
+    DynLightsFlames(nullptr, 0);
+    CHECK(DynLightsCommit(out, 8, cam) == 1);
+    RayVobWorldGone(kW1);
+    ProbeOnDispose(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+static void test_flame_fades_with_distance() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame edge("FIRE.TGA", 9900), mid("FIRE.TGA", 8300), near0("FIRE.TGA", 5000);
+    for (FakeFlame* f : {&edge, &mid, &near0}) RayVobAdded(kW1, f->vob.b);
+    VobInstance none[1];
+    WorldLight l[8];
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(l, 8, cam); }
+    CHECK(n == 3 && l[0].pos[0] == 5000 && l[0].color[0] == 1);           // the nearest first
+    CHECK(l[1].color[0] > 0.3f && l[1].color[0] < 0.7f && l[2].color[0] < 0.02f);
+    n = RayFlames(l, 2, cam);                        // too many: the last one taken is on its way out
+    CHECK(n == 2 && l[0].color[0] == 1 && l[1].pos[0] == 8300 && l[1].color[0] < 0.5f);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
 static void test_vegetation_stream_switch() {
     SentMesh sm;
     float view[16];
@@ -3415,6 +3557,30 @@ static void test_settings_read_and_step() {
     SettingSet(SettingFind("Clutter", "Enable"), "0");
     CHECK(SettingBlocked(dist) != nullptr);
 }
+static void test_ray_tracing_setting() {
+    IniFile ini("[RayTracing]\r\nEnable=0\r\n");
+    SettingsLoad({true, true});
+    const int i = SettingFind("RayTracing", "Enable");
+    CHECK(i >= 0);
+    if (i < 0) return;
+    CHECK(!strcmp(SettingText(i), "Off") && !SettingNote(i));
+    SettingStep(i, 1);
+    CHECK(SettingNote(i) && strstr(SettingNote(i), "ray tracing"));    // no g2render here that could
+}
+static void test_ray_tracing_quality_row() {
+    IniFile ini("[RayTracing]\r\nEnable=0\r\nQuality=high\r\n");
+    SettingsLoad({true, true});
+    const int on = SettingFind("RayTracing", "Enable"), q = SettingFind("RayTracing", "Quality");
+    CHECK(q >= 0);
+    if (q < 0) return;
+    CHECK(!strcmp(SettingText(q), "High") && WorldFrameRayQuality() == RAYS_OFF);
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "off"));      // nothing to choose
+    SettingStep(on, 1);
+    CHECK(WorldFrameRayQuality() == RAYS_HIGH);
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "ray tracing"));   // on, but no card for it
+    SettingStep(q, 1);
+    CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
+}
 static void test_changed_setting_is_written_and_nothing_else() {
     IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
     SettingsLoad({true, true});
@@ -3434,6 +3600,7 @@ static void test_screen_keys_and_mouse() {
     CHECK(SettingsScreenRow() == 0);                 // closed: keys do nothing
     Press(kSettingsKey);
     CHECK(SettingsGate().open);
+    CHECK(SettingsScreenRowY(SettingCount() - 1) + 22 <= 972 - 86);   // three lines of help fit above the last line of the panel
     const int dist = SettingFind("Clutter", "Radius");
     while (SettingsScreenRow() != dist && SettingsScreenRow() < SettingCount() - 1) Press(0xD0);
     Press(0xCD);
@@ -3443,7 +3610,7 @@ static void test_screen_keys_and_mouse() {
     SettingsScreenMouse(8, 120);
     CHECK(!strcmp(SettingValue(dist), "120"));
     SettingsScreenMouse(0, (DWORD)-5000); SettingsScreenMouse(4, (DWORD)-5000);   // the pointer to the top left, then onto the row's slider
-    SettingsScreenMouse(4, 112 + dist * 49 + 24); SettingsScreenMouse(0, 550 + 338);
+    SettingsScreenMouse(4, (DWORD)(SettingsScreenRowY(dist) - 60)); SettingsScreenMouse(0, 550 + 338);
     CHECK(SettingsScreenRow() == dist);
     SettingsScreenMouse(12, 0x80);
     CHECK(!strcmp(SettingValue(dist), "200"));
@@ -3559,6 +3726,8 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_ray_tracing_setting);
+    RUN(test_ray_tracing_quality_row);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
     RUN(test_wild_numbers_in_the_ini_are_limited);
@@ -3650,6 +3819,8 @@ int main() {
     RUN(test_probe_survives_bad_pointer);
     RUN(test_moving_lights_are_committed_fresh_and_fade_with_distance);
     RUN(test_lights_without_room_leave_smoothly);
+    RUN(test_static_lights_are_sent_for_ray_tracing);
+    RUN(test_light_strength_is_continuous_over_distance);
     RUN(test_light_fields_decode);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);
@@ -3719,6 +3890,10 @@ int main() {
     RUN(test_model_texture_swaps_from_resolver);
     RUN(test_models_kept_known_off_screen);
     RUN(test_model_pose_read_at_commit);
+    RUN(test_models_behind_the_camera_keep_their_shadow);
+    RUN(test_out_of_view_objects_cast_shadows);
+    RUN(test_flame_without_light_gets_one);
+    RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);

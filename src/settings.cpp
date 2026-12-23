@@ -10,7 +10,7 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kCount };
+enum { kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRays, kRayQuality, kCount };
 const Setting kTable[kCount] = {
     {"Upscale", "Mode", "Upscaling", "Draws a smaller picture and makes a sharp large one of it. Also smooths edges.", C, "auto|dlss|fsr|off", "Automatic|DLSS|FSR|Off", 0, 0, 0, nullptr, "auto"},
     {"Upscale", "Quality", "Upscaling Quality", "How large the scene is drawn. Native only smooths edges; the others are faster.", C, "native|quality|balanced|performance|ultra", "Native|Quality|Balanced|Performance|Ultra Performance", 0, 0, 0, nullptr, "native"},
@@ -26,6 +26,8 @@ const Setting kTable[kCount] = {
     {"Look", "Tonemap", "Tonemapping", "Filmic keeps detail in bright places.", C, "filmic|off", "Filmic|Off", 0, 0, 0, nullptr, "filmic"},
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
     {"Water", "Source", "Water", "Waves, reflections and foam, or the original water.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
+    {"RayTracing", "Enable", "Ray-Traced Light", "Sun, moon, lamps and fires throw real light and shadow.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
+    {"RayTracing", "Quality", "Ray Tracing Quality", "How many rays look for light. Water reflects things off the screen from Medium up.", C, "low|medium|high", "Low|Medium|High", 0, 0, 0, nullptr, "medium"},
 };
 SettingsHost g_host = {};
 std::string g_value[kCount], g_saved[kCount], g_text;
@@ -63,6 +65,9 @@ void Apply(int i) {
     case kClouds: SkyStateEnable(g_host.sky, Number(kClouds)); break;
     case kGlow: WorldFrameSetGlow(Number(kGlow)); break;
     case kTonemap: case kExposure: WorldFrameSetLook(!Is(kTonemap, "off"), Number(kExposure)); break;
+    case kRays: case kRayQuality:
+        WorldFrameSetRays(!g_host.sky || !atoi(g_value[kRays].c_str()) ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : RAYS_MEDIUM);
+        break;
     case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); break;
     }
 }
@@ -137,7 +142,12 @@ const char* SettingBlocked(int i) {
     case kQuality: return used ? nullptr : "Only with upscaling.";
     case kModel: return used == 1 ? nullptr : "Only with DLSS.";
     case kDensity: case kDistance: return Is(kGrass, "0") ? "Grass is off." : nullptr;
-    case kClouds: case kGlow: case kWater: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
+    case kRayQuality:
+        if (!g_host.sky) break;
+        return Is(kRays, "0") ? "Ray-traced light is off." : have & 16 ? nullptr : "This graphics card or its driver has no ray tracing (DXR 1.1).";
+    }
+    switch (i) {
+    case kClouds: case kGlow: case kWater: case kRays: case kRayQuality: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
     }
     return nullptr;
 }
@@ -151,6 +161,7 @@ const char* SettingNote(int i) {
         if (Is(i, "fsr") && !(have & 2)) return "FSR is not available on this PC.";
         if (Is(i, "auto") && !(have & 3)) return "Neither DLSS nor FSR is available on this PC.";
     }
+    if (i == kRays && !Is(i, "0") && !(have & 16)) return "This graphics card or its driver has no ray tracing (DXR 1.1).";
     if (i == kFrameGen) {
         if (Is(i, "dlss") && !(have & 4)) { sprintf_s(text, "Not available: %s.", note[0] ? note : "DLSS is missing"); return text; }
         if (Is(i, "fsr") && !(have & 8)) return "Not available: FSR's files are not installed.";

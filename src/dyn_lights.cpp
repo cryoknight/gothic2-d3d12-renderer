@@ -14,6 +14,7 @@
 
 namespace {
 std::unordered_map<void*, std::unordered_set<void*>> g_lights;   // per world: the item views have their own
+bool g_static = false;
 constexpr uint32_t kStatic = 1;                                  // Light_Info bit 0: baked into the static light
 struct Near { float dist; WorldLight l; };
 std::vector<WorldLight> g_last;                                  // what the last packet carried, for the snapshot
@@ -25,7 +26,7 @@ bool Read(const void* vob, WorldLight* out) {   // false: static, dark, or gone 
         memcpy(&info, p + g2::Light_Info, 4);
         memcpy(&c, p + g2::Light_Color, 4);
         memcpy(&out->range, p + g2::Light_Range, 4);
-        if ((info & kStatic) || !(out->range > 1 && out->range < 100000) || !(c & 0xFFFFFF)) return false;
+        if (((info & kStatic) && !g_static) || !(out->range > 1 && out->range < 100000) || !(c & 0xFFFFFF)) return false;
         memcpy(&out->pos[0], p + g2::Vob_WorldPosX, 4);
         memcpy(&out->pos[1], p + g2::Vob_WorldPosY, 4);
         memcpy(&out->pos[2], p + g2::Vob_WorldPosZ, 4);
@@ -36,6 +37,7 @@ bool Read(const void* vob, WorldLight* out) {   // false: static, dark, or gone 
 }
 }  // namespace
 
+void DynLightsWantStatic(bool on) { g_static = on; }
 void DynLightAdded(void* world, void* vob) { g_lights[world].insert(vob); }
 void DynLightRemoved(void* world, void* vob) {
     auto i = g_lights.find(world);
@@ -43,6 +45,8 @@ void DynLightRemoved(void* world, void* vob) {
 }
 void DynLightWorldGone(void* world) { g_lights.erase(world); }
 
+static std::vector<WorldLight> g_flames;
+void DynLightsFlames(const WorldLight* flames, uint32_t count) { g_flames.assign(flames, flames + count); }
 uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]) {
     const std::unordered_set<void*>* level = nullptr;
     for (auto& w : g_lights)
@@ -56,6 +60,14 @@ uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]) {
         const float x = n.l.pos[0] - cam[0], y = n.l.pos[1] - cam[1], z = n.l.pos[2] - cam[2];
         n.dist = sqrtf(x * x + y * y + z * z);
         if (n.dist < kDynLightReach) found.push_back(n);
+    }
+    const size_t own = found.size();
+    for (const WorldLight& f : g_flames) {
+        auto dist = [&](const float at[3]) { const float x = f.pos[0] - at[0], y = f.pos[1] - at[1], z = f.pos[2] - at[2]; return sqrtf(x * x + y * y + z * z); };
+        bool lit = false;
+        for (size_t i = 0; i < own && !lit; ++i) lit = dist(found[i].l.pos) < 200;
+        const float d = dist(cam);
+        if (!lit && d < kDynLightReach) found.push_back({d, f});
     }
     std::sort(found.begin(), found.end(), [](const Near& a, const Near& b) { return a.dist != b.dist ? a.dist < b.dist : a.l.id < b.l.id; });
     const float reach = found.size() > max ? found[max].dist : kDynLightReach;

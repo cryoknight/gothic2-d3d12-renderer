@@ -47,7 +47,7 @@ bool ReadSkyState(const void* controller, SkyState* out) {
     int underwater = 0, weather = 0;
     if (!c || !Copy(&s.time, c, g2::Sky_MasterTime, 4) || !Copy(&s.rain, c, kRain, 4) ||
         !Copy(&underwater, c, kUnderwater, 4) || !Copy(&weather, c, g2::Sky_WeatherType, 4)) return false;
-    if (underwater || !(s.time >= 0 && s.time <= 1)) return false;
+    if (!(s.time >= 0 && s.time <= 1)) return false;
     s.rain = Clamp01(s.rain);
     s.snow = weather == 0 ? 1.0f : 0.0f;   // zTWeather: 0 snow, 1 rain (the engine rolls for lightning only at 1)
     // The engine's sun rises at 0.7 (4:48) and sets at 0.3 (19:12) but jumps back 90 degrees at noon; this one moves
@@ -55,7 +55,7 @@ bool ReadSkyState(const void* controller, SkyState* out) {
     const float pi = 3.14159265f, fromNoon = s.time <= 0.5f ? s.time : s.time - 1;
     const float sun = fabsf(fromNoon) <= 0.3f ? pi * (0.5f + 0.5f * fromNoon / 0.3f) : pi * (1 + (s.time - 0.3f) / 0.4f);
     if (!Direction(c, 0, sun, s.sunDir) || !Direction(c, 1, (s.time - 0.3f) * 1.25f * 2 * pi, s.moonDir)) return false;
-    s.on = 1;
+    s.on = underwater ? 0 : 1;             // under water no sky is drawn; its light still falls on the land
     *out = s;
     return true;
 }

@@ -55,7 +55,7 @@ bool ReadPtr(uintptr_t list, int i, uintptr_t* out) {
 }
 
 constexpr size_t Mat_Group = 0x40;
-constexpr size_t Mat_IgnoreSun = 0x78;   // 1: drawn with a constant light at any hour (stained-glass windows)
+constexpr size_t Mat_IgnoreSun = 0x78;   // bit 0 (the game leaves the others as they were in memory): drawn with a constant light at any hour (stained-glass windows)
 constexpr uint32_t kSunlessLight = 0x00C8C8C8;   // that light (measured at night, 1H); alpha 0: g2render uses it as it is
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
@@ -71,7 +71,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
         out->m.color = At<uint32_t>((void*)mat, Mat_Color);
         out->m.flags = At<uint32_t>((void*)mat, Mat_Flags);
         alphaFunc = At<uint8_t>((void*)mat, Mat_AlphaFunc);   // one byte: the next bytes are other fields
-        out->sunless = At<uint8_t>((void*)mat, Mat_IgnoreSun) != 0;
+        out->sunless = At<uint8_t>((void*)mat, Mat_IgnoreSun) & 1;
         if (out->m.texId) texFlags = At<uint32_t>((void*)(uintptr_t)out->m.texId, Tex_Flags);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     char* name = out->name;

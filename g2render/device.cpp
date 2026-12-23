@@ -2,6 +2,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include "log.h"
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -17,6 +18,10 @@ uint64_t g_value = 0;
 
 bool InitDevice(uint64_t luid) {
     if (g_dev) return true;
+    if (GetEnvironmentVariableW(L"G2R_DEBUG", nullptr, 0)) {   // developers: Microsoft's checks, reported on shutdown
+        ComPtr<ID3D12Debug> d;
+        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&d)))) d->EnableDebugLayer(); else RLog("no D3D12 debug layer on this PC");
+    }
     ComPtr<IDXGIFactory4> f;
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&f)))) { RLog("CreateDXGIFactory2 failed"); return false; }
     ComPtr<IDXGIAdapter1> adapter;
@@ -49,6 +54,17 @@ bool InitDevice(uint64_t luid) {
 
 void ShutdownDevice() {
     if (g_queue) WaitIdle();
+    ComPtr<ID3D12InfoQueue> q;
+    if (g_dev && SUCCEEDED(g_dev.As(&q))) {
+        const UINT64 n = q->GetNumStoredMessages();
+        RLog("D3D12 debug layer: %llu messages, the errors:", (unsigned long long)n);
+        for (UINT64 i = 0; i < n; ++i) {
+            SIZE_T len = 0;
+            q->GetMessage(i, nullptr, &len);
+            std::vector<char> b(len);
+            if (SUCCEEDED(q->GetMessage(i, (D3D12_MESSAGE*)b.data(), &len)) && ((D3D12_MESSAGE*)b.data())->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) RLog("  %d: %.700s", (int)((D3D12_MESSAGE*)b.data())->ID, ((D3D12_MESSAGE*)b.data())->pDescription);
+        }
+    }
     g_fence.Reset();
     g_queue.Reset();
     g_dev.Reset();

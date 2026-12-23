@@ -25,6 +25,9 @@ Texture2D<float4> noiseMap : register(t6);
 SamplerState wrapS : register(s0);
 SamplerState clampS : register(s1);
 #include "lights.hlsli"
+#ifdef RAYS
+#include "rt_draw.hlsli"
+#endif
 
 static const float kPi = 3.14159265;
 static const float2 kWind = float2(0.8, 0.6);
@@ -223,7 +226,12 @@ float3 LampGlints(float3 wp, float3 n, float3 v, float rough) {
         const float4 pr = asfloat(lightGrid.Load4(at));
         const float3 to = pr.xyz - wp;
         const float d = length(to);
-        if (d < pr.w) sum += asfloat(lightGrid.Load3(at + 16)) * (1 - d / pr.w) * min(Glint(n, v, to / max(d, 1e-3), rough), 6);
+        if (d >= pr.w) continue;
+        const float3 c = asfloat(lightGrid.Load3(at + 16)) * (1 - d / pr.w) * min(Glint(n, v, to / max(d, 1e-3), rough), 6);
+#ifdef RAYS
+        if (max(c.r, max(c.g, c.b)) < 0.03 || !rt::LampSeen(rt::At(wp, float3(0, 1, 0), 100), pr.xyz, 0)) continue;
+#endif
+        sum += c;
     }
     return sum;
 }
@@ -257,11 +265,22 @@ float4 Surface(VOut i) {
     float3 n = normalize(float3(-grad.x, 1, -grad.y));
     const float rough = sqrt(0.0009 + lost * 1.4 + 0.004 * rain);
 
+#ifdef RAYS
+    const rt::Surface here = rt::At(i.wp, float3(0, 1, 0), z);
+    const float sunSeen = rt::Seen(here, sunDir, sunCol), moonSeen = rt::Seen(here, moonDir, moonCol);
+    const float3 light = rt::Shown(rt::ProbeLight(i.wp, float3(0, 1, 0)) + sunCol * saturate(sunDir.y) * sunSeen + moonCol * saturate(moonDir.y) * moonSeen);
+#else
+    const float sunSeen = 1, moonSeen = 1;
     const float3 light = i.light;
+#endif
     float3 tint = tex.SampleLevel(wrapS, i.uv, 16).rgb;   // the old texture's mean colour: each water keeps its own
     const float3 hue = tint / max(max(tint.r, max(tint.g, tint.b)), 0.02);
     const float day = smoothstep(-0.10, 0.20, sunDir.y);
+#ifdef RAYS
+    const float3 lamps = rt::LampsOn(here, false);
+#else
     const float3 lamps = PointLights(i.wp, float3(0, 1, 0));
+#endif
 
     if (cam.y < i.wp.y - 0.5 && v.y < 0) {   // ---- seen from below: a bright window above, a dark mirror around it
         const float3 m = -n;
@@ -287,7 +306,7 @@ float4 Surface(VOut i) {
     if (deep < 260 && dist < 5000 && day > 0) {           // sunlight dancing on the ground
         const float2 q = bottom.xz + sunDir.xz / max(sunDir.y, 0.25) * deep;
         const float net = Cells(q / 46 + time * float2(0.21, 0.13)) * Cells(q / 71 + 3.7 - time * float2(0.09, 0.17));
-        below *= 1 + 1.7 * pow(saturate(net * 1.25), 3) * day * (1 - rain) * i.open * saturate(deep / 25) * exp(-deep / 110) * (1 - dist / 5000);
+        below *= 1 + 1.7 * pow(saturate(net * 1.25), 3) * day * sunSeen * (1 - rain) * i.open * saturate(deep / 25) * exp(-deep / 110) * (1 - dist / 5000);
     }
     const float3 swallow = exp(-density * (1.5 - hue) * (thick + deep * 0.6));
     // the light that comes back out of the water: more through the flanks turned to the sun and the thin crests, less in the
@@ -309,6 +328,12 @@ float4 Surface(VOut i) {
     float seen = 0;
     if (fresnel > 0.025) {
         const float4 hit = Mirror(i.wp + float3(0, 1, 0), r);
+#ifdef RAYS
+        if (mirrors > 0 && hit.a < 0.98) {   // not on the screen: a ray finds it, or the open sky
+            const float4 far = rt::Along(i.wp + float3(0, 1, 0), r);
+            mirror = far.a < 0 ? SkyAt(r, 1, light) : Fogged(far.rgb, z + far.a);
+        }
+#endif
         mirror = lerp(mirror, hit.rgb, hit.a);
         seen = hit.a;
     }
@@ -316,8 +341,8 @@ float4 Surface(VOut i) {
     if (skyOn > 0) {
         const float open = (1 - seen) * i.open * (1 - 0.95 * rain);
         const float3 sunCol = float3(1.0, 0.86, 0.66) * smoothstep(-0.02, 0.10, sunDir.y) * lerp(float3(1.0, 0.55, 0.28), 1, smoothstep(0, 0.35, sunDir.y));
-        c += open * sunCol * min(Glint(n, v, sunDir, max(rough, 0.07)) * 0.16, 1.1);
-        c += open * float3(0.55, 0.62, 0.75) * smoothstep(0, 0.2, moonDir.y) * (1 - day) * min(Glint(n, v, moonDir, max(rough, 0.07)) * 0.045, 0.7);
+        c += sunSeen * open * sunCol * min(Glint(n, v, sunDir, max(rough, 0.07)) * 0.16, 1.1);
+        c += moonSeen * open * float3(0.55, 0.62, 0.75) * smoothstep(0, 0.2, moonDir.y) * (1 - day) * min(Glint(n, v, moonDir, max(rough, 0.07)) * 0.045, 0.7);
     }
     c += LampGlints(i.wp, n, v, max(rough, 0.16)) * 0.35;
 
@@ -359,7 +384,7 @@ POut PSMain(VOut i) {   // Phase 2: glitter and foam do not move as the surface 
 
 struct Burst { float3 pos; float age; float2 dir; float power; float seed; };
 StructuredBuffer<Burst> bursts : register(t5);
-struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : ALPHA; float z : TEXCOORD1; float2 at : TEXCOORD2; };
+struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : ALPHA; float z : TEXCOORD1; float2 at : TEXCOORD2; nointerpolation float3 light : COLOR; };
 static const uint kDropsPerBurst = 40;
 SOut VSSpray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const Burst b = bursts[iid / kDropsPerBurst];
@@ -374,6 +399,10 @@ SOut VSSpray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float2 q = float2(vid == 1 || vid == 2 || vid == 4 ? 1 : -1, vid == 2 || vid == 4 || vid == 5 ? 1 : -1);
     SOut o;
     o.pos = t < 0 || t > life ? float4(0, 0, -1, 1) : mul(float4(p + (right * q.x + upv * q.y) * size, 1), viewProj);
+    o.light = sprayLight;
+#ifdef RAYS
+    if (t >= 0 && t <= life) o.light = rt::Shown(rt::LightIn(b.pos + float3(0, 40, 0), o.pos.w)) * 1.1;
+#endif
     o.uv = q;
     o.alpha = (r0 < 0.6 ? 0.80 : 0.26) * saturate(t * 12) * saturate((life - t) / (0.5 * life));
     o.z = o.pos.w;
@@ -386,7 +415,7 @@ POut PSSpray(SOut i) {
     const float a = i.alpha * torn * saturate(1 - r) * saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - i.z) / 12);
     if (a < 0.004) discard;
     POut o;
-    o.color = float4(Fogged(sprayLight, i.z), a);
+    o.color = float4(Fogged(i.light, i.z), a);
     o.reactive = float4(0.9, 0, 0, a);
     return o;
 }

@@ -11,6 +11,9 @@ Texture2D<float4> tex : register(t0);
 Texture2D<float> depth : register(t1);
 SamplerState texSampler : register(s0);
 
+#ifdef RAYS
+#include "rt_draw.hlsli"
+#endif
 struct VIn { float3 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD; float soft : SOFT; };
 struct VOut { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; nointerpolation float soft : SOFT; };
 struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; float reactive : SV_Target2; };
@@ -23,6 +26,13 @@ VOut VSMain(VIn i) {
         if (n > 0) o.pos.z = max(depthToZ.x + depthToZ.y / n, 0) * w;
     }
     o.col = i.col;
+#ifdef RAYS
+    if (flags & 16) {   // EFFECT_LIT: in place of the light the game gave it. A constant light (stained glass) stays
+        const float3 light = rt::Shown(rt::LightIn(i.pos, o.pos.w));
+        if (flags & 8) { if (any(abs(i.col.rgb * 255 - 200) > 0.6)) o.col.rgb = light; }
+        else o.col.rgb *= clamp(light, 0.2, 1.3);
+    }
+#endif
     o.uv = i.uv;
     o.soft = i.soft;
     return o;

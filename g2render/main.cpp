@@ -14,9 +14,11 @@
 #include "device.h"
 #include "world.h"
 #include "upscale.h"
+#include "rt_scene.h"
 #include "framegen.h"
 #include "log.h"
 
+static uint32_t Abilities() { return g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2 | (g2r::RaysReady() ? 16u : 0u); }   // ControlBlock::upscalers
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(c->message, sizeof(c->message), fmt, ap);
@@ -83,7 +85,7 @@ int wmain(int argc, wchar_t** argv) {
         if (const uint32_t bs = *(volatile uint32_t*)&c->betweenSeq; bs != c->betweenDone) {   // Phase 2: ddraw.dll has a finished picture
             MemoryBarrier();
             c->betweenMade = device && !failed && g2r::RenderBetween(c->betweenMode, c->betweenWait, c->betweenSignal) ? 1 : 0;
-            c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;
+            c->upscalers = Abilities();
             MemoryBarrier();
             c->betweenDone = bs;
             SetEvent(ack);
@@ -106,7 +108,7 @@ int wmain(int argc, wchar_t** argv) {
                 strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
                 MemoryBarrier();
                 strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
-                c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;
+                c->upscalers = Abilities();
             }
             if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
         }
@@ -150,13 +152,15 @@ int wmain(int argc, wchar_t** argv) {
                      "system memory %llu MB", seq, gpuMs, p.instanceCount, p.modelCount, p.previewCount, (unsigned long long)(vmUse >> 20),
                      (unsigned long long)(vmBudget >> 20), (unsigned long long)(vmSys >> 20));
             }
-            if (++timed == 3600) {
+            if (++timed == 600) {
                 const g2r::GpuStats gs = g2r::GpuFrameStats(true);
                 g2r::VideoMemory(&vmUse, &vmBudget, &vmSys);
-                RLog("frame %u: last 3600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms, graphics card "
+                RLog("frame %u: last 600 frames - textures avg %.2f max %.2f ms, draw recording avg %.2f max %.2f ms, graphics card "
                      "avg %.2f max %.2f ms; video memory %llu of %llu MB, system memory %llu MB", seq, texSum / timed, texMax,
                      drawSum / timed, drawMax, gs.frames ? gs.sumMs / gs.frames : 0.0, gs.maxMs, (unsigned long long)(vmUse >> 20),
                      (unsigned long long)(vmBudget >> 20), (unsigned long long)(vmSys >> 20));
+                if (gs.frames) RLog("  of it: ray scene %.2f, solid things %.2f, probes %.2f, light %.2f, smoothing %.2f, the rest %.2f ms", gs.stepMs[0] / gs.frames, gs.stepMs[1] / gs.frames,
+                                    gs.stepMs[2] / gs.frames, gs.stepMs[3] / gs.frames, gs.stepMs[4] / gs.frames, gs.stepMs[5] / gs.frames);
                 texSum = texMax = drawSum = drawMax = 0;
                 timed = 0;
             }
@@ -167,7 +171,7 @@ int wmain(int argc, wchar_t** argv) {
                 RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
             }
         }
-        if (device && !failed) c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;   // one that stops working is known at once
+        if (device && !failed) c->upscalers = Abilities();   // one that stops working is known at once
         c->rendererWorldSeq = drawnWorld;
         MemoryBarrier();
         c->rendererFrameDone = seq;

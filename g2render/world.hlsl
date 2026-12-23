@@ -49,6 +49,11 @@ struct VOut {
     float3 wpos : TEXCOORD3;
     float3 nrm : NORMAL;
     float4 prevClip : PREVCLIP;   // Phase 2: where it was a frame ago
+#ifdef GBUFFER
+    float3 tint : TINT;           // of the texture (grass)
+    nointerpolation uint kind : KIND;
+    float bent : BENT;            // how far the wind has moved it
+#endif
 };
 
 // D3D7 texture stage op on (arg1, arg2): MODULATE (0 = default, 4), 2X (5), 4X (6), SELECTARG1 (2), SELECTARG2 (3)
@@ -62,11 +67,15 @@ float3 StageOp(uint op, float3 arg1, float3 arg2) {
     if (op == 8) return saturate(arg1 + arg2 - 0.5);    // ADDSIGNED
     return arg1 * arg2;
 }
+#ifdef GBUFFER
+#include "gbuffer.hlsli"
+#else
 struct POut {
     float4 color : SV_Target0;
     float depth : SV_Target1;
     float2 motion : SV_Target2;
 };
+#endif
 
 float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine draws this static light level with now
     const uint k = (lightmapped != 0 ? 256 : 0) + (uint)round(max(col.r, max(col.g, col.b)) * 255.0);
@@ -106,6 +115,12 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     o.viewZ = dot(float4(wp, 1), viewZ);
     o.wpos = wp;
     o.nrm = float3(0, 1, 0);   // as the ground it stands on
+#ifdef GBUFFER
+    o.light = 0;
+    o.tint = lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
+    o.kind = KIND_GRASS;
+    o.bent = 0;                   // grass is not in the ray scene
+#endif
     return o;
 }
 
@@ -126,12 +141,21 @@ VOut VSMain(VIn i) {
     o.viewZ = dot(p, viewZ);
     o.wpos = p.xyz;
     o.nrm = i.nrm;
+#ifdef GBUFFER
+    if (i.col.a != 0) o.light = 0;   // the rays light it; a constant light shines by itself
+    o.tint = i.col.a != 0 ? 1 : 0;
+    o.kind = alphaTest ? KIND_LEAF : KIND_SOLID;
+    o.bent = length(p.xyz - i.pos);
+#endif
     return o;
 }
 
 POut PSMain(VOut i) {
     float4 t = tex.SampleBias(texSampler, i.uv, alphaTest ? cutoutBias : mipBias);
     if (alphaTest != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
+#ifdef GBUFFER
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), i.bent);
+#else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
         float3 lm = lightmap.Sample(lmSampler, i.lmuv).rgb;
@@ -152,4 +176,5 @@ POut PSMain(VOut i) {
     o.depth = i.pos.z;
     o.motion = PixelMotion(i.pos.xy, i.prevClip);
     return o;
+#endif
 }
