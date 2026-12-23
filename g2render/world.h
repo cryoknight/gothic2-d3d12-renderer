@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "ipc/g2ipc.h"
 
+struct ID3D12GraphicsCommandList;
 namespace g2r {
 // Opens Local\g2r_<pid>_g<gen>_color (R8G8B8A8) and _depth (R32F), both w x h; creates the private D32 buffer.
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h);
@@ -57,7 +58,9 @@ void SetClock(double seconds);        // of wind and waves; negative: the real o
 void ShutdownWorld();
 // Stall diagnosis: graphics-card time of each RenderFrame command list (timestamps, so waiting for ddraw.dll's
 // fence is not counted), read back when its frame slot is reused.
-struct GpuStats { uint32_t frames; double sumMs, maxMs; };
+enum GpuStep : uint32_t { STEP_RAYSCENE, STEP_SOLID, STEP_PROBES, STEP_LIGHT, STEP_REST, kGpuSteps };
+struct GpuStats { uint32_t frames; double sumMs, maxMs, stepMs[kGpuSteps]; };
+void GpuStepDone(ID3D12GraphicsCommandList* cl, GpuStep step);   // in this order; one left out counts as nothing
 GpuStats GpuFrameStats(bool reset);
 double LastGpuFrameMs();
 }  // namespace g2r

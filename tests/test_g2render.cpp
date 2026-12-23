@@ -1381,6 +1381,9 @@ static void test_wall_shadows_the_lamp() {
     CHECK(l[1].r > 0.05f && l[1].r > l[1].g && l[1].g > l[1].b);
     CHECK(l[0].r < 0.02f * l[1].r);
     lamp.pos[2] = 100;                                      // behind the wall
+    CHECK(g2r::LoadWorld(WallWorld(421, 0xFF101010).data(), w.size()));   // no light left from before
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0xA020, 420, 0);
     const auto dark = LightAt(VobPacket(420, 0), nullptr, &lamp, 1, {{53, 14}}, 8);
     CHECK(dark[0].r == 0);
     uint32_t lit = 0, unlit = 0; float d;                  // and the picture shows it
@@ -1389,6 +1392,110 @@ static void test_wall_shadows_the_lamp() {
     CHECK(g2r::ReadBack(53, 14, &lit, &d) && g2r::ReadBack(53, 32, &unlit, &d));
     printf("  picture: %08X in the light, %08X in the shadow\n", lit, unlit);
     CHECK(Ch(lit, 0) > Ch(unlit, 0) + 20);
+}
+// A level of rectangles, each shown on the side of u x v
+struct Pane { float at[3], u[3], v[3]; uint32_t tex; };
+static std::vector<uint8_t> PaneWorld(uint32_t seq, const std::vector<Pane>& panes) {
+    const uint32_t n = (uint32_t)panes.size();
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
+    h.vtxCount = 4 * n; h.idxCount = 6 * n; h.matCount = n; h.groupCount = n;
+    h.vtxOffset = 128; h.idxOffset = h.vtxOffset + h.vtxCount * sizeof(WorldVertex);
+    h.matOffset = h.idxOffset + (h.idxCount * 4 + 15) / 16 * 16; h.groupOffset = h.matOffset + n * sizeof(WorldMaterial);
+    std::vector<uint8_t> b(h.groupOffset + n * sizeof(WorldGroup), 0);
+    memcpy(b.data(), &h, sizeof(h));
+    for (uint32_t i = 0; i < n; ++i) {
+        const Pane& p = panes[i];
+        float nrm[3];
+        for (int k = 0; k < 3; ++k) nrm[k] = p.u[(k + 1) % 3] * p.v[(k + 2) % 3] - p.u[(k + 2) % 3] * p.v[(k + 1) % 3];
+        const float len = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset) + 4 * i;
+        for (int c = 0; c < 4; ++c) {
+            for (int k = 0; k < 3; ++k) { v[c].pos[k] = p.at[k] + (c & 1 ? p.u[k] : 0) + (c & 2 ? p.v[k] : 0); v[c].nrm[k] = nrm[k] / len; }
+            v[c].color = 0xFF808080;
+        }
+        const uint32_t ix[6] = {4 * i, 4 * i + 2, 4 * i + 1, 4 * i + 1, 4 * i + 2, 4 * i + 3};
+        memcpy(b.data() + h.idxOffset + 24 * i, ix, 24);
+        const WorldMaterial m = {p.tex, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
+        memcpy(b.data() + h.matOffset + i * sizeof(m), &m, sizeof(m));
+        const WorldGroup g = {i, 0, 6 * i, 6};
+        memcpy(b.data() + h.groupOffset + i * sizeof(g), &g, sizeof(g));
+    }
+    return b;
+}
+// A room of 6 m around the camera; left and right are textures, window: the upper half of the right wall is open
+static std::vector<Pane> Room(uint32_t left, uint32_t right, bool window = false) {
+    const float s = 300, w = 600;
+    return {{{-s, -s, -s}, {0, 0, w}, {w, 0, 0}, 0},                      // floor, up
+            {{-s, s, -s}, {w, 0, 0}, {0, 0, w}, 0},                       // ceiling, down
+            {{-s, -s, s}, {0, w, 0}, {w, 0, 0}, 0},                       // ahead
+            {{-s, -s, -s}, {w, 0, 0}, {0, w, 0}, 0},                      // behind
+            {{-s, -s, -s}, {0, w, 0}, {0, 0, w}, left},
+            {{s, -s, -s}, {0, 0, w}, {0, window ? s : w, 0}, right}};
+}
+static FramePacket RoomPacket(uint32_t seq, bool sky) {
+    FramePacket p = VobPacket(seq, 0);
+    p.farPlane = 5000;
+    p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+    if (sky) {
+        p.sky = SkyAt(12);
+        const float sun[3] = {-0.6f, 0.75f, 0.28f};                       // behind the wall opposite the window
+        memcpy(p.sky.sunDir, sun, 12);
+    }
+    return p;
+}
+static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
+static void test_closed_room_is_dark_without_a_lamp() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(430, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const auto l = LightAt(RoomPacket(430, true), nullptr, nullptr, 0, {{32, 60}, {32, 32}, {4, 32}, {32, 4}, {2, 62}});
+    for (size_t i = 0; i < l.size(); ++i) { printf("  %.5f", Bright(l[i])); CHECK(Bright(l[i]) < (i < 4 ? 0.004f : 0.03f)); }   // the last: 10 cm from three paper-thin walls
+    printf("\n");
+}
+static void test_room_with_a_window_gets_daylight() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(431, Room(0, 0, true));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const auto l = LightAt(RoomPacket(431, true), nullptr, nullptr, 0, {{32, 60}, {4, 32}, {32, 32}});
+    printf("  floor %.4f, wall facing the window %.4f, wall ahead %.4f\n", Bright(l[0]), Bright(l[1]), Bright(l[2]));
+    CHECK(Bright(l[0]) > 0.02f && Bright(l[1]) > 0.02f && Bright(l[2]) > 0.02f && Bright(l[1]) < 0.6f);
+    CHECK(l[0].b > l[0].r);                                               // the blue of the sky
+}
+static void test_red_wall_tints_the_floor() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(432, Room(0x4321, 0x4322));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x4321, 0xFFFF1010); PutTexture(0x4322, 0xFFC0C0C0);
+    const WorldLight lamp = {{0, 100, 100}, 900, {1, 1, 1}, 1};
+    const auto l = LightAt(RoomPacket(432, false), nullptr, &lamp, 1, {{8, 60}, {56, 60}});
+    printf("  floor by the red wall %.3f %.3f, by the grey one %.3f %.3f\n", l[0].r, l[0].g, l[1].r, l[1].g);
+    CHECK(l[0].r / l[0].g > 1.05f * l[1].r / l[1].g);
+}
+static void test_probes_do_not_leak_through_a_wall() {
+    if (!g2r::RtAvailable()) return;
+    auto panes = Room(0, 0);
+    for (Pane p : Room(0, 0)) { p.at[0] += 620; panes.push_back(p); }     // the same again behind a wall of 20 cm
+    auto w = PaneWorld(433, panes);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    WorldLight lamp = {{620, 0, 100}, 900, {1, 1, 1}, 1};
+    const auto l = LightAt(RoomPacket(433, false), nullptr, &lamp, 1, {{60, 32}, {52, 60}, {32, 32}});
+    lamp.pos[0] = 0;
+    const auto lit = LightAt(RoomPacket(433, false), nullptr, &lamp, 1, {{60, 32}, {52, 60}, {32, 32}});
+    for (int i = 0; i < 3; ++i) { printf("  %.5f of %.3f", Bright(l[i]), Bright(lit[i])); CHECK(Bright(lit[i]) > 0.1f && Bright(l[i]) < 0.02f * Bright(lit[i])); }
+    printf("\n");
+}
+static void test_new_level_starts_with_fresh_probes() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(434, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const WorldLight lamp = {{0, 0, 100}, 900, {1, 1, 1}, 1};
+    CHECK(Bright(LightAt(RoomPacket(434, false), nullptr, &lamp, 1, {{32, 60}})[0]) > 0.1f);
+    w = PaneWorld(435, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const float left = Bright(LightAt(RoomPacket(435, false), nullptr, nullptr, 0, {{32, 60}}, 1)[0]);
+    printf("  light of the old level in the new one: %.5f\n", left);
+    CHECK(left < 0.004f);
 }
 static int SunEdge(uint32_t seq, float occluderZ) {        // pixels of the shadow's edge that are neither dark nor bright
     FramePacket p = Packet(128, 128, seq);
@@ -1402,10 +1509,11 @@ static int SunEdge(uint32_t seq, float occluderZ) {        // pixels of the shad
     std::vector<std::array<int, 2>> px;
     for (int x = 40; x < 100; ++x) px.push_back({x, 64});
     const auto l = LightAt(p, &in, nullptr, 0, px);
-    float hi = 0; int n = 0;
-    for (auto& c : l) hi = fmaxf(hi, c.r);
-    for (auto& c : l) n += c.r > 0.05f * hi && c.r < 0.95f * hi;
-    CHECK(hi > 0.3f && l[0].r < 0.05f * hi && l[59].r > 0.95f * hi);
+    float hi = 0, lo = 1e9f; int n = 0;                     // lo: the light of the sky
+    for (auto& c : l) { hi = fmaxf(hi, c.r); lo = fminf(lo, c.r); }
+    for (auto& c : l) n += c.r - lo > 0.05f * (hi - lo) && c.r - lo < 0.95f * (hi - lo);
+    printf("  sun and sky %.3f, sky %.3f\n", hi, lo);
+    CHECK(hi > lo + 0.3f && l[0].r - lo < 0.05f * (hi - lo) && l[59].r - lo > 0.95f * (hi - lo));
     return n;
 }
 static void test_sun_shadow_edge_softens_with_distance() {
@@ -2435,6 +2543,11 @@ int main(int argc, char** argv) {
     RUN(test_wall_shadows_the_lamp);
     RUN(test_sun_shadow_edge_softens_with_distance);
     RUN(test_baked_light_has_no_effect_with_ray_tracing);
+    RUN(test_closed_room_is_dark_without_a_lamp);
+    RUN(test_room_with_a_window_gets_daylight);
+    RUN(test_red_wall_tints_the_floor);
+    RUN(test_probes_do_not_leak_through_a_wall);
+    RUN(test_new_level_starts_with_fresh_probes);
     RUN(test_ray_scene_follows_a_level_change);
     RUN(test_swaying_leaf_motion);
     RUN(test_water_moves_as_its_surface);

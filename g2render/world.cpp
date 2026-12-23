@@ -230,13 +230,17 @@ ComPtr<ID3D12Resource> g_tsRead;
 bool g_tsPending[kFrames] = {};
 GpuStats g_gpu = {};
 double g_lastGpuMs = 0;
+constexpr uint32_t kStamps = kGpuSteps + 1;
+uint32_t g_stamps = 0;                  // written in this frame
 void ReadGpuTime(uint32_t fi) {   // the slot's fence is complete: its two timestamps are in the readback buffer
     if (!g_tsPending[fi]) return;
     g_tsPending[fi] = false;
     uint64_t* t = nullptr;
-    const D3D12_RANGE r = {fi * 16, fi * 16 + 16};
+    const D3D12_RANGE r = {fi * kStamps * 8, (fi + 1) * kStamps * 8};
     if (FAILED(g_tsRead->Map(0, &r, (void**)&t))) return;
-    const uint64_t a = t[fi * 2], b = t[fi * 2 + 1];
+    uint64_t at[kStamps];
+    memcpy(at, t + fi * kStamps, sizeof(at));
+    const uint64_t a = at[0], b = at[kStamps - 1];
     const D3D12_RANGE none = {0, 0};
     g_tsRead->Unmap(0, &none);
     UINT64 freq = 0;
@@ -244,21 +248,27 @@ void ReadGpuTime(uint32_t fi) {   // the slot's fence is complete: its two times
     g_lastGpuMs = (double)(b - a) * 1000.0 / (double)freq;
     ++g_gpu.frames;
     g_gpu.sumMs += g_lastGpuMs;
+    for (uint32_t i = 0; i < kGpuSteps; ++i) if (at[i + 1] > at[i]) g_gpu.stepMs[i] += (double)(at[i + 1] - at[i]) * 1000.0 / (double)freq;
     if (g_lastGpuMs > g_gpu.maxMs) g_gpu.maxMs = g_lastGpuMs;
 }
 void GpuTimerBegin(ID3D12GraphicsCommandList* cl) {
     if (!g_tsHeap) {
-        D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kFrames};
+        D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kStamps * kFrames};
         if (FAILED(Device()->CreateQueryHeap(&qd, IID_PPV_ARGS(&g_tsHeap)))) return;
-        g_tsRead = Buffer(D3D12_HEAP_TYPE_READBACK, 16 * kFrames, D3D12_RESOURCE_STATE_COPY_DEST);
+        g_tsRead = Buffer(D3D12_HEAP_TYPE_READBACK, 8 * kStamps * kFrames, D3D12_RESOURCE_STATE_COPY_DEST);
         if (!g_tsRead) { g_tsHeap.Reset(); return; }
     }
-    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2);
+    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * kStamps);
+    g_stamps = 1;
+}
+void Stamp(ID3D12GraphicsCommandList* cl, uint32_t until) {
+    if (!g_tsHeap) return;
+    for (; g_stamps < until; ++g_stamps) cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * kStamps + g_stamps);
 }
 void GpuTimerEnd(ID3D12GraphicsCommandList* cl) {
     if (!g_tsHeap) return;
-    cl->EndQuery(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2 + 1);
-    cl->ResolveQueryData(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * 2, 2, g_tsRead.Get(), (UINT64)g_fi * 16);
+    Stamp(cl, kStamps);
+    cl->ResolveQueryData(g_tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_fi * kStamps, kStamps, g_tsRead.Get(), (UINT64)g_fi * kStamps * 8);
     g_tsPending[g_fi] = true;
 }
 
@@ -1575,6 +1585,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             g_models.in.clear();
             if (modelSlot && p.modelCount) CopyModels(p, modelSlot);
             g_gbuffer = (g_rays || p.rays) && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
+            GpuStepDone(cl, STEP_RAYSCENE);
             if (g_gbuffer) {
                 const D3D12_CPU_DESCRIPTOR_HANDLE all[5] = {rtv[0], rtv[1], rtv[2], Rtv(9), Rtv(10)};
                 cl->ClearRenderTargetView(all[3], zero, 0, nullptr);
@@ -1653,6 +1664,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
+            GpuStepDone(cl, STEP_SOLID);
             if (g_gbuffer) {   // Phase 3: the light by rays, then the picture
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                 ID3D12Resource* const in[3] = {g_sceneZ.Get(), g_gAlbedo.Get(), g_gNormal.Get()};
@@ -1660,6 +1672,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 RtFrame rf = {&p, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp, {jitterNdc[0], jitterNdc[1]}, {}, roomFog, rtv[0], g_fi};
                 memcpy(rf.fogColor, c.fogColor, sizeof(rf.fogColor));
                 RtLightDraw(cl, rf);
+                GpuStepDone(cl, STEP_LIGHT);
                 for (ID3D12Resource* r : in) Barrier(r, sr, rt);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
@@ -1798,6 +1811,7 @@ bool ReadBackLight(uint32_t x, uint32_t y, float rgb[3]) {
     rb->Unmap(0, nullptr);
     return true;
 }
+void GpuStepDone(ID3D12GraphicsCommandList* cl, GpuStep step) { Stamp(cl, step + 2); }
 bool ReadBackGBuffer(uint32_t x, uint32_t y, uint32_t* albedo, float normal[3]) {
     if (!g_gbuffer || !g_gAlbedo || x >= g_rw || y >= g_rh) return false;
     auto rb = Buffer(D3D12_HEAP_TYPE_READBACK, 1024, D3D12_RESOURCE_STATE_COPY_DEST);

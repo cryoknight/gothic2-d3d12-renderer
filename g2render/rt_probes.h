@@ -1,0 +1,25 @@
+// Phase 3: bounced light: three nested grids of probes around the camera (rt_probes.hlsli).
+#pragma once
+#include "rt_light.h"
+
+namespace g2r {
+struct RtConstants {                    // rt_light.hlsli
+    float cam[3]; uint32_t frame;
+    float dirX[3], alphaRef, dirY[3], skyOn, dir0[3], roomFog, viewport[4], jitterNdc[2], depthToZ[2];
+    float sunDir[3], discSize, sunCol[3], shineOn, moonDir[3], pad1, moonCol[3], pad2, ambient[3], pad3, fogColor[4], fogRange[2];
+    uint32_t size[2];
+    float skyCol[3], pad4, skyGlow[3], pad5;
+    int32_t probeNow[3][4];             // first cell of each grid; w: it holds light
+    int32_t probeOld[4], probeNext[4];  // where the grid being updated was, and goes
+    float probeStep[3]; uint32_t probeLevel;
+    float probeTurn[4];
+};
+static_assert(sizeof(RtConstants) == 22 * 16, "rt_light.hlsli packs it so");
+bool ProbesTargets();                   // the grids and their views in pass table 0
+void ProbesReset();
+void ProbesNewLevel();
+// Brings this frame's share of the grids up to date and leaves where they are in c. Root signature and scene are bound.
+// constants: puts them where shaders read them and binds them.
+using PutConstants = void (*)(ID3D12GraphicsCommandList* cl, const RtConstants& c);
+void ProbesUpdate(ID3D12GraphicsCommandList* cl, RtConstants* c, PutConstants constants);
+}  // namespace g2r

@@ -13,6 +13,12 @@ cbuffer RtLight : register(b0) {
     float3 ambient; float pad3;
     float4 fogColor;                 // a: on
     float2 fogRange; uint2 size;
+    float3 skyCol; float pad4;
+    float3 skyGlow; float pad5;      // more around the sun, morning and evening
+    int4 probeNow[3];                // rt_probes.hlsli
+    int4 probeOld, probeNext;
+    float3 probeStep; uint probeLevel;
+    float4 probeTurn;
 };
 #include "rt_common.hlsli"
 ByteAddressBuffer lightGrid : register(t2);   // lights.h
@@ -138,3 +144,4 @@ float3 SkyLamp(Surface s, inout Rng rng) {
     if (Blocked(Leave(s, dir), dir, 1e6, 7)) return 0;
     return pick ? sun * (ws + wm) / ws : moon * (ws + wm) / wm;
 }
+#include "rt_probes.hlsli"

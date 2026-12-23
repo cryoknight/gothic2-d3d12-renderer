@@ -947,6 +947,26 @@ static void test_repeated_misses_back_off() {
     CHECK(until < 5);
     WorldFrameInstall(nullptr, 0);   // off
 }
+// The game alone may draw a frame faster than g2render: answers within the deadline count, however many frames pass meanwhile.
+static void test_back_off_ends_while_the_game_is_faster() {
+    ResetFake(9, 9);
+    WorldFrameInstall(&kFakeOps, 400);                          // far longer than these frames take
+    g_ackNow = false;
+    for (int i = 0; i < 3; ++i) CHECK(!BackoffFrame(true));
+    int rounds = 0;
+    const int before = LogCount("answers in time again");
+    for (; rounds < 30; ++rounds) {
+        BackoffFrame(false);
+        const int sent = g_sent;
+        BackoffFrame(false);                                     // still busy
+        CHECK(g_sent == sent);
+        FakeRender();
+        if (LogCount("answers in time again") > before) break;
+    }
+    printf("  back after %d rounds\n", rounds);
+    CHECK(rounds < 20);
+    WorldFrameInstall(nullptr, 0);
+}
 // A renderer that stays silent is not sent more; one that is always just too late is tried less and less often.
 static void test_back_off_silent_or_always_late() {
     ResetFake(9, 9);
@@ -1816,6 +1836,7 @@ int main() {
     RUN(test_fence_wait_after_a_late_frame);
     RUN(test_repeated_misses_back_off);
     RUN(test_frame_without_level_draws_composites);
+    RUN(test_back_off_ends_while_the_game_is_faster);
     RUN(test_back_off_silent_or_always_late);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);

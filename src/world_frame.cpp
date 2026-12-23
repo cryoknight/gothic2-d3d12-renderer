@@ -45,6 +45,7 @@ bool g_frameGenSent = false;       // this frame's packet asked for the motion i
 int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not come; frames without asking after that
 float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
+static uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
 bool g_rays = false;
 bool g_water = false;
 float g_treeWind = 1;
@@ -83,7 +84,7 @@ int g_missesInRow = 0;             // deadline misses / late signals since the l
 bool g_backingOff = false;
 int g_backoffAge = 0;              // frames since it began
 int g_backoffLength = kBackoffMin; // at least this many; doubles each time, short again after a good stretch
-int g_answers = 0;                 // packets in a row that were done by the next frame
+int g_answers = 0;                 // packets in a row that were done within the deadline, or by the next frame
 uint32_t g_goodFrames = 0;         // composited since the last back-off
 
 void NoteMiss() {
@@ -96,6 +97,9 @@ void NoteMiss() {
     Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for at least %d frames",
         kMissesBeforeBackoff, g_backoffLength);
 }
+double g_sentAt = 0;                // the packet under way
+// the game alone may draw several frames in the time g2render has for one
+void StillBusy() { if (NowMs() - g_sentAt > g_deadline) g_answers = 0; }
 bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
 bool g_lateIsWater = false;   // the last late polygons drawn through once (the shine passes that follow belong to them)
@@ -159,7 +163,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (!c || !c->worldSeq) return false;
     const bool answered = g_outstanding || g_pendingSignal;   // so far: a packet is under way
     if (g_outstanding) {
-        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) { g_answers = 0; return false; }   // still busy with an old packet
+        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) { StillBusy(); return false; }   // with an old packet
         g_outstanding = false;
         g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
         g_pendingSince = NowMs();
@@ -167,7 +171,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     }
     if (g_pendingSignal) {
         if (!rd::WaitWorldFence(g_pendingSignal, 0)) {
-            g_answers = 0;
+            StillBusy();
             const double waited = NowMs() - g_pendingSince;
             if (waited > 2000 && !g_pendingLogged) {
                 g_pendingLogged = true;
@@ -225,9 +229,11 @@ bool StartFrame(const WorldDrawInfo& d) {
     float cam[3];
     for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
-        if (slot) p->instanceCount += RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam);
+        g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
+        p->instanceCount += g_rayObjects;
         static WorldLight flames[256];
-        DynLightsFlames(flames, RayFlames(flames, 256, cam));
+        g_rayFlames = RayFlames(flames, 256, cam);
+        DynLightsFlames(flames, g_rayFlames);
     } else DynLightsFlames(nullptr, 0);
     p->clutterDensity = g_clutterDensity;
     p->clutterRadius = g_clutterRadius;
@@ -260,6 +266,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->fenceWait = g_released;
     p->fenceSignal = g_released + 1;
     const double t0 = NowMs();
+    g_sentAt = t0;
     g_ops->send();
     g_outstanding = true;
     g_outSeq = seq;
@@ -389,6 +396,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
+        Log("rays: %u objects out of view, %u flames near", g_rayObjects, g_rayFlames);
         {
             const GameDrawStats gs = WorldFrameGameDrawStats(true);
             Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "

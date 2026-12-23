@@ -13,6 +13,7 @@ struct RtFound {
     uint prim;
     float2 bary;
     bool front;
+    float3x4 place;     // object to world
 };
 
 uint3 RtTriangle(RtGeometry g, uint prim) { return rtBuf[NonUniformResourceIndex(g.ib)].Load3(g.ibByte + prim * 12); }
@@ -27,6 +28,14 @@ bool RtSolid(uint geometry, uint prim, float2 bary, float alphaRef) {
     if (!(g.flags & 1)) return true;
     const float a = rtTex[NonUniformResourceIndex(g.tex)].SampleLevel(rtWrap, RtUv(g, RtTriangle(g, prim), bary), 0).a;
     return a * 255.0 >= alphaRef - 0.5;
+}
+// The normal of a hit triangle on the side the game shows
+float3 RtFacing(RtGeometry g, uint3 tri, RtFound f) {
+    ByteAddressBuffer b = rtBuf[NonUniformResourceIndex(g.vb)];
+    const float3 p = asfloat(b.Load3(g.vbByte + tri.x * g.stride)), q = asfloat(b.Load3(g.vbByte + tri.y * g.stride)), r = asfloat(b.Load3(g.vbByte + tri.z * g.stride));
+    const float3x3 m = (float3x3)f.place;
+    const float3 n = cross(mul(m, r - p), mul(m, q - p));
+    return n / max(length(n), 1e-20);
 }
 // The nearest thing (any: the first one found, for shadows). Both sides of a triangle stop a ray.
 RtFound RtTrace(RayDesc ray, uint mask, float alphaRef, bool any) {
@@ -45,6 +54,7 @@ RtFound RtTrace(RayDesc ray, uint mask, float alphaRef, bool any) {
         f.prim = q.CommittedPrimitiveIndex();
         f.bary = q.CommittedTriangleBarycentrics();
         f.front = q.CommittedTriangleFrontFace();
+        f.place = q.CommittedObjectToWorld3x4();
     }
     return f;
 }

@@ -10,6 +10,8 @@ void CSDirect(uint3 id : SV_DispatchThreadID) {
         Rng rng = Seed(id.xy, frame);
         c = SkyLamp(s, rng);
         c += 0.5 * (LampLight(s, rng) + LampLight(s, rng));
+        const float3 n = s.kind == KIND_GRASS ? float3(0, 1, 0) : s.n;
+        c += s.kind == KIND_LEAF ? 0.7 * ProbeLight(s.pos, n) + 0.3 * ProbeLight(s.pos, -n) : ProbeLight(s.pos, n);
     }
     outLight[id.xy] = float4(min(c, 60), 1);
 }

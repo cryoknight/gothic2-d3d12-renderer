@@ -1,4 +1,6 @@
 #include "rt_light.h"
+#include "rt_probes.h"
+#include "world.h"
 #include "rt_scene.h"
 #include "device.h"
 #include "log.h"
@@ -16,17 +18,11 @@ namespace {
 constexpr DXGI_FORMAT kLightFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr uint32_t kSlots = 3;
 constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-struct Constants {                      // rt_light.hlsli
-    float cam[3]; uint32_t frame;
-    float dirX[3], alphaRef, dirY[3], skyOn, dir0[3], roomFog, viewport[4], jitterNdc[2], depthToZ[2];
-    float sunDir[3], discSize, sunCol[3], shineOn, moonDir[3], pad1, moonCol[3], pad2, ambient[3], pad3, fogColor[4], fogRange[2];
-    uint32_t size[2];
-};
-static_assert(sizeof(Constants) == 13 * 16, "rt_light.hlsli packs it so");
 ComPtr<ID3D12PipelineState> g_direct, g_compose;
 ComPtr<ID3D12Resource> g_light, g_cb;
 uint8_t* g_cbCpu = nullptr;
-uint32_t g_w = 0, g_h = 0, g_count = 0;
+uint32_t g_w = 0, g_h = 0, g_count = 0, g_cbNext = 0, g_cbSlot = 0;
+constexpr uint32_t kCbStride = 512, kCbs = 5;   // per frame: up to 3 grids and the picture
 bool g_bad = false;
 
 float Smooth(float a, float b, float x) { const float t = fminf(fmaxf((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }
@@ -47,7 +43,7 @@ bool Setup() {
                                     D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE};
     if (FAILED(Device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_compose)))) { RLog("ray-traced light: compose shader refused"); return false; }
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_UPLOAD};
-    const D3D12_RESOURCE_DESC b = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, 256 * kSlots, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+    const D3D12_RESOURCE_DESC b = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, kCbStride * kCbs * kSlots, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
     if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_cb))) ||
         FAILED(g_cb->Map(0, nullptr, (void**)&g_cbCpu))) { g_compose.Reset(); return false; }
     g_bad = false;
@@ -58,6 +54,12 @@ void Barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_ST
     t.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
     cl->ResourceBarrier(1, &t);
 }
+void PutCb(ID3D12GraphicsCommandList* cl, const RtConstants& c) {
+    const uint32_t at = (g_cbSlot * kCbs + g_cbNext++ % kCbs) * kCbStride;
+    memcpy(g_cbCpu + at, &c, sizeof(c));
+    cl->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + at);
+    cl->SetGraphicsRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + at);
+}
 }  // namespace
 
 SkyLight SkyLightAt(const SkyState& s) {
@@ -67,11 +69,13 @@ SkyLight SkyLightAt(const SkyState& s) {
     const float dusk = Smooth(-0.25f, 0.0f, up), night = 1 - Smooth(-0.22f, 0.02f, up);
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
     const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.075f, 0.075f, 0.11f}, skyNight[3] = {0.014f, 0.019f, 0.034f}, grey[3] = {0.20f, 0.21f, 0.23f};
+    const float glow[3] = {0.55f, 0.24f, 0.13f};
     const float moon[3] = {0.050f, 0.062f, 0.090f};
     for (int i = 0; i < 3; ++i) {
         l.sun[i] = (low[i] + (noon[i] - low[i]) * high) * day * dry;
         l.moon[i] = moon[i] * Smooth(-0.02f, 0.2f, s.moonDir[1]) * night * dry;
         const float clear = skyLow[i] + (skyNoon[i] - skyLow[i]) * high;
+        l.glow[i] = glow[i] * dusk * (1 - high) * dry;
         l.sky[i] = skyNight[i] + ((clear + (grey[i] * (0.4f + 0.6f * high) - clear) * 0.6f * s.rain) - skyNight[i]) * dusk;
     }
     return l;
@@ -80,7 +84,7 @@ SkyLight SkyLightAt(const SkyState& s) {
 bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo) {
     g_light.Reset();
     g_w = g_h = 0;
-    if (!Setup()) return false;
+    if (!Setup() || !ProbesTargets()) return false;
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, kLightFormat, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(&g_light)))) { RLog("ray-traced light: no memory"); return false; }
@@ -92,15 +96,15 @@ bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resourc
     g_w = w; g_h = h;
     return true;
 }
-void RtLightReset() { g_direct.Reset(); g_compose.Reset(); g_light.Reset(); g_cb.Reset(); g_cbCpu = nullptr; g_w = g_h = g_count = 0; g_bad = false; }
-void RtLightNewLevel() { g_count = 0; }
+void RtLightReset() { ProbesReset(); g_direct.Reset(); g_compose.Reset(); g_light.Reset(); g_cb.Reset(); g_cbCpu = nullptr; g_w = g_h = g_count = 0; g_bad = false; }
+void RtLightNewLevel() { ProbesNewLevel(); }
 ID3D12Resource* RtDirectLight() { return g_light.Get(); }
 
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     if (!g_light || !RtTlas()) return false;
     const FramePacket& p = *f.p;
     const float* k = RtCamera();
-    Constants c = {};
+    RtConstants c = {};
     memcpy(c.cam, k, 12); memcpy(c.dirX, k + 4, 12); memcpy(c.dirY, k + 8, 12); memcpy(c.dir0, k + 12, 12);
     c.frame = g_count++;
     c.alphaRef = k[7];
@@ -112,28 +116,30 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     const SkyLight s = SkyLightAt(p.sky);
     memcpy(c.sunDir, p.sky.sunDir, 12); memcpy(c.moonDir, p.sky.moonDir, 12);
     memcpy(c.sunCol, s.sun, 12); memcpy(c.moonCol, s.moon, 12);
-    for (int i = 0; i < 3; ++i) c.ambient[i] = s.sky[i] * 0.8f + 0.010f;
+    memcpy(c.skyCol, s.sky, 12); memcpy(c.skyGlow, s.glow, 12);
+    const float floor[3] = {0.007f, 0.0075f, 0.009f};   // nowhere is quite black
+    memcpy(c.ambient, floor, 12);
     c.discSize = 0.0087f;               // half a degree: twice the real sun, softer
     c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
     c.size[0] = g_w; c.size[1] = g_h;
-    memcpy(g_cbCpu + f.slot * 256, &c, sizeof(c));
+    g_cbSlot = f.slot; g_cbNext = 0;
     ID3D12DescriptorHeap* heap = RtHeap();
     cl->SetDescriptorHeaps(1, &heap);
-    const D3D12_GPU_VIRTUAL_ADDRESS cb = g_cb->GetGPUVirtualAddress() + f.slot * 256;
     cl->SetComputeRootSignature(RtRoot());
-    cl->SetPipelineState(g_direct.Get());
-    cl->SetComputeRootConstantBufferView(0, cb);
     cl->SetComputeRootShaderResourceView(1, RtTlas());
     cl->SetComputeRootShaderResourceView(2, RtGeometryTable());
     cl->SetComputeRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
     cl->SetComputeRootDescriptorTable(5, RtPassTable(0));
     cl->SetComputeRootShaderResourceView(6, f.lightGrid);
+    cl->SetGraphicsRootSignature(RtRoot());
+    ProbesUpdate(cl, &c, PutCb);
+    GpuStepDone(cl, STEP_PROBES);
+    PutCb(cl, c);
+    cl->SetPipelineState(g_direct.Get());
     Barrier(cl, g_light.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     cl->Dispatch((g_w + 7) / 8, (g_h + 7) / 8, 1);
     Barrier(cl, g_light.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
-    cl->SetGraphicsRootSignature(RtRoot());
     cl->SetPipelineState(g_compose.Get());
-    cl->SetGraphicsRootConstantBufferView(0, cb);
     cl->SetGraphicsRootDescriptorTable(5, RtPassTable(0));
     cl->OMSetRenderTargets(1, &f.scene, FALSE, nullptr);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
