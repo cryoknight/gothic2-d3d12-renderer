@@ -26,3 +26,4 @@ void EffectFrameBegin();           // a new frame: what was caught in the last o
 // commit), so on a composited frame the game's own draw can go.
 bool EffectFrameNote(const EffectInput& in, const EffectCamera& cam);
 uint32_t EffectFrameCommit(uint8_t* slot, uint32_t* vertices);   // slot: EffectDraw[kG2MaxEffectDraws], EffectVertex[]; returns draws
+void EffectFrameDump();   // snapshot: one "#effect" row per effect of the last frame, with its place in the world

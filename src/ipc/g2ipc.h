@@ -260,7 +260,8 @@ struct PreviewInstance {
 // ---- effects (Phase 1H): the frame before's particles, decals, trails and see-through level polygons as world-space
 // triangle lists, in drawing order. Per packet slot: EffectDraw[kG2MaxEffectDraws], then EffectVertex[kG2MaxEffectVerts].
 static const uint32_t kG2MaxEffectDraws = 1024, kG2MaxEffectVerts = 49152;
-enum EffectFlags : uint32_t { EFFECT_TEX_COLOR = 1, EFFECT_TEX_ALPHA = 2, EFFECT_FOG = 4 };
+enum EffectFlags : uint32_t { EFFECT_TEX_COLOR = 1, EFFECT_TEX_ALPHA = 2, EFFECT_FOG = 4,
+                              EFFECT_LEVEL = 8 };   // a polygon of the level, often laid exactly on a solid one: wins that tie
 struct EffectVertex {
     float pos[3];                 // world space
     uint32_t color;               // D3DCOLOR, already times the texture factor where the engine uses it

@@ -1,9 +1,11 @@
 #include "effect_frame.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <unordered_set>
 #include <vector>
 #include "texture_feed.h"
+#include "world_light.h"
 
 namespace {
 bool g_on = false;
@@ -95,7 +97,7 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
     bool level = !projected;
     for (int i = 0; i < 16 && level; ++i) level = fabsf(in.worldView[i] - c.view[i]) <= (i >= 12 ? 0.05f : 1e-5f);
     EffectDraw d = {texId, (uint32_t)out.size(), 0, in.srcBlend, in.dstBlend,
-                    (uint32_t)((rgb.texture ? EFFECT_TEX_COLOR : 0) | (alpha.texture ? EFFECT_TEX_ALPHA : 0) | (in.fog ? EFFECT_FOG : 0))};
+                    (uint32_t)((rgb.texture ? EFFECT_TEX_COLOR : 0) | (alpha.texture ? EFFECT_TEX_ALPHA : 0) | (in.fog ? EFFECT_FOG : 0) | (level ? EFFECT_LEVEL : 0))};
     const bool mark = in.dstBlend == kZero || in.srcBlend == kZero;   // darkens what is there: a shadow or stain
     for (uint32_t t = 0; t < corners; t += 3) {
         EffectVertex o[3];
@@ -169,4 +171,14 @@ uint32_t EffectFrameCommit(uint8_t* slot, uint32_t* vertices) {
     g_committed = true;
     *vertices = at;
     return n;
+}
+
+void EffectFrameDump() {   // the last frame's: this frame's are drawn after the dump is closed
+    for (const EffectDraw& d : g_draws[g_now ^ 1]) {
+        const EffectVertex& v = g_verts[g_now ^ 1][d.first];
+        char row[160];
+        snprintf(row, sizeof(row), "#effect,%X,%u/%u,%u corners,at %.0f %.0f %.0f,color %08X,soft %.0f", d.texId, d.srcBlend, d.dstBlend, d.count,
+                 v.pos[0], v.pos[1], v.pos[2], v.color, v.soft);
+        LightDumpLine(row);
+    }
 }

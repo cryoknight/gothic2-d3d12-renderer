@@ -18,6 +18,10 @@ struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; };
 VOut VSMain(VIn i) {
     VOut o;
     o.pos = mul(float4(i.pos, 1), viewProj);
+    if (flags & 8) {   // EFFECT_LEVEL: 3 mm and 0.01 % nearer, so it never fights the solid polygon it lies on
+        const float w = o.pos.w, n = w * 0.9999 - 0.3;
+        if (n > 0) o.pos.z = max(depthToZ.x + depthToZ.y / n, 0) * w;
+    }
     o.col = i.col;
     o.uv = i.uv;
     o.soft = i.soft;

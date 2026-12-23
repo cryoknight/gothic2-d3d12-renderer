@@ -1476,7 +1476,7 @@ static void test_level_polygon_effect_keeps_its_corners_and_drops_backs() {
     EffectFrameNote(e, c);
     uint32_t nd = 0, nv = 0;
     uint8_t* s = CommitEffects(&nd, &nv);
-    CHECK(nd == 1 && nv == 3);
+    CHECK(nd == 1 && nv == 3 && (SlotDraws(s)[0].flags & EFFECT_LEVEL));
     CHECK(memcmp(SlotVerts(s)[1].pos, v[4].p, 12) == 0 && SlotVerts(s)[0].uv[0] == 0.25f && SlotVerts(s)[0].soft == 0);
     EffectFrameEnable(false);
 }
@@ -1488,6 +1488,25 @@ static bool EffectShown(uint32_t* sent) {   // one frame with one untextured eff
     const bool drop = WorldFrameEffect(SmokeDraw(v, 3), vp);
     WorldFrameOnPresent();
     return drop;
+}
+static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // nothing of g2render's on screen yet: they do not start a frame
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameOnDraw(WorldDraw(0x252)));
+    CHECK(WorldFrameOnDraw(WorldDraw(0x252, true)));    // the detail and shine passes on top of it
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));
+    WorldFrameBspEnd();
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x252, true)));   // water, after the level: still the game's
+    WorldFrameOnPresent();
+    WorldFrameForceStreamOnce();
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // the game draws this frame itself
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
 }
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
@@ -1609,6 +1628,7 @@ int main() {
     RUN(test_effect_corners_return_to_the_world);
     RUN(test_effect_colour_sources_and_states);
     RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
+    RUN(test_two_texture_level_polygons_go_with_the_level);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);
     rd::Shutdown();

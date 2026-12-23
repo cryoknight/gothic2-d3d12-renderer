@@ -618,6 +618,12 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             LightDumpLine(row);
         }
     }
+    if (WorldFrameEnabled() && fvf == 0x252 && CurrentDrawPhase() == DrawPhase::Bsp && !CurrentModel() && !CurrentStaticVisual()) {
+        WorldDrawInfo wd = {};
+        wd.fvf = fvf;
+        wd.inBsp = true;
+        if (WorldFrameOnDraw(wd)) return D3D_OK;
+    }
     if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
         // [World] Source=engine: the static world comes from g2render (composited at the first such draw)
         WorldDrawInfo wd = {};

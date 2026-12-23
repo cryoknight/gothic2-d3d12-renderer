@@ -108,7 +108,7 @@ static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uin
     const float p[3][3] = {{-z / 2, -z / 2, z}, {0, z / 2, z}, {z / 2, -z / 2, z}};
     for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, p[i], 12); v[i].nrm[2] = -1; v[i].color = color; }
     uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
-    ix[0] = 0; ix[1] = 1; ix[2] = 2;
+    ix[0] = 0; ix[1] = 2; ix[2] = 1;   // counter-clockwise on the screen: the side the game shows
     WorldMaterial m = {texId, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
     memcpy(b.data() + h.matOffset, &m, sizeof(m));
     WorldGroup g = {0, 0, 0, 3};
@@ -315,6 +315,7 @@ static int RainPixels(const Targets& t, uint32_t seq, float height, float rain, 
     WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
     const float at[3][3] = {{-9000, height, -9000}, {0, height, 9000}, {9000, height, -9000}};
     for (int i = 0; i < 3; ++i) memcpy(v[i].pos, at[i], 12);
+    if (height > 0) { uint32_t* ix = (uint32_t*)(w.data() + ((WorldHeader*)w.data())->idxOffset); ix[1] = 1; ix[2] = 2; }   // a ceiling faces down
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     FramePacket p = Packet(256, 256, seq);
     p.proj[10] = 20000.0f / 19990.0f; p.proj[14] = -10 * p.proj[10];
@@ -529,6 +530,20 @@ static void test_new_world_evicts_textures_it_does_not_use() {
     CHECK(g2r::TextureSlotsInUse() < before);
     PutTexture(0x300E, 0xFFFFFFFF);            // reuses the freed slot
     CHECK(g2r::TextureSlotsInUse() == before);
+}
+
+static void test_level_polygon_hides_its_back() {   // waterfalls are modelled twice, back to back, with different light
+    auto w = MakeWorld(15, 10, 0xFF404040, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    uint32_t front = 0, back = 0; float d = 0;
+    CHECK(g2r::RenderFrame(Packet(64, 64, 15)) && g2r::ReadBack(32, 32, &front, &d));
+    uint32_t* ix = (uint32_t*)(w.data() + ((WorldHeader*)w.data())->idxOffset);
+    ix[1] = 1; ix[2] = 2;
+    ((WorldHeader*)w.data())->worldSeq = 16;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::RenderFrame(Packet(64, 64, 16)) && g2r::ReadBack(32, 32, &back, &d));
+    CHECK(Near(Ch(front, 0), 0x40, 2) && Ch(front, 3) == 255);
+    CHECK(d == 1.0f);   // nothing there
 }
 
 static void test_light_lut_maps_vertex_intensity() {
@@ -1431,6 +1446,14 @@ static void test_particle_fades_into_the_wall_behind_it() {
     printf("  20 cm away %d, 5 cm %d, 0.5 cm %d, a mark %d\n", g[0], g[1], g[2], g[3]);
     CHECK(g[0] > 185 && Near(g[1], g[0] / 2, 8) && g[2] < 20 && g[3] > 185);
 }
+static void test_level_polygon_wins_the_tie_with_the_wall_it_lies_on() {   // waterfalls: a see-through layer on a solid one
+    const FramePacket p = EffectPacket(96);
+    EffectScene none, tie, behind;
+    tie.Quad(0, 0, 50.05f, 5, 0xFFFF0000, 5, 6, 0, 0, EFFECT_LEVEL);      // rounding put it a hair behind
+    behind.Quad(0, 0, 52, 5, 0xFFFF0000, 5, 6, 0, 0, EFFECT_LEVEL);
+    CHECK(Ch(EffectPixel(p, tie), 0) > 250);
+    CHECK(EffectPixel(p, behind) == EffectPixel(p, none));
+}
 static void test_effect_fog_follows_the_world() {
     FramePacket p = EffectPacket(92, 0xFF000000);
     p.fog = {1, 0xFF0000FF, 0, 40};
@@ -1477,6 +1500,7 @@ int main(int argc, char** argv) {
     RUN(test_torn_world_is_not_loaded);
     RUN(test_lightmap_modulates);
     RUN(test_alpha_test_material_cuts_out);
+    RUN(test_level_polygon_hides_its_back);
     RUN(test_light_lut_maps_vertex_intensity);
     RUN(test_sunless_vertex_light_skips_the_day_table);
     RUN(test_texop_modulate2x);
@@ -1522,6 +1546,7 @@ int main(int argc, char** argv) {
     RUN(test_effects_blend_as_the_engine_asked);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
+    RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);
     g2r::ShutdownWorld();

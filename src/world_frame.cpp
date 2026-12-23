@@ -372,6 +372,7 @@ void WorldFrameBspEnd() {
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
     ProfileScope prof(kProfWorldEnd);
+    if (LightDumpActive()) EffectFrameDump();
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
@@ -382,6 +383,9 @@ void WorldFrameForceStreamOnce() { g_forceStream = true; }
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
+    // level polygons with a detail texture or shine (waterfalls): g2render has drawn them with the level, so all their passes
+    // go. Water is blended and comes after the level.
+    if (d.fvf == 0x252) return WorldFrameEnabled() && d.inBsp && g_bspIsWorld && g_frame == Frame::Composited;
     if (!WorldFrameEnabled() || !d.inBsp || !g_bspIsWorld || blends || !IsWorldFvf(d.fvf)) return false;
     if (d.alphaRef) g_alphaRef = d.alphaRef;
     const int set = d.fvf == 0x242 ? 1 : 0;
