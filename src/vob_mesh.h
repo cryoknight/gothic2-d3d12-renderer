@@ -34,4 +34,5 @@ bool MeshFeedTexturesSent(const void* visual);   // g2render has every texture o
 void MeshFeedTextures(const void* visual, std::vector<uint32_t>* out);   // appends the sent submeshes' texture ids   // same, by the texture's bound surface
 void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
 size_t MeshFeedCount();
+void MeshFeedPause(bool on);   // Vanilla: no new meshes are read
 void MeshFeedFlush();                           // MeshFeedFlushTo the link's mesh ring; nothing while the link is down

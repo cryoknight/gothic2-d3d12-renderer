@@ -6,6 +6,8 @@
 #include "render_link.h"
 #include "rd/renderer.h"
 #include "world_light.h"
+#include "texture_feed.h"
+#include "vob_mesh.h"
 #include "vob_frame.h"
 #include "model_frame.h"
 #include "preview_frame.h"
@@ -438,7 +440,11 @@ bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
 bool WorldFrameAfterWorldBsp() { return g_afterWorldBsp; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
-void WorldFrameSetVanilla(bool on) { g_vanilla = on; }
+void WorldFrameSetVanilla(bool on) {
+    g_vanilla = on;
+    TextureFeedPause(on);
+    MeshFeedPause(on);
+}
 bool WorldFrameVanilla() { return g_vanilla; }
 
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {

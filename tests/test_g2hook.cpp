@@ -2145,6 +2145,33 @@ static void test_texture_unlock_same_pixels_not_resent() {
     CHECK(ReadRing(region.data()).size() == 1);
 }
 
+// Phase 4A review: in Vanilla g2render gets no frames and empties no ring
+static void test_vanilla_sends_no_textures_and_forgets_no_change() {
+    alignas(4) uint8_t tex[0x100] = {}, bare[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    static int s_loads;
+    s_loads = 0;
+    TextureFeedSetLoader([](uintptr_t) { ++s_loads; });
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedTrack((uintptr_t)bare);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);
+    WorldFrameSetVanilla(true);
+    s.px[0] = 9;
+    TextureFeedDirty(&s);
+    for (int i = 0; i < 200; ++i) { TextureFeedFlushTo(region.data()); TextureFeedLoadWanted(); }
+    CHECK(ReadRing(region.data()).empty() && s_loads == 0);
+    WorldFrameSetVanilla(false);
+    TextureFeedFlushTo(region.data());
+    CHECK(ReadRing(region.data()).size() == 1);           // the change made meanwhile
+    TextureFeedSetLoader(nullptr);
+    TextureFeedReset();
+}
 static void test_texture_ring_full_defers() {
     alignas(4) uint8_t tex[0x100] = {};
     FakeSurf s = {{5, 6, 7, 8}};
@@ -3107,6 +3134,27 @@ static void test_mesh_id_reused_after_world_change_resends() {
     CHECK(recs.size() == 2 && recs[1].worldSeq == 4);
 }
 
+static void test_vanilla_collects_no_meshes() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    FakeProgMesh a, b;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(a, mat.m);
+    SetSubMaterial(b, mat.m);
+    MeshFeedReset(3);
+    MeshFeedRequest(a.proto);
+    MeshFeedFlushTo(region.data());
+    WorldFrameSetVanilla(true);
+    const size_t had = MeshFeedCount();
+    CHECK(MeshFeedRequest(b.proto) == 0 && MeshFeedCount() == had);
+    CHECK(MeshFeedRequest(a.proto) != 0);                 // g2render has this one
+    WorldFrameSetVanilla(false);
+    MeshFeedRequest(b.proto);
+    MeshFeedFlushTo(region.data());
+    CHECK(MeshFeedRequest(b.proto) != 0);
+    MeshFeedReset(0);
+    TextureFeedReset();
+}
 static void test_mesh_waits_for_ring_room() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 256);   // room for one 32+184-byte record
     G2TexRingInit(region.data(), region.size());
@@ -3996,6 +4044,8 @@ int main() {
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
+    RUN(test_vanilla_sends_no_textures_and_forgets_no_change);
+    RUN(test_vanilla_collects_no_meshes);
     RUN(test_one_instance_per_vob_per_frame);
     RUN(test_instance_world_matrix_from_draw);
     RUN(test_pretransformed_draw_not_instanced);

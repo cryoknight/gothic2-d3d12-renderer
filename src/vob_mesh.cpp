@@ -43,6 +43,7 @@ struct Entry {
 std::unordered_map<uintptr_t, Entry> g_meshes;
 std::vector<uintptr_t> g_queue;       // queued ids in request order
 uint32_t g_worldSeq = 0;
+bool g_paused = false;
 
 bool SafeCopy(void* dst, const void* src, size_t n) {
     __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -202,6 +203,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
         g_meshes.erase(it);
         it = g_meshes.end();
     }
+    if (it == g_meshes.end() && g_paused) return 0;
     if (it == g_meshes.end()) {
         Entry e;
         e.sig = sig;
@@ -229,6 +231,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
     return it->second.state == State::Sent ? (uint32_t)id : 0;
 }
 
+void MeshFeedPause(bool on) { g_paused = on; }
 uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
 uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
 uint32_t MeshFeedRequestMorph(const void* progMesh) { return Request(progMesh, MESH_MORPH_BASE); }
