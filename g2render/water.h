@@ -17,8 +17,8 @@ void FindShore(const WaterVertex* wv, uint32_t wvCount, const uint32_t* wi, cons
 uint32_t ShoreBursts(const std::vector<ShorePoint>& shore, const float cam[3], double time, SprayBurst* out, uint32_t max);
 
 struct WaterFrame {
-    ID3D12DescriptorHeap* heap;                // shader-visible: textures, and three views in a row at "views":
-    D3D12_GPU_DESCRIPTOR_HANDLE views;         // the sky's map, the picture's copy (WaterTargets), the depth
+    ID3D12DescriptorHeap* heap;                // shader-visible: textures, and four views in a row at "views":
+    D3D12_GPU_DESCRIPTOR_HANDLE views;         // the noise (WaterSetup), the sky's map, the picture's copy (WaterTargets), the depth
     ID3D12Resource* sceneRes;                  // the picture, RENDER_TARGET before and after
     D3D12_CPU_DESCRIPTOR_HANDLE scene, dsv;
     bool (*texture)(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv);
@@ -29,7 +29,7 @@ struct WaterFrame {
     double time;
     uint32_t slot;                             // the frame's upload slot (0..2)
 };
-bool WaterSetup(DXGI_FORMAT scene);
+bool WaterSetup(DXGI_FORMAT scene, D3D12_CPU_DESCRIPTOR_HANDLE noiseView);
 bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView);
 bool WaterLoad(const uint8_t* region, size_t cap);   // the GPU must be idle. False: this world's water is unusable
 D3D12_VERTEX_BUFFER_VIEW WaterVertices();

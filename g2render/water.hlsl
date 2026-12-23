@@ -21,6 +21,7 @@ Texture2D<float4> tex : register(t0);
 Texture2D<float4> skyMap : register(t1);     // the upper half of the sky: x turns once around, y = sqrt(height angle / 90)
 Texture2D<float4> scene : register(t2);
 Texture2D<float> depth : register(t3);
+Texture2D<float4> noiseMap : register(t6);
 SamplerState wrapS : register(s0);
 SamplerState clampS : register(s1);
 #include "lights.hlsli"
@@ -38,23 +39,10 @@ float Hash(int2 p) {
     h = (h ^ (h >> 12)) * 0x297a2d39u;
     return (float)((h ^ (h >> 15)) & 0xFFFFFFu) / 16777215.0;
 }
-float Noise(float2 p) {
-    const float2 i = floor(p), f = p - i, u = f * f * (3 - 2 * f);
-    const int2 c = (int2)i;
-    return lerp(lerp(Hash(c), Hash(c + int2(1, 0)), u.x), lerp(Hash(c + int2(0, 1)), Hash(c + int2(1, 1)), u.x), u.y);
-}
-float Cells(float2 p, float t) {   // distance to the nearest of slowly wandering points, 0..~1
-    const int2 c = (int2)floor(p);
-    float best = 2;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x) {
-            const int2 q = c + int2(x, y);
-            const float a = Hash(q) * 6.28 + t, b = Hash(q + 5171) * 6.28 + t * 0.8;
-            const float2 d = (float2)q + 0.5 + 0.38 * float2(sin(a), cos(b)) - p;
-            best = min(best, dot(d, d));
-        }
-    return sqrt(best);
-}
+// noiseMap (water.cpp MakeNoise) repeats: rg the slope and b the height of a random field, 64 bumps across; a the distance to the
+// nearest of 32 x 32 scattered points
+float Noise(float2 p) { return noiseMap.SampleLevel(wrapS, p / 64, 0).b * 0.5 + 0.5; }
+float Cells(float2 p) { return noiseMap.SampleLevel(wrapS, p / 32, 0).a; }
 
 // ---- waves: sharpened sines, long ones move the surface, all of them turn its normal
 float2 Turn(float2 d, float a) { return float2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a)); }
@@ -74,21 +62,30 @@ float Swell(float2 p, out float2 grad) {
     return h;
 }
 // The small ones only turn the normal. Those finer than a pixel drop out; "lost" is the slope variance they had.
+// Random, not sines: sines this short add up to a visible lattice. Each size is two fields that pass through each other.
 float2 Ripples(float2 p, float pixel, out float lost) {
     float2 grad = 0;
-    float len = 310, turn = 0.3, h = 0;
+    float len = 190, turn = 0.3;
     lost = 0;
-    for (int i = 0; i < 10; ++i) {
-        const float seen = saturate(len / (pixel * 2.5) - 1);
-        const float gust = 0.45 + 1.1 * Noise(p / (len * 5.3) + i * 7.7 + time * 0.03);
+    for (int i = 0; i < 7; ++i) {
+        const float seen = saturate(len / (pixel * 1.5) - 1), part = i < 2 ? 0.7 : 1, lod = log2(max(pixel * 8 / len, 1));
         if (seen > 0) {
-            float2 g = 0;
-            Wave(p + grad * len * 0.35, Turn(kWind, turn), len, slope * len / (2 * kPi) * 2.1, i * 2.7, h, g);
-            grad += g * seen * gust;
+            const float gust = 0.55 + 0.9 * Noise(p / (len * 6) + i * 7.7 + time * 0.03);
+            float2 sum = 0;
+            for (int k = 0; k < 2; ++k) {
+                const float a = turn + k * 2.2;
+                float sn, cs;
+                sincos(a, sn, cs);
+                const float2 q = float2(p.x * cs + p.y * sn, p.y * cs - p.x * sn);
+                // longer across the way it runs than along it, like waves
+                const float2 g = noiseMap.SampleLevel(wrapS, (q / float2(len, len * 1.7) - float2(time * sqrt(156 * len) * 0.45 / len, 0) + 31.7 * i + 11.3 * k) / 64, lod).rg * 4 / float2(1, 1.7);
+                sum += float2(g.x * cs - g.y * sn, g.x * sn + g.y * cs);
+            }
+            grad += sum * slope * 0.62 * part * seen * gust;
         }
-        lost += (1 - seen) * slope * slope * 0.8;
-        len *= 0.66;
-        turn += 2.39996;   // golden angle, the wind side weighted by the first ones
+        lost += (1 - seen) * slope * slope * 0.5 * part;
+        len *= 0.56;
+        turn += 2.39996;
     }
     return grad;
 }
@@ -239,7 +236,7 @@ float4 PSMain(VOut i) : SV_Target {
 
     // ---- the surface
     const float2 dx = ddx(i.at), dy = ddy(i.at);
-    const float pixel = max(max(length(dx), length(dy)), 0.05);
+    const float pixel = max(sqrt(length(dx) * length(dy)), 0.05);
     float2 grad = 0, swell;
     float lost, crest = 0;
     if (amp > 0) {
@@ -289,11 +286,16 @@ float4 PSMain(VOut i) : SV_Target {
     float3 below = SceneAt(ruv);
     if (deep < 260 && dist < 5000 && day > 0) {           // sunlight dancing on the ground
         const float2 q = bottom.xz + sunDir.xz / max(sunDir.y, 0.25) * deep;
-        const float net = Cells(q / 46, time * 0.9) * Cells(q / 71 + 3.7, -time * 0.7);
+        const float net = Cells(q / 46 + time * float2(0.21, 0.13)) * Cells(q / 71 + 3.7 - time * float2(0.09, 0.17));
         below *= 1 + 1.7 * pow(saturate(net * 1.25), 3) * day * (1 - rain) * i.open * saturate(deep / 25) * exp(-deep / 110) * (1 - dist / 5000);
     }
     const float3 swallow = exp(-density * (1.5 - hue) * (thick + deep * 0.6));
-    const float3 body = (tint * 0.42 + hue * 0.055) * light + tint * lamps * 0.4;
+    // the light that comes back out of the water: more through the flanks turned to the sun and the thin crests, less in the
+    // troughs, and the old texture's drifting pattern, so that it is never one flat colour
+    const float2 toSun = sunDir.xz / max(length(sunDir.xz), 1e-3) * day + kWind * (1 - day);
+    const float drift = tex.Sample(wrapS, i.uv + grad * 0.02 + kWind * time * 0.004).g / max(tint.g, 0.02);
+    const float shade = clamp(1 - dot(grad, toSun) * 2.2 + crest * 0.45, 0.45, 2.2) * lerp(1, clamp(drift, 0.5, 2.2), 0.45);
+    const float3 body = (tint * 0.50 + hue * hue * 0.075) * light * shade + tint * lamps * 0.4;
     float3 c = below * swallow + body * (1 - swallow);
 
     // ---- what it mirrors
@@ -314,7 +316,7 @@ float4 PSMain(VOut i) : SV_Target {
     if (skyOn > 0) {
         const float open = (1 - seen) * i.open * (1 - 0.95 * rain);
         const float3 sunCol = float3(1.0, 0.86, 0.66) * smoothstep(-0.02, 0.10, sunDir.y) * lerp(float3(1.0, 0.55, 0.28), 1, smoothstep(0, 0.35, sunDir.y));
-        c += open * sunCol * min(Glint(n, v, sunDir, max(rough, 0.05)) * 0.30, 3);
+        c += open * sunCol * min(Glint(n, v, sunDir, max(rough, 0.07)) * 0.16, 1.1);
         c += open * float3(0.55, 0.62, 0.75) * smoothstep(0, 0.2, moonDir.y) * (1 - day) * min(Glint(n, v, moonDir, max(rough, 0.07)) * 0.045, 0.7);
     }
     c += LampGlints(i.wp, n, v, max(rough, 0.16)) * 0.35;
@@ -323,16 +325,22 @@ float4 PSMain(VOut i) : SV_Target {
     const float still = max(i.wp.y - (cam - v * (dist * zBehind / max(z, 1))).y, 0);
     float foam = 0;
     if (pixel < 40) {
-        const float2 q = i.at + grad * 14;
-        const float lace = 1 - smoothstep(0.02, 0.42, abs(Cells(q / 23, time * 0.5) - 0.62)) * 0.55 - 0.45 * Noise(q / 7);
-        const float reach = 22 + 40 * Noise(i.at / 170 + time * 0.05) + 16 * sin(time * 0.9 + Noise(i.at / 320) * 9);
+        const float2 torn = noiseMap.SampleLevel(wrapS, i.at / (64 * 47) + time * 0.0006, 0).rg * 60 + noiseMap.SampleLevel(wrapS, i.at / (64 * 13), 0).rg * 16;
+        const float2 q = i.at + grad * 14 + torn;   // no two bubbles alike
+        const float lace = 1 - smoothstep(0.02, 0.42, abs(Cells(q / 23 + 0.05 * time) - 0.62)) * 0.55 - 0.45 * Noise(q / 7);
+        const float reach = 14 + 30 * Noise(i.at / 170 + time * 0.05) + 16 * sin(time * 0.9 + Noise(i.at / 320) * 9);
         const float edge = 1 - saturate(still / max(reach, 8));
-        foam = saturate(smoothstep(0.42, 0.95, edge * 0.8 + lace * 0.45)) * saturate(edge * 4) * foamy;
+        foam = saturate(smoothstep(0.50, 1.10, edge * 0.72 + lace * 0.50)) * saturate(edge * 4) * foamy;
         if (amp > 3) foam += smoothstep(0.62, 0.95, crest * 1.5 + 0.35 * Noise(i.at / 60)) * saturate(lace) * 0.40;
+        if (amp > 3) {   // rafts of old foam, drawn out along the wind
+            const float2 w = float2(dot(i.at, kWind), dot(i.at, float2(-kWind.y, kWind.x))) + float2(time * 18, 0);
+            const float raft = smoothstep(0.64, 0.92, Noise(w / float2(900, 260)) * 0.6 + Noise(w / float2(210, 70)) * 0.25 + Noise(i.at / 24) * 0.15);
+            foam += raft * smoothstep(0.30, 0.95, lace) * 0.28;
+        }
         if (run > 60) foam += saturate(run / 220) * smoothstep(0.55, 0.95, Noise((i.at - i.flow * time) / 26) * 0.6 + lace * 0.45) * 0.5;
         foam *= saturate(2 - pixel / 20);
     }
-    c = lerp(c, (light * 0.92 + 0.02) * float3(0.95, 0.98, 1) + lamps * 0.5, saturate(foam) * 0.8);
+    c = lerp(c, (light * 0.92 + 0.02) * float3(0.95, 0.98, 1) + lamps * 0.5, saturate(foam) * 0.62);
 
     c = Fogged(c, z);
     // the rim: no hard line where the ground rises out of it

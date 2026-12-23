@@ -54,8 +54,91 @@ float Hash01(uint32_t h) {
 BodyConstants Look(const WaterBody& b) {
     const bool waves = b.waveAmp > 0 && b.kind == WATER_SEA;
     const float amp = std::min(b.waveAmp, 60.0f) * 0.72f;
-    if (waves) return {amp, 0.060f, 1.0f, 0.0085f};
-    return {0, b.kind == WATER_POND ? 0.020f : 0.032f, b.kind == WATER_POND ? 0.25f : 0.45f, 0.0110f};
+    if (waves) return {amp, 0.105f, 1.0f, 0.0070f};
+    return {0, b.kind == WATER_POND ? 0.026f : 0.045f, b.kind == WATER_POND ? 0.08f : 0.25f, 0.0110f};
+}
+
+// 512 x 512, repeating, with mips: see noiseMap in water.hlsl
+constexpr UINT kNoise = 512, kNoiseMips = 8;
+struct NoiseTexel { int16_t v[4]; };
+std::vector<std::vector<NoiseTexel>> MakeNoise() {
+    std::vector<float> f(kNoise * kNoise * 4);
+    auto rnd = [](int x, int y, int n, uint32_t salt) { return Hash01((uint32_t)((x + n) % n) * 0x8da6b343u ^ (uint32_t)((y + n) % n) * 0xd8163841u ^ salt); };
+    for (int y = 0; y < (int)kNoise; ++y)
+        for (int x = 0; x < (int)kNoise; ++x) {
+            float* o = &f[(y * kNoise + x) * 4];
+            const float px = (x + 0.5f) / 8, py = (y + 0.5f) / 8;
+            const int ix = (int)px, iy = (int)py;
+            const float fx = px - ix, fy = py - iy;
+            auto curve = [](float t) { return t * t * t * (t * (t * 6 - 15) + 10); };
+            auto rise = [](float t) { return 30 * t * t * (t * (t - 2) + 1); };
+            const float a = rnd(ix, iy, 64, 1), b = rnd(ix + 1, iy, 64, 1), c = rnd(ix, iy + 1, 64, 1), d = rnd(ix + 1, iy + 1, 64, 1), k = a - b - c + d;
+            o[0] = rise(fx) * (b - a + k * curve(fy)) / 4;
+            o[1] = rise(fy) * (c - a + k * curve(fx)) / 4;
+            o[2] = (a + (b - a) * curve(fx) + (c - a) * curve(fy) + k * curve(fx) * curve(fy)) * 2 - 1;
+            const float qx = (x + 0.5f) / 16, qy = (y + 0.5f) / 16;
+            float best = 9;
+            for (int j = -1; j <= 1; ++j)
+                for (int i = -1; i <= 1; ++i) {
+                    const int cx = (int)qx + i, cy = (int)qy + j;
+                    const float ex = cx + 0.1f + 0.8f * rnd(cx, cy, 32, 7) - qx, ey = cy + 0.1f + 0.8f * rnd(cx, cy, 32, 99) - qy;
+                    best = std::min(best, ex * ex + ey * ey);
+                }
+            o[3] = std::min(sqrtf(best), 1.0f);
+        }
+    std::vector<std::vector<NoiseTexel>> mips;
+    for (UINT n = kNoise, m = 0; m < kNoiseMips; ++m, n /= 2) {
+        mips.emplace_back(n * n);
+        for (size_t i = 0; i < mips.back().size(); ++i)
+            for (int c = 0; c < 4; ++c) mips.back()[i].v[c] = (int16_t)(std::max(-1.0f, std::min(1.0f, f[i * 4 + c])) * 32767);
+        std::vector<float> half(n * n);   // (n / 2)^2 * 4
+        for (UINT y = 0; y < n / 2; ++y)
+            for (UINT x = 0; x < n / 2; ++x)
+                for (int c = 0; c < 4; ++c)
+                    half[(y * (n / 2) + x) * 4 + c] = (f[(2 * y * n + 2 * x) * 4 + c] + f[(2 * y * n + 2 * x + 1) * 4 + c] + f[((2 * y + 1) * n + 2 * x) * 4 + c] + f[((2 * y + 1) * n + 2 * x + 1) * 4 + c]) / 4;
+        f.swap(half);
+    }
+    return mips;
+}
+ComPtr<ID3D12Resource> g_noise, g_noiseUpload;
+bool g_noiseSent = false;
+void SendNoise(ID3D12GraphicsCommandList* cl) {   // with the first frame that needs it
+    const D3D12_RESOURCE_DESC d = g_noise->GetDesc();
+    for (UINT m = 0; m < kNoiseMips; ++m) {
+        D3D12_TEXTURE_COPY_LOCATION to = {g_noise.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, from = {g_noiseUpload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        to.SubresourceIndex = m;
+        Device()->GetCopyableFootprints(&d, m, 1, 0, &from.PlacedFootprint, nullptr, nullptr, nullptr);
+        UINT64 before = 0;
+        if (m) Device()->GetCopyableFootprints(&d, 0, m, 0, nullptr, nullptr, nullptr, &before);
+        from.PlacedFootprint.Offset = (before + 511) & ~511ull;
+        cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Transition = {g_noise.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    cl->ResourceBarrier(1, &b);
+    g_noiseSent = true;
+}
+bool NoiseSetup() {
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, kNoise, kNoise, 1, kNoiseMips, DXGI_FORMAT_R16G16B16A16_SNORM, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_noise)))) return false;
+    UINT64 bytes = 0;
+    Device()->GetCopyableFootprints(&d, 0, kNoiseMips, 0, nullptr, nullptr, nullptr, &bytes);
+    g_noiseUpload = Upload(bytes + 512);
+    uint8_t* cpu = nullptr;
+    if (!g_noiseUpload || FAILED(g_noiseUpload->Map(0, nullptr, (void**)&cpu))) return false;
+    const auto mips = MakeNoise();
+    for (UINT m = 0; m < kNoiseMips; ++m) {
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT f;
+        UINT64 before = 0;
+        Device()->GetCopyableFootprints(&d, m, 1, 0, &f, nullptr, nullptr, nullptr);
+        if (m) Device()->GetCopyableFootprints(&d, 0, m, 0, nullptr, nullptr, nullptr, &before);
+        const UINT n = kNoise >> m;
+        for (UINT y = 0; y < n; ++y) memcpy(cpu + ((before + 511) & ~511ull) + (UINT64)y * f.Footprint.RowPitch, &mips[m][y * n], n * sizeof(NoiseTexel));
+    }
+    g_noiseUpload->Unmap(0, nullptr);
+    g_noiseSent = false;
+    return true;
 }
 
 // Triangles of one body by 5 m cells: is there water at (x, z)?
@@ -171,10 +254,12 @@ uint32_t ShoreBursts(const std::vector<ShorePoint>& shore, const float cam[3], d
     return n;
 }
 
-bool WaterSetup(DXGI_FORMAT format) {
+bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     g_format = format;
+    if (!NoiseSetup()) return false;
+    Device()->CreateShaderResourceView(g_noise.Get(), nullptr, noiseView);
     ID3D12Device* dev = Device();
-    const D3D12_DESCRIPTOR_RANGE t0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0}, t1 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1};
+    const D3D12_DESCRIPTOR_RANGE t0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0}, t1[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 1}};
     D3D12_ROOT_PARAMETER rp[7] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -183,7 +268,7 @@ bool WaterSetup(DXGI_FORMAT format) {
     rp[2].Descriptor.ShaderRegister = 2;
     rp[3].ParameterType = rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rp[3].DescriptorTable = {1, &t0};
-    rp[4].DescriptorTable = {1, &t1};
+    rp[4].DescriptorTable = {2, t1};
     rp[3].ShaderVisibility = rp[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[5].ParameterType = rp[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     rp[5].Descriptor.ShaderRegister = 4;
@@ -296,6 +381,10 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
     for (const Vertex& q : v) runs += q.flow[0] != 0 || q.flow[1] != 0;
     RLog("world %u: water: %u seas, %u lakes, %u rivers, %u ponds, %u of %u corners run, %u shore points", h.worldSeq, kinds[0], kinds[1], kinds[2], kinds[3],
          runs, h.waterVtxCount, (uint32_t)g_shore.size());
+    for (size_t n = 0, i = 0; i < v.size() && n < 6; i += 97)   // where to look when testing
+        if (fabsf(v[i].flow[0]) + fabsf(v[i].flow[1]) > 60) { RLog("  runs at %.0f %.0f %.0f: %.0f, %.0f cm/s", v[i].pos[0], v[i].pos[1], v[i].pos[2], v[i].flow[0], v[i].flow[1]); ++n; }
+    for (size_t n = 0, i = 0; i < g_shore.size() && n < 12; i += 1 + g_shore.size() / 12, ++n)
+        RLog("  shore at %.0f %.0f %.0f towards %.2f %.2f, steep %.2f", g_shore[i].pos[0], g_shore[i].pos[1], g_shore[i].pos[2], g_shore[i].dir[0], g_shore[i].dir[1], g_shore[i].steep);
     return true;
 }
 D3D12_VERTEX_BUFFER_VIEW WaterVertices() { return g_vbv; }
@@ -304,6 +393,7 @@ uint32_t WaterShorePoints() { return (uint32_t)g_shore.size(); }
 
 bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f) {
     if (!g_copy || !g_buf || g_bodies.empty()) return false;
+    if (!g_noiseSent) SendNoise(cl);
     D3D12_RESOURCE_BARRIER br[2] = {};
     br[0].Transition = {f.sceneRes, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
     br[1].Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
@@ -366,6 +456,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
 void WaterReset() {
     if (g_frameBuf && g_frameCpu) g_frameBuf->Unmap(0, nullptr);
     g_frameCpu = nullptr;
+    g_noise.Reset(); g_noiseUpload.Reset();
     g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
     g_bodies.clear(); g_shore.clear();
     g_vbv = {}; g_ibv = {};

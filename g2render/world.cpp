@@ -33,7 +33,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr UINT kFrames = 3;
-constexpr UINT kSrvSlots = 8192;     // slot 0: white; the last three: the sky's map, the picture's copy (water), the frame's depth (effects, water)
+constexpr UINT kSrvSlots = 8192;     // slot 0: white; the last four: noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
 constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
@@ -414,7 +414,6 @@ bool Setup() {
     }
     if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
     if (!EffectsSetup(kSceneFormat)) RLog("effects setup failed - no particles");
-    if (!WaterSetup(kSceneFormat)) { RLog("water setup failed"); return false; }
     {   // post pass: 4 root constants (look, exposure), t0 = scene
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
@@ -471,6 +470,7 @@ bool Setup() {
         dev->CreateRenderTargetView(g_skyMap.Get(), nullptr, Rtv(4));
         dev->CreateShaderResourceView(g_skyMap.Get(), nullptr, SrvCpu(kSrvSlots - 3));
     }
+    if (!WaterSetup(kSceneFormat, SrvCpu(kSrvSlots - 4))) { RLog("water setup failed"); return false; }
     g_lightCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kLightCB * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
     g_pointLights = Buffer(D3D12_HEAP_TYPE_UPLOAD, 4ull * kLightWords * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -630,7 +630,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     if (it != g_tex.end()) slot = it->second.slot;
     else {
         if (!g_freeSlots.empty()) { slot = g_freeSlots.back(); g_freeSlots.pop_back(); }
-        else if (g_nextSlot >= kSrvSlots - 3) { RLog("texture slots exhausted"); return false; }
+        else if (g_nextSlot >= kSrvSlots - 4) { RLog("texture slots exhausted"); return false; }
         else slot = g_nextSlot++;
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
@@ -1339,7 +1339,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             if (p.water && WaterVertices().SizeInBytes) {   // Phase 1F: over everything solid; effects come on top
                 if (p.sky.on) DrawSkyMap(cl, p, c);
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                WaterFrame wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 3), g_scene.Get(), rtv[0], dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
+                WaterFrame wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 4), g_scene.Get(), rtv[0], dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
                                  g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp};
                 const uint32_t bright = p.lightLut[0][170];   // open ground
                 for (int i = 0; i < 3; ++i) wf.sprayLight[i] = bright >> 24 ? ((bright >> (16 - 8 * i)) & 255) / 255.0f : 0.6f;
