@@ -48,6 +48,36 @@ static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     return t;
 }
 
+static std::vector<uint32_t> ReadImage(const Targets& t, UINT w, UINT h) {   // the whole shared colour target, R in the low byte
+    static ComPtr<ID3D12CommandAllocator> al; static ComPtr<ID3D12GraphicsCommandList> cl;
+    ComPtr<ID3D12Resource> rb;
+    ID3D12Device* dev = g2r::Device();
+    const UINT pitch = (w * 4 + 255) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC rd = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)pitch * h, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb));
+    if (!al) {
+        dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
+        dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl));
+        cl->Close();
+    }
+    g2r::WaitIdle();
+    al->Reset(); cl->Reset(al.Get(), nullptr);
+    D3D12_TEXTURE_COPY_LOCATION from = {t.color.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, to = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    to.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch};
+    cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);   // COMMON promotes and decays by itself
+    cl->Close();
+    ID3D12CommandList* l[] = {cl.Get()};
+    g2r::Queue()->ExecuteCommandLists(1, l);
+    g2r::WaitIdle();
+    std::vector<uint32_t> px((size_t)w * h);
+    uint8_t* q = nullptr;
+    rb->Map(0, nullptr, (void**)&q);
+    for (UINT y = 0; y < h; ++y) memcpy(&px[(size_t)y * w], q + (size_t)y * pitch, w * 4);
+    rb->Unmap(0, nullptr);
+    return px;
+}
+
 static const float kNear = 1, kFar = 100;
 static void Identity(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
 static void Perspective(float* m) {   // D3D left-handed, fov 90 degrees, square
@@ -278,6 +308,52 @@ static void test_tonemap_applied_by_post() {
     CHECK(Ch(c, 0) > (int)(want[0] * 255 + 0.5f));   // brighter exposure: brighter result
 }
 
+static void PutTexture(uint32_t id, uint32_t argb);
+// Phase 1G rain: pixels that change within 50 ms (the clouds hardly do) in a level with one flat surface at a height.
+static int RainPixels(const Targets& t, uint32_t seq, float height, float rain) {
+    auto w = MakeWorld(seq, 10, 0xFF404040, 0);
+    WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
+    const float at[3][3] = {{-9000, height, -9000}, {0, height, 9000}, {9000, height, -9000}};
+    for (int i = 0; i < 3; ++i) memcpy(v[i].pos, at[i], 12);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(256, 256, seq);
+    p.proj[10] = 20000.0f / 19990.0f; p.proj[14] = -10 * p.proj[10];
+    p.fog = {1, 0xFF505050, 3000, 9000};
+    p.sky = SkyAt(12, rain, 1);
+    std::vector<uint32_t> px[2];
+    for (int i = 0; i < 2; ++i) {
+        p.sky.cloudTime = 100 + 0.05f * i;
+        CHECK(g2r::RenderFrame(p));
+        px[i] = ReadImage(t, 256, 256);
+    }
+    int changed = 0;
+    for (size_t i = 0; i < px[0].size(); ++i) changed += abs((int)Ch(px[0][i], 1) - (int)Ch(px[1][i], 1)) > 5;
+    return changed;
+}
+static void test_rain_falls_outside_and_not_under_a_roof() {
+    static Targets t = MakeTargets(70, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 70, 256, 256));
+    const int open = RainPixels(t, 70, -170, 1), light = RainPixels(t, 71, -170, 0.3f), dry = RainPixels(t, 72, -170, 0), roof = RainPixels(t, 73, 300, 1);
+    printf("  pixels changed: open %d, light rain %d, dry %d, under a roof %d\n", open, light, dry, roof);
+    CHECK(open > 1500 && light > open / 8 && light < open / 2 && dry < 20 && roof < 20);
+}
+// Rooms seen through the fog of heavy rain: the haze outside the door hides their dark.
+static void test_far_rooms_in_rain_are_not_black() {
+    auto w = MakeWorld(74, 10, 0xFFFFFFFF, 0);
+    PutTexture(0x2003, 0xFF808080);
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2003;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(256, 256, 74);
+    p.fog = {1, 0xFF808080, 0, 10};
+    uint32_t c[2] = {}; float d = 0;
+    for (int i = 0; i < 2; ++i) {
+        p.sky = SkyAt(12, (float)i, 0);
+        CHECK(g2r::RenderFrame(p));
+        CHECK(g2r::ReadBack(128, 128, &c[i], &d));
+    }
+    printf("  dry %08X rain %08X\n", c[0], c[1]);
+    CHECK(Ch(c[0], 1) < 0x40 && Ch(c[1], 1) > 0x60);
+}
 static void test_vertex_colour_modulates() {
     std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(ring.data(), ring.size());
@@ -1231,15 +1307,6 @@ static int SkySheet(const char* file) {
         {9, 0, 1, 0.35f, 0xFF424C70}, {12, 0, 1, 0.35f, 0xFF424C70}, {15, 0, -1, 0.35f, 0xFF424C70}, {18, 0, -1, 0.35f, 0xFF4C5070},
         {19, 0, -1, 0.25f, 0xFF785858}, {19, 0, 1, 0.25f, 0xFF785858}, {20.5f, 0, -1, 0.35f, 0xFF302430}, {13, 1, 1, 0.35f, 0xFF424C70}};
     std::vector<uint8_t> out((size_t)w * cols * h * rows * 3);
-    ComPtr<ID3D12CommandAllocator> al; ComPtr<ID3D12GraphicsCommandList> cl; ComPtr<ID3D12Resource> rb;
-    ID3D12Device* dev = g2r::Device();
-    const UINT pitch = (w * 4 + 255) & ~255u;
-    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
-    D3D12_RESOURCE_DESC rd = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)pitch * h, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
-    dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb));
-    dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
-    dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl));
-    cl->Close();
     for (int i = 0; i < cols * rows; ++i) {
         FramePacket p = Packet(w, h, 1);
         const float len = sqrtf(1 + shot[i].up * shot[i].up), c = 1 / len, s = shot[i].up / len, z = shot[i].z;
@@ -1250,24 +1317,13 @@ static int SkySheet(const char* file) {
         p.fog = {1, shot[i].fog, 1000, 5000};
         p.sky = SkyAt(shot[i].hour, shot[i].rain, 1);
         g2r::RenderFrame(p);
-        g2r::WaitIdle();
-        al->Reset(); cl->Reset(al.Get(), nullptr);
-        D3D12_TEXTURE_COPY_LOCATION from = {t.color.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, to = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-        to.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, (UINT)w, (UINT)h, 1, pitch};
-        cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);   // COMMON decays and promotes by itself
-        cl->Close();
-        ID3D12CommandList* l[] = {cl.Get()};
-        g2r::Queue()->ExecuteCommandLists(1, l);
-        g2r::WaitIdle();
-        uint8_t* q = nullptr;
-        rb->Map(0, nullptr, (void**)&q);
+        const std::vector<uint32_t> px = ReadImage(t, w, h);
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 uint8_t* o = &out[((size_t)(rows * h - 1 - (i / cols * h + y)) * w * cols + i % cols * w + x) * 3];
-                const uint8_t* in = q + (size_t)y * pitch + x * 4;
-                o[0] = in[2]; o[1] = in[1]; o[2] = in[0];
+                const uint32_t c = px[(size_t)y * w + x];   // R in the low byte
+                o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c;
             }
-        rb->Unmap(0, nullptr);
     }
     BITMAPFILEHEADER fh = {0x4D42, (DWORD)(54 + out.size()), 0, 0, 54};
     BITMAPINFOHEADER ih = {40, w * cols, h * rows, 1, 24};
@@ -1293,6 +1349,7 @@ int main(int argc, char** argv) {
     RUN(test_sun_and_moon_where_the_state_says);
     RUN(test_clouds_cover_the_sky_with_the_weather);
     RUN(test_vertex_colour_modulates);
+
     RUN(test_fog_linear);
     RUN(test_generation_reopen);
     RUN(test_torn_world_is_not_loaded);
@@ -1336,6 +1393,8 @@ int main(int argc, char** argv) {
     RUN(test_clutter_drawn_on_the_ground);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
+    RUN(test_rain_falls_outside_and_not_under_a_roof);
+    RUN(test_far_rooms_in_rain_are_not_black);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

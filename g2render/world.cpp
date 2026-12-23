@@ -20,6 +20,7 @@
 #include "models_rigid_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
+#include "rain.h"
 #include "sky_vs.h"
 #include "sky_ps.h"
 
@@ -391,6 +392,7 @@ bool Setup() {
         q.SampleDesc.Count = 1;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_skyPso)))) { RLog("sky PSO failed"); return false; }
     }
+    if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
     {   // post pass: 4 root constants (look, exposure), t0 = scene
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
@@ -1181,6 +1183,9 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     GpuTimerBegin(cl);
     const bool targets = g_color && g_depthRT && g_dsv && g_scene;
     if (targets) {
+        float cam[3];
+        CameraOf(p, cam);
+        if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ibv.SizeInBytes / 4, g_worldSeq});
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
                                 (p.clearColor >> 24) / 255.0f};
@@ -1220,9 +1225,10 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
                                       p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
-            const float windTime = (float)WindClock();
+            const float windTime = (float)WindClock(), roomFog = p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
             memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
+            memcpy(lc + sizeof(p.lightLut) + 11 * 4, &roomFog, 4);
             cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
             for (const WorldGroup& g : g_groups) {
@@ -1247,6 +1253,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
             }
             if (instances && p.instanceCount) DrawSeeThrough(cl, c);
+            RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
         }
         PostTonemap(cl, p);
         Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -1325,7 +1332,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
-    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); g_postHeap.Reset();
+    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }

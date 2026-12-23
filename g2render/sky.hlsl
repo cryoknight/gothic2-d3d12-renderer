@@ -123,7 +123,7 @@ float3 Clouds(float3 col, float3 d, float day) {
         const float2 to = sunDir.xz / max(length(sunDir), 1e-3) * 0.14;
         const float thick = 0.40 * density + 0.35 * Heaps(p + to, 5) + 0.25 * Heaps(p + to * 2.2, 4);
         const float through = exp(-1.9 * thick);
-        const float3 shade = lerp(sky, fog * 1.2, 0.55) * lerp(0.92, 0.62, rain);
+        const float3 shade = lerp(sky, fog * 1.2, 0.55) * lerp(0.92, 0.80, rain);
         float3 c = shade + sun * day * lerp(0.80, 0.10, rain) * through * (1 + 0.5 * pow(mu, 6));
         c += sun * day * 0.45 * pow(mu, 24) * (1 - density) * (1 - rain);   // silver edges
         c += 0.075 * moonLight * through * float3(0.8, 0.85, 1);
@@ -139,7 +139,7 @@ float4 PSMain(VO i) : SV_Target {
     const float low = smoothstep(-0.22, 0.0, sunDir.y) * (1 - smoothstep(0.05, 0.45, sunDir.y)) * clear;   // dawn, dusk
     float3 col = Atmosphere(d) * lerp(1, float3(1.16, 0.90, 1.04), low);
     col = lerp(col, fog * 1.35, 0.14 * day);                     // the game's muted palette
-    col = lerp(col, fog * lerp(1.25, 0.95, saturate(d.y)), 0.9 * rain);
+    col = lerp(col, fog * lerp(1.55, 1.30, saturate(d.y)), 0.9 * rain);
     float cover = 0;
     if (d.y > 0) {
         const float3 moon = Moon(d, cover);
@@ -155,7 +155,7 @@ float4 PSMain(VO i) : SV_Target {
     // haze: the game's fog colour, lighter where the sky begins, and warm around a low sun
     const float2 flat = d.xz / max(length(d.xz), 1e-3), sunFlat = sunDir.xz / max(length(sunDir.xz), 1e-3);
     const float toSun = pow(saturate(0.5 + 0.5 * dot(flat, sunFlat)), 4);
-    float3 haze = fog * lerp(float3(1.38, 1.52, 1.42), 1.1, rain) + 0.02;   // a touch less violet than the fog
+    float3 haze = fog * lerp(float3(1.38, 1.52, 1.42), 1.3, rain) + 0.02;   // a touch less violet than the fog
     haze += low * toSun * float3(0.42, 0.20, 0.05);
     col = lerp(col, haze, exp(-max(d.y, 0) * lerp(lerp(7, 13, low * toSun), 3.5, rain)));
     col = lerp(col, fog, smoothstep(0.0, -0.35, d.y));
