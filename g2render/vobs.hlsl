@@ -88,7 +88,7 @@ VOut VSMain(VIn i) {
 #include "relief.hlsli"
 POut PSMain(VOut i) {
     Dissolve(alphaTest, i.pos.xy);
-    ThinNear(alphaTest, alphaTest & 1, i.viewZ, i.pos.xy);
+    ThinNear(alphaTest, alphaTest & 1, (wind.y - wind.x) * length(world[1].xyz), i.viewZ, i.pos.xy);
     const float4 t = SampleDetail(i.uv, alphaTest & 1 ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 plain = normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), bump = Bumped(plain, -i.toEye, i.uv, alphaTest);

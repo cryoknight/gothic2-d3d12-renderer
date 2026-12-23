@@ -1411,8 +1411,9 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
+        sg.wind[0] = m.minY; sg.wind[1] = m.maxY;
         if (in.wind > 0 && in.wind < 100) {   // Phase 1E: a swaying plant
-            sg.wind[0] = m.minY; sg.wind[1] = m.maxY; sg.wind[2] = in.wind; sg.wind[3] = windTime;
+            sg.wind[2] = in.wind; sg.wind[3] = windTime;
             ++swaying;
         }
         memcpy(sg.camera, cam, sizeof(cam));

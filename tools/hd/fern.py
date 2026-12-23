@@ -25,7 +25,8 @@ def frond(o, line, wide, var, flip, steps, fold):
     s = np.linspace(0, 1, len(line))
     c = np.stack([np.interp(t, s, line[:, k]) for k in range(3)], 1)
     d = unit(np.gradient(c, axis=0))
-    side = unit(np.cross(UP, d))
+    side = np.cross(UP, d)
+    side = unit(np.where(np.linalg.norm(side, axis=1)[:, None] > .05, side, np.cross(UP, line[-1] - line[0]) + [1e-3, 0, 0]))   # straight up: as the whole frond
     n = unit(np.cross(d, side))
     n = np.where(n[:, 1:2] < 0, -n, n)
     w = wide / 2

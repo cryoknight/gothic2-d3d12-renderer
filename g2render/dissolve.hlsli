@@ -11,8 +11,9 @@ void Dissolve(uint bits, float2 pixel) {
     if (in_ == ((bits & (1u << 24)) != 0)) discard;
 }
 // Phase 4E: a detailed branch between the camera and the player would hide them: its leaves thin out from 3.2 m to 0.8 m.
-void ThinNear(uint bits, uint cutout, float viewZ, float2 pixel) {
+// Those of low plants (high: cm) only from 0.8 m to 0.3 m, or a fern would have a hole at one's feet.
+void ThinNear(uint bits, uint cutout, float high, float viewZ, float2 pixel) {
     if ((bits & (1u << 26)) == 0 || cutout == 0) return;
-    if (Pattern(uint2(pixel) + uint2(3, 5)) >= smoothstep(80.0, 320.0, viewZ)) discard;   // not in step with Dissolve
+    if (Pattern(uint2(pixel) + uint2(3, 5)) >= (high < 600 ? smoothstep(30.0, 80.0, viewZ) : smoothstep(80.0, 320.0, viewZ))) discard;   // not in step with Dissolve
 }
 #define DETAILED(bits) (((bits) & (1u << 26)) != 0)    // rays meet the simple mesh behind it: start a little outside

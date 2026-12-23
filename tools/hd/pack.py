@@ -29,10 +29,13 @@ TINT = {'HD_MAPLE_TWIGS': ('TREE_04', 1.2, 1), 'HD_MAPLE_SUNNY_TWIGS': ('TREE_01
 BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02'}                 # these keep the game's look
 RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS'}
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
+PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
+               'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
+def pictures_of(name): return ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
-    gone = [n for n in MODELS if lacking(n + '.MRM') or n not in FIRS and any(lacking(p + '-C.TEX') for p in PICTURES)]
+    gone = [n for n in MODELS if lacking(n + '.MRM') or any(lacking(p + '-C.TEX') for p in pictures_of(n))]
     models = [n for n in MODELS if n not in gone]
     need = {t for n in models for t in textures_of(n)}
     return models, [t for t in TEXTURES if t in need], gone
@@ -185,7 +188,18 @@ def outline(name, m, versions):
             for c, what in enumerate(('width', 'height', 'depth')):
                 for a, b in ((p[:, c].max(), v[:, c].max()), (-p[:, c].min(), -v[:, c].min())):
                     d, size = b - a, np.ptp(p[:, c])
-                    if d > max(.17 * size, 20) or d < -max(.17 * size, 20) and not (c == 1 and a == -p[:, 1].min()): bad.append('%s version %d: %s off by %d of %d cm' % (name, k, what, d, size))
+                    if c == 1 and b == -v[:, 1].min(): continue
+                    if abs(d) > max(.17 * size, 20): bad.append('%s version %d: %s off by %d of %d cm' % (name, k, what, d, size))
+            floor = min([leafy.shown(m)[:, 1].min()] + [a[..., 1].min() for t, a in m.parts if 'BARK' in t])
+            if not -40 < v[:, 1].min() - floor < 25: bad.append('%s version %d: its lowest point is %d cm above the original\'s' % (name, k, v[:, 1].min() - floor))
+            for c in range(3):                               # nothing to see when one version takes over from another
+                for f in (np.min, np.max):
+                    d = f(v[:, c]) - f(versions[0][1][:, c])
+                    if abs(d) > max(.12 * np.ptp(p[:, c]), 20): bad.append('%s version %d: %d cm from the nearest version' % (name, k, d))
+            if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: bad.append('%s version %d: normals' % (name, k))
+            _, first, n = s[-1]
+            u = v[i[first:first + n], 6].reshape(-1, 3) * 4
+            if (np.floor(u.min(1) + 1e-3) != np.floor(u.max(1) - 1e-3)).any(): bad.append('%s version %d: a leaf in two pictures' % (name, k))
             most = leafy.VERSIONS[k][1] * BUSHES[name][4] if name in BUSHES else (6000, 3500, 1800, 1200)[k]
             if len(i) // 3 > most: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))
         return bad
@@ -228,7 +242,7 @@ def selftest():
         now.append(up_to_date(d))
         if now != [True, False, False]: bad.append('a damaged or missing file is not noticed: %s' % now)
     models, textures, gone = without(lambda f: f == 'NW_NATURE_TREE_01-C.TEX' or f == FIRS[0] + '.MRM')
-    if FIRS[0] not in gone or any(n in models for n in [*LEAFY, *BUSHES, *FERNS]) or FIRS[1] not in models or textures != TEX: bad.append('missing game files: %s' % gone)
+    if FIRS[0] not in gone or any(n in models for n in LEAFY) or any(n not in models for n in [FIRS[1], *BUSHES, *FERNS]) or 'HD_MAPLE_BARK' in textures or 'HD_BUSH_TWIGS' not in textures: bad.append('missing game files: %s' % gone)
     a = np.zeros((8, 16, 4))
     a[2:5, 3:9] = [10, 200, 30, 255]
     l = levels(a.copy(), True)
@@ -243,8 +257,7 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read())
     for n in MODELS: h.update(mrm.read(n + '.MRM'))
-    if any(n not in FIRS for n in MODELS):
-        for n in PICTURES: h.update(mrm.read(n + '-C.TEX'))
+    for n in sorted({p for n in MODELS for p in pictures_of(n)}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 
 def up_to_date(out):
@@ -268,7 +281,9 @@ def main():
     mark = os.path.join(a.out, 'made-from.txt')
     if a.check:                                             # 0: nothing to do
         return not up_to_date(a.out)
-    for n in GONE: print('Your game does not have all the files for %s: it stays as it is.' % n)
+    for n in GONE:
+        print('Your game does not have all the files for %s: it stays as it is.' % n)
+        if os.path.exists(os.path.join(a.out, 'meshes', n + '.g2hd')): os.remove(os.path.join(a.out, 'meshes', n + '.g2hd'))
     if os.path.exists(mark): os.remove(mark)
     for n in TEXTURES:
         t = picture(n, a.textures)

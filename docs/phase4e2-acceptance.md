@@ -24,3 +24,8 @@ Path by the farm, 600-frame averages: 13.3 ms off, 14.0 ms with all high detail;
 
 ## Not checked
 Rain and storm; walking through the bushes with the camera inside them (leaves thin out there, tested for trees only).
+
+## Review (independent, read-only): no critical, two important findings, fixed
+- Leaves of low plants thinned out within 3.2 m of the camera, a hole at one's feet: now only within 0.8 m (test_hd_leaves_thin_out_before_the_camera).
+- The self-test could not see a floating or cut-off plant: it compares the lowest point with the original's, and each version with the nearest one.
+- Smaller, fixed too: normals and picture cells in the self-test; a missing picture leaves out only the plants that need it; pinched fronds; documents.
