@@ -20,6 +20,7 @@
 #include "fir_g_vs.h"
 #include "clutter.h"
 #include "hd_pack.h"
+#include "hd_textures.h"
 #include "hd_draw.h"
 #include "tree_match.h"
 #include "world_ps.h"
@@ -75,7 +76,7 @@ struct SkyConstants {   // see sky.hlsl
     float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; };   // cutout: some texel has alpha < 0.5
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; };   // cutout: some texel has alpha < 0.5
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
@@ -351,10 +352,12 @@ bool Setup() {
     if (g_ready) return true;
     ID3D12Device* dev = Device();
     if (!dev) return false;
-    D3D12_DESCRIPTOR_RANGE ranges[2] = {};
+    D3D12_DESCRIPTOR_RANGE ranges[2] = {}, first[2] = {};
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
+    first[0] = first[1] = ranges[0];                 // t0 the texture, t5 the relief in the slot after it (detail.hlsli)
+    first[1].BaseShaderRegister = 5; first[1].OffsetInDescriptorsFromTableStart = 1;
     D3D12_ROOT_PARAMETER params[9 + kRtDrawParams] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
@@ -365,6 +368,7 @@ bool Setup() {
         params[1 + i].DescriptorTable.pDescriptorRanges = &ranges[i];
         params[1 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
+    params[1].DescriptorTable = {2, first};
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[3].Descriptor.ShaderRegister = 1;
     params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -687,6 +691,14 @@ UINT SlotOf(uint32_t id) {
     return it == g_tex.end() ? 0 : it->second.slot;
 }
 
+// What is drawn of a texture: the pack's enlarged one with its bits for the shader, or the game's own.
+HdTexDraw DrawTex(uint32_t id) {
+    auto it = id ? g_tex.find(id) : g_tex.end();
+    if (it == g_tex.end()) return {0, 0};
+    const HdTexDraw d = HdTexUse(it->second.hd, it->second.w);
+    return d.slot ? d : HdTexDraw{it->second.slot, 0};
+}
+
 DXGI_FORMAT DxgiOf(uint32_t fmt, UINT* blockBytes) {
     switch (fmt) {
         case G2TEX_BC1: *blockBytes = 8; return DXGI_FORMAT_BC1_UNORM;
@@ -788,7 +800,9 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     Device()->CreateShaderResourceView(res.Get(), nullptr, SrvCpu(slot));
     const bool cutout = HasCutout(r, payload);
     if (it == g_tex.end() || it->second.cutout != cutout) RtTexturesChanged();
-    g_tex[r.id] = {res, slot, cutout};
+    char name[65] = {};
+    memcpy(name, r.name, 64);
+    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w};
     return true;
 }
 }  // namespace
@@ -1152,9 +1166,11 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
-            const UINT tex = SlotOf(sb.texId);
+            const HdTexDraw td = DrawTex(sb.texId);
+            const UINT tex = td.slot;
             if (sb.texId && !tex) continue;            // its texture has not arrived: no white grass
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            c.alphaTest |= td.bits;
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(tex));
@@ -1263,8 +1279,10 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             if (sb.alphaMode == WORLD_BLEND) continue;
             c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
             c.hasLightmap = 0;
+            const HdTexDraw td = DrawTex(sb.texId);
+            const UINT slot = td.slot;
+            c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-            const UINT slot = SlotOf(sb.texId);
             if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
@@ -1318,8 +1336,10 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
             c.alphaTest = (!glass && (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId)) ? 1 : 0) | ShineBits(sb);
             const float opacity = glass ? (std::max)(sb.opacity, 1e-4f) : 1.0f;
             memcpy(&c.hasLightmap, &opacity, 4);   // vobs.hlsl: blendAlpha
+            const HdTexDraw td = DrawTex(sb.texId);
+            const UINT slot = td.slot;
+            c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-            const UINT slot = SlotOf(sb.texId);
             if (sb.texId && !slot) { NoteMissing(sb.texId, "see-through part"); continue; }
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
@@ -1347,8 +1367,10 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         const uint32_t texId = ModelTexture(mi, sb.texId);
         c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb);
         c.hasLightmap = node;   // models.hlsl: drawNode
+        const HdTexDraw td = DrawTex(texId);
+        const UINT slot = td.slot;
+        c.alphaTest |= td.bits;
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-        const UINT slot = SlotOf(texId);
         if (texId && !slot) NoteMissing(texId, "model mesh");
         cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
         cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
@@ -1568,8 +1590,10 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         for (const MeshSub& sb : m.subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            const HdTexDraw td = DrawTex(sb.texId);
+            const UINT slot = td.slot;
+            c.alphaTest |= td.bits;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-            const UINT slot = SlotOf(sb.texId);
             if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
@@ -1708,8 +1732,12 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     ++g_sinceBetween;
     g_cut = true;
     bool upscaled = false;
+    static double hdClock = 0;
+    const double hdStep = g_now - hdClock;
+    hdClock = g_now;
     HdFrame(p.highDetail != 0);
     ID3D12GraphicsCommandList* cl = Begin();
+    HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 4) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
     GpuTimerBegin(cl);
     if (targets) {
         float cam[3];
@@ -1807,8 +1835,10 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
+                const HdTexDraw td = DrawTex(m.texId);
+                const UINT slot = td.slot;
+                c.alphaTest |= td.bits;
                 cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-                const UINT slot = SlotOf(m.texId);
                 if (m.texId && !slot) NoteMissing(m.texId, "world material");
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
@@ -2091,6 +2121,7 @@ double LastGpuFrameMs() { return g_lastGpuMs; }
 void ShutdownWorld() {
     HdClose();
     if (Device()) WaitIdle();
+    HdTexClose(); HdTexForgetSlots();
     FirsStop();
     g_hd.clear(); g_hdNext = {};
     g_tsHeap.Reset(); g_tsRead.Reset();

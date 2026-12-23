@@ -84,9 +84,10 @@ VOut VSMain(VIn i) {
     return o;
 }
 
+#include "detail.hlsli"
 POut PSMain(VOut i) {
     Dissolve(alphaTest, i.pos.xy);
-    const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
+    const float4 t = SampleDetail(i.uv, alphaTest & 1 ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
 #ifdef GBUFFER
     return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent);

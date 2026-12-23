@@ -25,6 +25,7 @@
 #include "../g2render/clutter.h"
 #include "../g2render/rt_scene.h"
 #include "../g2render/hd_pack.h"
+#include "../g2render/hd_textures.h"
 #include "../g2render/hd_draw.h"
 #include "../g2render/tree_match.h"
 
@@ -1221,6 +1222,110 @@ struct HdScene {                         // world 6100: blue far behind; a green
     }
 };
 static Targets g_hdTargets;
+// ---- Phase 4C: enlarged textures
+static void PutNamedTexture(uint32_t id, const char* name, uint32_t argb) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, 2, 2, 1, G2TEX_BGRA8, 16};
+    strcpy_s(r.name, name);
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    for (int i = 0; i < 4; ++i) memcpy(data + sizeof(r) + 4 * i, &argb, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(16);
+    g2r::ConsumeTextures(ring.data());
+}
+static std::vector<uint8_t> BigTexFile(const char* name, const std::vector<uint32_t>& levels) {   // 8x8 and smaller, one colour each
+    std::vector<uint8_t> p;
+    TexRecord r = {};
+    r.w = r.h = 8; r.levels = (uint32_t)levels.size(); r.fmt = G2TEX_BGRA8;
+    for (uint32_t l = 0; l < r.levels; ++l) r.bytes += (8 >> l) * (8 >> l) * 4;
+    strcpy_s(r.name, name);
+    Add(p, r);
+    for (uint32_t l = 0; l < r.levels; ++l) for (int i = 0; i < (8 >> l) * (8 >> l); ++i) Add(p, levels[l]);
+    return Packed(g2r::kHdTexMagic, p);
+}
+struct BigScene {                        // a green wall texture; the pack's enlarged one is red in its finest level, green in the rest
+    VobInstance in;
+    double clock = 8000;
+    std::wstring dir = HdFolder();
+    BigScene(const char* name, bool broken = false) {
+        const std::string n = name;
+        Put(dir + L"\\textures\\" + std::wstring(n.begin(), n.end()) + L".g2t", BigTexFile(name, {0xFFFF0000, 0xFF808000, 0xFF00FF00, 0xFF00FF00}), broken ? 200 : ~(size_t)0);
+        g2r::HdTexOpen(dir.c_str());
+        auto w = MakeWorld(6300, 90, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutNamedTexture(0x6304, name, 0xFF00FF00);
+        PutNamedMesh(0x8301, 6300, 0x6304, "NO_SUCH_MODEL");
+        in = InstanceAt(0x8301, 80, 0xFFFFFFFF);
+    }
+    ~BigScene() { g2r::SetClock(-1); g2r::WaitIdle(); g2r::HdTexClose(); g2r::HdTexLimit(0); }
+    uint32_t Draw(bool on, double step = 1.0 / 60) {
+        clock += step;
+        g2r::SetClock(clock);
+        FramePacket p = VobPacket(6300, 1);
+        p.highDetail = on;
+        CHECK(g2r::RenderFrame(p, &in));
+        uint32_t c = 0; float d;
+        g2r::ReadBack(32, 32, &c, &d);
+        return c;
+    }
+    uint32_t Late(bool on, int ms = 1500) { uint32_t c = 0; for (int i = 0; i < ms / 5; ++i, Sleep(5)) { c = Draw(on); if ((Ch(c, 0) > 250) == on) break; } return c; }
+};
+static void test_big_texture_comes_and_goes() {
+    static const Targets own = MakeTargets(630, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 630, 64, 64));
+    BigScene s("WALL_A");
+    CHECK(Ch(s.Draw(false), 1) == 255 && Ch(s.Draw(false), 0) == 0);
+    int last = 0, jump = 0, steps = 0;
+    for (int i = 0; i < 400 && last < 250; ++i, Sleep(2)) {
+        const int r = Ch(s.Draw(true), 0);
+        jump = (std::max)(jump, abs(r - last));
+        steps += r != last;
+        last = r;
+    }
+    printf("  red %d, in %d steps of at most %d\n", last, steps, jump);
+    CHECK(last == 255 && steps > 15 && jump < 30);
+    uint32_t there; uint64_t bytes; bool busy;
+    g2r::HdTexStats(&there, &bytes, &busy);
+    CHECK(there == 1 && bytes > 0 && !busy);
+    for (int i = 0; i < 40; ++i) { const int r = Ch(s.Draw(false), 0); jump = (std::max)(jump, abs(r - last)); last = r; }
+    CHECK(last == 0 && jump < 30);
+    for (int i = 0; i < 40; ++i) last = Ch(s.Draw(true), 0);   // still there: not read again
+    CHECK(last == 255);
+}
+static void test_big_texture_address_reused() {   // the game frees a texture and puts another one at the same place
+    BigScene s("WALL_B");
+    CHECK(Ch(s.Late(true), 0) == 255);
+    PutNamedTexture(0x6304, "WALL_ELSE", 0xFF00FF00);
+    CHECK(Ch(s.Draw(true), 1) == 255 && Ch(s.Draw(true), 0) == 0);
+    PutNamedTexture(0x6304, "WALL_B", 0xFF00FF00);
+    CHECK(Ch(s.Draw(true), 0) == 255);
+}
+static void test_big_texture_broken_or_no_room() {
+    { BigScene s("WALL_C", true); CHECK(Ch(s.Late(true, 300), 0) == 0); CHECK(Ch(s.Draw(true, 1), 1) == 255); }
+    BigScene s("WALL_D");
+    g2r::HdTexLimit(1);
+    CHECK(Ch(s.Late(true, 300), 0) == 0);
+    g2r::HdTexLimit(0);
+    CHECK(Ch(s.Late(true), 0) == 255);
+}
+static void test_big_texture_level_change_and_close() {
+    BigScene s("WALL_E");
+    for (int i = 0; i < 6; ++i) {        // away and back while it is read
+        s.Draw(true);
+        auto w = MakeWorld(6301 + i, 90, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+    }
+    g2r::WaitIdle();
+    g2r::HdTexClose();                   // with it asked for
+    auto w = MakeWorld(6300, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutNamedTexture(0x6304, "WALL_E", 0xFF00FF00);
+    PutNamedMesh(0x8301, 6300, 0x6304, "NO_SUCH_MODEL");
+    CHECK(Ch(s.Draw(true), 1) == 255);
+    g2r::HdTexOpen(s.dir.c_str());
+    CHECK(Ch(s.Late(true), 0) == 255);
+}
 // ---- the level's firs: a green one 6 m away before a white wall; the pack has the same shape in red
 struct FirScene {
     uint32_t seq;
@@ -3293,6 +3398,10 @@ int main(int argc, char** argv) {
     RUN(test_hd_unusable_texture_keeps_original);
     RUN(test_hd_fading_object_stays_detailed);
     RUN(test_hd_rays_meet_original);
+    RUN(test_big_texture_comes_and_goes);
+    RUN(test_big_texture_address_reused);
+    RUN(test_big_texture_broken_or_no_room);
+    RUN(test_big_texture_level_change_and_close);
     RUN(test_level_fir_replaced);
     RUN(test_level_fir_sways_as_before);
     RUN(test_level_fir_toggled);

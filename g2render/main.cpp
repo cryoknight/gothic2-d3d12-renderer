@@ -17,9 +17,10 @@
 #include "rt_scene.h"
 #include "framegen.h"
 #include "hd_pack.h"
+#include "hd_textures.h"
 #include "log.h"
 
-static uint32_t Abilities() { return g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2 | (g2r::RaysReady() ? 16u : 0u) | 32u | (g2r::HdFiles() ? 64u : 0u); }   // ControlBlock::upscalers
+static uint32_t Abilities() { return g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2 | (g2r::RaysReady() ? 16u : 0u) | 32u | (g2r::HdFiles() || g2r::HdTexFiles() ? 64u : 0u); }   // ControlBlock::upscalers
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(c->message, sizeof(c->message), fmt, ap);
@@ -107,6 +108,7 @@ int wmain(int argc, wchar_t** argv) {
                 g2r::UpscaleInit(dir);
                 g2r::FrameGenInit(dir);
                 g2r::HdOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
+                g2r::HdTexOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
                 strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
                 MemoryBarrier();
                 strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
