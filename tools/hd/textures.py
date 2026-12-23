@@ -1,4 +1,4 @@
-"""Renders four spruce twigs (needles as geometry), a tiling bark and four maple twigs: blender -b --factory-startup -P textures.py -- <folder>"""
+"""Renders four spruce twigs (needles as geometry), a tiling bark, four maple twigs, and what greens.py has: blender -b --factory-startup -P textures.py -- <folder>"""
 import bpy, sys, math
 import numpy as np
 out = sys.argv[sys.argv.index('--') + 1]
@@ -184,4 +184,5 @@ w.node_tree.nodes['Background'].inputs[1].default_value = .75
 cam.ortho_scale = 2.0; co.location = (1.0, .5, 2)
 sc.render.resolution_x, sc.render.resolution_y = 2048, 1024
 sc.render.filepath = out + '/HD_MAPLE_TWIGS.png'; bpy.ops.render.render(write_still=True)
+exec(open(__file__.replace('textures.py', 'greens.py')).read())
 print('textures done')

@@ -131,14 +131,19 @@ def shown(mesh):
     """places spread evenly over what the original's leaf pictures show"""
     return leaf_points([(t, a) for t, a in mesh.parts if 'BARK' not in t], 24000, np.random.default_rng(5))
 
-def build(mesh, tips, twig, branch):
+def build(mesh, tips, twig, branch, share=1.0, reach=1.0):
     """tips: number of branch ends; twig: length in cm; branch: how thick one is that bears a single end. As fir.build"""
-    bark = np.concatenate([a for t, a in mesh.parts if 'BARK' in t])
+    bark = np.concatenate([a for t, a in mesh.parts if 'BARK' in t] or [np.zeros((0, 3, 5))])
     rng = np.random.default_rng(6)
     cloud = shown(mesh)
-    p = bark[..., :3].reshape(-1, 3)
-    high = p[:, 1] > np.percentile(p[:, 1], 35)
-    stem = np.unique(np.round(p[high]), axis=0)              # branches start on the wood there is
+    if len(bark):
+        p = bark[..., :3].reshape(-1, 3)
+        high = p[:, 1] > np.percentile(p[:, 1], 35)
+        stem = np.unique(np.round(p[high]), axis=0)          # branches start on the wood there is
+    else:                                                    # a bush: from the ground, a root for every two metres of it
+        lo, hi = cloud.min(0), cloud.max(0)
+        n = max(3, int(round((hi[0] - lo[0]) * (hi[2] - lo[2]) / 2.5e4)))
+        stem = spread(cloud, n, rng) * [.75, 0, .75] + (lo + hi) / 2 * [.25, 0, .25] + UP * lo[1]
     ends = spread(cloud, tips, rng)
     wood = branches(stem, ends, rng)
     # where a leaf grows: outwards from the branch next to it
@@ -146,8 +151,8 @@ def build(mesh, tips, twig, branch):
     out, middle = [], (cloud.min(0) + cloud.max(0)) / 2
     for v, (until, most, sides, thin, steps) in enumerate(VERSIONS):
         o = fir.Out()
-        q, n, uv, i = rounded(bark, (4, 2, 1, 1)[v])
-        o.put(0, q, n, uv, i)
+        until, most, thin = until * reach if v < 3 else until, int(most * share), thin * (.4 if share < .5 else 1)
+        if len(bark): o.put(0, *rounded(bark, (4, 2, 1, 1)[v]))
         for l, w in wood:
             r = branch * w ** .55
             r = np.r_[r[:-1], r[-1] * .4]
@@ -156,19 +161,27 @@ def build(mesh, tips, twig, branch):
             fir.tube(o, l[keep], r[keep], sides, 220, max(1, round(r[0] / 12)), part=2 if r[0] < 9 else 0)
         each = {3: 8, 2: 4, 1: 2}[steps]
         count = (most - o.triangles()) // each
-        full = (VERSIONS[0][1] * .85) / 8
+        full = VERSIONS[0][1] * share * .85 / 8
         size = twig * (full / count) ** .52
         r2 = np.random.default_rng(9)
         at = cloud[r2.permutation(len(cloud))[:count]]
-        for b in at:
+        # inside a bush and low in it the light is weak: twigs of the picture's darker half
+        far = np.linalg.norm((at - middle) / (np.ptp(cloud, axis=0) / 2 + 1), axis=1) + .5 * (at[:, 1] - middle[1]) / (np.ptp(cloud[:, 1]) / 2 + 1)
+        dark = far < np.quantile(far, .45) if not len(bark) else None
+        for j, b in enumerate(at):
             d = line - b
             near = line[np.argmin((d * d).sum(1))]
             c = near * .6 + (middle - UP * 300) * .4
             dirn = unit(unit(b - near) * .8 + unit(b - middle) * .7 + UP * .25 + r2.normal(0, .45, 3))
             side = unit(np.cross(dirn, r2.normal(0, 1, 3)))
             L = size * r2.uniform(.75, 1.2)
-            fir.spray(o, Crown(c), b - dirn * L * .5, dirn, side, L, r2.uniform(.1, .35), r2.integers(4), r2.random() < .5, steps)
+            fir.spray(o, Crown(c), b - dirn * L * .5, dirn, side, L, r2.uniform(.1, .35), r2.integers(4) if dark is None else r2.integers(2) + 2 * dark[j], r2.random() < .5, steps)
             low = o.p[1][-1][:, 1].min() - cloud[:, 1].min()
-            if low < 0: o.p[1][-1][:, 1] += r2.uniform(0, 90) - low      # people walk below; no two at one height
+            if low < 0: o.p[1][-1][:, 1] += r2.uniform(0, min(90, .2 * np.ptp(cloud[:, 1]))) - low      # people walk below; no two at one height
+        if share < 1:                                        # a small one's few large twigs would make it grow with distance
+            q, lo, hi = np.concatenate(o.p[1]), cloud.min(0), cloud.max(0)
+            a, b = np.percentile(q, .5, axis=0), np.percentile(q, 99.5, axis=0)
+            f = np.minimum(1, (hi - lo) / (b - a))
+            for k, x in enumerate(o.p[1]): o.p[1][k] = np.clip((x - (a + b) / 2) * f + np.clip((a + b) / 2, lo + (b - a) * f / 2, hi - (b - a) * f / 2), lo - 15, hi + 15)
         out.append((until, *o.joined()))
     return out, 1
