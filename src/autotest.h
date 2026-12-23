@@ -12,6 +12,7 @@
 //   scale <s>                g2render draws at this part of the output size
 //   upscale <mode> <quality> <model>   G2Upscale's numbers
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
+//   detail <0|1>                      high-detail models
 //   rays <0..3>                       ray-traced light: off, low, medium, high
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
 //   quit
@@ -19,7 +20,7 @@
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Key, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Key, Quit } kind; float a[3]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 

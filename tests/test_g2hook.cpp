@@ -1843,6 +1843,8 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nmode 0\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Mode && s.steps[0].a[0] == 0);
     CHECK(!ParseAutoScript("slot 1\nmode 3\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
+    CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
@@ -3714,6 +3716,30 @@ static void test_rtx_uses_the_defaults_and_keeps_the_values() {
     SettingSet(m, "enhanced");
     CHECK(!strcmp(SettingInUse(wind), "3") && !strcmp(SettingInUse(Row("Clutter", "Enable")), "0"));
 }
+static void test_high_detail_row() {
+    IniFile ini("");
+    ModeLink link(kKnown | kCanTrace | 64);          // 64: g2render found a pack
+    SettingsLoad({true, true});
+    const int d = Row("HighDetail", "Models"), m = Row("Graphics", "Mode");
+    CHECK(d == 1 && !strcmp(SettingValue(d), "1") && !SettingBlocked(d) && !SettingNote(d));
+    SettingSet(d, "0");
+    CHECK(!strcmp(SettingInUse(d), "0") && !SettingNote(d));   // the player's own choice in RTX too
+    SettingSet(m, "enhanced");
+    CHECK(!SettingBlocked(d) && !strcmp(SettingInUse(d), "0"));
+    SettingSet(m, "vanilla");
+    CHECK(SettingBlocked(d) && strstr(SettingBlocked(d), "Vanilla"));
+}
+static void test_high_detail_without_a_pack() {
+    IniFile ini("");
+    ModeLink link(0);
+    SettingsLoad({true, true});
+    const int d = Row("HighDetail", "Models");
+    CHECK(!SettingNote(d));                          // not known yet
+    g_modeBlock.upscalers = kKnown | kCanTrace;
+    CHECK(SettingNote(d) && strstr(SettingNote(d), "build.bat"));
+    SettingSet(d, "0");
+    CHECK(!SettingNote(d));
+}
 static void test_vanilla_greys_all_but_vsync() {
     IniFile ini("[Graphics]\r\nMode=vanilla\r\n");
     ModeLink link(0);                                // g2render has no device before its first frame
@@ -3912,6 +3938,8 @@ int main() {
     RUN(test_graphics_mode_row);
     RUN(test_old_ray_tracing_key_means_enhanced);
     RUN(test_rtx_uses_the_defaults_and_keeps_the_values);
+    RUN(test_high_detail_row);
+    RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);
     RUN(test_rtx_without_ray_tracing_is_enhanced);
     RUN(test_abilities_not_known_yet);

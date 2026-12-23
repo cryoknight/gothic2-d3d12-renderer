@@ -29,7 +29,7 @@ struct ControlBlock {
     uint32_t rendererWorldSeq;    // the world drawn in that frame (0: none - targets cleared only)
     uint64_t blobSize;            // bytes of the blob region
     char message[256];            // renderer's last error, NUL-terminated
-    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing, bit 5 these are known
+    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing, bit 5 these are known, bit 6 there is a high-detail pack
     char fsrName[36];             // with its version
     // Phase 2, frame generation: ddraw.dll's finished picture lies in the "final" target; g2render makes the one before it.
     // A request of its own beside the frame packets, by the same events.
@@ -100,7 +100,7 @@ struct FramePacket {
     uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
     float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
     uint32_t rays;                // Phase 3: RayQuality: ray-traced light instead of the baked one, where the card can (0: the present light)
-    uint32_t reserved;
+    uint32_t highDetail;          // Phase 4B: 1: detailed models from the pack where there are some
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next

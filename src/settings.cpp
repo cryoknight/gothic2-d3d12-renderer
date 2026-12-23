@@ -10,9 +10,10 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kGraphics, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kCount };
+enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
+    {"HighDetail", "Models", "High-Detail Models", "Detailed trees in place of the simple ones. Needs the files that tools\\hd\\build.bat makes.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"Upscale", "Mode", "Upscaling", "Draws a smaller picture and makes a sharp large one of it. Also smooths edges.", C, "auto|dlss|fsr|off", "Automatic|DLSS|FSR|Off", 0, 0, 0, nullptr, "auto"},
     {"Upscale", "Quality", "Upscaling Quality", "How large the scene is drawn. Native only smooths edges; the others are faster.", C, "native|quality|balanced|performance|ultra", "Native|Quality|Balanced|Performance|Ultra Performance", 0, 0, 0, nullptr, "native"},
     {"Upscale", "Model", "DLSS Model", "Which of DLSS's models makes the picture.", C, "0|11|12|13", "Automatic|K|L|M", 0, 0, 0, nullptr, "0"},
@@ -62,6 +63,7 @@ std::string Written(const Setting& s, float v) {
 void Apply(int i) {
     switch (i) {
     case kGraphics: WorldFrameSetVanilla(SettingsMode() == GraphicsMode::Vanilla); break;
+    case kDetail: WorldFrameSetHighDetail(Is(kDetail, "1")); break;
     case kMode: case kQuality: case kModel:
         WorldFrameSetUpscale(UpscaleFromNames(g_value[kMode].c_str(), g_value[kQuality].c_str(), (uint32_t)atoi(g_value[kModel].c_str())));
         break;
@@ -195,6 +197,7 @@ const char* SettingNote(int i) {
         return text;
     }
     if (SettingsMode() == GraphicsMode::Vanilla) return nullptr;
+    if (i == kDetail && Is(i, "1") && (have & (32 | 64)) == 32) return "No high-detail files found. tools\\hd\\build.bat makes them.";
     if (i == kMode) {
         if (Is(i, "dlss") && !(have & 1)) return "DLSS is not available on this PC.";
         if (Is(i, "fsr") && !(have & 2)) return "FSR is not available on this PC.";
