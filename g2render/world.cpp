@@ -22,6 +22,7 @@
 #include "post_ps.h"
 #include "rain.h"
 #include "effects.h"
+#include "lights.h"
 #include "sky_vs.h"
 #include "sky_ps.h"
 
@@ -108,6 +109,8 @@ ComPtr<ID3D12GraphicsCommandList> g_cl;
 bool g_ready = false;
 ComPtr<ID3D12Resource> g_lightCB;    // kFrames slots of kLightCB bytes
 uint8_t* g_lightCpu = nullptr;
+ComPtr<ID3D12Resource> g_pointLights;   // kFrames light grids (lights.h)
+uint32_t* g_pointCpu = nullptr;
 
 ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 // Phase 1F: the world and objects render into an HDR scene target; the post pass tonemaps it into g_color.
@@ -239,7 +242,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[7] = {};
+    D3D12_ROOT_PARAMETER params[8] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -260,6 +263,9 @@ bool Setup() {
     params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter)
     params[6].Descriptor.ShaderRegister = 2;
     params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t4: the point lights (lights.hlsli)
+    params[7].Descriptor.ShaderRegister = 4;
+    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -268,7 +274,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {7, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {8, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -446,6 +452,8 @@ bool Setup() {
     g_cl->Close();
     g_lightCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kLightCB * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
+    g_pointLights = Buffer(D3D12_HEAP_TYPE_UPLOAD, 4ull * kLightWords * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_pointLights || FAILED(g_pointLights->Map(0, nullptr, (void**)&g_pointCpu))) { RLog("point light buffer failed"); return false; }
     g_clutterBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)sizeof(ClutterInstance) * kClutterMax * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_clutterCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256ull * 4 * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_clutterBuf || !g_clutterCB || FAILED(g_clutterBuf->Map(0, nullptr, (void**)&g_clutterCpu)) ||
@@ -1257,6 +1265,13 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             memcpy(lc + sizeof(p.lightLut) + 11 * 4, &roomFog, 4);
             cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
             cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
+            {   // built in ordinary memory: the upload heap is slow to read back
+                static std::vector<uint32_t> grid(kLightWords);
+                const WorldLight* pl = effectSlot ? (const WorldLight*)G2SlotLights((uint8_t*)effectSlot) : nullptr;
+                const uint32_t used = BuildLightGrid(pl, pl ? p.lightCount : 0, cam, grid.data());
+                memcpy(g_pointCpu + (size_t)g_fi * kLightWords, grid.data(), used * 4ull);
+                cl->SetGraphicsRootShaderResourceView(7, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi);
+            }
             for (const WorldGroup& g : g_groups) {
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
@@ -1369,6 +1384,7 @@ void ShutdownWorld() {
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
     g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
+    if (g_pointLights) { g_pointLights->Unmap(0, nullptr); g_pointCpu = nullptr; g_pointLights.Reset(); }
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
     g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobFaintPso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();

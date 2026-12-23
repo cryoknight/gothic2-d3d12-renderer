@@ -14,6 +14,7 @@
 #include "hook.h"
 #include "g2hook_init.h"
 #include "engine_probe.h"
+#include "dyn_lights.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -1314,6 +1315,40 @@ static void test_probe_survives_bad_pointer() {
     CHECK(log.find("probe: vobs faults=3 (disabled)") != std::string::npos);
     ProbeOnDispose(kW1);
     VirtualFree(page, 0, MEM_RELEASE);
+}
+
+static void SetLight(FakeObj& l, float x, float range, uint32_t color, uint32_t info) {
+    l.set<float>(g2::Vob_WorldPosX, x); l.set<uint32_t>(g2::Light_Color, color);
+    l.set<float>(g2::Light_Range, range); l.set<uint32_t>(g2::Light_Info, info);
+}
+static void test_moving_lights_are_committed_fresh_and_fade_with_distance() {
+    const float cam[3] = {};
+    WorldLight out[4];
+    FakeObj lamp(g2::ClassDef_zCVobLight), baked(g2::ClassDef_zCVobLight), off(g2::ClassDef_zCVobLight), far1(g2::ClassDef_zCVobLight), item(g2::ClassDef_oCItem);
+    SetLight(lamp, 500, 400, 0xFFFF8000u, 0x2A); SetLight(baked, 500, 400, 0xFFFFFFFFu, 0x12B);   // bit 0: static
+    SetLight(off, 500, 0, 0xFFFFFFFFu, 0x2A); SetLight(far1, kDynLightReach * 0.9f, 400, 0xFFFF8000u, 0x2A);
+    for (FakeObj* o : {&lamp, &baked, &off, &far1, &item}) ProbeOnVobAdded(kW1, o->ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 2);
+    CHECK(out[0].pos[0] == 500 && out[0].range == 400 && fabsf(out[0].color[0] - 1) < 1e-4f && fabsf(out[0].color[1] - 128 / 255.0f) < 1e-4f && out[0].color[2] == 0);
+    CHECK(out[1].color[0] > 0.01f && out[1].color[0] < 0.5f && out[1].id != out[0].id);
+    lamp.set<uint32_t>(g2::Light_Color, 0xFF800000u); lamp.set<float>(g2::Vob_WorldPosX, kDynLightReach + 1);
+    CHECK(DynLightsCommit(out, 4, cam) == 1);                          // it moved out of reach
+    lamp.set<float>(g2::Vob_WorldPosX, 100.0f);
+    CHECK(DynLightsCommit(out, 4, cam) == 2 && fabsf(out[0].color[0] - 128 / 255.0f) < 1e-4f);   // it flickers
+    ProbeOnVobRemoved(kW1, lamp.ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 1);
+    ProbeOnDispose(kW1);
+    CHECK(DynLightsCommit(out, 4, cam) == 0);
+}
+static void test_lights_without_room_leave_smoothly() {   // the first one left out has strength 0, its neighbour hardly any
+    const float cam[3] = {};
+    std::vector<FakeObj*> l;
+    for (int i = 0; i < 20; ++i) { l.push_back(new FakeObj(g2::ClassDef_zCVobLight)); SetLight(*l[i], 100.0f * (i + 1), 300, 0xFFFFFFFFu, 0x2A); ProbeOnVobAdded(kW1, l[i]->ptr()); }
+    WorldLight out[10];
+    CHECK(DynLightsCommit(out, 10, cam) == 10);
+    CHECK(out[0].color[0] == 1 && out[0].pos[0] == 100 && out[9].pos[0] == 1000 && out[9].color[0] < 0.25f);
+    ProbeOnDispose(kW1);
+    for (FakeObj* o : l) delete o;
 }
 
 static void test_light_fields_decode() {
@@ -3374,6 +3409,8 @@ int main() {
     RUN(test_sampling_queries_memory_map_rarely);   // before the bad-pointer test disables "vobs"
     RUN(test_world_cleared_on_dispose);
     RUN(test_probe_survives_bad_pointer);
+    RUN(test_moving_lights_are_committed_fresh_and_fade_with_distance);
+    RUN(test_lights_without_room_leave_smoothly);
     RUN(test_light_fields_decode);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);

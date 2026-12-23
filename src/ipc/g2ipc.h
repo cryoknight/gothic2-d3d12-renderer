@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 14u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 15u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -77,7 +77,7 @@ struct FramePacket {
     SkyState sky;
     uint32_t effectDraws, effectVerts;   // Phase 1H: in slot frameSeq % kG2FramePackets of the effect region
     float glow;                   // [Effects] Glow: strength of the light around bright effects (0: none)
-    uint32_t pad1H;
+    uint32_t lightCount;          // Phase 1H: WorldLights behind the effects in the same slot (G2SlotLights)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -274,9 +274,13 @@ struct EffectDraw {
     uint32_t flags;               // EffectFlags
     uint32_t pad[2];
 };
+// A light that is not part of the static light: colour (already faded with distance) * falloff towards the range
+struct WorldLight { float pos[3]; float range; float color[3]; uint32_t id; };   // id: the same light has the same one every frame
+static const uint32_t kG2MaxWorldLights = 512;
 
 #pragma pack(pop)
 
+static_assert(sizeof(WorldLight) == 32, "layout differs between builds");
 static_assert(sizeof(EffectVertex) == 28 && sizeof(EffectDraw) == 32, "layout differs between builds");
 static_assert(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56, "layout differs between builds");
 inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
@@ -324,8 +328,10 @@ inline uint64_t G2PreviewSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2PreviewOffset(blobSize) + (frameSeq % 3) * G2PreviewSlotBytes();
 }
 inline uint64_t G2EffectSlotBytes() {
-    return (uint64_t)kG2MaxEffectDraws * sizeof(EffectDraw) + (uint64_t)kG2MaxEffectVerts * sizeof(EffectVertex);
+    return (uint64_t)kG2MaxEffectDraws * sizeof(EffectDraw) + (uint64_t)kG2MaxEffectVerts * sizeof(EffectVertex) +
+           (uint64_t)kG2MaxWorldLights * sizeof(WorldLight);
 }
+inline uint8_t* G2SlotLights(uint8_t* effectSlot) { return effectSlot + G2EffectSlotBytes() - (uint64_t)kG2MaxWorldLights * sizeof(WorldLight); }
 inline uint64_t G2EffectOffset(uint64_t blobSize) { return G2PreviewOffset(blobSize) + G2PreviewRegion(); }
 inline uint64_t G2EffectRegion() { return (3 * G2EffectSlotBytes() + 0xFFFF) & ~0xFFFFull; }
 inline uint64_t G2EffectSlotOffset(uint64_t blobSize, uint32_t frameSeq) {

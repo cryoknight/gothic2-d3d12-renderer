@@ -8,6 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include <vector>
+#include "lights.h"
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
@@ -532,6 +533,41 @@ static void test_new_world_evicts_textures_it_does_not_use() {
     CHECK(g2r::TextureSlotsInUse() == before);
 }
 
+static void test_light_grid_finds_each_light() {
+    const float cam[3] = {53000, 100, -21000};
+    WorldLight l[3] = {{{53100, 0, -21000}, 500, {1, 1, 1}, 1}, {{53100, 0, -21000}, 10, {1, 1, 1}, 2}, {{99000, 0, 99000}, 500, {1, 1, 1}, 3}};   // the last: off the grid
+    std::vector<uint32_t> w(g2r::kLightWords);
+    const uint32_t used = g2r::BuildLightGrid(l, 3, cam, w.data());
+    CHECK(used >= g2r::kLightListAt && used <= g2r::kLightWords && w[3] == 3);
+    float o[3]; memcpy(o, w.data(), 12);
+    auto at = [&](float x, float z) {   // the lights of the cell there, as a bit mask
+        const int cx = (int)floorf((x - o[0]) / o[2]), cz = (int)floorf((z - o[1]) / o[2]);
+        if (cx < 0 || cz < 0 || cx >= (int)g2r::kLightCells || cz >= (int)g2r::kLightCells) return -1;
+        const uint32_t c = w[g2r::kLightHead + cz * g2r::kLightCells + cx];
+        int m = 0;
+        for (uint32_t i = 0; i < (c & 255); ++i) m |= 1 << w[g2r::kLightListAt + (c >> 8) + i];
+        return m;
+    };
+    CHECK((at(53100, -21000) & 3) == 3 && (at(53590, -21000) & 1) == 1 && (at(53100, -21490) & 1) == 1);
+    CHECK(at(53000 + 5000, -21000) == 0 && at(53000 + 17000, -21000) >= 0 && at(53000 - 17000, -21000) >= 0);
+}
+static void test_lamp_lights_the_level_around_it() {
+    auto w = MakeWorld(17, 100, 0xFF202020, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    WorldLight* l = (WorldLight*)G2SlotLights(slot.data());
+    l[0] = {{0, 0, 80}, 60, {0.8f, 0.4f, 0}, 1};   // 20 in front of the wall
+    FramePacket p = Packet(64, 64, 17);
+    uint32_t dark = 0, lit = 0, edge = 0, behind = 0; float d = 0;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, nullptr, slot.data()) && g2r::ReadBack(32, 32, &dark, &d));
+    p.lightCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, nullptr, slot.data()) && g2r::ReadBack(32, 32, &lit, &d) && g2r::ReadBack(32, 45, &edge, &d));
+    l[0].pos[2] = 120;                             // behind the wall: its front stays dark
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, nullptr, slot.data()) && g2r::ReadBack(32, 32, &behind, &d));
+    printf("  dark %08X lit %08X towards the edge %08X from behind %08X\n", dark, lit, edge, behind);
+    CHECK(Near(Ch(dark, 0), 0x20, 1) && Ch(lit, 0) > 0x60 && Ch(lit, 0) > Ch(lit, 1) + 0x10 && Near(Ch(lit, 2), 0x20, 1));
+    CHECK(Ch(edge, 0) < Ch(lit, 0) - 8 && behind == dark);
+}
 static void test_level_polygon_hides_its_back() {   // waterfalls are modelled twice, back to back, with different light
     auto w = MakeWorld(15, 10, 0xFF404040, 0);
     CHECK(g2r::LoadWorld(w.data(), w.size()));
@@ -1501,6 +1537,8 @@ int main(int argc, char** argv) {
     RUN(test_lightmap_modulates);
     RUN(test_alpha_test_material_cuts_out);
     RUN(test_level_polygon_hides_its_back);
+    RUN(test_light_grid_finds_each_light);
+    RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);
     RUN(test_sunless_vertex_light_skips_the_day_table);
     RUN(test_texop_modulate2x);

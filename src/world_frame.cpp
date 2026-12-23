@@ -1,5 +1,6 @@
 #include "sky_state.h"
 #include "world_frame.h"
+#include "dyn_lights.h"
 #include "probe1e.h"
 #include "render_link.h"
 #include "rd/renderer.h"
@@ -205,6 +206,11 @@ bool StartFrame(const WorldDrawInfo& d) {
     uint8_t* es = g_ops->effectSlot ? g_ops->effectSlot(seq) : nullptr;   // Phase 1H: last frame's effects
     p->effectDraws = es ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
+    if (es) {   // the light of lamps, fires and spells, as it is now
+        float cam[3];
+        for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
+        p->lightCount = DynLightsCommit((WorldLight*)G2SlotLights(es), kG2MaxWorldLights, cam);
+    }
     g_modelSum += p->modelCount;
     if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
@@ -372,7 +378,7 @@ void WorldFrameBspEnd() {
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
     ProfileScope prof(kProfWorldEnd);
-    if (LightDumpActive()) EffectFrameDump();
+    if (LightDumpActive()) { EffectFrameDump(); DynLightsDump(); }
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }

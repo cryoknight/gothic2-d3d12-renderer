@@ -14,7 +14,7 @@ struct ProbeLight {
     uint32_t info;   // raw dword at Light_Info (session 1: bit 0x20 is set on every light, so not an enable flag)
 };
 
-void EngineProbeInstall();
+void EngineProbeInstall(bool probe = true);   // false: only the hooks that follow vobs, no sampling
 const ProbeStats& GetProbeStats();
 
 // Entry points used by the detours (and by tests with simulated engine objects).

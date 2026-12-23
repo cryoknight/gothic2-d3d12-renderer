@@ -16,6 +16,7 @@ cbuffer Light : register(b1) {
     uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table; w: how much of the fog's light rooms get (float bits)
 };
 #include "wind.hlsli"
+#include "lights.hlsli"
 // Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
 StructuredBuffer<float4> trees : register(t2);
 // Phase 1E grass clutter (clutter.h): instanced prototype meshes, lit by the ground's own static light
@@ -44,6 +45,8 @@ struct VOut {
     float2 lmuv : TEXCOORD1;
     float3 light : COLOR;
     float viewZ : TEXCOORD2;
+    float3 wpos : TEXCOORD3;
+    float3 nrm : NORMAL;
 };
 
 // D3D7 texture stage op on (arg1, arg2): MODULATE (0 = default, 4), 2X (5), 4X (6), SELECTARG1 (2), SELECTARG2 (3)
@@ -97,6 +100,8 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0) *
               lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
     o.viewZ = dot(float4(wp, 1), viewZ);
+    o.wpos = wp;
+    o.nrm = float3(0, 1, 0);   // as the ground it stands on
     return o;
 }
 
@@ -112,6 +117,8 @@ VOut VSMain(VIn i) {
     o.lmuv = i.lmuv;
     o.light = i.col.a == 0 ? i.col.rgb : StaticLight(i.col.rgb, hasLightmap);   // alpha 0: a constant light
     o.viewZ = dot(p, viewZ);
+    o.wpos = p.xyz;
+    o.nrm = i.nrm;
     return o;
 }
 
@@ -127,6 +134,7 @@ POut PSMain(VOut i) {
     } else {
         c = StageOp(ops.x, t.rgb, i.light);
     }
+    c += t.rgb * PointLights(i.wpos, normalize(i.nrm));
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         // rooms (lightmapped) fade to the dark of a doorway: outdoor haze inside made far doors glow like the sky

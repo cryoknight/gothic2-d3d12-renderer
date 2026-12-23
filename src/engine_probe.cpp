@@ -1,5 +1,6 @@
 #include "draw_origin.h"
 #include "engine_probe.h"
+#include "dyn_lights.h"
 #include "common.h"
 #include "g2_addresses.h"
 #include "g2_prologues.h"
@@ -267,20 +268,31 @@ static bool OnMainThread() {
 void ProbeSetMainThread(unsigned long tid) { g_mainThread = tid; }
 uint32_t ProbeForeignThreadCalls() { return g_foreign; }
 
+static bool IsLight(const void* vob) {   // the class, read straight from the object: loading a level adds thousands
+    __try {
+        const uint8_t* fn = **(const uint8_t* const* const*)vob;
+        uintptr_t cd;
+        memcpy(&cd, fn + 1, 4);
+        return fn[0] == 0xB8 && fn[5] == 0xC3 && cd == g2::ClassDef_zCVobLight;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 void ProbeOnVobAdded(void* world, void* vob) {
     if (!OnMainThread()) return;
     ++g_stats.vobAdds;
     g_worlds[world].insert(vob);
+    if (IsLight(vob)) DynLightAdded(world, vob);
 }
 void ProbeOnVobRemoved(void* world, void* vob) {
     if (!OnMainThread()) return;
     ++g_stats.vobRemoves;
     auto i = g_worlds.find(world);
     if (i != g_worlds.end()) i->second.erase(vob);
+    DynLightRemoved(world, vob);
 }
 void ProbeOnDispose(void* world) {
     if (!OnMainThread()) return;
     if (g_world == world) g_world = nullptr;
+    DynLightWorldGone(world);
     g_worlds.erase(world);
 }
 
@@ -307,7 +319,7 @@ void ProbeSampleNow() {
     g_lastAnis = g_stats.advanceAnisCalls;
 }
 
-void EngineProbeInstall() {
+void EngineProbeInstall(bool probe) {
     g_every = IniInt("Debug", "ProbeEveryFrames", 300);
     if (g_every < 1) g_every = 300;
 #ifdef G2_PROLOGUES_PLACEHOLDER
@@ -315,16 +327,17 @@ void EngineProbeInstall() {
 #else
     ProbeSetMainThread(GetCurrentThreadId());   // EngineProbeInstall runs on the game's first ddraw call
     const HookSpec hooks[] = {
-        {g2::zCWorld_Render, (void*)&D_Render, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_render, "zCWorld::Render"},
-        {g2::zCWorld_LoadWorld, (void*)&D_LoadWorld, g2::zCWorld_LoadWorld_prologue, sizeof(g2::zCWorld_LoadWorld_prologue), &t_load, "zCWorld::LoadWorld"},
+        // these three always: they keep the list of moving lights (dyn_lights.h)
         {g2::zCWorld_DisposeWorld, (void*)&D_Dispose, g2::zCWorld_DisposeWorld_prologue, sizeof(g2::zCWorld_DisposeWorld_prologue), &t_dispose, "zCWorld::DisposeWorld"},
         {g2::zCWorld_VobAddedToWorld, (void*)&D_VobAdded, g2::zCWorld_VobAddedToWorld_prologue, sizeof(g2::zCWorld_VobAddedToWorld_prologue), &t_added, "zCWorld::VobAddedToWorld"},
         {g2::zCWorld_VobRemovedFromWorld, (void*)&D_VobRemoved, g2::zCWorld_VobRemovedFromWorld_prologue, sizeof(g2::zCWorld_VobRemovedFromWorld_prologue), &t_removed, "zCWorld::VobRemovedFromWorld"},
+        {g2::zCWorld_Render, (void*)&D_Render, g2::zCWorld_Render_prologue, sizeof(g2::zCWorld_Render_prologue), &t_render, "zCWorld::Render"},
+        {g2::zCWorld_LoadWorld, (void*)&D_LoadWorld, g2::zCWorld_LoadWorld_prologue, sizeof(g2::zCWorld_LoadWorld_prologue), &t_load, "zCWorld::LoadWorld"},
         {g2::zCModel_AdvanceAnis, (void*)&D_AdvanceAnis, g2::zCModel_AdvanceAnis_prologue, sizeof(g2::zCModel_AdvanceAnis_prologue), &t_anis, "zCModel::AdvanceAnis"},
     };
-    const int n = (int)(sizeof(hooks) / sizeof(hooks[0]));
+    const int n = probe ? (int)(sizeof(hooks) / sizeof(hooks[0])) : 3;
     bool ok = InstallHookSet(hooks, n);   // all or none: a partial set would leak vobs across loads
-    for (const HookSpec& h : hooks) Log("probe hook %s %08X: %s", h.name, (unsigned)h.target, ok ? "installed" : "not installed");
+    for (int i = 0; i < n; ++i) Log("probe hook %s %08X: %s", hooks[i].name, (unsigned)hooks[i].target, ok ? "installed" : "not installed");
     Log("probe: %d of %d hooks installed, sampling every %d frames", ok ? n : 0, n, g_every);
 #endif
 }
