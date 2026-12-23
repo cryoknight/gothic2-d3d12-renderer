@@ -75,6 +75,7 @@ constexpr uintptr_t Cam_ConnectedVob = 0x920;
 // ---- zCSkyControler_Outdoor
 constexpr uintptr_t Sky_WeatherType = 0x30;
 constexpr uintptr_t Sky_MasterTime = 0x80;
+constexpr uintptr_t Sky_RainStart = 0x6A8, Sky_RainStop = 0x6AC;   // zCSkyControler_Outdoor, master time
 // (Sky_DayCounter 0x534 removed: probe session 1 read 0.00 across midnight.)
 // ---- zCModel
 constexpr uintptr_t Model_HomeVob = 0x60;

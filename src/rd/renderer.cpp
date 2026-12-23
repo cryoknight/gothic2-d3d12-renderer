@@ -1060,7 +1060,17 @@ bool WaitWorldFence(uint64_t v, DWORD ms) {
     uint64_t done = g_worldFence->GetCompletedValue();
     if (done < v && ms) {
         static HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (evt && SUCCEEDED(g_worldFence->SetEventOnCompletion(v, evt))) WaitForSingleObject(evt, ms);
+        // The event may also fire for an earlier wait that timed out: only the fence value counts.
+        const ULONGLONG until = GetTickCount64() + ms;
+        if (evt) ResetEvent(evt);
+        if (evt && SUCCEEDED(g_worldFence->SetEventOnCompletion(v, evt)))
+            for (DWORD left = ms;;) {
+                const DWORD r = WaitForSingleObject(evt, left);
+                done = g_worldFence->GetCompletedValue();
+                const ULONGLONG now = GetTickCount64();
+                if (done >= v || r != WAIT_OBJECT_0 || now >= until) break;
+                left = (DWORD)(until - now);
+            }
         done = g_worldFence->GetCompletedValue();
     }
     if (done == UINT64_MAX) { LOG_ONCE("rd: the shared world fence is lost (g2render's device or process is gone)"); return false; }

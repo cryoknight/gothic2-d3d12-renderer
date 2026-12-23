@@ -1752,8 +1752,8 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
     CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
-    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
-    CHECK(s.steps.size() == 3 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
+    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
+    CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
 }
 
 static void test_clutter_material_flag_from_names() {

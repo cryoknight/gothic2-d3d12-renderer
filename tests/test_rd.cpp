@@ -1,3 +1,4 @@
+#include <thread>
 // Tests for the D3D12 backend (rd::): renders into a hidden window's scene target and reads pixels back.
 #include "common.h"
 #include "rd/renderer.h"
@@ -396,7 +397,8 @@ static void FakeRender() {
     g_fc.rendererWorldSeq = g_reportWorld;
     g_fc.rendererFrameDone = g_fc.frameSeq;
 }
-static bool FWaitAck(DWORD) { if (!g_ackNow) return false; FakeRender(); return true; }
+static int g_waits = 0;
+static bool FWaitAck(DWORD) { ++g_waits; if (!g_ackNow) return false; FakeRender(); return true; }
 static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
 
 static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
@@ -415,6 +417,13 @@ static void ResetFake(uint32_t worldSeq, uint32_t report) {
     g_ackNow = true;
     g_signalNow = true;
     WorldFrameInstall(&kFakeOps, 20);
+}
+static bool PlainFrame() {   // an ordinary composited frame
+    WorldFrameBspBegin();
+    const bool composited = WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    return composited;
 }
 static int LogCount(const char* needle) {
     wchar_t path[MAX_PATH];
@@ -724,33 +733,59 @@ static void test_deadline_miss_uses_stream() {
 
 // Final review: a g2render that keeps missing must not cost the game the full deadline every other frame. After 3
 // misses in a row the stream draws the world for 300 frames without waiting, then g2render gets another chance.
+// A wait that timed out must not cut the next one short when its frame arrives after all.
+static void test_fence_wait_after_a_late_frame() {
+    ResetFake(9, 9);
+    CHECK(PlainFrame());                              // the targets and their fence exist
+    const uint64_t v = rd::WorldFenceCompleted();
+    CHECK(!rd::WaitWorldFence(v + 1, 2));                // late
+    rd::DebugSignalWorldFence(v + 1);                    // it arrives
+    for (int i = 0; i < 100 && rd::WorldFenceCompleted() < v + 1; ++i) Sleep(1);
+    std::thread later([v] { Sleep(30); rd::DebugSignalWorldFence(v + 2); });
+    CHECK(rd::WaitWorldFence(v + 2, 500));
+    later.join();
+    WorldFrameInstall(nullptr, 0);
+}
+static bool BackoffFrame(bool answers) {   // one frame; g2render's answer comes after the deadline, before the next frame
+    WorldFrameBspBegin();
+    const bool composited = WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    if (answers) FakeRender();
+    return composited;
+}
 static void test_repeated_misses_back_off() {
     ResetFake(9, 9);
     g_ackNow = false;
-    for (int i = 0; i < 3; ++i) {
-        WorldFrameBspBegin();
-        CHECK(!WorldFrameOnDraw(WorldDraw()));
-        WorldFrameBspEnd();
-        WorldFrameOnPresent();
-        FakeRender();                                     // each late frame does arrive, after the deadline
-    }
-    CHECK(g_sent == 3);
-    for (int i = 0; i < 299; ++i) {
-        WorldFrameBspBegin();
-        CHECK(!WorldFrameOnDraw(WorldDraw()));            // backing off: nothing sent, nothing waited for
-        WorldFrameBspEnd();
-        WorldFrameOnPresent();
-    }
+    for (int i = 0; i < 3; ++i) CHECK(!BackoffFrame(true));
     CHECK(g_sent == 3);
     CHECK(LogCount("backing off") >= 1);
+    g_waits = 0;
+    for (int i = 0; i < 8; ++i) CHECK(!BackoffFrame(true));   // still sent, to keep g2render going, but never waited for
+    CHECK(g_sent == 11 && g_waits == 0);
     g_ackNow = true;
     Clear(0xFF000000);
-    WorldFrameBspBegin();
-    CHECK(WorldFrameOnDraw(WorldDraw()));                 // back: composites again
-    WorldFrameBspEnd();
-    CHECK(g_sent == 4);
-    WorldFrameOnPresent();
+    int until = 0;
+    while (until < 20 && !BackoffFrame(true)) ++until;          // its answers are back before the next frame: used again
+    printf("  used again after %d more frames\n", until);
+    CHECK(until < 5);
     WorldFrameInstall(nullptr, 0);   // off
+}
+// A renderer that stays silent is not sent more; one that is always just too late is tried less and less often.
+static void test_back_off_silent_or_always_late() {
+    ResetFake(9, 9);
+    g_ackNow = false;
+    for (int i = 0; i < 3; ++i) BackoffFrame(true);
+    BackoffFrame(false);
+    g_waits = 0;
+    for (int i = 0; i < 300; ++i) CHECK(!BackoffFrame(false));
+    CHECK(g_sent == 4 && g_waits == 0);
+    FakeRender();
+    g_waits = 0;
+    for (int i = 0; i < 1000; ++i) BackoffFrame(true);
+    printf("  %d waits in 1000 frames\n", g_waits);
+    CHECK(g_waits >= 3 && g_waits <= 30);
+    WorldFrameInstall(nullptr, 0);
 }
 
 // ---- Phase 1C Task 5: the stream's copies of g2render's vobs
@@ -1351,7 +1386,9 @@ int main() {
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);
+    RUN(test_fence_wait_after_a_late_frame);
     RUN(test_repeated_misses_back_off);
+    RUN(test_back_off_silent_or_always_late);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);
     RUN(test_preview_replaced_after_cell_rendered);
