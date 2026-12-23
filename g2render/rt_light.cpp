@@ -72,9 +72,9 @@ SkyLight SkyLightAt(const SkyState& s) {
     const float up = s.sunDir[1], day = Smooth(-0.04f, 0.10f, up), high = Smooth(0.0f, 0.45f, up), dry = 1 - 0.8f * s.rain;
     const float dusk = Smooth(-0.25f, 0.0f, up), night = 1 - Smooth(-0.22f, 0.02f, up);
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
-    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.015f, 0.025f, 0.064f}, grey[3] = {0.20f, 0.21f, 0.23f};
+    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.024f, 0.041f, 0.108f}, grey[3] = {0.20f, 0.21f, 0.23f};
     const float glow[3] = {1.0f, 0.40f, 0.20f};
-    const float moon[3] = {0.055f, 0.084f, 0.18f};
+    const float moon[3] = {0.080f, 0.115f, 0.22f};
     for (int i = 0; i < 3; ++i) {
         l.sun[i] = (low[i] + (noon[i] - low[i]) * high) * day * dry;
         l.moon[i] = moon[i] * Smooth(-0.02f, 0.2f, s.moonDir[1]) * night * dry;
@@ -135,7 +135,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     memcpy(c.sunDir, p.sky.sunDir, 12); memcpy(c.moonDir, p.sky.moonDir, 12);
     memcpy(c.sunCol, s.sun, 12); memcpy(c.moonCol, s.moon, 12);
     memcpy(c.skyCol, s.sky, 12); memcpy(c.skyGlow, s.glow, 12);
-    const float floor[3] = {0.010f, 0.012f, 0.018f};   // nowhere is quite black
+    const float floor[3] = {0.022f, 0.024f, 0.030f};   // nowhere is quite black
     memcpy(c.ambient, floor, 12);
     c.picks = p.rays == RAYS_LOW ? 1.0f : p.rays == RAYS_HIGH ? 4.0f : 2.0f;
     c.mirrors = p.rays == RAYS_LOW ? 0.0f : 1.0f;
