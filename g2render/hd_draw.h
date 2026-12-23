@@ -1,0 +1,25 @@
+// Phase 4B: which distance version of a detailed model is drawn, and how two of them dissolve into each other: each pixel
+// shows one of the two, by an ordered pattern (dissolve.hlsli). Never a switch the eye could catch.
+#pragma once
+#include <stdint.h>
+#include <vector>
+
+namespace g2r {
+struct HdPick { int lod; float in; int other; };       // `lod` fills the share `in`, `other` (-1: none) the rest
+constexpr float kHdZone = 0.15f;                       // the last part of a version's distance dissolves into the next
+
+inline HdPick HdPickLod(const std::vector<float>& until, float dist) {
+    int k = 0;
+    const int last = (int)until.size() - 1;
+    while (k < last && dist >= until[k]) ++k;
+    if (k == last) return {k, 1, -1};
+    const float in = (until[k] - dist) / (kHdZone * until[k]);
+    return in >= 1 ? HdPick{k, 1, -1} : HdPick{k, in < 0 ? 0 : in, k + 1};
+}
+// Into the shaders' alphaTest: bits 16-23 the share, 24 the pixels that are left, 25 dissolve at all, 26 a detailed surface
+constexpr uint32_t kHdDetailed = 1u << 26;
+inline uint32_t HdDither(float share, bool rest) {
+    const float s = share < 0 ? 0 : share > 1 ? 1 : share;
+    return (uint32_t)(s * 255 + 0.5f) << 16 | (rest ? 1u << 24 : 0) | 1u << 25;
+}
+}  // namespace g2r

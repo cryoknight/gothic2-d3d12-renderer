@@ -9,11 +9,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <string>
+#include <map>
 #include <chrono>
 #include <future>
 #include "world_vs.h"
 #include "clutter_vs.h"
 #include "clutter.h"
+#include "hd_pack.h"
+#include "hd_draw.h"
 #include "world_ps.h"
 #include "world_g_vs.h"
 #include "world_g_ps.h"
@@ -166,8 +170,22 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     D3D12_INDEX_BUFFER_VIEW ibv;
     std::vector<MeshSub> subs;
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
+    std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
+    uint32_t vtxCount = 0, idxCount = 0;
+    bool asked = false;
+    struct HdGpu* hd = nullptr;
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
+// Phase 4B: the pack's models in the graphics card's memory; the rays meet the simple Mesh.
+struct HdGpu {
+    HdModel info;                     // without the vertices
+    std::vector<float> until;
+    std::vector<Mesh> lods;
+    float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
+};
+std::map<std::string, HdGpu> g_hd;
+struct { bool has = false; HdModel m; std::vector<HdTexture> tex; double clock = 0; } g_hdNext;   // on its way
+constexpr float kHdFadeTime = 0.5f;
 // Phase 1E: the vob Instance cbuffer of vobs.hlsl: VobGpu, then wind (minY, maxY, wind, time)
 struct StaticGpu {
     VobGpu v;
@@ -949,6 +967,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     size_t evicted = 0;
     for (auto it = g_tex.begin(); it != g_tex.end();) {
         if (used.count(it->first)) { ++it; continue; }
+        if ((it->first & 3) == 2) { ++it; continue; }   // the pack's: for every level
         // an effect's texture (odd id) may have come for this very level just before it: gone at the next one if not sent again
         if ((it->first & 1) && !it->second.old) { it->second.old = true; ++it; continue; }
         g_freeSlots.push_back(it->second.slot);
@@ -1087,6 +1106,38 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
 void CameraOf(const FramePacket& p, float* cam) {   // the view is a rotation and a translation
     for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
 }
+// Phase 4B: the detailed model of a mesh, once it is there; asks for it.
+HdGpu* HdOf(Mesh& m) {
+    if (m.hd || m.name.empty()) return m.hd;
+    auto it = g_hd.find(m.name);
+    if (it == g_hd.end()) {
+        if (!m.asked) { m.asked = true; HdWant(m.name.c_str()); }
+        return nullptr;
+    }
+    if (it->second.info.origVtx != m.vtxCount || it->second.info.origIdx != m.idxCount) {
+        RLog("high detail: %s was made from another model (%u vertices, here %u): not used", m.name.c_str(), it->second.info.origVtx, m.vtxCount);
+        m.name.clear();
+        return nullptr;
+    }
+    return m.hd = &it->second;
+}
+struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
+// What stands for a mesh in this frame. dist: to the camera, in the model's own size.
+HdParts HdChoose(Mesh& m, bool on, float dist) {
+    HdParts r;
+    HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
+    if (!h || h->share <= 0) { r.Add(&m, 0); return r; }
+    const HdPick k = HdPickLod(h->until, dist);
+    if (h->share < 1) {                   // coming or going: the simple one has the rest
+        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | kHdDetailed);
+        r.Add(&m, HdDither(h->share, true));
+    } else if (k.other < 0) r.Add(&h->lods[k.lod], kHdDetailed);
+    else {
+        r.Add(&h->lods[k.lod], HdDither(k.in, false) | kHdDetailed);
+        r.Add(&h->lods[k.other], HdDither(k.in, true) | kHdDetailed);
+    }
+    return r;
+}
 uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
@@ -1106,6 +1157,9 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
+        const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
+        const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
+        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1));
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -1140,19 +1194,21 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({&m, drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
         if (fading) continue;
-        cl->IASetVertexBuffers(0, 1, &m.vbv);
-        cl->IASetIndexBuffer(&m.ibv);
-        for (const MeshSub& sb : m.subs) {
+        for (int k = 0; k < parts.n; ++k) {
+        cl->IASetVertexBuffers(0, 1, &parts.mesh[k]->vbv);
+        cl->IASetIndexBuffer(&parts.mesh[k]->ibv);
+        for (const MeshSub& sb : parts.mesh[k]->subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;
-            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb);
+            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             const UINT slot = SlotOf(sb.texId);
             if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
         }
     }
     static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
@@ -1571,6 +1627,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
+void HdFrame(bool on);
 bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
                  const uint8_t* effectSlot) {
     if (!Setup()) return false;
@@ -1590,6 +1647,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     ++g_sinceBetween;
     g_cut = true;
     bool upscaled = false;
+    HdFrame(p.highDetail != 0);
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
     if (targets) {
@@ -1960,6 +2018,8 @@ GpuStats GpuFrameStats(bool reset) {
 double LastGpuFrameMs() { return g_lastGpuMs; }
 
 void ShutdownWorld() {
+    HdClose();
+    g_hd.clear(); g_hdNext = {};
     if (Device()) WaitIdle();
     g_tsHeap.Reset(); g_tsRead.Reset();
     for (bool& b : g_tsPending) b = false;
@@ -1992,6 +2052,66 @@ void ShutdownWorld() {
     g_nextSlot = 1;
     g_freeSlots.clear();
 }
+// One texture or model a frame goes to the graphics card; and the shares move on. Not inside Begin .. Submit.
+bool HdUpload(HdModel& m) {
+    HdGpu g;
+    uint64_t all = 0;
+    for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, all, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, all, D3D12_RESOURCE_STATE_COMMON);
+    if (!all || !up || !vram) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
+    uint8_t* p = nullptr;
+    up->Map(0, nullptr, (void**)&p);
+    uint64_t at = 0;
+    for (HdLod& l : m.lods) {
+        const uint64_t vb = l.v.size() * sizeof(MeshVertex), ib = l.i.size() * 4;
+        memcpy(p + at, l.v.data(), (size_t)vb);
+        memcpy(p + at + vb, l.i.data(), (size_t)ib);
+        Mesh k = {};
+        k.kind = MESH_STATIC;
+        k.buf = vram;
+        k.vbv = {vram->GetGPUVirtualAddress() + at, (UINT)vb, sizeof(MeshVertex)};
+        k.ibv = {vram->GetGPUVirtualAddress() + at + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+        k.subs = l.subs;
+        g.lods.push_back(std::move(k));
+        g.until.push_back(l.until);
+        at += vb + ib;
+    }
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(vram.Get(), 0, up.Get(), 0, all);
+    Submit();
+    WaitIdle();
+    RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
+    m.lods.clear();
+    g.info = std::move(m);
+    const std::string name = g.info.name;
+    g_hd.emplace(name, std::move(g));
+    return true;
+}
+void HdFrame(bool on) {
+    const double dt = g_now - g_hdNext.clock;
+    g_hdNext.clock = g_now;
+    for (auto& kv : g_hd) {
+        const float step = dt > 0 ? (float)dt / kHdFadeTime : 0;
+        kv.second.share = on ? (std::min)(1.0f, kv.second.share + step) : (std::max)(0.0f, kv.second.share - step);
+    }
+    if (!on) return;
+    if (!g_hdNext.has) g_hdNext.has = HdTake(&g_hdNext.m, &g_hdNext.tex);
+    if (!g_hdNext.has) return;
+    if (!g_hdNext.tex.empty()) {
+        HdTexture t = std::move(g_hdNext.tex.back());
+        g_hdNext.tex.pop_back();
+        std::vector<ComPtr<ID3D12Resource>> keep;
+        Begin();
+        if (!AddTexture(t.r, t.bytes.data(), keep)) RLog("high detail: texture %s refused", t.r.name);
+        Submit();
+        WaitIdle();
+        return;
+    }
+    if (!g_hd.count(g_hdNext.m.name)) HdUpload(g_hdNext.m);
+    g_hdNext.has = false;
+}
+
 void ConsumeMeshes(uint8_t* region) {
     if (!Setup()) return;
     TexRingHeader* rh = (TexRingHeader*)region;
@@ -2033,6 +2153,8 @@ void ConsumeMeshes(uint8_t* region) {
             m.vbv = {va, (UINT)vb, stride};
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
+            m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
+            if (r.kind == MESH_STATIC) m.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 m.minY = m.maxY = mv[0].pos[1];

@@ -25,6 +25,7 @@
 #include "../g2render/clutter.h"
 #include "../g2render/rt_scene.h"
 #include "../g2render/hd_pack.h"
+#include "../g2render/hd_draw.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -1032,6 +1033,132 @@ static void test_vob_instance_drawn_at_world_matrix() {
     CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
+}
+
+// ---- Phase 4B: detailed models
+static void PutNamedMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const char* name) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    MeshRecord r;
+    auto pay = MeshPayload(texId, WORLD_OPAQUE, &r, id, worldSeq);
+    strcpy_s(r.name, name);
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+static void test_hd_pick_is_continuous() {
+    const std::vector<float> until = {1200, 3500, 9000, 1e9f};
+    std::vector<float> was;
+    float jump = 0;
+    bool whole = true;
+    for (int d = 0; d < 20000; ++d) {
+        const g2r::HdPick k = g2r::HdPickLod(until, (float)d);
+        std::vector<float> now(4, 0.0f);
+        now[k.lod] += k.in;
+        if (k.other >= 0) now[k.other] += 1 - k.in; else whole = whole && k.in == 1;
+        for (int i = 0; i < 4 && !was.empty(); ++i) jump = (std::max)(jump, fabsf(now[i] - was[i]));
+        was = now;
+    }
+    CHECK(whole && jump < 0.02f);
+    CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
+}
+struct HdScene {                         // world 6100: blue far behind; a green quad named `name`, and a pack that has it in red
+    VobInstance in;
+    double clock = 5000;
+    HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6) {
+        const std::string tex = std::string(name) + "_RED";
+        const std::wstring d = HdFolder();
+        const std::string n = name;
+        Put(d + L"\\meshes\\" + std::wstring(n.begin(), n.end()) + L".g2hd", HdFile(name, origVtx, origIdx, lods, tex.c_str()));
+        Put(d + L"\\textures\\" + std::wstring(tex.begin(), tex.end()) + L".g2t", HdTexFile(tex.c_str(), 0xFFFF0000));
+        g2r::HdOpen(d.c_str());
+        auto w = MakeWorld(6100, 90, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutTexture(0x6104, 0xFF00FF00);
+        PutNamedMesh(0x8101, 6100, 0x6104, name);
+        in = InstanceAt(0x8101, 80, 0xFFFFFFFF);
+    }
+    ~HdScene() { g2r::SetClock(-1); g2r::HdClose(); }
+    uint32_t Draw(bool on, double step = 1.0 / 60) {
+        clock += step;
+        g2r::SetClock(clock);
+        FramePacket p = VobPacket(6100, 1);
+        p.highDetail = on;
+        CHECK(g2r::RenderFrame(p, &in));
+        uint32_t c = 0; float d;
+        g2r::ReadBack(32, 32, &c, &d);
+        return c;
+    }
+    bool Settle(bool on, int wantRed) {  // until the pack's file has been read, and a second more
+        for (int i = 0; i < 200; ++i, Sleep(5)) if ((Ch(Draw(on), 0) > 200) == (wantRed != 0)) { Draw(on, 1); return (Ch(Draw(on), 0) > 200) == (wantRed != 0); }
+        return false;
+    }
+    void Count(const Targets& t, int* red, int* green) {
+        *red = *green = 0;
+        for (uint32_t c : ReadImage(t, 64, 64)) { *red += Ch(c, 0) > 200 && Ch(c, 1) < 50; *green += Ch(c, 1) > 200 && Ch(c, 0) < 50; }
+    }
+};
+static Targets g_hdTargets;
+static void test_hd_object_drawn_and_back() {
+    g_hdTargets = MakeTargets(610, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    HdScene s("QUAD_A", {HdQuad(1e9f, 50)});
+    CHECK(Ch(s.Draw(false), 1) == 255);
+    CHECK(s.Settle(true, 1));
+    int red, green;
+    s.Count(g_hdTargets, &red, &green);
+    CHECK(red > 1000 && green == 0);
+    s.Draw(false, 0.25);                 // half way back: every pixel one of the two
+    int red2, green2;
+    s.Count(g_hdTargets, &red2, &green2);
+    CHECK(red2 + green2 == red && red2 > red * 4 / 10 && red2 < red * 6 / 10);
+    printf("  %d red; half way %d red, %d green\n", red, red2, green2);
+    CHECK(s.Settle(false, 0));
+    s.Count(g_hdTargets, &red2, &green2);
+    CHECK(red2 == 0 && green2 == red);
+}
+static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
+    HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    CHECK(s.Settle(true, 1));
+    s.in.world[14] = 88;                 // the last 15 before 100 dissolve: 12 / 15 of the first are left
+    s.Draw(true);
+    const auto px = ReadImage(g_hdTargets, 64, 64);
+    int holes = 0, ring = 0, n = 0;
+    for (int y = 16; y < 48; ++y) for (int x = 16; x < 48; ++x) {
+        const uint32_t c = px[(size_t)y * 64 + x];
+        const bool red = Ch(c, 0) > 200 && Ch(c, 1) < 50;   // the level behind is white
+        if (x >= 27 && x < 37 && y >= 27 && y < 37) holes += !red;
+        else if (x < 24 || x >= 40 || y < 24 || y >= 40) { ring += red; ++n; }
+    }
+    CHECK(holes == 0);
+    printf("  ring %d of %d, centre holes %d\n", ring, n, holes);
+    CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
+}
+static void test_hd_of_another_mesh_not_used() {   // the pack was made from another version of the model
+    HdScene s("QUAD_C", {HdQuad(1e9f, 50)}, 5, 6);
+    for (int i = 0; i < 40; ++i, Sleep(5)) s.Draw(true);
+    CHECK(Ch(s.Draw(true, 1), 1) == 255);
+}
+static void test_hd_fading_object_stays_detailed() {
+    HdScene s("QUAD_D", {HdQuad(1e9f, 50)});
+    CHECK(s.Settle(true, 1));
+    s.in.transparency = 0.3f;
+    const uint32_t c = s.Draw(true);
+    printf("  fading %08X\n", c);
+    CHECK(Ch(c, 0) > 200 && Near(Ch(c, 1), 77, 3));   // red over the white level; the simple one is green
+}
+static void test_hd_rays_meet_original() {
+    if (!g2r::RaysReady()) { printf("  no ray tracing here\n"); return; }
+    HdScene s("QUAD_E", {HdQuad(1e9f, 5)});   // the detailed one is much smaller: only the simple one reaches the corners
+    s.Settle(true, 1);
+    g2r::WantRays(true);
+    s.Draw(true); s.Draw(true);
+    std::vector<g2r::RtHit> rays(64 * 64);
+    CHECK(g2r::ReadBackRays(64, rays.data()));
+    CHECK(fabsf(rays[32 * 64 + 45].t - 80) < 0.5f);
+    g2r::WantRays(false);
 }
 
 // A quad 80 cm in front of SeaPacket's camera, facing it.
@@ -2886,6 +3013,12 @@ int main(int argc, char** argv) {
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     RUN(test_alpha_test_uses_engine_reference);
     RUN(test_new_world_evicts_textures_it_does_not_use);
+    RUN(test_hd_pick_is_continuous);
+    RUN(test_hd_object_drawn_and_back);
+    RUN(test_hd_distance_versions_dissolve);
+    RUN(test_hd_of_another_mesh_not_used);
+    RUN(test_hd_fading_object_stays_detailed);
+    RUN(test_hd_rays_meet_original);
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
     RUN(test_fading_vob_blends_and_writes_depth);

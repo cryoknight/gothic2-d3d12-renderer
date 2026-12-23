@@ -18,6 +18,7 @@ cbuffer Light : register(b1) {
 #include "wind.hlsli"
 #include "motion.hlsli"
 #include "lights.hlsli"
+#include "dissolve.hlsli"
 // Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
 StructuredBuffer<float4> trees : register(t2);
 // Phase 1E grass clutter (clutter.h): instanced prototype meshes, lit by the ground's own static light
@@ -144,17 +145,18 @@ VOut VSMain(VIn i) {
 #ifdef GBUFFER
     if (i.col.a != 0) o.light = 0;   // the rays light it; a constant light shines by itself
     o.tint = i.col.a != 0 ? 1 : 0;
-    o.kind = alphaTest ? KIND_LEAF : KIND_SOLID;
+    o.kind = (alphaTest & 1) ? KIND_LEAF : KIND_SOLID;
     o.bent = length(p.xyz - i.pos);
 #endif
     return o;
 }
 
 POut PSMain(VOut i) {
-    float4 t = tex.SampleBias(texSampler, i.uv, alphaTest ? cutoutBias : mipBias);
-    if (alphaTest != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
+    Dissolve(alphaTest, i.pos.xy);
+    float4 t = tex.SampleBias(texSampler, i.uv, (alphaTest & 1) ? cutoutBias : mipBias);
+    if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
 #ifdef GBUFFER
-    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), i.bent);
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent);
 #else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
