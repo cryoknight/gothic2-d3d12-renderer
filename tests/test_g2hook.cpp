@@ -1909,6 +1909,11 @@ static void test_water_surface_known_once_published() {
     int waterPixels = 0, rockPixels = 0;
     FakePolyWorld::put<void*>((uint8_t*)water.tex, 0xD4, &waterPixels);
     FakePolyWorld::put<void*>((uint8_t*)rock.tex, 0xD4, &rockPixels);
+    // the sea's texture is animated: frames linked at +0x58, back to the first
+    FakeMat frame1("", 2, 0), frame2("", 2, 0);   // only the first frame is marked as animated
+    int pixels1 = 0, pixels2 = 0;
+    FakePolyWorld::put<void*>((uint8_t*)frame1.tex, 0xD4, &pixels1);
+    FakePolyWorld::put<void*>((uint8_t*)frame2.tex, 0xD4, &pixels2);
     FakeMesh mesh;
     mesh.Add(rock, 3); mesh.Add(water, 4);
     std::vector<uint8_t> blob(1 << 16);
@@ -1917,6 +1922,12 @@ static void test_water_surface_known_once_published() {
     CHECK(!WorldIsWaterSurface(&waterPixels));
     CHECK(WorldPublish(mesh.Tree(), blob.data(), blob.size(), &c, 1));
     CHECK(WorldIsWaterSurface(&waterPixels) && !WorldIsWaterSurface(&rockPixels) && !WorldIsWaterSurface(nullptr));
+    CHECK(!WorldIsWaterSurface(&pixels1));   // the frames are linked when the texture is loaded, often after the level
+    FakePolyWorld::put<uint32_t>((uint8_t*)water.tex, 0x88, 2);
+    FakePolyWorld::put<void*>((uint8_t*)water.tex, 0x58, frame1.tex);
+    FakePolyWorld::put<void*>((uint8_t*)frame1.tex, 0x58, frame2.tex);
+    FakePolyWorld::put<void*>((uint8_t*)frame2.tex, 0x58, water.tex);
+    CHECK(WorldIsWaterSurface(&pixels1) && WorldIsWaterSurface(&pixels2));
     WorldForget();
     CHECK(!WorldIsWaterSurface(&waterPixels));
 }

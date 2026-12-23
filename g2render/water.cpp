@@ -384,6 +384,8 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
     for (const Vertex& q : v) runs += q.flow[0] != 0 || q.flow[1] != 0;
     RLog("world %u: water: %u seas, %u lakes, %u rivers, %u ponds, %u of %u corners run, %u shore points", h.worldSeq, kinds[0], kinds[1], kinds[2], kinds[3],
          runs, h.waterVtxCount, (uint32_t)g_shore.size());
+    for (const WaterBody& b : g_bodies)
+        RLog("  body kind %u level %.0f, x %.0f..%.0f z %.0f..%.0f, wave %.0f", b.kind, b.level, b.boundsMin[0], b.boundsMax[0], b.boundsMin[2], b.boundsMax[2], b.waveAmp);
     for (size_t n = 0, i = 0; i < v.size() && n < 6; i += 97)   // where to look when testing
         if (fabsf(v[i].flow[0]) + fabsf(v[i].flow[1]) > 60) { RLog("  runs at %.0f %.0f %.0f: %.0f, %.0f cm/s", v[i].pos[0], v[i].pos[1], v[i].pos[2], v[i].flow[0], v[i].flow[1]); ++n; }
     for (size_t n = 0, i = 0; i < g_shore.size() && n < 12; i += 1 + g_shore.size() / 12, ++n)

@@ -19,7 +19,7 @@
 namespace {
 constexpr size_t Tree_PolyArray = 0x10, Tree_NumPolys = 0x24;
 constexpr size_t Obj_Name = 0x10, Mat_Texture = 0x34, Mat_Color = 0x38, Mat_Flags = 0x70, Mat_AlphaFunc = 0x74;
-constexpr size_t Tex_Flags = 0x88;
+constexpr size_t Tex_Flags = 0x88, Tex_NextFrame = 0x58;
 constexpr uint32_t TexFlag_HasAlpha = 0x1;
 
 uint32_t g_seq = 0;
@@ -409,7 +409,13 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
-static std::vector<uint32_t> g_waterTex;   // the published world's water textures
+static std::vector<uint32_t> g_waterTex;   // the published world's water textures (the first frame of an animated one)
+static uint32_t NextAniFrame(uint32_t tex, bool first) {   // 0: not animated (only the first frame says), no more, unreadable
+    __try {
+        const uint8_t* t = (const uint8_t*)(uintptr_t)tex;
+        return !first || (*(const uint32_t*)(t + Tex_Flags) & 2) ? *(const uint32_t*)(t + Tex_NextFrame) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 
 bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int minPolys) {
     TreeKey k;
@@ -447,7 +453,15 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
 
 bool WorldIsWaterSurface(void* surface) {
     if (!surface || !g_published.tree) return false;
-    for (uint32_t id : g_waterTex) if (TextureSurface(id) == surface) return true;
+    // the game draws an animated texture with one of its frames, linked one to the next when it is loaded
+    for (uint32_t id : g_waterTex) {
+        uint32_t frame = id;
+        for (int n = 0; frame && n < 256; ++n) {
+            if (TextureSurface(frame) == surface) return true;
+            frame = NextAniFrame(frame, n == 0);
+            if (frame == id) break;
+        }
+    }
     return false;
 }
 
