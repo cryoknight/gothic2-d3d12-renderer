@@ -1297,7 +1297,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], dsv, EffectTexture, c.viewProj, c.fogColor, g_fi};
-                if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 0.25f;
+                if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 2.0f;
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
                 cl->RSSetViewports(1, &vp);
