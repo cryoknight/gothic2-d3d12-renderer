@@ -45,7 +45,7 @@ bool Payload(const wchar_t* path, uint32_t magic, std::vector<uint8_t>* pay, std
     if (_wfopen_s(&f, path, L"rb") || !f) { *why = "cannot be opened"; return false; }
     uint32_t h[3] = {}, crc = 0;
     if (fread(h, 4, 3, f) != 3 || h[0] != magic) *why = "not a high-detail file";
-    else if (h[1] != kHdVersion) *why = "made for another version";
+    else if (h[1] != (magic == kHdMeshMagic ? kHdMeshVersion : kHdTexVersion)) *why = "made for another version";
     else if (h[2] > kMaxFile) *why = "too large";
     else {
         pay->resize(h[2]);
@@ -121,9 +121,9 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
     Reader r = {pay.data(), pay.size()};
     HdModel m;
     m.name = r.Name();
-    m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>(); m.trees = r.Get<uint32_t>();
+    m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>(); m.trees = r.Get<uint32_t>(); m.foliage = r.Get<uint32_t>(); m.foliageTris = r.Get<uint32_t>();
     const uint32_t tris = r.Get<uint32_t>(), lods = r.Get<uint32_t>(), tex = r.Get<uint32_t>();
-    bool ok = lods >= 1 && lods <= 8 && tex <= 64;
+    bool ok = lods >= 1 && lods <= 8 && tex <= 64 && m.foliageTris <= tris;
     for (uint32_t i = 0; ok && i < tex; ++i) m.tex.push_back(r.Name());
     if (ok) r.Many(&m.orig, (uint64_t)tris * 15);
     for (uint32_t i = 0; ok && r.ok && i < lods; ++i) {

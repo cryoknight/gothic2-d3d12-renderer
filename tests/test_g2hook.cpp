@@ -1723,6 +1723,12 @@ static void test_tree_part_by_name() {
     CHECK(TreePartOf("NW_NATURE_STEIN_03.TGA") == TREEPART_NONE);
     CHECK(TreePartOf("NW_CITY_STREET_01") == TREEPART_NONE);   // STREET is not a TREE
     CHECK(TreePartOf("") == TREEPART_NONE && TreePartOf(nullptr) == TREEPART_NONE);
+    // Phase 4E: what the level's trees carry; only the big broad-leaved ones have these two pairs
+    CHECK(LevelTreePart(TREEPART_LEAF, "NW_NATURE_TREE_NEEDLE_03.TGA") == WORLD_NEEDLES);
+    CHECK(LevelTreePart(TREEPART_LEAF, "NW_NATURE_TREE_04.TGA") == WORLD_CROWN && LevelTreePart(TREEPART_LEAF, "nw_nature_branch_01") == WORLD_CROWN);
+    CHECK(LevelTreePart(TREEPART_LEAF, "NW_NATURE_TREE_01") == WORLD_CROWN_SUNNY && LevelTreePart(TREEPART_LEAF, "NW_NATURE_BRANCH_04.TGA") == WORLD_CROWN_SUNNY);
+    CHECK(LevelTreePart(TREEPART_LEAF, "NW_NATURE_BRANCH_07.TGA") == WORLD_LEAVES && LevelTreePart(TREEPART_LEAF, "NW_NATURE_TREE_04_ROUND.TGA") == WORLD_LEAVES);
+    CHECK(LevelTreePart(TREEPART_BARK, "NW_NATURE_BARK_04.TGA") == WORLD_BARK && LevelTreePart(TREEPART_NONE, "NW_NATURE_TREE_04.TGA") == WORLD_NO_TREE);
 }
 static void test_trees_grouped_from_level_mesh() {
     std::vector<TreePoly> ps;

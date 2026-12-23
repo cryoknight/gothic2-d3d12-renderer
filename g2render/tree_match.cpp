@@ -125,14 +125,17 @@ void Put(const Place& p, float out[16]) {
 constexpr float kNear = 16;              // cm: as good as the same triangle
 }  // namespace
 
-TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const HdModel*>& models, const std::atomic<bool>& stop) {
-    TreeMatch out;
-    out.gone.assign(tris.size(), 0);
-    if (models.empty() || tris.empty() || stop) return out;
+static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, const std::vector<const HdModel*>& models, const std::atomic<bool>& stop, TreeMatch* res) {
+    TreeMatch& out = *res;
+    auto ours = [&](const HdModel* m) { return m->foliage == kind; };
+    if (std::none_of(models.begin(), models.end(), ours)) return true;
+    if (std::none_of(tris.begin(), tris.end(), [&](const TreeTri& t) { return t.part == kind; })) return true;
+    const size_t before = out.trees.size();
 
     std::unordered_map<uint64_t, std::vector<Known>> known;
     std::vector<Shape> shapes(models.size());
     for (int m = 0; m < (int)models.size(); ++m) {
+        if (!ours(models[m])) continue;
         const std::vector<float>& o = models[m]->orig;
         Shape& s = shapes[m];
         std::vector<float> reach;
@@ -147,19 +150,19 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
             if (Key(uv, &key, n.order)) known[key].push_back(n);
             float far_ = 0;
             for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(v[5 * k], v[5 * k + 2]));
-            if (far_ > 60) reach.push_back(far_);   // not the trunk
+            if (t < models[m]->foliageTris && far_ > 60) reach.push_back(far_);
         }
         s.reach = Most(reach);
     }
     std::vector<V3> mid(tris.size());
-    std::vector<V3> fir;                 // the middles of needles and bark
+    std::vector<V3> fir;                 // the middles of its foliage and of bark
     std::vector<uint32_t> firAt;         // -> tris
     std::map<uint32_t, std::vector<uint32_t>> byTree;
     for (uint32_t i = 0; i < tris.size(); ++i) {
         const TreeTri& t = tris[i];
         mid[i] = (At(t.pos[0]) + At(t.pos[1]) + At(t.pos[2])) * (1 / 3.0f);
         byTree[t.tree].push_back(i);
-        if (t.part == WORLD_LEAVES) continue;
+        if ((t.part != kind && t.part != WORLD_BARK) || out.gone[i]) continue;
         fir.push_back(mid[i]);
         firAt.push_back(i);
     }
@@ -170,8 +173,8 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
     for (auto& kv : byTree) {
         int misses = 0;
         for (uint32_t i : kv.second) {
-            if (stop) return TreeMatch{};
-            if (out.gone[i] || tris[i].part != WORLD_NEEDLES) continue;
+            if (stop) return false;
+            if (out.gone[i] || tris[i].part != kind) continue;
             if (misses >= 24) break;     // of no model we know
             uint64_t key;
             int order[3];
@@ -244,9 +247,9 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
 
     // 2. what is left of a tree: remains of those found go too; else a fir as high and wide as it stands there
     std::map<uint32_t, std::vector<size_t>> found;
-    for (size_t i = 0; i < out.trees.size(); ++i) found[out.trees[i].tree].push_back(i);
+    for (size_t i = before; i < out.trees.size(); ++i) found[out.trees[i].tree].push_back(i);
     for (auto& kv : byTree) {
-        if (stop) return TreeMatch{};
+        if (stop) return false;
         const auto here = found.find(kv.first);
         auto inside = [&](V3 p) {        // the box of a tree found here, a tenth larger
             if (here == found.end()) return false;
@@ -262,15 +265,15 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
         std::vector<uint32_t> needles, bark;
         bool mixed = false;
         for (uint32_t i : kv.second) {
-            if (tris[i].part == WORLD_LEAVES) mixed = true;
             if (out.gone[i]) continue;
-            if (tris[i].part == WORLD_NEEDLES) needles.push_back(i);
+            if (tris[i].part != kind && tris[i].part != WORLD_BARK) mixed = true;
+            if (tris[i].part == kind) needles.push_back(i);
             if (tris[i].part == WORLD_BARK) bark.push_back(i);
         }
         std::vector<uint32_t> rest;
         for (uint32_t i : needles) { if (inside(mid[i])) out.gone[i] = 1; else rest.push_back(i); }
         const bool had = here != found.end();
-        if (needles.empty() && !had) continue;               // no fir
+        if (needles.empty() && !had) continue;               // none of this kind
         if (rest.size() < 12) {
             if (had) for (uint32_t i : rest) out.gone[i] = 1;
             if (had && !mixed) for (uint32_t i : bark) out.gone[i] = 1;
@@ -299,6 +302,7 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
         int pick = -1;
         float off = 1e9f, mh = 1, mw = 1;
         for (int m = 0; m < (int)models.size(); ++m) {
+            if (!ours(models[m])) continue;
             const Shape& s = shapes[m];
             const float h = s.hi.y - s.lo.y, w = s.reach;
             if (models[m]->trees != 1 || h < 1 || w < 1) continue;
@@ -317,6 +321,14 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
         for (uint32_t i : rest) out.gone[i] = 1;
         if (!mixed) for (uint32_t i : bark) out.gone[i] = 1;
     }
+    return true;
+}
+TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const HdModel*>& models, const std::atomic<bool>& stop) {
+    TreeMatch out;
+    out.gone.assign(tris.size(), 0);
+    if (models.empty() || tris.empty() || stop) return out;
+    for (uint32_t kind : {WORLD_NEEDLES, WORLD_CROWN, WORLD_CROWN_SUNNY})
+        if (!MatchKind(kind, tris, models, stop, &out)) return TreeMatch{};
     return out;
 }
 }  // namespace g2r

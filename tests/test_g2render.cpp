@@ -144,7 +144,7 @@ template <class T> static void Add(std::vector<uint8_t>& b, const T& v) { b.inse
 static void AddName(std::vector<uint8_t>& b, const char* s) { char n[64] = {}; strcpy_s(n, s); Add(b, n); }
 static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& pay) {
     std::vector<uint8_t> f;
-    Add(f, magic); Add(f, g2r::kHdVersion); Add(f, (uint32_t)pay.size());
+    Add(f, magic); Add(f, magic == g2r::kHdMeshMagic ? 2u : 1u); Add(f, (uint32_t)pay.size());   // as tools/hd writes them: thousands of textures stay usable when the models change
     f.insert(f.end(), pay.begin(), pay.end());
     uint32_t c = ~0u;                    // CRC32 as zlib's, bit by bit
     for (uint8_t x : pay) { c ^= x; for (int k = 0; k < 8; ++k) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); }
@@ -154,7 +154,7 @@ static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& p
 static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}) {
     std::vector<uint8_t> p;
     AddName(p, name);
-    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, (uint32_t)WORLD_NEEDLES); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15 * 4 / 5); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
     if (tex) AddName(p, tex);
     for (int i = 0; orig.empty() && i < 15; ++i) Add(p, (float)i);
     for (float f : orig) Add(p, f);
@@ -207,6 +207,7 @@ static void test_hd_file_round_trip() {
     std::string why;
     CHECK(g2r::HdRead(p.c_str(), &m, &why) && why.empty());
     CHECK(m.name == "FIR" && m.origVtx == 86 && m.origIdx == 297 && m.orig.size() == 15 && m.orig[14] == 14 && m.tex.size() == 1 && m.tex[0] == "BARK");
+    CHECK(m.foliage == WORLD_NEEDLES && m.foliageTris == 1);
     CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 3);
     CHECK(m.lods.size() == 2 && m.lods[0].subs[0].texId == g2r::HdTexId("BARK") && (g2r::HdTexId("BARK") & 3) == 2 && g2r::HdTexId("BARK") != g2r::HdTexId("TWIG"));
 }
@@ -227,6 +228,11 @@ static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an i
     Put(p, HdFile("FIR", 86, 297, {l}, "BARK"));
     CHECK(!g2r::HdRead(p.c_str(), &m, &why));
     CHECK(!g2r::HdRead(L"C:\\nowhere\\x.g2hd", &m, &why));
+    bad = good;
+    bad[4] = 1;                          // of the format before
+    Put(p, bad);
+    why.clear();
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
 }
 static void test_hd_loads_once() {
     const std::wstring d = HdFolder();
@@ -1070,9 +1076,10 @@ static void test_hd_pick_is_continuous() {
     CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
 }
 // ---- finding the level's firs. A made-up one: 32 needle triangles around a trunk of 8, 1000 high, 500 wide
-static g2r::HdModel MadeFir(const char* name, float high, float wide, uint32_t seed) {
+static g2r::HdModel MadeFir(const char* name, float high, float wide, uint32_t seed, uint32_t foliage = WORLD_NEEDLES) {
     g2r::HdModel m;
     m.name = name;
+    m.foliage = foliage; m.foliageTris = 32;
     srand(seed);
     auto rnd = [] { return rand() / (float)RAND_MAX; };
     for (int t = 0; t < 40; ++t) {
@@ -1096,7 +1103,7 @@ static void Plant(std::vector<g2r::TreeTri>* to, const g2r::HdModel& m, float ya
             q.pos[k][2] = (v[2] * cosf(yaw) - v[0] * sinf(yaw)) * size * squeeze + z;
             q.uv[k][0] = v[3] + 2 + (otherUv ? 0.37f * k : 0); q.uv[k][1] = v[4] - 1;   // whole turns of the texture do not matter
         }
-        q.first = (uint32_t)to->size() * 3; q.tree = tree; q.color = 0xFF204060; q.part = t < 32 ? WORLD_NEEDLES : WORLD_BARK;
+        q.first = (uint32_t)to->size() * 3; q.tree = tree; q.color = 0xFF204060; q.part = t < 32 ? m.foliage : WORLD_BARK;
         to->push_back(q);
     }
 }
@@ -1164,6 +1171,27 @@ static void test_match_leaves_others() {   // broad leaves in the same tree, and
     const auto m = g2r::MatchTrees(tris, {&a}, g_go);
     CHECK(m.trees.size() == 1 && Gone(m) == 40);
     for (size_t i = 40; i < 80; ++i) CHECK(!m.gone[i]);
+}
+static void test_match_each_to_its_kind() {   // one shape in three kinds, close together: each stays what it is
+    const g2r::HdModel fir = MadeFir("A", 1000, 500, 1), dark = MadeFir("M", 1000, 500, 1, WORLD_CROWN), sunny = MadeFir("S", 1000, 500, 1, WORLD_CROWN_SUNNY);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, sunny, 0.4f, 1, 0, 0, 0, 3);
+    Plant(&tris, fir, 1.4f, 1, 300, 0, 0, 3);
+    Plant(&tris, dark, 2.4f, 1, 0, 0, 300, 3);
+    const auto m = g2r::MatchTrees(tris, {&fir, &dark, &sunny}, g_go);
+    CHECK(m.trees.size() == 3 && Gone(m) == 120);
+    for (auto& t : m.trees) CHECK(t.exact && Off(t, t.model == 0 ? 300.0f : 0, 0, t.model == 1 ? 300.0f : 0) < 2);
+}
+static void test_unmatched_crown_and_bush() {   // a crown no model has: one as high and wide; a bush beside it stays; no fir instead
+    const g2r::HdModel fir = MadeFir("A", 1000, 500, 1), dark = MadeFir("M", 1000, 500, 2, WORLD_CROWN), bush = MadeFir("B", 200, 200, 5, WORLD_LEAVES);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, dark, 1, 1.2f, 900, 40, 800, 4, 1, true);
+    Plant(&tris, bush, 0, 1, 3000, 0, 0, 5);
+    const auto m = g2r::MatchTrees(tris, {&fir, &dark}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    if (m.trees.size() == 1) CHECK(m.trees[0].model == 1 && !m.trees[0].exact);
+    const auto none = g2r::MatchTrees(tris, {&fir}, g_go);
+    CHECK(none.trees.empty() && Gone(none) == 0);
 }
 static void test_match_no_firs() {
     const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
@@ -3771,6 +3799,8 @@ int main(int argc, char** argv) {
     RUN(test_unmatched_gets_same_size);
     RUN(test_unmatched_ignores_a_stray_branch);
     RUN(test_match_leaves_others);
+    RUN(test_match_each_to_its_kind);
+    RUN(test_unmatched_crown_and_bush);
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);

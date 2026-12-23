@@ -5,7 +5,7 @@ import fir, mrm
 from fir import UP, unit
 
 # to (cm), at most so many triangles, sides of a branch, thinnest branch drawn, steps of a card
-VERSIONS = [(1500, 36000, 6, 1.2, 3), (4000, 13000, 4, 4, 2), (10000, 4200, 3, 9, 1), (1e9, 1200, 3, 25, 1)]
+VERSIONS = [(1500, 44000, 6, 1.2, 3), (4000, 18000, 4, 4, 2), (10000, 8000, 3, 9, 1), (1e9, 2200, 3, 25, 1)]
 
 def rounded(tris, steps):
     """each triangle in steps x steps, on a smooth surface through the corners (PN triangles); creases over 75 degrees stay"""
@@ -127,16 +127,19 @@ class Crown:
     def under(self, p): return -1e9
     def axis(self, y): return self.c
 
-def build(mesh, spec):
-    """spec: bark and leaf textures (parts of their names), size of a twig in cm. As fir.build"""
-    bark = np.concatenate([a for t, a in mesh.parts if spec['bark'] in t])
-    leaves = [(t, a) for t, a in mesh.parts if spec['bark'] not in t]
-    rng = np.random.default_rng(5)
-    cloud = leaf_points(leaves, 24000, rng)
+def shown(mesh):
+    """places spread evenly over what the original's leaf pictures show"""
+    return leaf_points([(t, a) for t, a in mesh.parts if 'BARK' not in t], 24000, np.random.default_rng(5))
+
+def build(mesh, tips, twig, branch):
+    """tips: number of branch ends; twig: length in cm; branch: how thick one is that bears a single end. As fir.build"""
+    bark = np.concatenate([a for t, a in mesh.parts if 'BARK' in t])
+    rng = np.random.default_rng(6)
+    cloud = shown(mesh)
     p = bark[..., :3].reshape(-1, 3)
     high = p[:, 1] > np.percentile(p[:, 1], 35)
     stem = np.unique(np.round(p[high]), axis=0)              # branches start on the wood there is
-    ends = spread(cloud, spec['ends'], rng)
+    ends = spread(cloud, tips, rng)
     wood = branches(stem, ends, rng)
     # where a leaf grows: outwards from the branch next to it
     line = np.concatenate([np.linspace(a, b, 4) for l, _ in wood for a, b in zip(l, l[1:])])
@@ -146,7 +149,7 @@ def build(mesh, spec):
         q, n, uv, i = rounded(bark, (4, 2, 1, 1)[v])
         o.put(0, q, n, uv, i)
         for l, w in wood:
-            r = spec['branch'] * w ** .55
+            r = branch * w ** .55
             r = np.r_[r[:-1], r[-1] * .4]
             if r[0] < thin: continue
             keep = np.arange(len(l)) if v < 2 else np.unique(np.linspace(0, len(l) - 1, max(2, len(l) // 3)).astype(int))
@@ -154,7 +157,7 @@ def build(mesh, spec):
         each = {3: 8, 2: 4, 1: 2}[steps]
         count = (most - o.triangles()) // each
         full = (VERSIONS[0][1] * .85) / 8
-        size = spec['twig'] * (full / count) ** .42
+        size = twig * (full / count) ** .52
         r2 = np.random.default_rng(9)
         at = cloud[r2.permutation(len(cloud))[:count]]
         for b in at:
@@ -165,6 +168,8 @@ def build(mesh, spec):
             side = unit(np.cross(dirn, r2.normal(0, 1, 3)))
             L = size * r2.uniform(.75, 1.2)
             fir.spray(o, Crown(c), b - dirn * L * .5, dirn, side, L, r2.uniform(.1, .35), r2.integers(4), r2.random() < .5, steps)
+            low = o.p[1][-1][:, 1].min() - cloud[:, 1].min()
+            if low < 0: o.p[1][-1][:, 1] += r2.uniform(0, 90) - low      # people walk below; no two at one height
         vs, ix, subs, base, first = [], [], [], 0, 0
         for m in (0, 1):
             P, I = np.concatenate(o.p[m]), np.concatenate(o.i[m]).ravel()

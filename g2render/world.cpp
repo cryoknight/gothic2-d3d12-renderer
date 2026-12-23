@@ -1038,7 +1038,7 @@ float GroupAway(size_t g, const float cam[3]) {
 void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, uint32_t idxCount) {
     FirsStop();
     if (!HdFiles() && g_hd.empty()) return;                  // no pack
-    if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES; })) return;
+    if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES || m.treePart == WORLD_CROWN || m.treePart == WORLD_CROWN_SUNNY; })) return;
     for (const WorldGroup& g : g_groups) {
         const uint32_t part = g_mats[g.matIndex].treePart;
         if (part == WORLD_NO_TREE) continue;
@@ -2396,8 +2396,12 @@ void FirsReady() {                        // the worker is done: a second index 
     std::vector<uint8_t> at(f.idx.size(), 0);   // by a triangle's first index: replaced
     size_t n = 0, exact = 0;
     for (size_t i = 0; i < m.gone.size(); ++i) if (m.gone[i]) { at[f.tris[i].first] = 1; ++n; }
-    for (const FoundTree& t : m.trees) exact += t.exact;
-    RLog("high detail: %zu of the level's firs found, %zu replaced by the size (%zu of %zu tree triangles)", exact, m.trees.size() - exact, n, f.tris.size());
+    size_t kind[8][4] = {};              // by what they carry: found, by the size, triangles replaced, all
+    for (const FoundTree& t : m.trees) { exact += t.exact; ++kind[f.models[t.model]->info.foliage & 7][t.exact ? 0 : 1]; }
+    for (size_t i = 0; i < m.gone.size(); ++i) { ++kind[f.tris[i].part & 7][3]; kind[f.tris[i].part & 7][2] += m.gone[i]; }
+    RLog("high detail: %zu of the level's trees found, %zu replaced by the size (%zu of %zu tree triangles)", exact, m.trees.size() - exact, n, f.tris.size());
+    for (uint32_t k : {WORLD_NEEDLES, WORLD_CROWN, WORLD_CROWN_SUNNY}) if (kind[k][3])
+        RLog("high detail:   %s: %zu found, %zu by the size, %zu of %zu triangles", k == WORLD_NEEDLES ? "firs" : k == WORLD_CROWN ? "dark crowns" : "light crowns", kind[k][0], kind[k][1], kind[k][2], kind[k][3]);
     std::vector<uint32_t> to = f.idx;
     f.kept.clear();
     for (const WorldGroup& g : g_groups) {

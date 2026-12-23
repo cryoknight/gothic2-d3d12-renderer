@@ -1,4 +1,4 @@
-"""Renders four spruce twigs (needles as geometry) and a tiling bark: blender -b --factory-startup -P textures.py -- <folder>"""
+"""Renders four spruce twigs (needles as geometry), a tiling bark and four maple twigs: blender -b --factory-startup -P textures.py -- <folder>"""
 import bpy, sys, math
 import numpy as np
 out = sys.argv[sys.argv.index('--') + 1]
@@ -124,4 +124,64 @@ for i, j in tiles:
 cam.ortho_scale = 1.0; co.location = (0.5, 0.5, 2)
 sc.render.resolution_x = sc.render.resolution_y = 1024
 sc.render.filepath = out + '/HD_FIR_BARK.png'; bpy.ops.render.render(write_still=True)
+
+# ---- maple twigs: leaves as geometry, in pairs along the shoots
+bm.hide_render = True
+for o in sc.collection.objects:
+    if o.name.startswith('b.') or o.name == 'b': o.hide_render = True
+V, F, C, count, rng = [], [], [], 0, np.random.default_rng(7)
+# a maple leaf: outline of five lobes with teeth, from its stalk at 0, 0 upwards; half of it, the rest mirrored
+half = [(0, 0), (.16, -.06), (.36, -.02), (.30, .09), (.44, .13), (.62, .12), (.52, .22), (.72, .33), (.58, .36), (.60, .47), (.40, .43), (.27, .42), (.33, .56), (.24, .62), (.26, .76), (.14, .78), (0, 1.02)]
+ring = np.array(half + [(-x, y) for x, y in half[-2:0:-1]])
+def leaf(p, d, n, size, col):
+    s = np.cross(d, n)
+    k = len(ring); mid = np.array([0, .36])
+    pts = np.concatenate([[mid], mid + (ring - mid) * .55, ring]) * (1 + rng.normal(0, .025, (2 * k + 1, 2)))
+    curl = -.22 * (pts[:, 0] ** 2) * 1.6 - .20 * pts[:, 1] ** 2 + .05 * np.sin(pts[:, 0] * 9) + .06 * np.abs(pts[:, 0])
+    v = p + size * (np.outer(pts[:, 0], s) + np.outer(pts[:, 1], d) + np.outer(curl, n))
+    j = np.arange(k); q = (j + 1) % k
+    f = np.concatenate([np.c_[0 * j, 1 + j, 1 + q], np.c_[1 + j, 1 + k + j, 1 + k + q], np.c_[1 + j, 1 + k + q, 1 + q]])
+    r = np.hypot(pts[:, 0], pts[:, 1] - .36)[:, None]
+    c = col * (1.12 - .25 * r) * rng.uniform(.92, 1.08, (len(pts), 1))
+    c[0] = col * 1.35
+    add(v, f, c)
+def stem(a, b, r0, r1, col):
+    d = unit(b - a); s = unit(np.cross(d, [0, 0, 1.0])); t = np.cross(d, s)
+    ang = np.linspace(0, 2 * math.pi, 5)[:-1]
+    c = np.outer(np.cos(ang), s) + np.outer(np.sin(ang), t)
+    add(np.concatenate([a + c * r0, b + c * r1]), [(i, (i + 1) % 4, 4 + i) for i in range(4)] + [((i + 1) % 4, 4 + (i + 1) % 4, 4 + i) for i in range(4)], np.tile(lin(col), (8, 1)))
+old, new, turn = np.array(lin((74, 84, 28))), np.array(lin((122, 128, 40))), np.array(lin((168, 140, 40)))
+def shoot(a, d, L, leaves, big):
+    """a stem with pairs of leaves, each pair turned by a right angle"""
+    side = np.array([-d[1], d[0], 0]); prev = a; bend = rng.uniform(-.1, .1)
+    for i in range(leaves):
+        t = (i + 1) / leaves
+        q = a + d * L * t + side * bend * L * t * t
+        stem(prev, q, .0055 * (1.2 - t), .0055 * (1.1 - t), (86, 62, 40)); prev = q
+        for sg in (-1, 1):
+            if rng.random() < .07: continue
+            an = math.radians(rng.uniform(48, 78) - 25 * t)
+            o = d * math.cos(an) + side * sg * math.sin(an) + np.array([0, 0, rng.uniform(-.1, .5)])
+            if i % 2: o = o * [1, 1, 1] + np.array([0, 0, .35])
+            o = unit(o); st = rng.uniform(.03, .06)
+            p = q + o * st
+            stem(q, p, .0016, .0013, (120, 96, 50))
+            ld = unit(o + np.array([0, 0, -.35]) + rng.normal(0, .16, 3))
+            n = unit(np.array([0, 0, 1.0]) + rng.normal(0, .38, 3)); n = unit(n - ld * (n @ ld))
+            mix = np.clip(.25 + .5 * t + rng.normal(0, .25), 0, 1); col = old * (1 - mix) + new * mix
+            if rng.random() < .08: col = col * .4 + turn * .6
+            leaf(p, ld, n, big * rng.uniform(.75, 1.15) * (1.08 - .45 * t), col * rng.uniform(.75, 1.2))
+    leaf(prev, unit(d + rng.normal(0, .1, 3)), np.array([0, 0, 1.0]), big * .6, new)
+for k in range(4):
+    x0 = .25 + .5 * k; a = np.array([x0, .01, 0.0]); up = np.array([0, 1.0, 0])
+    shoot(a, up, .80, 8, .135)
+    for i, t in enumerate((.10, .20, .33, .45, .58)):
+        sg = 1 if (i + k) % 2 else -1; an = math.radians(rng.uniform(26, 38))
+        shoot(a + up * .8 * t, np.array([sg * math.sin(an), math.cos(an), .02]), .21 * (1 - .4 * t), 3 if t < .4 else 2, .112)
+ob = mesh('twigs', np.concatenate(V), np.concatenate(F), np.concatenate(C))
+sun = bpy.data.lights.new('s', 'SUN'); sun.energy = 1.6; so = bpy.data.objects.new('s', sun); so.rotation_euler = (.5, .3, 0); sc.collection.objects.link(so)
+w.node_tree.nodes['Background'].inputs[1].default_value = .75
+cam.ortho_scale = 2.0; co.location = (1.0, .5, 2)
+sc.render.resolution_x, sc.render.resolution_y = 2048, 1024
+sc.render.filepath = out + '/HD_MAPLE_TWIGS.png'; bpy.ops.render.render(write_still=True)
 print('textures done')

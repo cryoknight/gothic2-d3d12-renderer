@@ -2,25 +2,34 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import fir, mrm
+import fir, leafy, mrm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
 FIRS = ['NW_NATURE_' + n for n in ('TANNE_75P', 'TANNE_100P', 'HOHETANNE_59P', 'HOHETANNE_91P', 'HOHETANNE_MIDDLE_59P',
                                    'HOHETANNE_VERYHIGH_59P', 'HOHETANNEN_01_531P', 'HOHETANNEN_02_531P')]
 TEX = ['HD_FIR_BARK', 'HD_FIR_TWIGS']
-MESH, TEXTURE, VERSION = 0x44483247, 0x54483247, 1       # g2render/hd_pack.h
+NEEDLES, CROWN, CROWN_SUNNY = 1, 4, 5                    # src/ipc/g2ipc.h WorldTreePart
+# broad-leaved ones: what they carry in the level, textures, the original's leaf picture (its mean colour is ours), branch ends, size of a twig, of a branch
+LEAFY = {'NW_NATURE_BIGTREE_356P': (CROWN, ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS'], 'NW_NATURE_TREE_04', 260, 150, 1.6),
+         'NW_NATURE_BIGTREE_SUNNY_356P': (CROWN_SUNNY, ['HD_MAPLE_BARK', 'HD_MAPLE_SUNNY_TWIGS'], 'NW_NATURE_TREE_01', 260, 150, 1.6)}
+MODELS = FIRS + list(LEAFY)
+TEXTURES = TEX + ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS', 'HD_MAPLE_SUNNY_TWIGS']
+MESH, TEXTURE = 0x44483247, 0x54483247
+VERSION = {MESH: 2, TEXTURE: 1}       # g2render/hd_pack.h
 
 def name64(n): return n.encode('ascii').ljust(64, b'\0')
-def packed(magic, pay): return struct.pack('<3I', magic, VERSION, len(pay)) + pay + struct.pack('<I', zlib.crc32(pay))
+def packed(magic, pay): return struct.pack('<3I', magic, VERSION[magic], len(pay)) + pay + struct.pack('<I', zlib.crc32(pay))
 def write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.new', 'wb') as f: f.write(data)       # never half a file under the real name
     os.replace(path + '.new', path)
 
 def mesh_file(mesh, versions, trees, tex=TEX):
-    orig = np.concatenate([a for _, a in mesh.parts]).astype('<f4')
-    p = name64(mesh.name) + struct.pack('<6I', mesh.vertices, mesh.indices, trees, len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
+    parts = sorted(mesh.parts, key=lambda p: 'BARK' in p[0])        # what it carries first
+    orig = np.concatenate([a for _, a in parts]).astype('<f4')
+    kind = LEAFY[mesh.name][0] if mesh.name in LEAFY else NEEDLES
+    p = name64(mesh.name) + struct.pack('<8I', mesh.vertices, mesh.indices, trees, kind, sum(len(a) for t, a in parts if 'BARK' not in t), len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
     for until, v, i, subs in versions:
         p += struct.pack('<f3I', until, len(v), len(i), len(subs)) + v.tobytes() + i.tobytes()
         p += b''.join(struct.pack('<4I2f', t + 1, 1 if 'TWIG' in tex[t] else 0, first, n, 1, 0) for t, first, n in subs)
@@ -29,9 +38,10 @@ def mesh_file(mesh, versions, trees, tex=TEX):
 def read_mesh_file(b):
     magic, version, size = struct.unpack_from('<3I', b)
     p = b[12:12 + size]
-    assert (magic, version, len(b)) == (MESH, VERSION, size + 16) and struct.unpack_from('<I', b, 12 + size)[0] == zlib.crc32(p)
-    name, (ov, oi, trees, tris, lods, nt) = p[:64].rstrip(b'\0').decode(), struct.unpack_from('<6I', p, 64)
-    q = 88
+    assert (magic, version, len(b)) == (MESH, VERSION[MESH], size + 16) and struct.unpack_from('<I', b, 12 + size)[0] == zlib.crc32(p)
+    name, (ov, oi, trees, kind, carried, tris, lods, nt) = p[:64].rstrip(b'\0').decode(), struct.unpack_from('<8I', p, 64)
+    assert 0 < carried < tris and kind in (NEEDLES, CROWN, CROWN_SUNNY)
+    q = 96
     tex = [p[q + 64 * k:q + 64 * k + 64].rstrip(b'\0').decode() for k in range(nt)]
     q += 64 * nt
     orig = np.frombuffer(p, '<f4', tris * 15, q)
@@ -111,15 +121,38 @@ def texture_file(name, a, cut):
 
 TWIG_TINT = np.array([.82, .84, .50])                      # Gothic's warm green; compared in the game with its own firs
 
+def picture(name, folder):
+    if name == 'HD_MAPLE_BARK': return mrm.texture('NW_NATURE_BARK_04').astype(float)     # the trunk keeps its look
+    t = png(os.path.join(folder, name.replace('_SUNNY', '') + '.png')).astype(float)
+    if name in ('HD_MAPLE_TWIGS', 'HD_MAPLE_SUNNY_TWIGS'):
+        for k in range(4): t[:, k * 512:k * 512 + 3, 3] = t[:, k * 512 + 509:k * 512 + 512, 3] = 0   # nothing of the next twig
+        mean = lambda a: ((a[..., :3][a[..., 3] >= 128] / 255) ** 2.2).mean(0)
+        game = mrm.texture(next(v[2] for v in LEAFY.values() if v[1][1] == name))
+        t[..., :3] = np.clip(t[..., :3] * 1.2 * (mean(game) / mean(t)) ** (1 / 2.2), 0, 255)     # single leaves let less light through than its flat pictures
+    elif 'TWIG' in name: t[..., :3] *= TWIG_TINT
+    return t
+
 def one(name):
     m = mrm.Mesh(name)
-    versions, trees = fir.build(m)
+    if name in LEAFY: versions, trees = leafy.build(m, *LEAFY[name][3:])
+    else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
     bad = []
+    if name in LEAFY:
+        lowest = leafy.shown(m)[:, 1].min()
+        for k, (_, v, i, s) in enumerate(versions):
+            for c, what in enumerate(('width', 'height', 'depth')):
+                lo, hi = leafy.shown(m)[:, c].min(), leafy.shown(m)[:, c].max()
+                d = max(hi - np.percentile(v[:, c], 99.9), np.percentile(v[:, c], 99.9) - hi) if c == 1 else max(lo - v[:, c].min(), v[:, c].max() - hi)
+                if abs(d) > .08 * (hi - lo): bad.append('%s version %d: %s off by %d cm' % (name, k, what, d))
+            low = v[i[s[1][1]:], 1].min()
+            if low < lowest - 40: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, lowest - low))
+            if len(i) // 3 > leafy.VERSIONS[k][1]: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))
+        return bad
     grove = 'TANNEN' in name
     for k, (_, v, i, _) in enumerate(versions):
         h = v[:, 1].max() / p[:, 1].max() - 1
@@ -136,17 +169,17 @@ def outline(name, m, versions):
 def selftest():
     bad = []
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one, FIRS):
+        for name, m, versions, trees in ex.map(one, MODELS):
             bad += outline(name, m, versions)
-            n, ov, oi, t, tex, orig, back = read_mesh_file(mesh_file(m, versions, trees))
-            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, TEX) and len(orig) * 3 == oi * 15 and len(back) == 4
+            n, ov, oi, t, tex, orig, back = read_mesh_file(mesh_file(m, versions, trees, LEAFY[name][1] if name in LEAFY else TEX))
+            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, LEAFY[name][1] if name in LEAFY else TEX) and len(orig) * 3 == oi * 15 and len(back) == 4
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             if trees != (9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
     with tempfile.TemporaryDirectory() as d:
-        for n in FIRS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
-        for n in TEX: write(os.path.join(d, 'textures', n + '.g2t'), packed(TEXTURE, b'x' * 99))
+        for n in MODELS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
+        for n in TEXTURES: write(os.path.join(d, 'textures', n + '.g2t'), packed(TEXTURE, b'x' * 99))
         with open(os.path.join(d, 'made-from.txt'), 'w') as f: f.write(stamp(d))
         now = [up_to_date(d)]
         with open(os.path.join(d, 'textures', TEX[0] + '.g2t'), 'r+b') as f: f.seek(40); f.write(b'y')
@@ -168,14 +201,14 @@ def stamp(out):
     for f in sorted(glob.glob(os.path.join(HERE, '*.py'))):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read())
-    for n in FIRS: h.update(mrm.read(n + '.MRM'))
+    for n in MODELS: h.update(mrm.read(n + '.MRM'))
     return h.hexdigest()
 
 def up_to_date(out):
     try:
         with open(os.path.join(out, 'made-from.txt')) as f:
             if f.read() != stamp(out): return False
-        for p in [('meshes', n + '.g2hd') for n in FIRS] + [('textures', n + '.g2t') for n in TEX]:
+        for p in [('meshes', n + '.g2hd') for n in MODELS] + [('textures', n + '.g2t') for n in TEXTURES]:
             with open(os.path.join(out, *p), 'rb') as f: b = f.read()
             if len(b) < 16 or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
         return True
@@ -193,14 +226,13 @@ def main():
     if a.check:                                             # 0: nothing to do
         return not up_to_date(a.out)
     if os.path.exists(mark): os.remove(mark)
-    for n in TEX:
-        t = png(os.path.join(a.textures, n + '.png'))
-        if 'TWIG' in n: t[..., :3] *= TWIG_TINT
+    for n in TEXTURES:
+        t = picture(n, a.textures)
         write(os.path.join(a.out, 'textures', n + '.g2t'), texture_file(n, t, 'TWIG' in n))
         print(n)
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one, FIRS):
-            write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees))
+        for name, m, versions, trees in ex.map(one, MODELS):
+            write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees, LEAFY[name][1] if name in LEAFY else TEX))
             print(name)
     with open(mark, 'w') as f: f.write(stamp(a.out))
     return 0
