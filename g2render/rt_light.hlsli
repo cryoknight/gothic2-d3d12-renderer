@@ -107,7 +107,7 @@ uint LampIndex(uint list, uint i) { return lightGrid.Load((kLightListAt + (list 
 // Strong close by, exactly 0 at the range, no step anywhere
 float Falloff(float d, float range) {
     const float x = saturate(d / range), w = 1 - x * x;
-    return w * w * (1 + 0.0) / (1 + 10 * x * x);
+    return w * w * 2.4 / (1 + 8 * x * x);   // 2.4: the game adds its lamps up in display values, which is far brighter than adding light
 }
 float3 LampFrom(Surface s, uint i, out float w) {
     const Lamp l = LampAt(i);
