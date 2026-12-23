@@ -198,6 +198,7 @@ struct HdGpu {
     HdModel info;                     // without the vertices
     std::vector<float> until;
     std::vector<Mesh> lods;
+    std::vector<std::vector<uint32_t>> game;   // HdLod::game
     float reach = 0;                  // from its trunk, for the view test
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -1278,7 +1279,22 @@ HdGpu* HdOf(Mesh& m) {
         m.name.clear();
         return nullptr;
     }
-    return m.hd = &it->second;
+    HdGpu& h = it->second;
+    for (int pass = 0; pass < 2; ++pass)      // parts in the game's materials: this level's
+        for (size_t l = 0; l < h.lods.size(); ++l) for (size_t k = 0; k < h.game[l].size(); ++k) {
+            const uint32_t part = h.game[l][k];
+            if (!part) continue;
+            if (part > m.subs.size()) {
+                RLog("high detail: %s has no part %u here: not used", m.name.c_str(), part);
+                m.name.clear();
+                return nullptr;
+            }
+            if (!pass) continue;
+            MeshSub& to = h.lods[l].subs[k];
+            const MeshSub& from = m.subs[part - 1];
+            to.texId = from.texId; to.alphaMode = from.alphaMode; to.opacity = from.opacity; to.shine = from.shine;
+        }
+    return m.hd = &h;
 }
 // Phase 4D: bent edges are worked out on a thread of their own, a batch at a time.
 struct RoundJob {
@@ -2375,6 +2391,7 @@ bool HdUpload(HdModel& m) {
         k.vbv = {vram->GetGPUVirtualAddress() + at, (UINT)vb, sizeof(MeshVertex)};
         k.ibv = {vram->GetGPUVirtualAddress() + at + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
         k.subs = l.subs;
+        g.game.push_back(l.game);
         g.lods.push_back(std::move(k));
         g.until.push_back(l.until);
         at += vb + ib;

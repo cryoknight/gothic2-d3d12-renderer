@@ -1692,6 +1692,22 @@ static void test_hd_distance_versions_dissolve() {   // the second version is sm
     printf("  ring %d of %d, centre holes %d\n", ring, n, holes);
     CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
 }
+static void test_hd_part_with_the_games_texture() {
+    int red[3], green[3];                    // the pack's own texture; that of the game's part 0; a part the game's model does not have
+    for (int k = 0; k < 3; ++k) {
+        g2r::HdLod l = HdQuad(1e9f, 5);
+        if (k) l.subs[0].texId = k == 1 ? 0x10000u : 0x10003u;
+        HdScene s(k == 0 ? "ROCK0" : k == 1 ? "ROCK1" : "ROCK3", {l});
+        s.Draw(false);
+        for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+        s.Draw(true, 1); s.Draw(true);
+        s.Count(g_hdTargets, &red[k], &green[k]);
+    }
+    printf("  red %d %d %d, green %d %d %d\n", red[0], red[1], red[2], green[0], green[1], green[2]);
+    CHECK(red[0] > 0 && red[1] == 0 && red[2] == 0);
+    CHECK(green[1] == red[0]);               // the detailed shape in the game's texture
+    CHECK(green[2] > 0 && green[2] != green[1]);   // the game's own model stays
+}
 static void test_hd_leaves_thin_out_before_the_camera() {
     g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
     leaf.subs[0].alphaMode = WORLD_ALPHA_TEST;
@@ -3869,6 +3885,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);
+    RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);

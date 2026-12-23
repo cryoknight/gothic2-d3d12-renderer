@@ -7,7 +7,7 @@
 #include "ipc/g2ipc.h"
 
 namespace g2r {
-struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; };   // until: cm
+struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; std::vector<uint32_t> game; };   // until: cm; game, per sub: 0, or 1 + the part of the game's model whose material it has
 struct HdModel {
     std::string name;
     uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
@@ -21,7 +21,8 @@ struct HdModel {
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
 // File: magic, version, payload size, payload, CRC32 of the payload.
-constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1;   // "G2HD", "G2HT"
+constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1, kHdGamePart = 0x10000;   // a sub's texture from there on: the game's part
+// "G2HD", "G2HT"
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
 uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTexture (aligned) nor an effect's surface (odd)

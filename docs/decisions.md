@@ -225,3 +225,7 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Only objects are replaced; bushes and ferns in the level mesh keep their shape, so do hanging and water plants and those of the Valley of Mines and Jharkendar.
 - Leaves of plants lower than 6 m stay whole until 0.8 m before the camera.
 - Details and what was not checked: `phase4e2-acceptance.md`.
+
+## Phase 4E, group 3 (rocks, stumps, logs)
+- The game's shape, roughened outwards only (5 cm where one can stand, 22 cm elsewhere), in the game's own texture. Rock that is part of the level stays.
+- Details and what was not checked: `phase4e3-acceptance.md`.

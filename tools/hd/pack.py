@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import fern, fir, leafy, mrm
+import fern, fir, leafy, mrm, rock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -20,8 +20,14 @@ BUSHES = {'NW_NATURE_' + n: v for n, v in dict(
     LONG_BUSH_360P=(B, 180, 112, .8, .62, .6), SMALLTREE_103P=(S, 70, 120, 1.0, .34, .75), SMALLTREE_79P=(S, 60, 120, 1.0, .30, .75)).items()}
 F = ['HD_ROOT_BARK', 'HD_FERN_FRONDS']
 FERNS = ['NW_NATURE_' + n for n in ('FARN_102P', 'FARN_SMALL_102P', 'FARN_BIG_01', 'FARNTEPPICH_306P', 'FARNTEPPICH_612P')]
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS
-def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else TEX
+ROCKS = (['NW_NATURE_STONE_' + n for n in ('BIGFLAT_01', 'BIGFLAT_02', 'BIGHIGH_01', 'BIGHIGH_02', 'MANYSTONES_01', 'CULT_ALTAR_01', 'CULT_PART_01', 'CULT_PART_02', 'CULT_PART_03',
+                                           'CULT_SCENE_01', 'CULT_STAND_01', 'CULT_STAND_02', 'CULT_TOP_01', 'CULT_TOP_02')]
+         + ['NW_NATURE_BAUM' + n for n in ('STAMM_01_30P', 'STAMM_166P', 'STUMPF_02_115P', 'STUMPF_02_154P', 'STUMPF_03_174P', 'STUMPF_115P', 'STUMPF_154P')]
+         + ['ADDON_STONES_' + n for n in ('COUPLESTONES_01_230P', 'STONE_01_84P', 'STONE_02_BIG_124P', 'STONE_02_MED_124P', 'STONE_03_SMALL_92P', 'STONE_04_MED_114P')]
+         + ['MIN_COB_STONE_V%d_10' % k for k in (1, 2, 3)] + ['MIN_MOB_STONE_V%d_20' % k for k in (1, 2, 3)] + ['MIN_LOB_' + n for n in ('COUPLESTONES', 'STONE_V1_30', 'STONE_V2_30', 'STONE_V3_30', 'STONE_V3_40', 'STONE_V3_50')]
+         + ['OW_LOB_TREE_ROOT_V2'])                          # V1: sheets folded both ways, there is no outside
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS
+def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in ROCKS else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
 TINT = {'HD_MAPLE_TWIGS': ('TREE_04', 1.2, 1), 'HD_MAPLE_SUNNY_TWIGS': ('TREE_01', 1.2, 1), 'HD_BUSH_TWIGS': ('LEAVE_03', .87, 1.35),
@@ -31,7 +37,7 @@ RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [] if name in ROCKS else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -54,10 +60,10 @@ def mesh_file(mesh, versions, trees, tex=TEX):
     parts = sorted(mesh.parts, key=lambda p: 'BARK' in p[0])        # what it carries first
     orig = np.concatenate([a for _, a in parts]).astype('<f4')
     kind = LEAFY[mesh.name][0] if mesh.name in LEAFY else NEEDLES if mesh.name in FIRS else LEAVES
-    p = name64(mesh.name) + struct.pack('<8I', mesh.vertices, mesh.indices, trees, kind, sum(len(a) for t, a in parts if 'BARK' not in t), len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
+    p = name64(mesh.name) + struct.pack('<8I', mesh.vertices, mesh.indices, trees, kind, 0 if mesh.name in ROCKS else sum(len(a) for t, a in parts if 'BARK' not in t), len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
     for until, v, i, subs in versions:
         p += struct.pack('<f3I', until, len(v), len(i), len(subs)) + v.tobytes() + i.tobytes()
-        p += b''.join(struct.pack('<4I2f', part % 2 + 1, part > 0, first, n, 1, 0) for part, first, n in subs)   # 1: with holes, fades near the camera
+        p += b''.join(struct.pack('<4I2f', part if part >= rock.GAME else part % 2 + 1, 0 < part < rock.GAME, first, n, 1, 0) for part, first, n in subs)   # 1: with holes, fades near the camera
     return packed(MESH, p)
 
 def read_mesh_file(b):
@@ -65,7 +71,7 @@ def read_mesh_file(b):
     p = b[12:12 + size]
     assert (magic, version, len(b)) == (MESH, VERSION[MESH], size + 16) and struct.unpack_from('<I', b, 12 + size)[0] == zlib.crc32(p)
     name, (ov, oi, trees, kind, carried, tris, lods, nt) = p[:64].rstrip(b'\0').decode(), struct.unpack_from('<8I', p, 64)
-    assert 0 < carried <= tris
+    assert 0 <= carried <= tris
     q = 96
     tex = [p[q + 64 * k:q + 64 * k + 64].rstrip(b'\0').decode() for k in range(nt)]
     q += 64 * nt
@@ -165,13 +171,46 @@ def one(name):
     if name in LEAFY: versions, trees = leafy.build(m, *LEAFY[name][3:])
     elif name in BUSHES: versions, trees = leafy.build(m, *BUSHES[name][1:])[0], 0      # 0: not looked for in the level
     elif name in FERNS: versions, trees = fern.build(m)
+    elif name in ROCKS: versions, trees = rock.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
+
+def loose(tri):
+    """metres of edges with a triangle on one side only; tri: n x 3 x xyz"""
+    p, w = np.unique(np.round(tri.reshape(-1, 3), 1), axis=0, return_inverse=True)
+    w = w.reshape(-1, 3)
+    w = w[(w[:, 0] != w[:, 1]) & (w[:, 1] != w[:, 2]) & (w[:, 0] != w[:, 2])]
+    e, n = np.unique(np.sort(np.stack([w, np.roll(w, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)
+    e = e[n == 1]
+    return np.linalg.norm(p[e[:, 0]] - p[e[:, 1]], axis=1).sum() / 100
+
+def rocks(name, m, versions):
+    """the game's shape and nothing under it: every point on it or a little outside, closed where it was, all parts there"""
+    bad = []
+    solid = np.concatenate([a[..., :3] for t, a in m.parts])
+    for k, (_, v, i, s) in enumerate(versions):
+        p, tri = v[:, :3], i.reshape(-1, 3)
+        def say(x): bad.append('%s version %d: %s' % (name, k, x))
+        for c in range(3):
+            lo, hi = solid[..., c].min() - p[:, c].min(), p[:, c].max() - solid[..., c].max()
+            if min(lo, hi) < -1.5 or max(lo, hi) > 23 or c == 1 and hi > rock.STAND + 9: say('%d and %d cm outside along %s' % (lo, hi, 'xyz'[c]))
+        if sorted(x[0] - rock.GAME for x in s) != [j for j, (t, a) in enumerate(m.parts) if len(a)]: say('parts %s' % s)
+        if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
+        if len(tri) > max(rock.VERSIONS[k][1], len(solid)) * 1.2: say('%d triangles' % len(tri))
+        was, now = loose(solid), loose(p[tri])
+        if now > was * 1.35 + 1: say('%.1f m of open edges, the original has %.1f' % (now, was))
+        a = p[tri]
+        f = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0])
+        turned = ((f * v[tri, 3:6].mean(1)).sum(1) < 0).mean()
+        g = np.concatenate([x for _, x in m.parts])[..., :3]
+        if not (turned < .02 or turned > .98): say('%d %% of the triangles face the other way' % (100 * turned))
+    return bad
 
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
     bad = []
+    if name in ROCKS: return rocks(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
         for k, (_, v, i, s) in enumerate(versions):
@@ -226,8 +265,8 @@ def selftest():
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             pics = {t for t, a in m.parts if 'BARK' not in t}
-            want = LEAVES if name in BUSHES or name in FERNS else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
-            if kind != want or carried != sum(len(a) for t, a in m.parts if 'BARK' not in t): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
+            want = LEAVES if name in BUSHES or name in FERNS or name in ROCKS else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
+            if kind != want or carried != (0 if name in ROCKS else sum(len(a) for t, a in m.parts if 'BARK' not in t)): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
             if trees != (0 if want == LEAVES else 9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
     with tempfile.TemporaryDirectory() as d:
