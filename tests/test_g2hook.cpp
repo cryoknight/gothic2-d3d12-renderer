@@ -1896,6 +1896,7 @@ static void test_alpha_func_read_as_one_byte() {
 static void test_sunless_material_keeps_constant_light() {
     FakeMat wall("WALL", 1, 0), glass("WINDOW", 1, 0);
     FakePolyWorld::put<uint32_t>(glass.m, 0x78, 1);
+    FakePolyWorld::put<uint32_t>(wall.m, 0x78, 0xCDCDCDFEu);   // the game sets bit 0 only (zCMaterial::InitValues): the rest is what was in memory
     FakeMesh mesh;
     float x = 0;   // find a quad offset whose first corner is one the learner keeps
     for (;; x += 100) { const float p[3] = {x, 0, 0}; if (LightKeepsPosition(p)) break; }
