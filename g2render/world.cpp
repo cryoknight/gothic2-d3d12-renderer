@@ -111,7 +111,7 @@ struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float vie
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
-ComPtr<ID3D12PipelineState> g_roundPso[2][4];             // Phase 4D: [G-buffer] object, node mesh, head, skin
+ComPtr<ID3D12PipelineState> g_roundPso[2][5];             // Phase 4D: [G-buffer] object, node mesh, head, skin, item in the inventory
 float g_roundShare = 0;
 ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
 uint8_t* g_previewCpu = nullptr;
@@ -530,6 +530,11 @@ bool Setup() {
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         q.RTVFormats[1] = q.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
+        q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+        q.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)};
+        q.DS = {g_shapeDS, sizeof(g_shapeDS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_roundPso[0][4])))) RLog("rounded shapes: preview PSO failed");
+        g_roundPso[1][4] = g_roundPso[0][4];
     }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
@@ -1707,7 +1712,8 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());
     cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
-    cl->SetPipelineState(g_previewPso.Get());
+    ID3D12PipelineState* bound = g_previewPso.Get();
+    cl->SetPipelineState(bound);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_previewCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxPreviews;
@@ -1735,16 +1741,18 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         memcpy(c.viewProj, in.proj, sizeof(c.viewProj));   // camera space is the "world" here: view = identity
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
+        const uint32_t round = RoundOf(m, in.objToView[14], sqrtf(in.objToView[0] * in.objToView[0] + in.objToView[1] * in.objToView[1] + in.objToView[2] * in.objToView[2]));
         for (const MeshSub& sb : m.subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
             const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT slot = td.slot;
-            c.alphaTest |= td.bits;
+            const uint32_t bend = RoundSub(sb, c.alphaTest, 4) ? round : 0;
+            c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+            DrawMeshSub(cl, m, sb, bend, g_previewPso.Get(), 4, &bound);
         }
     }
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);

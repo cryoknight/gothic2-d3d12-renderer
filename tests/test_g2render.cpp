@@ -3570,6 +3570,29 @@ static void test_round_things_drawn_round() {
         CHECK(s.Late(false) == off && s.all == offAll);
     }
 }
+static void test_item_in_the_inventory_drawn_round() {
+    RoundScene s(Barrel(6, 30, 80, true), false);
+    PreviewInstance pi = {};
+    pi.meshId = 0x8501; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Identity(pi.objToView);
+    pi.objToView[13] = -40; pi.objToView[14] = 75;
+    Perspective(pi.proj);
+    int wide[2], rowsBad = 0;
+    for (int on = 0; on < 2; ++on) {
+        for (int i = 0; i < 41; ++i) {
+            g2r::SetClock(s.clock += 0.05);
+            FramePacket p = VobPacket(6500, 0);
+            p.highDetail = on; p.previewCount = 1;
+            CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+            Sleep(3);
+        }
+        int first = -1, last = -1, n = 0;
+        for (int x = 0; x < 192; ++x) { uint32_t c = 0; g2r::ReadBackPreview(3 * 192 + x, 96, &c); if (Ch(c, 3)) { if (first < 0) first = x; last = x; ++n; } }
+        wide[on] = n; rowsBad += last - first + 1 != n;
+    }
+    printf("  %d pixels wide, %d when round\n", wide[0], wide[1]);
+    CHECK(wide[0] > 40 && wide[1] >= wide[0] + 6 && !rowsBad);
+}
 static void test_box_stays_and_a_new_mesh_has_no_old_curves() {
     RoundScene s(Barrel(6, 30, 80, true), false);
     CHECK(s.Late(true) > 0);
@@ -3685,6 +3708,7 @@ int main(int argc, char** argv) {
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
     RUN(test_round_things_drawn_round);
+    RUN(test_item_in_the_inventory_drawn_round);
     RUN(test_box_stays_and_a_new_mesh_has_no_old_curves);
     RUN(test_big_texture_comes_and_goes);
     RUN(test_big_texture_address_reused);
