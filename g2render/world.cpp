@@ -28,6 +28,8 @@
 #include "framegen.h"
 #include "lights.h"
 #include "water.h"
+#include "rt_scene.h"
+#include "models.h"
 #include "sky_map_ps.h"
 #include "sky_vs.h"
 #include "sky_ps.h"
@@ -42,6 +44,7 @@ constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
 constexpr UINT kMotionAt = 2560;      // MotionConstants in the light slot
+constexpr float kRayModels = 5000.0f;   // cm: characters the rays see
 constexpr UINT kLightCB = 4096;      // per frame: lut (2048) + ops (16), 256-aligned slots
 
 struct Constants {
@@ -172,6 +175,7 @@ struct History {
 float g_jitter[2] = {};
 double g_now = 0, g_testClock = -1;                      // the wind's clock, one value a frame
 bool g_motion = false;                                   // somebody reads the motion picture
+bool g_rays = false;                                     // tests: the rays' scene without the light it is for
 ComPtr<ID3D12Resource> g_final, g_between;   // Phase 2, shared: the finished picture and the one halfway to it
 bool g_cut = true;                          // the last drawn frame follows no other
 float g_betweenBack[16], g_betweenDt = 16.7f;   // the drawn frame's clip space -> the one before's; milliseconds between them
@@ -492,7 +496,7 @@ bool Setup() {
         D3D12_DESCRIPTOR_HEAP_DESC ph = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
-    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots + kRtSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 9};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
@@ -676,7 +680,9 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
     Device()->CreateShaderResourceView(res.Get(), nullptr, SrvCpu(slot));
-    g_tex[r.id] = {res, slot, HasCutout(r, payload)};
+    const bool cutout = HasCutout(r, payload);
+    if (it == g_tex.end() || it->second.cutout != cutout) RtTexturesChanged();
+    g_tex[r.id] = {res, slot, cutout};
     return true;
 }
 }  // namespace
@@ -861,10 +867,11 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     Begin();
     if (vbBytes) g_cl->CopyBufferRegion(vb.Get(), 0, up.Get(), 0, vbBytes);
     if (ibBytes) g_cl->CopyBufferRegion(ib.Get(), 0, up.Get(), vbBytes, ibBytes);
-    Barrier(vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-    Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    Barrier(vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     Submit();
     WaitIdle();
+    RtNewLevel();
     // the GPU is idle: meshes of other worlds go, then textures neither this world nor its meshes use
     for (auto it = g_meshes.begin(); it != g_meshes.end();) it = it->second.worldSeq == h.worldSeq ? std::next(it) : g_meshes.erase(it);
     std::unordered_set<uint32_t> used;
@@ -1257,6 +1264,73 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8
     }
 }
 
+// Phase 3: this frame's scene for the rays; after DrawModels, whose node and morph buffers it reads.
+RtPart RayPart(uint32_t texId, uint32_t alphaMode, uint32_t firstIndex, uint32_t indexCount) {
+    const UINT slot = SlotOf(texId);
+    return {firstIndex, indexCount, slot, alphaMode == WORLD_ALPHA_TEST || TexCutout(texId), !texId || slot != 0};
+}
+bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const float* cam) {
+    if (!RtSetup(g_srvHeap.Get(), kSrvSlots) || !RtBegin(cl, g_fi, p)) return false;
+    if (RtWantsLevel()) {
+        RtMesh m = {g_vb.Get(), g_ib.Get(), 0, 0, sizeof(WorldVertex), g_vbv.SizeInBytes / (uint32_t)sizeof(WorldVertex)};
+        for (const WorldGroup& g : g_groups)
+            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) m.parts.push_back(RayPart(g_mats[g.matIndex].texId, g_mats[g.matIndex].alphaMode, g.firstIndex, g.indexCount));
+        RtLevel(m);
+    }
+    auto object = [&](uint32_t id) {   // known to the ray scene, or made known
+        auto it = g_meshes.find(id);
+        if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) return false;
+        if (RtWantsMesh(id)) {
+            const Mesh& s = it->second;
+            RtMesh m = {s.buf.Get(), s.buf.Get(), 0, s.vbv.SizeInBytes, sizeof(MeshVertex), s.vbv.SizeInBytes / (uint32_t)sizeof(MeshVertex)};
+            for (const MeshSub& sb : s.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount) m.parts.push_back(RayPart(sb.texId, sb.alphaMode, sb.firstIndex, sb.indexCount));
+            RtObjectMesh(id, m);
+        }
+        return true;
+    };
+    for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
+        const VobInstance in = instances[i];
+        if (in.transparency <= 0.5f && object(in.meshId)) RtObject(in.meshId, in.world, RT_OBJECT);
+    }
+    const float* nodes = modelSlot ? (const float*)(modelSlot + (size_t)kG2MaxModels * sizeof(ModelInstance)) : nullptr;
+    for (uint32_t i = 0; modelSlot && i < p.modelCount && i < kG2MaxModels; ++i) {
+        const ModelInstance m = ((const ModelInstance*)modelSlot)[i];
+        const float dx = m.world[12] - cam[0], dy = m.world[13] - cam[1], dz = m.world[14] - cam[2];
+        if (!m.nodeCount || m.firstNode > kG2MaxNodes || m.nodeCount > kG2MaxNodes - m.firstNode || !(dx * dx + dy * dy + dz * dz < kRayModels * kRayModels)) continue;
+        float world[16];
+        const float s = m.scale > 0 ? m.scale : 1;
+        for (int k = 0; k < 16; ++k) world[k] = k < 12 ? m.world[k] * s : m.world[k];
+        std::vector<RtDeform> parts;
+        auto deform = [&](uint32_t id, uint32_t kind, uint32_t node, uint32_t firstMorph, uint32_t morphs) {
+            auto it = g_meshes.find(id);
+            if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != kind || node >= m.nodeCount) return;
+            const Mesh& me = it->second;
+            if (firstMorph > kG2MaxMorphVerts || morphs > kG2MaxMorphVerts - firstMorph) morphs = 0;
+            RtDeform d = {me.vbv.BufferLocation, me.buf.Get(), me.vbv.SizeInBytes, me.vbv.SizeInBytes / me.vbv.StrideInBytes, kind == MESH_SKINNED ? 1u : 0u,
+                          g_fi * kG2MaxNodes + m.firstNode, m.nodeCount, node, g_fi * kG2MaxMorphVerts + firstMorph, morphs, m.fatness * kFatnessScale};
+            for (const MeshSub& sb : me.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount) d.parts.push_back(RayPart(ModelTexture(m, sb.texId), sb.alphaMode, sb.firstIndex, sb.indexCount));
+            parts.push_back(std::move(d));
+        };
+        for (uint32_t k = 0; k < m.skinCount && k < 16; ++k) deform(m.skin[k], MESH_SKINNED, 0, 0, 0);
+        if (m.morph) deform(m.morph, MESH_MORPH_BASE, m.morphNode, m.firstMorphVert, m.morphVertCount);
+        for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) deform(m.extraMorph[x][0], MESH_MORPH_BASE, m.extraMorph[x][1], m.extraMorph[x][2], m.extraMorph[x][3]);
+        if (!parts.empty()) RtCharacter(world, parts, g_nodeBuf->GetGPUVirtualAddress(), g_morphBuf->GetGPUVirtualAddress());
+        uint32_t remap[kG2MaxModelTexRemap][2], remaps = 0;
+        for (uint32_t t = 0; t < m.texRemapCount && t < kG2MaxModelTexRemap; ++t)
+            if (const UINT to = SlotOf(m.texRemap[t][1])) { remap[remaps][0] = SlotOf(m.texRemap[t][0]); remap[remaps++][1] = to; }
+        for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r) {
+            if (m.rigid[r][1] >= m.nodeCount || !object(m.rigid[r][0])) continue;
+            const float* n = nodes + (size_t)(m.firstNode + m.rigid[r][1]) * 12;   // column vectors: node, then the model's place
+            float at[16];
+            for (int row = 0; row < 4; ++row)
+                for (int c = 0; c < 4; ++c)
+                    at[row * 4 + c] = n[row] * world[c] + n[4 + row] * world[4 + c] + n[8 + row] * world[8 + c] + (row == 3 ? world[12 + c] : 0);
+            RtObject(m.rigid[r][0], at, RT_CHARACTER, remap, remaps);
+        }
+    }
+    return RtBuild();
+}
+
 // Phase 1E: each preview into its atlas cell: the cell cleared to (0,0,0,0) and its own depth, then the item mesh with
 // the hook's camera (objToView, proj already remapped to the cell), vob lighting in camera space, no fog, no wind.
 void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const PreviewInstance* previews, uint32_t n) {
@@ -1531,6 +1605,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
+            if (!g_rays || !GatherRays(cl, p, instances, modelSlot, cam)) RtNone();
             if (p.sky.on) {
                 DrawSky(cl, p, c, jitterNdc);
             }
@@ -1673,6 +1748,7 @@ bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive) {
     rb->Unmap(0, nullptr);
     return true;
 }
+void WantRays(bool on) { g_rays = on; }
 void SetJitter(float x, float y) { g_jitter[0] = x; g_jitter[1] = y; }
 void SetClock(double seconds) { g_testClock = seconds; }
 void WantMotion(bool on) { g_motion = on; }
@@ -1739,6 +1815,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
+    RtReset();
     FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
@@ -1810,7 +1887,7 @@ void ConsumeMeshes(uint8_t* region) {
                 }
             }
             auto it = g_meshes.find(r.meshId);
-            if (it != g_meshes.end()) { old.push_back(it->second.buf); replaced = true; }
+            if (it != g_meshes.end()) { RtForgetMesh(r.meshId, it->second.buf.Get()); old.push_back(it->second.buf); replaced = true; }
             g_meshes[r.meshId] = std::move(m);
             ++added;
         } else RLog("mesh %08X: buffer creation failed", r.meshId);

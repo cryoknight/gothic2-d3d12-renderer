@@ -22,6 +22,7 @@
 #include "../g2render/tonemap.h"
 #include "../g2render/wind.h"
 #include "../g2render/clutter.h"
+#include "../g2render/rt_scene.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -1231,6 +1232,93 @@ static void test_skin_single_node_moves_with_node() {
     CHECK(q.x == 13 && q.y == 20 && q.z == 30);
 }
 
+// ---- Phase 3: the scene the rays see. ReadBackRays: one ray through the centre of each of n x n pixels, t in view-space z.
+static float ViewZ(float depth) { return kNear * kFar / (kFar - depth * (kFar - kNear)); }
+static bool RaysSeeWhatIsDrawn(const char* what, uint32_t* kinds) {   // compares every fourth pixel with the drawn depth
+    std::vector<g2r::RtHit> rays(64 * 64);
+    if (!g2r::ReadBackRays(64, rays.data())) { printf("  %s: no rays\n", what); return false; }
+    int wrong = 0, hits = 0;
+    for (uint32_t y = 2; y < 64; y += 4)
+        for (uint32_t x = 2; x < 64; x += 4) {
+            uint32_t c = 0; float d = 0;
+            CHECK(g2r::ReadBack(x, y, &c, &d));
+            const g2r::RtHit& h = rays[y * 64 + x];
+            if (h.t > 0) { ++hits; *kinds |= h.mask; }
+            const bool same = d == 1.0f ? h.t < 0 : h.t > 0 && fabsf(h.t / ViewZ(d) - 1) < 0.001f;
+            if (!same && ++wrong <= 3) printf("  %s: at %u %u the ray says %.4f, the picture %.4f\n", what, x, y, h.t, ViewZ(d));
+        }
+    printf("  %s: %d of 256 rays hit, %d differ\n", what, hits, wrong);
+    return wrong == 0 && hits > 20;
+}
+static void test_ray_hits_level_object_and_character() {
+    if (!g2r::RtAvailable()) { printf("  no ray tracing on this card - skipped\n"); return; }
+    g2r::WantRays(true);
+    auto w = MakeWorld(400, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutMesh(0xA001, 400, 0);
+    PutSkinQuad(0xA101, 400, 0, {{0, 0.5f}, {1, 0.5f}});
+    PutMesh(0xA003, 400, 0);
+    VobInstance in = InstanceAt(0xA001, 70, 0xFFFFFFFF);
+    in.world[0] = 0.4f; in.world[2] = 0.3f; in.world[8] = -0.3f; in.world[10] = 0.4f; in.world[12] = -45;   // turned, smaller, to the left
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(60);
+    s.inst()[0].scale = 0.5f; s.inst()[0].world[12] = 25;
+    s.inst()[0].skin[0] = 0xA101; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 3; s.inst()[0].modelId = 77;
+    s.inst()[0].rigid[0][0] = 0xA003; s.inst()[0].rigid[0][1] = 2; s.inst()[0].rigidCount = 1;
+    NodeAt(s.nodes(), 0, 10, 0); NodeAt(s.nodes() + 12, 0, 30, 4); NodeAt(s.nodes() + 24, 0, -70, -20);
+    FramePacket p = VobPacket(400, 1);
+    p.modelCount = 1;
+    uint32_t kinds = 0;
+    CHECK(g2r::RenderFrame(p, &in, s.b.data()));
+    CHECK(RaysSeeWhatIsDrawn("first frame", &kinds));
+    CHECK(kinds == 7);                                   // level, object and character were all hit
+    in.world[13] = 30; NodeAt(s.nodes(), 0, -20, 0); s.inst()[0].world[12] = 10;   // everything moves
+    CHECK(g2r::RenderFrame(p, &in, s.b.data()));
+    CHECK(RaysSeeWhatIsDrawn("after moving", &kinds));
+    p.instanceCount = 0; p.modelCount = 0;
+    kinds = 0;
+    CHECK(g2r::RenderFrame(p));
+    CHECK(RaysSeeWhatIsDrawn("level alone", &kinds) && kinds == 1);
+    for (int i = 0; i < 6; ++i) CHECK(g2r::RenderFrame(p));   // the level's structure is made smaller meanwhile
+    CHECK(RaysSeeWhatIsDrawn("later", &kinds));
+    g2r::WantRays(false);
+}
+static void test_ray_passes_through_a_hole() {
+    if (!g2r::RtAvailable()) return;
+    g2r::WantRays(true);
+    const uint32_t half[2] = {0xFFFFFFFF, 0x00FFFFFF};    // the right half of the quad is empty
+    auto w = MakeWorld(401, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutRecord(0x7A04, 2, 1, G2TEX_BGRA8, half, 8);
+    PutMesh(0xA002, 401, 0x7A04, WORLD_ALPHA_TEST);
+    VobInstance in = InstanceAt(0xA002, 80, 0xFFFFFFFF);
+    CHECK(g2r::RenderFrame(VobPacket(401, 1), &in));
+    std::vector<g2r::RtHit> rays(64 * 64);
+    CHECK(g2r::ReadBackRays(64, rays.data()));
+    const float solid = rays[34 * 64 + 24].t, hole = rays[34 * 64 + 40].t;
+    printf("  solid half %.2f, empty half %.2f\n", solid, hole);
+    CHECK(fabsf(solid - 80) < 0.1f && fabsf(hole - 90) < 0.1f);
+    g2r::WantRays(false);
+}
+static void test_ray_scene_follows_a_level_change() {
+    if (!g2r::RtAvailable()) return;
+    g2r::WantRays(true);
+    std::vector<g2r::RtHit> rays(64 * 64);
+    for (uint32_t k = 0; k < 6; ++k) {                    // twice as many levels as frames on their way
+        const float z = k & 1 ? 40.0f : 90.0f;
+        auto w = MakeWorld(402 + k, z, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        CHECK(!g2r::RtTlas());                           // nothing of the old level is left to hit
+        CHECK(g2r::RenderFrame(VobPacket(402 + k, 0)));
+        CHECK(g2r::RtTlas() != 0);
+        CHECK(g2r::ReadBackRays(64, rays.data()));
+        CHECK(fabsf(rays[32 * 64 + 32].t - z) < 0.1f);
+    }
+    g2r::WantRays(false);
+    CHECK(g2r::RenderFrame(VobPacket(407, 0)));
+    CHECK(!g2r::RtTlas());                               // not wanted: not made
+}
+
 static float Len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 static void test_wind_base_fixed() {
     const float p[3] = {10, 0, 5}, vp[3] = {1000, 0, 2000};
@@ -2137,6 +2225,9 @@ int main(int argc, char** argv) {
     RUN(test_camera_motion);
     RUN(test_moved_object_has_its_own_motion);
     RUN(test_skinned_motion_uses_last_bones);
+    RUN(test_ray_hits_level_object_and_character);
+    RUN(test_ray_passes_through_a_hole);
+    RUN(test_ray_scene_follows_a_level_change);
     RUN(test_swaying_leaf_motion);
     RUN(test_water_moves_as_its_surface);
     RUN(test_upscale_ratio);
