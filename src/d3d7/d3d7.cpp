@@ -624,6 +624,12 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.inBsp = true;
         if (WorldFrameOnDraw(wd)) return D3D_OK;
     }
+    if (WorldFrameEnabled() && fvf == 0x252 && CurrentDrawPhase() == DrawPhase::Flush && rs[D3DRENDERSTATE_ALPHABLENDENABLE] && !CurrentModel() && !CurrentStaticVisual()) {
+        WorldDrawInfo wd = {};   // Phase 1F: water
+        wd.fvf = fvf;
+        wd.blend = true;
+        if (WorldFrameOnDraw(wd)) return D3D_OK;
+    }
     if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
         // [World] Source=engine: the static world comes from g2render (composited at the first such draw)
         WorldDrawInfo wd = {};

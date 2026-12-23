@@ -132,8 +132,7 @@ float3 Clouds(float3 col, float3 d, float day) {
     return col;
 }
 
-float4 PSMain(VO i) : SV_Target {
-    const float3 d = normalize(dir0 + i.ndc.x * dirX + i.ndc.y * dirY);
+float3 SkyColour(float3 d, float disc) {   // disc 0: without the sun itself
     const float day = smoothstep(-0.10, 0.20, sunDir.y);
     const float clear = 1 - rain;
     const float low = smoothstep(-0.22, 0.0, sunDir.y) * (1 - smoothstep(0.05, 0.45, sunDir.y)) * clear;   // dawn, dusk
@@ -148,7 +147,7 @@ float4 PSMain(VO i) : SV_Target {
         col += moon * lerp(0.30, 1, night) * clear;
         const float mu = dot(d, sunDir);
         const float3 through = SunThrough(sunDir.y, 0.6);
-        col += through * clear * (6 * smoothstep(0.99988, 0.99993, mu) + 0.55 * exp(-(1 - mu) * 900) + 0.10 * exp(-(1 - mu) * 60)) *
+        col += through * clear * (6 * disc * smoothstep(0.99988, 0.99993, mu) + 0.55 * exp(-(1 - mu) * 900) + 0.10 * exp(-(1 - mu) * 60)) *
                smoothstep(-0.03, 0.01, sunDir.y);
         if (clouds > 0) col = Clouds(col, d, day);
     }
@@ -158,7 +157,15 @@ float4 PSMain(VO i) : SV_Target {
     float3 haze = fog * lerp(float3(1.38, 1.52, 1.42), 1.3, rain) + 0.02;   // a touch less violet than the fog
     haze += low * toSun * float3(0.42, 0.20, 0.05);
     col = lerp(col, haze, exp(-max(d.y, 0) * lerp(lerp(7, 13, low * toSun), 3.5, rain)));
-    col = lerp(col, fog, smoothstep(0.0, -0.35, d.y));
+    return lerp(col, fog, smoothstep(0.0, -0.35, d.y));
+}
+float4 PSMap(VO i) : SV_Target {   // Phase 1F: the upper half on one small picture, for the water to mirror (water.hlsl SkyAt)
+    const float around = i.ndc.x * 3.14159265, high = (0.5 - 0.5 * i.ndc.y) * (0.5 - 0.5 * i.ndc.y) * 1.57079633;
+    return float4(max(SkyColour(float3(cos(high) * cos(around), sin(high), cos(high) * sin(around)), 0), 0), 1);
+}
+
+float4 PSMain(VO i) : SV_Target {
+    float3 col = SkyColour(normalize(dir0 + i.ndc.x * dirX + i.ndc.y * dirY), 1);
     const float noise = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));   // against banding
     return float4(max(col + (noise - 0.5) / 255, 0), 1);
 }

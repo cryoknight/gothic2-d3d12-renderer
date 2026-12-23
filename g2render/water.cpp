@@ -1,0 +1,372 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <math.h>
+#include <string.h>
+#include <unordered_map>
+#include <wrl/client.h>
+#include "device.h"
+#include "log.h"
+#include "water.h"
+#include "water_vs.h"
+#include "water_hs.h"
+#include "water_ds.h"
+#include "water_ps.h"
+#include "spray_vs.h"
+#include "spray_ps.h"
+
+using Microsoft::WRL::ComPtr;
+namespace g2r {
+namespace {
+constexpr UINT kFrames = 3, kDropsPerBurst = 40, kConstantBytes = 512;
+struct Vertex { float pos[3]; float uv[2]; uint32_t color; float flow[2]; };
+struct FrameConstants {   // water.hlsl, cbuffer Water
+    float viewProj[16], viewZ[4], cam[3], time, fogColor[4], fogRange[2], depthToZ[2], sunDir[3], rain, moonDir[3], skyOn, screen[4];
+};
+static_assert(sizeof(FrameConstants) <= kConstantBytes, "constant buffer slot too small");
+struct BodyConstants { float amp, slope, foamy, density; };
+struct SprayConstants { float right[3], pad0, up[3], pad1, light[3], pad2; };
+DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
+ComPtr<ID3D12RootSignature> g_root;
+ComPtr<ID3D12PipelineState> g_pso, g_sprayPso;
+ComPtr<ID3D12Resource> g_copy, g_buf, g_frameBuf;   // g_buf: vertices, then indices
+uint8_t* g_frameCpu = nullptr;
+D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
+D3D12_INDEX_BUFFER_VIEW g_ibv = {};
+std::vector<WaterBody> g_bodies;
+std::vector<ShorePoint> g_shore;
+constexpr UINT64 kSlotBytes = kConstantBytes + sizeof(SprayBurst) * kMaxBursts;
+constexpr UINT64 kSlotStride = (kSlotBytes + 255) & ~255ull;
+
+ComPtr<ID3D12Resource> Upload(UINT64 size) {
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_UPLOAD};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, size, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    ComPtr<ID3D12Resource> r;
+    Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&r));
+    return r;
+}
+float Hash01(uint32_t h) {
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    return ((h ^ (h >> 15)) & 0xFFFFFF) / 16777215.0f;
+}
+BodyConstants Look(const WaterBody& b) {
+    const bool waves = b.waveAmp > 0 && b.kind == WATER_SEA;
+    const float amp = std::min(b.waveAmp, 60.0f) * 0.72f;
+    if (waves) return {amp, 0.060f, 1.0f, 0.0085f};
+    return {0, b.kind == WATER_POND ? 0.020f : 0.032f, b.kind == WATER_POND ? 0.25f : 0.45f, 0.0110f};
+}
+
+// Triangles of one body by 5 m cells: is there water at (x, z)?
+struct Footprint {
+    static constexpr float kCell = 500;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> cells;   // -> first index of each triangle
+    const WaterVertex* v; const uint32_t* idx;
+    static uint64_t Key(int x, int z) { return (uint64_t)(uint32_t)x << 32 | (uint32_t)z; }
+    void Add(uint32_t at) {
+        float lo[2] = {3e38f, 3e38f}, hi[2] = {-3e38f, -3e38f};
+        for (int k = 0; k < 3; ++k)
+            for (int a = 0; a < 2; ++a) { const float q = v[idx[at + k]].pos[a * 2]; lo[a] = std::min(lo[a], q); hi[a] = std::max(hi[a], q); }
+        if (!(hi[0] - lo[0] < 500000 && hi[1] - lo[1] < 500000)) return;
+        for (int z = (int)floorf(lo[1] / kCell); z <= (int)floorf(hi[1] / kCell); ++z)
+            for (int x = (int)floorf(lo[0] / kCell); x <= (int)floorf(hi[0] / kCell); ++x) cells[Key(x, z)].push_back(at);
+    }
+    bool Has(float x, float z) const {
+        auto c = cells.find(Key((int)floorf(x / kCell), (int)floorf(z / kCell)));
+        if (c == cells.end()) return false;
+        for (uint32_t at : c->second) {
+            const float *a = v[idx[at]].pos, *b = v[idx[at + 1]].pos, *d = v[idx[at + 2]].pos;
+            const float s0 = (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
+            const float s1 = (d[0] - b[0]) * (z - b[2]) - (d[2] - b[2]) * (x - b[0]);
+            const float s2 = (a[0] - d[0]) * (z - d[2]) - (a[2] - d[2]) * (x - d[0]);
+            if ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) return true;
+        }
+        return false;
+    }
+};
+
+// Where water stands at a slope it runs: each corner gets the way down, smoothed over the triangles around it (cm/s).
+void FlowOf(std::vector<Vertex>* v, const std::vector<uint32_t>& idx) {
+    struct N { float x, y, z; };
+    std::unordered_map<uint64_t, N> at;
+    auto key = [](const float* q) {
+        auto k = [](float f) { return (uint64_t)((int64_t)floorf(f * 0.5f + 0.5f) & 0x1FFFFF); };
+        return k(q[0]) << 42 | k(q[1]) << 21 | k(q[2]);
+    };
+    for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+        const float *a = (*v)[idx[i]].pos, *b = (*v)[idx[i + 1]].pos, *c = (*v)[idx[i + 2]].pos;
+        const float e[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, f[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        N n = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+        if (n.y < 0) n = {-n.x, -n.y, -n.z};
+        for (int k = 0; k < 3; ++k) { N& s = at[key((*v)[idx[i + k]].pos)]; s.x += n.x; s.y += n.y; s.z += n.z; }
+    }
+    for (Vertex& q : *v) {
+        q.flow[0] = q.flow[1] = 0;
+        auto i = at.find(key(q.pos));
+        if (i == at.end() || !(i->second.y > 0)) continue;
+        const float x = i->second.x / i->second.y, z = i->second.z / i->second.y, s = sqrtf(x * x + z * z);
+        if (!(s > 0.004f)) continue;
+        const float speed = std::min(sqrtf(s) * 380, 260.0f);
+        q.flow[0] = x / s * speed; q.flow[1] = z / s * speed;
+    }
+}
+}  // namespace
+
+void FindShore(const WaterVertex* wv, uint32_t, const uint32_t* wi, const WaterBody* bodies, uint32_t bodyCount,
+               const WorldVertex* v, uint32_t vCount, const uint32_t* idx, uint32_t idxCount, std::vector<ShorePoint>* out) {
+    out->clear();
+    for (uint32_t b = 0; b < bodyCount; ++b) {
+        const WaterBody& w = bodies[b];
+        if (!(w.waveAmp > 0) || w.kind != WATER_SEA) continue;
+        Footprint foot;
+        foot.v = wv; foot.idx = wi;
+        for (uint32_t i = 0; i + 2 < w.indexCount; i += 3) foot.Add(w.firstIndex + i);
+        for (uint32_t i = 0; i + 2 < idxCount; i += 3) {
+            if (idx[i] >= vCount || idx[i + 1] >= vCount || idx[i + 2] >= vCount) continue;
+            const WorldVertex* t[3] = {&v[idx[i]], &v[idx[i + 1]], &v[idx[i + 2]]};
+            float cut[2][2]; int n = 0;
+            for (int k = 0; k < 3 && n < 2; ++k) {
+                const float *a = t[k]->pos, *c = t[(k + 1) % 3]->pos;
+                const float da = a[1] - w.level, dc = c[1] - w.level;
+                if ((da < 0) == (dc < 0)) continue;
+                const float s = da / (da - dc);
+                cut[n][0] = a[0] + (c[0] - a[0]) * s; cut[n][1] = a[2] + (c[2] - a[2]) * s; ++n;
+            }
+            if (n < 2) continue;
+            const float *a = t[0]->pos, *c = t[1]->pos, *d = t[2]->pos;   // the triangle's own normal, on the side it is drawn from
+            float nx = (c[1] - a[1]) * (d[2] - a[2]) - (c[2] - a[2]) * (d[1] - a[1]), ny = (c[2] - a[2]) * (d[0] - a[0]) - (c[0] - a[0]) * (d[2] - a[2]),
+                  nz = (c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]);
+            if (nx * (t[0]->nrm[0] + t[1]->nrm[0] + t[2]->nrm[0]) + ny * (t[0]->nrm[1] + t[1]->nrm[1] + t[2]->nrm[1]) + nz * (t[0]->nrm[2] + t[1]->nrm[2] + t[2]->nrm[2]) < 0) { nx = -nx; ny = -ny; nz = -nz; }
+            const float flat = sqrtf(nx * nx + nz * nz), len = sqrtf(flat * flat + ny * ny);
+            if (!(flat > 1e-3f)) continue;
+            const float ex = cut[1][0] - cut[0][0], ez = cut[1][1] - cut[0][1], edge = sqrtf(ex * ex + ez * ez);
+            if (!(edge < 100000)) continue;
+            // a short piece gets a point by chance, so that finely modelled rocks do not get more of them
+            const float want = edge / kShoreStep, whole = floorf(want);
+            const int points = (int)whole + (Hash01(i * 2654435761u + 7) < want - whole ? 1 : 0);
+            for (int k = 0; k < points; ++k) {
+                const float s = (k + 0.5f) / points;
+                ShorePoint p = {{cut[0][0] + ex * s, w.level, cut[0][1] + ez * s}, {nx / flat, nz / flat}, flat / len, Hash01(i * 2654435761u + 977 * k)};
+                if (foot.Has(p.pos[0] + p.dir[0] * 45, p.pos[2] + p.dir[1] * 45)) out->push_back(p);
+            }
+        }
+    }
+}
+
+uint32_t ShoreBursts(const std::vector<ShorePoint>& shore, const float cam[3], double time, SprayBurst* out, uint32_t max) {
+    uint32_t n = 0;
+    for (const ShorePoint& s : shore) {
+        const float dx = s.pos[0] - cam[0], dy = s.pos[1] - cam[1], dz = s.pos[2] - cam[2];
+        if (dx * dx + dy * dy + dz * dz > kSprayReach * kSprayReach) continue;
+        const double turn = time / (7 + 10 * s.seed) + s.seed * 53;
+        const uint32_t round = (uint32_t)turn;
+        const float age = (float)((turn - floor(turn)) * (7 + 10 * s.seed));
+        const float luck = Hash01(round * 7919u + (uint32_t)(s.seed * 1e6f));
+        const float power = (0.25f + 0.75f * s.steep) * luck;   // most waves only wash up, few throw water
+        if (age > 1.5f || power < 0.33f) continue;
+        out[n++] = {{s.pos[0], s.pos[1], s.pos[2]}, age, {s.dir[0], s.dir[1]}, power, luck};
+        if (n == max) break;
+    }
+    return n;
+}
+
+bool WaterSetup(DXGI_FORMAT format) {
+    g_format = format;
+    ID3D12Device* dev = Device();
+    const D3D12_DESCRIPTOR_RANGE t0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0}, t1 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1};
+    D3D12_ROOT_PARAMETER rp[7] = {};
+    rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    rp[1].Constants = {1, 0, sizeof(SprayConstants) / 4};
+    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rp[2].Descriptor.ShaderRegister = 2;
+    rp[3].ParameterType = rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    rp[3].DescriptorTable = {1, &t0};
+    rp[4].DescriptorTable = {1, &t1};
+    rp[3].ShaderVisibility = rp[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rp[5].ParameterType = rp[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    rp[5].Descriptor.ShaderRegister = 4;
+    rp[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rp[6].Descriptor.ShaderRegister = 5;
+    rp[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    D3D12_STATIC_SAMPLER_DESC s[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        s[i].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        s[i].AddressU = s[i].AddressV = s[i].AddressW = i ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP : D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        s[i].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        s[i].MaxLOD = D3D12_FLOAT32_MAX;
+        s[i].ShaderRegister = i;
+        s[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
+    const D3D12_ROOT_SIGNATURE_DESC rs = {7, rp, 2, s, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob, err;
+    if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+        FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) return false;
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
+    q.pRootSignature = g_root.Get();
+    q.VS = {g_waterVS, sizeof(g_waterVS)};
+    q.HS = {g_waterHS, sizeof(g_waterHS)};
+    q.DS = {g_waterDS, sizeof(g_waterDS)};
+    q.PS = {g_waterPS, sizeof(g_waterPS)};
+    const D3D12_INPUT_ELEMENT_DESC il[4] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"FLOW", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    q.InputLayout = {il, 4};
+    D3D12_RENDER_TARGET_BLEND_DESC& b = q.BlendState.RenderTarget[0];
+    b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;   // alpha 1: a pixel of g2render's, also where nothing solid is behind
+    q.SampleMask = UINT_MAX;
+    q.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;   // also seen from below
+    q.RasterizerState.DepthClipEnable = TRUE;
+    q.DepthStencilState.DepthEnable = TRUE;
+    q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;   // a wave hides the one behind it
+    q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+    q.NumRenderTargets = 1;
+    q.RTVFormats[0] = format;
+    q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    q.SampleDesc.Count = 1;
+    if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_pso)))) return false;
+    q.InputLayout = {};
+    q.HS = q.DS = {};
+    q.VS = {g_sprayVS, sizeof(g_sprayVS)};
+    q.PS = {g_sprayPS, sizeof(g_sprayPS)};
+    q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    b.BlendEnable = TRUE;
+    b.SrcBlend = D3D12_BLEND_SRC_ALPHA; b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; b.BlendOp = D3D12_BLEND_OP_ADD;
+    b.SrcBlendAlpha = D3D12_BLEND_ZERO; b.DestBlendAlpha = D3D12_BLEND_ONE; b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_sprayPso)))) return false;
+    g_frameBuf = Upload(kSlotStride * kFrames);
+    return g_frameBuf && SUCCEEDED(g_frameBuf->Map(0, nullptr, (void**)&g_frameCpu));
+}
+
+bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView) {
+    g_copy.Reset();
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, g_format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&g_copy)))) return false;
+    Device()->CreateShaderResourceView(g_copy.Get(), nullptr, copyView);
+    return true;
+}
+
+bool WaterLoad(const uint8_t* region, size_t cap) {
+    g_bodies.clear();
+    g_shore.clear();
+    g_buf.Reset();
+    g_vbv = {}; g_ibv = {};
+    WorldHeader h;
+    memcpy(&h, region, sizeof(h));
+    auto fits = [&](uint64_t off, uint64_t count, uint64_t size) { return off <= cap && count <= (cap - off) / size; };
+    if (!fits(h.waterVtxOffset, h.waterVtxCount, sizeof(WaterVertex)) || !fits(h.waterIdxOffset, h.waterIdxCount, 4) ||
+        !fits(h.waterBodyOffset, h.waterBodyCount, sizeof(WaterBody))) { RLog("world %u: water outside the region", h.worldSeq); return false; }
+    if (!h.waterBodyCount || !h.waterVtxCount || !h.waterIdxCount) return true;
+    std::vector<WaterVertex> wv(h.waterVtxCount);
+    std::vector<uint32_t> wi(h.waterIdxCount);
+    std::vector<WaterBody> bodies(h.waterBodyCount);
+    memcpy(wv.data(), region + h.waterVtxOffset, wv.size() * sizeof(WaterVertex));
+    memcpy(wi.data(), region + h.waterIdxOffset, wi.size() * 4);
+    memcpy(bodies.data(), region + h.waterBodyOffset, bodies.size() * sizeof(WaterBody));
+    for (uint32_t i : wi) if (i >= h.waterVtxCount) { RLog("world %u: bad water index", h.worldSeq); return false; }
+    for (const WaterBody& b : bodies)
+        if (b.firstIndex > h.waterIdxCount || b.indexCount > h.waterIdxCount - b.firstIndex) { RLog("world %u: bad water body", h.worldSeq); return false; }
+    std::vector<Vertex> v(wv.size());
+    for (size_t i = 0; i < v.size(); ++i) { memcpy(v[i].pos, wv[i].pos, 12); memcpy(v[i].uv, wv[i].uv, 8); v[i].color = wv[i].color; }
+    FlowOf(&v, wi);
+    const UINT64 vb = v.size() * sizeof(Vertex), ib = wi.size() * 4;
+    g_buf = Upload(vb + ib);
+    uint8_t* cpu = nullptr;
+    if (!g_buf || FAILED(g_buf->Map(0, nullptr, (void**)&cpu))) { RLog("world %u: no buffer for the water", h.worldSeq); g_buf.Reset(); return false; }
+    memcpy(cpu, v.data(), (size_t)vb);
+    memcpy(cpu + vb, wi.data(), (size_t)ib);
+    g_buf->Unmap(0, nullptr);
+    g_vbv = {g_buf->GetGPUVirtualAddress(), (UINT)vb, sizeof(Vertex)};
+    g_ibv = {g_buf->GetGPUVirtualAddress() + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+    if (fits(h.vtxOffset, h.vtxCount, sizeof(WorldVertex)) && fits(h.idxOffset, h.idxCount, 4))
+        FindShore(wv.data(), h.waterVtxCount, wi.data(), bodies.data(), h.waterBodyCount, (const WorldVertex*)(region + h.vtxOffset), h.vtxCount,
+                  (const uint32_t*)(region + h.idxOffset), h.idxCount, &g_shore);
+    g_bodies.swap(bodies);
+    uint32_t kinds[4] = {}, runs = 0;
+    for (const WaterBody& b : g_bodies) ++kinds[b.kind & 3];
+    for (const Vertex& q : v) runs += q.flow[0] != 0 || q.flow[1] != 0;
+    RLog("world %u: water: %u seas, %u lakes, %u rivers, %u ponds, %u of %u corners run, %u shore points", h.worldSeq, kinds[0], kinds[1], kinds[2], kinds[3],
+         runs, h.waterVtxCount, (uint32_t)g_shore.size());
+    return true;
+}
+D3D12_VERTEX_BUFFER_VIEW WaterVertices() { return g_vbv; }
+D3D12_INDEX_BUFFER_VIEW WaterIndices() { return g_ibv; }
+uint32_t WaterShorePoints() { return (uint32_t)g_shore.size(); }
+
+bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f) {
+    if (!g_copy || !g_buf || g_bodies.empty()) return false;
+    D3D12_RESOURCE_BARRIER br[2] = {};
+    br[0].Transition = {f.sceneRes, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    br[1].Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
+    cl->ResourceBarrier(2, br);
+    cl->CopyResource(g_copy.Get(), f.sceneRes);
+    for (auto& b : br) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    cl->ResourceBarrier(2, br);
+
+    FrameConstants k = {};
+    memcpy(k.viewProj, f.viewProj, sizeof(k.viewProj));
+    memcpy(k.viewZ, f.viewZ, sizeof(k.viewZ));
+    memcpy(k.cam, f.cam, sizeof(k.cam));
+    k.time = (float)fmod(f.time, 3600);
+    memcpy(k.fogColor, f.fogColor, sizeof(k.fogColor));
+    k.fogRange[0] = p.fog.start; k.fogRange[1] = p.fog.end;
+    k.depthToZ[0] = p.proj[10]; k.depthToZ[1] = p.proj[14];
+    memcpy(k.sunDir, p.sky.sunDir, 12); memcpy(k.moonDir, p.sky.moonDir, 12);
+    if (!p.sky.on) { k.sunDir[1] = -1; k.moonDir[1] = -1; }
+    k.rain = p.sky.snow > 0.5f ? 0 : p.sky.rain;
+    k.skyOn = p.sky.on ? 1.0f : 0.0f;
+    k.screen[0] = f.vp.TopLeftX; k.screen[1] = f.vp.TopLeftY; k.screen[2] = f.vp.Width; k.screen[3] = f.vp.Height;
+    const UINT64 at = kSlotStride * f.slot;
+    memcpy(g_frameCpu + at, &k, sizeof(k));
+    SprayBurst bursts[kMaxBursts];
+    const uint32_t n = ShoreBursts(g_shore, f.cam, f.time, bursts, kMaxBursts);
+    memcpy(g_frameCpu + at + kConstantBytes, bursts, n * sizeof(SprayBurst));
+
+    cl->OMSetRenderTargets(1, &f.scene, FALSE, &f.dsv);
+    ID3D12DescriptorHeap* heaps[] = {f.heap};
+    cl->SetDescriptorHeaps(1, heaps);
+    cl->SetGraphicsRootSignature(g_root.Get());
+    cl->SetGraphicsRootConstantBufferView(0, g_frameBuf->GetGPUVirtualAddress() + at);
+    cl->SetGraphicsRootConstantBufferView(2, f.lightCB);
+    cl->SetGraphicsRootDescriptorTable(4, f.views);
+    cl->SetGraphicsRootShaderResourceView(5, f.pointLights);
+    cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
+    cl->SetPipelineState(g_pso.Get());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    cl->IASetVertexBuffers(0, 1, &g_vbv);
+    cl->IASetIndexBuffer(&g_ibv);
+    for (const WaterBody& b : g_bodies) {
+        D3D12_GPU_DESCRIPTOR_HANDLE srv;
+        f.texture(b.texId, &srv);   // not here yet: white, for a moment
+        const BodyConstants c = Look(b);
+        cl->SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
+        cl->SetGraphicsRootDescriptorTable(3, srv);
+        cl->DrawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
+    }
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (n) {
+        SprayConstants s = {};
+        for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
+        cl->SetPipelineState(g_sprayPso.Get());
+        cl->SetGraphicsRoot32BitConstants(1, sizeof(s) / 4, &s, 0);
+        cl->DrawInstanced(6, n * kDropsPerBurst, 0, 0);
+    }
+    return true;
+}
+
+void WaterReset() {
+    if (g_frameBuf && g_frameCpu) g_frameBuf->Unmap(0, nullptr);
+    g_frameCpu = nullptr;
+    g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
+    g_bodies.clear(); g_shore.clear();
+    g_vbv = {}; g_ibv = {};
+}
+}  // namespace g2r

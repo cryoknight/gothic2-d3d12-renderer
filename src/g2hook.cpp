@@ -125,6 +125,11 @@ static void InitOnce() {
     EffectFrameEnable(effects);   // Phase 1H
     WorldFrameSetGlow((float)atof(glow));
     Log("effects: %s", effects ? "g2render draws them" : "the game draws them");
+    char waterSource[16];
+    IniStr("Water", "Source", "engine", waterSource, sizeof(waterSource));
+    const bool water = sky && _stricmp(waterSource, "engine") == 0;   // it mirrors g2render's sky
+    WorldFrameSetWater(water);    // Phase 1F
+    Log("water: %s", water ? "g2render draws it" : "the game draws it");
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;

@@ -74,6 +74,7 @@ uint32_t WorldFrameComposites();
 bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
 void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)

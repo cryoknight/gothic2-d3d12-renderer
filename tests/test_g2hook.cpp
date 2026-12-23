@@ -1888,9 +1888,15 @@ static void test_only_water_materials_extracted() {
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(h.vtxCount == 3 && h.matCount == 1);                    // the world itself is unchanged
     CHECK(h.waterBodyCount == 1 && h.waterVtxCount == 4 && h.waterIdxCount == 6);
+    {
+        FakePolyWorld::put<uint32_t>(water.m, 0x7C, 2);
+        std::vector<uint8_t> waves(1 << 16);
+        WorldHeader wh = {};
+        CHECK(WorldExtract(mesh.Tree(), waves.data(), waves.size(), &wh) && Bodies(waves, wh)[0].waveAmp == 30.0f);
+    }
     const WaterBody& b = Bodies(blob, h)[0];
     CHECK(b.texId == (uint32_t)(uintptr_t)water.tex && b.firstIndex == 0 && b.indexCount == 6);
-    CHECK(b.level == 0 && b.waveAmp == 30.0f && b.kind == WATER_POND);   // 1 m across: a pond
+    CHECK(b.level == 0 && b.waveAmp == 0 && b.kind == WATER_POND);   // 1 m across: a pond, and it has no wave mode
     const WaterVertex* wv = (const WaterVertex*)(blob.data() + h.waterVtxOffset);
     const uint32_t* wi = (const uint32_t*)(blob.data() + h.waterIdxOffset);
     for (int i = 0; i < 6; ++i) CHECK(wi[i] < 4);

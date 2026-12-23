@@ -132,7 +132,7 @@ void BuildWaterBodies(WaterBuild* w) {
         b.texId = ReadWorldMaterial(w->polys[m[0]].mat, &wm, &skip) ? wm.texId : 0;
         b.firstIndex = w->idx;
         b.flow[0] = mi.flow[0]; b.flow[1] = mi.flow[1];
-        b.waveSpeed = mi.waveSpeed; b.waveAmp = mi.waveMaxAmp; b.waveGrid = mi.waveGrid;
+        b.waveSpeed = mi.waveSpeed; b.waveAmp = mi.waveMode ? mi.waveMaxAmp : 0; b.waveGrid = mi.waveGrid;
         for (int k = 0; k < 3; ++k) { b.boundsMin[k] = 3e38f; b.boundsMax[k] = -3e38f; }
         double ySum = 0; uint32_t yN = 0;
         for (uint32_t i : m) {

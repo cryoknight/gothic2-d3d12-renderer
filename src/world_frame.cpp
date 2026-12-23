@@ -39,6 +39,7 @@ uint8_t* LinkEffectSlot(uint32_t frameSeq) {
     return blob ? blob + G2EffectSlotOffset(size, frameSeq) : nullptr;
 }
 float g_glow = 1.0f;                // [Effects] Glow
+bool g_water = false;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
                                LinkPreviewSlot, LinkEffectSlot};
 
@@ -207,6 +208,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
+    p->water = g_water ? 1 : 0;
     if (es) {   // the light of lamps, fires and spells, as it is now
         float cam[3];
         for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
@@ -390,6 +392,8 @@ void WorldFrameForceStreamOnce() { g_forceStream = true; }
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
+    // water: drawn in the late pass, with a second, shining texture
+    if (d.fvf == 0x252 && blends && !d.inBsp && g_water && g_afterWorldBsp) return WorldFrameEnabled() && g_lastComposited;
     // level polygons with a detail texture or shine (waterfalls): g2render has drawn them with the level, so all their passes
     // go. Water is blended and comes after the level.
     if (d.fvf == 0x252) return WorldFrameEnabled() && d.inBsp && g_bspIsWorld && g_frame == Frame::Composited;
@@ -427,5 +431,6 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
+void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

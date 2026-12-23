@@ -1500,14 +1500,23 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     CHECK(WorldFrameOnDraw(WorldDraw(0x252, true)));    // the detail and shine passes on top of it
     CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));
     WorldFrameBspEnd();
-    CHECK(!WorldFrameOnDraw(WorldDraw(0x252, true)));   // water, after the level: still the game's
+    WorldDrawInfo late = WorldDraw(0x252, true);        // water, after the level
+    late.inBsp = false;
+    CHECK(!WorldFrameOnDraw(late));                     // [Water] Source=stream: the game's
+    WorldFrameSetWater(true);
+    CHECK(WorldFrameOnDraw(late));
+    late.blend = 0;
+    CHECK(!WorldFrameOnDraw(late));
+    late.blend = 1;
     WorldFrameOnPresent();
     WorldFrameForceStreamOnce();
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // the game draws this frame itself
     WorldFrameBspEnd();
+    CHECK(!WorldFrameOnDraw(late));
     WorldFrameOnPresent();
+    WorldFrameSetWater(false);
 }
 static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_effect_goes_out_with_the_next_packet() {

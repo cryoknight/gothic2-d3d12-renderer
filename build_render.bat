@@ -26,7 +26,14 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh effects_ps.h /Vn g_effectsPS "%ROOT%g2re
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh glow_vs.h /Vn g_glowVS "%ROOT%g2render\glow.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSDown /O3 /Fh glow_down_ps.h /Vn g_glowDownPS "%ROOT%g2render\glow.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSUp /O3 /Fh glow_up_ps.h /Vn g_glowUpPS "%ROOT%g2render\glow.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\log.cpp"
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh water_vs.h /Vn g_waterVS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T hs_5_0 /E HSMain /O3 /Fh water_hs.h /Vn g_waterHS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ds_5_0 /E DSMain /O3 /Fh water_ds.h /Vn g_waterDS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh water_ps.h /Vn g_waterPS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSSpray /O3 /Fh spray_vs.h /Vn g_sprayVS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSSpray /O3 /Fh spray_ps.h /Vn g_sprayPS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMap /O3 /Fh sky_map_ps.h /Vn g_skyMapPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
 cl /nologo /MP /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
    "%ROOT%g2render\main.cpp" %SRC% /Fe:..\g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%

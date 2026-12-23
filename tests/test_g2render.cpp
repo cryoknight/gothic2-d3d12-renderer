@@ -9,6 +9,7 @@
 #include <math.h>
 #include <vector>
 #include "lights.h"
+#include "water.h"
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
@@ -533,6 +534,103 @@ static void test_new_world_evicts_textures_it_does_not_use() {
     CHECK(g2r::TextureSlotsInUse() == before);
 }
 
+// A sea bed that slopes from 50 above the water in front of the camera to 13 m below it, and water at height 0.
+static std::vector<uint8_t> MakeSea(uint32_t seq, uint32_t kind, float amp, uint32_t bed) {
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
+    h.vtxCount = 4; h.idxCount = 6; h.matCount = 1; h.groupCount = 1;
+    h.waterVtxCount = 4; h.waterIdxCount = 6; h.waterBodyCount = 1;
+    uint64_t at = 256;
+    auto take = [&](uint64_t bytes) { const uint64_t r = at; at += (bytes + 15) & ~15ull; return r; };
+    h.vtxOffset = take(4 * sizeof(WorldVertex)); h.idxOffset = take(24); h.matOffset = take(sizeof(WorldMaterial)); h.groupOffset = take(sizeof(WorldGroup));
+    h.waterVtxOffset = take(4 * sizeof(WaterVertex)); h.waterIdxOffset = take(24); h.waterBodyOffset = take(sizeof(WaterBody));
+    std::vector<uint8_t> b((size_t)at, 0);
+    memcpy(b.data(), &h, sizeof(h));
+    WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset);
+    WaterVertex* w = (WaterVertex*)(b.data() + h.waterVtxOffset);
+    const uint32_t ix[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 4; ++i) {
+        const float x = i == 0 || i == 3 ? -9000.0f : 9000.0f, z = i < 2 ? 200.0f : 9200.0f;
+        v[i].pos[0] = w[i].pos[0] = x; v[i].pos[2] = w[i].pos[2] = z;
+        v[i].pos[1] = 50 - (z - 200) * 0.15f;
+        v[i].nrm[1] = 0.995f; v[i].nrm[2] = 0.0995f;
+        v[i].color = bed; w[i].color = 0xFFC0C0C0;
+    }
+    memcpy(b.data() + h.idxOffset, ix, 24);
+    memcpy(b.data() + h.waterIdxOffset, ix, 24);
+    WorldMaterial m = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
+    memcpy(b.data() + h.matOffset, &m, sizeof(m));
+    WorldGroup g = {0, 0, 0, 6};
+    memcpy(b.data() + h.groupOffset, &g, sizeof(g));
+    WaterBody wb = {};
+    wb.indexCount = 6; wb.kind = kind; wb.waveAmp = amp;
+    memcpy(b.data() + h.waterBodyOffset, &wb, sizeof(wb));
+    return b;
+}
+static FramePacket SeaPacket(uint32_t seq) {   // 300 above the water, looking down at 30 degrees
+    FramePacket p = Packet(128, 128, seq);
+    const float s = 0.5f, c = 0.8660254f;
+    p.view[5] = c; p.view[6] = -s; p.view[9] = s; p.view[10] = c;   // rows: x, y, z axes in view space
+    p.view[13] = -300 * c; p.view[14] = 300 * s;
+    p.water = 1;
+    p.farPlane = 20000;
+    p.proj[10] = 20000.0f / 19990; p.proj[14] = -10 * p.proj[10];
+    return p;
+}
+static void test_water_covers_deep_ground_and_leaves_the_shore() {
+    Targets t = MakeTargets(94, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 94, 128, 128));
+    auto w = MakeSea(94, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(94);
+    uint32_t dry = 0, deep = 0, near1 = 0, off = 0; float d = 0;
+    p.water = 0;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &off, &d));
+    p.water = 1;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &deep, &d) && g2r::ReadBack(64, 75, &dry, &d));
+    const float shown = d;
+    CHECK(g2r::ReadBack(64, 54, &near1, &d));
+    printf("  bed %08X, under deep water %08X, shallow %08X, dry %08X\n", off, deep, near1, dry);
+    CHECK(Ch(off, 0) > 230 && Ch(deep, 0) < 170 && Ch(dry, 0) > 230 && Ch(dry, 3) == 255 && shown < 1);
+}
+static void test_water_has_no_broken_pixels_in_any_light() {   // not a number shows as black or white specks
+    const uint32_t kinds[4] = {WATER_SEA, WATER_LAKE, WATER_RIVER, WATER_POND};
+    for (int k = 0; k < 4; ++k) {
+        auto w = MakeSea(95 + k, kinds[k], kinds[k] == WATER_SEA ? 30.0f : 0, 0xFF808080);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        for (int hour = 0; hour < 3; ++hour) {
+            FramePacket p = SeaPacket(95 + k);
+            p.sky.on = hour < 2; p.sky.sunDir[1] = hour ? -1.0f : 0.6f; p.sky.sunDir[2] = hour ? 0 : 0.8f; p.sky.moonDir[1] = hour ? 0.7f : -1; p.sky.moonDir[2] = 0.7f;
+            p.sky.rain = hour == 1 ? 1.0f : 0; p.sky.clouds = 1; p.sky.time = hour * 0.5f;
+            p.fog = {}; p.fog.enabled = 1; p.fog.color = 0x8090A0; p.fog.start = 4000; p.fog.end = 9000;
+            CHECK(g2r::RenderFrame(p));
+            int odd = 0;
+            for (uint32_t y = 36; y < 92; y += 8) for (uint32_t x = 3; x < 128; x += 23) { uint32_t c; float d; g2r::ReadBack(x, y, &c, &d); odd += (c & 0xFFFFFF) == 0; }
+            if (odd) printf("  kind %u light %d: %d black\n", kinds[k], hour, odd);
+            CHECK(odd == 0);
+        }
+    }
+}
+static void test_shore_points_and_occasional_bursts() {
+    auto w = MakeSea(99, WATER_SEA, 30, 0xFF808080);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    std::vector<g2r::ShorePoint> s;
+    auto find = [&] { g2r::FindShore((WaterVertex*)(w.data() + h.waterVtxOffset), 4, (uint32_t*)(w.data() + h.waterIdxOffset), (WaterBody*)(w.data() + h.waterBodyOffset), 1,
+                                     (WorldVertex*)(w.data() + h.vtxOffset), 4, (uint32_t*)(w.data() + h.idxOffset), 6, &s); };
+    find();
+    CHECK(s.size() > 100 && s.size() < 130);          // 180 m of shore
+    for (auto& p : s) if (!(fabsf(p.pos[2] - 533.3f) < 1 && p.dir[1] > 0.99f && p.steep < 0.2f)) { CHECK(false); break; }
+    for (auto& p : s) p.steep = 1;                      // a cliff
+    const float cam[3] = {0, 200, 0}, away[3] = {0, 200, -90000};
+    g2r::SprayBurst b[g2r::kMaxBursts];
+    int most = 0, sum = 0;
+    for (int i = 0; i < 600; ++i) { const int n = (int)g2r::ShoreBursts(s, cam, i * 0.1, b, g2r::kMaxBursts); sum += n; most = n > most ? n : most; }
+    printf("  %zu points, %.1f bursts in the air on average, at most %d\n", s.size(), sum / 600.0, most);
+    CHECK(sum > 600 && most < 30 && g2r::ShoreBursts(s, away, 5, b, g2r::kMaxBursts) == 0);
+    ((WaterBody*)(w.data() + h.waterBodyOffset))->kind = WATER_LAKE;
+    find();
+    CHECK(s.empty());
+}
 static void test_light_grid_finds_each_light() {
     const float cam[3] = {53000, 100, -21000};
     WorldLight l[3] = {{{53100, 0, -21000}, 500, {1, 1, 1}, 1}, {{53100, 0, -21000}, 10, {1, 1, 1}, 2}, {{99000, 0, 99000}, 500, {1, 1, 1}, 3}};   // the last: off the grid
@@ -1537,6 +1635,9 @@ int main(int argc, char** argv) {
     RUN(test_lightmap_modulates);
     RUN(test_alpha_test_material_cuts_out);
     RUN(test_level_polygon_hides_its_back);
+    RUN(test_water_covers_deep_ground_and_leaves_the_shore);
+    RUN(test_water_has_no_broken_pixels_in_any_light);
+    RUN(test_shore_points_and_occasional_bursts);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);
