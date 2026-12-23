@@ -208,3 +208,9 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 ### Known flaws, not fixed
 
 - Minor (deferred): a damaged relief is left out without a line in the log
+
+## Phase 4D: rounded shapes (2026-12-23)
+- The graphics card divides the triangles while drawing, instead of finer meshes on disk: no files, no distance versions, nothing to pop. Cost if wrong: the hull and domain shaders have to go and meshes be made beforehand.
+- Not rounded: the level, leaves, see-through and fading things. Edges stay sharp by angle, by shading, beside much narrower faces, and where long strips meet; no list of names was needed so far.
+- Rays keep meeting the original meshes. Cost if wrong: shadows with corners from round things.
+- Details, known flaws and what was not checked: docs/phase4d-acceptance.md.
