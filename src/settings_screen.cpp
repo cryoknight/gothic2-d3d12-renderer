@@ -168,6 +168,14 @@ void Draw() {
 
 InputGate& SettingsGate() { return g_gate; }
 int SettingsScreenRow() { return g_row; }
+void SettingsScreenKeepF10() {
+    static HHOOK s_hook = SetWindowsHookExW(WH_GETMESSAGE, [](int code, WPARAM w, LPARAM l) -> LRESULT {
+        MSG* m = (MSG*)l;
+        if (code == HC_ACTION && (m->message == WM_SYSKEYDOWN || m->message == WM_SYSKEYUP) && m->wParam == VK_F10) m->message = WM_NULL;
+        return CallNextHookEx(nullptr, code, w, l);
+    }, nullptr, GetCurrentThreadId());
+    if (!s_hook) LOG_ONCE("settings: no message hook - F10 may stop the game until the next key");
+}
 void SettingsScreenOpen(bool open) {
     if (g_gate.open == open) return;
     g_gate.open = open;
@@ -211,6 +219,7 @@ void SettingsScreenMouse(DWORD offset, DWORD data) {
 }
 void SettingsScreenFrame(const wchar_t* gameDir, double nowMs) {
     g_now = nowMs;
+    SettingsScreenKeepF10();
     if (!g_gate.open) return;
     if (!rd::Ready() || !LoadArt(gameDir)) { SettingsScreenOpen(false); return; }
     if (g_dir && nowMs >= g_repeat && SettingAt(g_row).kind == SettingKind::Slider) { Step(g_dir); g_repeat = nowMs + 60; }

@@ -49,7 +49,7 @@ bool HistoryCut(const FramePacket& a, const FramePacket& b) {
         dot += a.view[k * 4 + 2] * b.view[k * 4 + 2];
     }
     const float zoom = a.proj[0] > 0 ? b.proj[0] / a.proj[0] : 0;
-    return !(move <= 500.0f * 500.0f && dot >= 0.70711f && zoom > 0.8f && zoom < 1.25f);
+    return !(move <= 200.0f * 200.0f && dot >= 0.70711f && zoom > 0.8f && zoom < 1.25f);
 }
 void Halton(uint32_t index, float out[2]) {
     for (int k = 0; k < 2; ++k) {

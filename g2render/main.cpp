@@ -167,6 +167,7 @@ int wmain(int argc, wchar_t** argv) {
                 RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
             }
         }
+        if (device && !failed) c->upscalers = g2r::UpscaleAvailable() | g2r::FrameGenAvailable() << 2;   // one that stops working is known at once
         c->rendererWorldSeq = drawnWorld;
         MemoryBarrier();
         c->rendererFrameDone = seq;

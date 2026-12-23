@@ -639,6 +639,7 @@ HWND Window() { return g_hwnd; }
 
 UINT64 RingSpaceLeft() { return kRingSize - g_frame[g_fi].ringOff; }
 
+static void PacerWait(bool gpu);
 void SetWindow(HWND hwnd) {
     if (!g_ready || hwnd == g_hwnd) return;
     DWORD pid = 0;
@@ -646,6 +647,7 @@ void SetWindow(HWND hwnd) {
         LogDistinct("rd: present window %p ignored (null, gone or another program's)", hwnd);
         return;
     }
+    PacerWait(true);   // its thread may still show the last picture
     SubmitAndWait();
     WaitIdle();
     for (auto& b : g_swapBuf) b.Reset();

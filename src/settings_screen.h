@@ -7,5 +7,6 @@ InputGate& SettingsGate();                       // open while the screen is
 void SettingsScreenKey(DWORD dik, DWORD data);   // GateSink of the keyboard
 void SettingsScreenMouse(DWORD offset, DWORD data);
 void SettingsScreenOpen(bool open);
+void SettingsScreenKeepF10();                    // for the calling thread's windows: F10 is not Windows' menu key
 void SettingsScreenFrame(const wchar_t* gameDir, double nowMs);   // each frame before it is shown
 int SettingsScreenRow();                         // tests: the selected one

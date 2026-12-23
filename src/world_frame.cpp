@@ -105,7 +105,12 @@ bool EnsureTargets(ControlBlock* c) {
     UINT w = 0, h = 0;
     rd::GetRTSize(w, h);
     if (rd::WorldColor() && w == g_tw && h == g_th) return true;
-    if (g_released) rd::WaitWorldFence(g_released, 200);   // g2render may still have that signal to give
+    if (g_released) {   // g2render may still have that signal to give; a higher one before it would send the fence backwards
+        static uint64_t s_waited = 0;
+        const DWORD ms = s_waited == g_released ? 0 : 200;
+        s_waited = g_released;
+        if (!rd::WaitWorldFence(g_released, ms)) return false;
+    }
     if (!rd::CreateWorldTargets(w, h, g_gen + 1)) return false;
     ++g_gen;
     g_tw = w; g_th = h;

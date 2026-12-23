@@ -3456,6 +3456,35 @@ static void test_screen_keys_and_mouse() {
     CHECK(!SettingsGate().open);
     CHECK(FileText(TestIni()).find("Radius=10\r\n") != std::string::npos);   // closing saves
 }
+static void test_wild_numbers_in_the_ini_are_limited() {
+    IniFile ini("[Clutter]\r\nRadius=1e35\r\n[Look]\r\nExposure=-4\r\n[Wind]\r\nAmplitude=nan\r\n");
+    SettingsLoad({true, true});
+    CHECK(!strcmp(SettingText(SettingFind("Clutter", "Radius")), "200 m"));
+    CHECK(!strcmp(SettingValue(SettingFind("Look", "Exposure")), "0.50"));
+    CHECK(!strcmp(SettingText(SettingFind("Wind", "Amplitude")), "1.0"));
+    CHECK(!SettingsSave());                          // the file is the player's: only what is changed on the screen goes in
+}
+static void test_failed_save_is_tried_again() {
+    IniFile ini("[Clutter]\r\nRadius=120\r\n");
+    SettingsLoad({true, true});
+    HANDLE f = CreateFileW(TestIni().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);   // another program has it
+    SettingStep(SettingFind("Clutter", "Radius"), 1);
+    SettingsSave();
+    CloseHandle(f);
+    SettingsSave();
+    CHECK(FileText(TestIni()).find("Radius=130\r\n") != std::string::npos);
+}
+static void test_f10_does_not_open_the_window_menu() {   // Windows stops the window's thread in its menu mode on F10
+    MSG m;
+    PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+    SettingsScreenKeepF10();
+    for (UINT msg : {WM_SYSKEYDOWN, WM_SYSKEYUP}) {
+        PostThreadMessageW(GetCurrentThreadId(), msg, VK_F10, 0);
+        CHECK(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_NULL);
+    }
+    PostThreadMessageW(GetCurrentThreadId(), WM_SYSKEYDOWN, VK_F4, 0);
+    CHECK(PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE) && m.message == WM_SYSKEYDOWN);
+}
 struct Rec { DWORD ofs, data, time, seq; };
 static std::vector<Rec> g_sunk;
 static void Sink(DWORD o, DWORD d) { g_sunk.push_back({o, d, 0, 0}); }
@@ -3532,6 +3561,9 @@ int main() {
     RUN(test_settings_read_and_step);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
+    RUN(test_wild_numbers_in_the_ini_are_limited);
+    RUN(test_failed_save_is_tried_again);
+    RUN(test_f10_does_not_open_the_window_menu);
     RUN(test_open_screen_keeps_input_from_the_game);
     RUN(test_no_key_is_stuck_after_the_screen_closes);
     RUN(test_menu_art_from_an_archive);

@@ -4,6 +4,7 @@ cbuffer Post : register(b0) { uint look; float exposure; float glowStrength; uin
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> glow : register(t1);   // Phase 1H: light around bright effects, half size
 Texture2D<float> sceneZ : register(t2);
+Texture2D<float4> drawnScene : register(t3);   // before upscaling: only its alpha tells where nothing was drawn
 SamplerState lin : register(s0);
 struct Out { float4 colour : SV_Target0; float depth : SV_Target1; };
 
@@ -24,9 +25,9 @@ Out PSMain(float4 pos : SV_Position) {
     if (look & 1) o = float3(TonemapChannel(x.r), TonemapChannel(x.g), TonemapChannel(x.b));
     else o = saturate(x);
     Out r;
-    r.colour = float4(o, s.a);
     float2 drawn;                         // the depth keeps the drawn size when an upscaler has made the picture larger
     sceneZ.GetDimensions(drawn.x, drawn.y);
     r.depth = sceneZ.Load(int3(uv * drawn, 0));
+    r.colour = float4(o, drawnScene.Load(int3(uv * drawn, 0)).a);
     return r;
 }

@@ -461,7 +461,7 @@ bool Setup() {
         pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         pp[1].DescriptorTable = {1, &r};
         pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        r.NumDescriptors = 3;   // the scene, the glow, the depth
+        r.NumDescriptors = 4;   // the scene, the glow, the depth, the scene as drawn
         D3D12_STATIC_SAMPLER_DESC gs = {};
         gs.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         gs.AddressU = gs.AddressV = gs.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -717,8 +717,12 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     MotionTargets(g_solidMotion.Get(), g_sceneZ.Get(), g_dsv.Get());
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, post);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
-    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([3])
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
+    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([4])
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, SrvCpu(kSrvSlots - 1));
     D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     nv.Texture2D.MipLevels = 1;
@@ -1363,7 +1367,7 @@ static bool UpscaledTarget() {
     if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                                  IID_PPV_ARGS(g_upscaled.ReleaseAndGetAddressOf())))) { RLog("no memory for the upscaled picture"); return false; }
     auto h = g_postHeap->GetCPUDescriptorHandleForHeapStart();
-    h.ptr += 3 * g_srvInc;
+    h.ptr += 4 * g_srvInc;
     Device()->CreateShaderResourceView(g_upscaled.Get(), nullptr, h);
     return true;
 }
@@ -1406,7 +1410,7 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     memcpy(&k[4], outSize, 8);
     cl->SetGraphicsRoot32BitConstants(0, 6, k, 0);
     auto table = g_postHeap->GetGPUDescriptorHandleForHeapStart();
-    if (upscaled) table.ptr += 3 * g_srvInc;
+    if (upscaled) table.ptr += 4 * g_srvInc;
     cl->SetGraphicsRootDescriptorTable(1, table);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);

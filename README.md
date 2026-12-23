@@ -25,15 +25,15 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Models]` | `Source` | `engine` (default), `stream` | with `[World] Source=engine`: `engine` has g2render animate and draw characters and animals (Phase 1D) from the engine's skeletons and meshes; see-through parts and inventory previews stay with the game; `stream` leaves them all to the game |
 | `[Vegetation]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the trees, bushes and grass the game sways in the wind (Phase 1E), from their own meshes with its own wind; `stream` leaves them to the game |
 | `[Previews]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the items of the inventory, chest and trade screens into a picture atlas the game then shows (Phase 1E; needs `[World] Source=engine`); items larger than 192 px, or not yet rendered, stay with the game |
-| `[Wind]` | `Amplitude` | `1.0` (0 to 10) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
+| `[Wind]` | `Amplitude` | `1.0` (0 to 3) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
 | `[Clutter]` | `Enable` | `1` (default), `0` | grass scattered by g2render on meadow and forest ground around the player (Phase 1E; visual only) |
-| `[Clutter]` | `Density` | `6` (0 to 50) | grass meshes per square metre close to the player |
-| `[Clutter]` | `Radius` | `120` (1 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
+| `[Clutter]` | `Density` | `6` (1 to 20) | grass meshes per square metre close to the player |
+| `[Clutter]` | `Radius` | `120` (10 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
 | `[Clutter]` | `Materials` | `GRASS,WIESE,MOOS,WALDBODEN,FOREST` | parts of the ground texture names that grass grows on |
 | `[Sky]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw the sky from the game's clock and weather (Phase 1G): atmosphere, sun, moon, stars, clouds, rain, snow; `stream` shows the game's own sky (needs `[World] Source=engine`) |
 | `[Sky]` | `Clouds` | `1.0` (0 to 1) | how strong the clouds are; 0 = clear sky |
 | `[Effects]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw particles, fire, smoke, spells, decals and see-through level polygons, with soft edges (Phase 1H; needs `[Sky] Source=engine`); `stream` leaves them to the game |
-| `[Effects]` | `Glow` | `1.0` (0 to 4) | light around bright effects; 0 = none |
+| `[Effects]` | `Glow` | `1.0` (0 to 3) | light around bright effects; 0 = none |
 | `[Water]` | `Source` | `engine` (default), `stream` | `engine`: `g2render.exe` draws the water (waves, foam, reflections, shore spray); `stream`: the game draws it. Needs `[Sky] Source=engine` |
 | `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
 | `[Upscale]` | `Quality` | `native` (default), `quality`, `balanced`, `performance`, `ultra` | size the scene is drawn at: full, 1/1.5, 1/1.7, 1/2, 1/3 of the screen's width; `native` only smooths edges |
@@ -55,7 +55,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `Probe1E` | `0` (default), `1` | Phase 1E probe: log the draws the game sways itself (wind mode and strength, vertices), inventory/chest preview draws (viewport, projection), model draws the game still draws, and how heads store their current shape and face texture; read-only |
 | `[Debug]` | `ModelProbe` | `0` (default), `1` | Phase 1D probe: hook skeletal model rendering, log each model type once (nodes, soft-skin meshes, which node fields hold visuals) and write up to 8 models before and after rendering to `gothic_d3d12_modeldump.bin` (read with `tools/modeldump.py`); read-only |
 | `[Look]` | `Tonemap` | `filmic` (default), `off` | Phase 1F: g2render renders in HDR and tonemaps its image with a filmic curve (unchanged below 85% brightness, highlights roll off); `off` clamps instead |
-| `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
+| `[Look]` | `Exposure` | `1.0` (0.5 to 2) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ### Settings screen

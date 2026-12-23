@@ -1303,6 +1303,7 @@ static void test_history_cut() {
     a.frameSeq = 100; b.frameSeq = 101;
     b.view[12] = -60;
     CHECK(!g2r::HistoryCut(a, b));                      // a run
+    b.view[12] = -210; CHECK(g2r::HistoryCut(a, b));    // a cut in a conversation
     b.view[12] = -501; CHECK(g2r::HistoryCut(a, b));    // a jump
     b.view[12] = 0; Yaw(b, 0.6f); CHECK(!g2r::HistoryCut(a, b));
     Yaw(b, 0.9f); CHECK(g2r::HistoryCut(a, b));         // 52 degrees
@@ -1472,6 +1473,26 @@ static void UpscalerSharpens(uint32_t mode, uint32_t seq) {
 }
 static void test_dlss_sharpens_a_still_edge() { UpscalerSharpens(1, 320); }
 static void test_fsr_sharpens_a_still_edge() { UpscalerSharpens(2, 321); }
+// ddraw.dll leaves the game's own picture where alpha is 0 (under water, or the game's sky): an upscaler must not fill it
+static void test_empty_places_stay_empty_when_upscaled() {
+    static std::vector<Targets> keep;
+    for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::UpscaleAvailable() & mode)) continue;
+        CHECK(g2r::LoadWorld(MakeWorld(340 + mode, 10, 0xFF00FF00, 0).data(), MakeWorld(340 + mode, 10, 0xFF00FF00, 0).size()));
+        keep.push_back(MakeTargets(340 + mode, kUp, kUp));
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 340 + mode, kUp, kUp));
+        FramePacket p = Packet(kUp, kUp, 340 + mode);
+        p.upscale = G2Upscale(mode, 1, 0);
+        uint32_t in = 0, out = 0; float d;
+        for (int i = 0; i < 8; ++i) CHECK(g2r::RenderFrame(Next(p)));
+        CHECK(g2r::ReadBack(kUp / 2, kUp / 2, &in, &d) && g2r::ReadBack(2, 2, &out, &d));
+        printf("  %s: alpha %u in the triangle, %u beside it\n", mode == 1 ? "DLSS" : "FSR", Ch(in, 3), Ch(out, 3));
+        CHECK(Ch(in, 3) == 255);
+        CHECK(Ch(out, 3) == 0);
+    }
+    keep.push_back(MakeTargets(343, 64, 64));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 343, 64, 64));
+}
 static void test_thin_bars_stay_at_a_lower_size() {   // the lantern in the town
     MotionScene(323);
     std::vector<uint32_t> px(32 * 32 + 16 * 16, 0x00FFFFFFu);
@@ -2129,6 +2150,7 @@ int main(int argc, char** argv) {
     }
     RUN(test_dlss_sharpens_a_still_edge);
     RUN(test_fsr_sharpens_a_still_edge);
+    RUN(test_empty_places_stay_empty_when_upscaled);
     RUN(test_dlss_between_frame_is_halfway);
     RUN(test_fsr_between_frame_is_halfway);
     RUN(test_no_between_frame_after_a_cut);

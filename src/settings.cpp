@@ -75,6 +75,11 @@ void SettingsLoad(const SettingsHost& host) {
         IniStr(kTable[i].section, kTable[i].key, kTable[i].def, v, sizeof(v));
         g_value[i] = v;
         if (kTable[i].kind == C && ChoiceOf(i) < 0) g_value[i] = kTable[i].def;
+        if (kTable[i].kind == S) {
+            const float n = Number(i);
+            if (n != n) g_value[i] = kTable[i].def;
+            else if (n < kTable[i].min || n > kTable[i].max) g_value[i] = Written(kTable[i], n < kTable[i].min ? kTable[i].min : kTable[i].max);
+        }
         g_saved[i] = g_value[i];
     }
     for (int i = 0; i < kCount; ++i) Apply(i);
@@ -156,7 +161,7 @@ bool SettingsSave() {
     bool any = false;
     for (int i = 0; i < kCount; ++i) {
         if (g_value[i] == g_saved[i]) continue;
-        if (!IniWrite(kTable[i].section, kTable[i].key, g_value[i].c_str())) LOG_ONCE("settings: gothic_d3d12.ini cannot be written");
+        if (!IniWrite(kTable[i].section, kTable[i].key, g_value[i].c_str())) { LOG_ONCE("settings: gothic_d3d12.ini cannot be written"); continue; }   // again on closing
         g_saved[i] = g_value[i];
         any = true;
     }

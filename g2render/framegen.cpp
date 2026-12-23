@@ -155,6 +155,7 @@ void FrameGenInit(const wchar_t* dir) {
 #ifndef G2_NO_NGX
     int ok = 0, driver = 0;
     if (!Installed(dir, L"nvngx_dlssg.dll")) strcpy_s(g_note, "nvngx_dlssg.dll is not installed");
+    else if (!Installed(dir, L"nvngx_dlss.dll")) strcpy_s(g_note, "nvngx_dlss.dll is not installed");
     else if (!NgxParameters()) strcpy_s(g_note, "needs a GeForce RTX card");
     else {
         NVSDK_NGX_Parameter_GetI(NgxParameters(), NVSDK_NGX_Parameter_FrameGeneration_Available, &ok);
