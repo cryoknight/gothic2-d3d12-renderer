@@ -9,7 +9,7 @@ python "%HERE%pack.py" --check && ( echo The high-detail models are up to date. 
 set "BLENDER="
 for /f "delims=" %%b in ('where blender 2^>nul') do if not defined BLENDER set "BLENDER=%%b"
 for /d %%d in ("%ProgramFiles%\Blender Foundation\Blender *") do if exist "%%d\blender.exe" set "BLENDER=%%d\blender.exe"
-if not defined BLENDER ( echo Blender was not found. Install it from blender.org, then run this again. & goto bad )
+if not defined BLENDER ( echo Blender was not found: no detailed models. Install it from blender.org, then run this again. & goto textures )
 if not exist "%TMPTEX%" mkdir "%TMPTEX%"
 echo Rendering textures...
 "%BLENDER%" -b --factory-startup -P "%HERE%textures.py" -- "%TMPTEX%" >"%TMPTEX%\blender.log" 2>&1

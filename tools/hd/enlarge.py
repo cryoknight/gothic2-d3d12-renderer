@@ -148,15 +148,21 @@ def done_mark(name): return hashlib.sha1(MAKE.encode() + mrm.read(name + '-C.TEX
 def is_done(name, out):
     """its own mark stands in the unused words of the record"""
     try:
-        with open(os.path.join(out, 'textures', name + '.g2t'), 'rb') as f: b = f.read(44)
-        return b[36:44] == done_mark(name)
+        for n in (name, name + '#R'):
+            p = os.path.join(out, 'textures', n + '.g2t')
+            if n != name and not os.path.exists(p): return True
+            with open(p, 'rb') as f: b = f.read()
+            if b[36:44] != done_mark(name) or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
+        return True
     except OSError: return False
 
 def store(folder, name, out):
     mark = done_mark(name)
     for n, sub, fmt in ((name + '#R', 'r', BC5), (name, 'c', BC7)):   # the picture last: it says that both are there
         p = os.path.join(folder, sub, 'out', n + '.dds')
-        if not os.path.exists(p): continue
+        if not os.path.exists(p):
+            if sub == 'r' and os.path.exists(os.path.join(out, 'textures', n + '.g2t')): os.remove(os.path.join(out, 'textures', n + '.g2t'))   # it had none of its own any more
+            continue
         w, h, l, b = undds(p)
         write(os.path.join(out, 'textures', n + '.g2t'), packed(TEXTURE, struct.pack('<6I', 0, w, h, l, fmt, len(b)) + mark + name64(n) + b))
 
@@ -182,22 +188,28 @@ def batch(ex, names, sizes, out, work):
     run(esrgan, '-i', os.path.join(d, 'in'), '-o', os.path.join(d, 'big'), '-n', 'realesrgan-x4plus', '-s', '4', '-m', os.path.join(os.path.dirname(esrgan), 'models'))
     convert(texconv, 'R8G8B8A8_UNORM_SRGB', os.path.join(d, 'big'), os.path.join(d, 'dds'), '*.png')
     # _SRGB: the values as they stand in the picture; without it they are made linear, and darker
+    there = [n for n in names if all(os.path.exists(os.path.join(d, 'dds', p[:-4] + '.dds')) for p in os.listdir(os.path.join(d, 'in')) if p[:-4] in (n, n + '#A'))]
+    lost = [n for n in names if n not in there]             # one bad picture must not keep the rest from being made
+    if not there: sys.exit('no picture came out of the enlarger')
+    names = there
     bright = list(ex.map(finish, names, [os.path.join(d, 'dds')] * len(names), [sizes[n][2] for n in names]))
     if np.median(bright) < .6: sys.exit('the enlarged pictures are too dark (%.2f of the originals): another version of texconv?' % np.median(bright))
     convert(texconv, 'BC7_UNORM', os.path.join(d, 'dds', 'c'), os.path.join(d, 'dds', 'c', 'out'), '*.dds')
     convert(texconv, 'BC5_UNORM', os.path.join(d, 'dds', 'r'), os.path.join(d, 'dds', 'r', 'out'), '*.dds')
     for n in names: store(os.path.join(d, 'dds'), n, out)
     shutil.rmtree(d)                                        # made above
+    return lost
 
 def make(names, sizes, out, work, say=print):
     os.makedirs(work, exist_ok=True)
     for d in glob.glob(os.path.join(glob.escape(work), 'tmp*')): shutil.rmtree(d, ignore_errors=True)   # of a run that was stopped
-    left, t0 = [n for n in names if not is_done(n, out)], time.time()
+    left, lost, t0 = [n for n in names if not is_done(n, out)], [], time.time()
     say('%d textures, %d to do' % (len(names), len(left)))
     with concurrent.futures.ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 2) - 2))) as ex:
         for i in range(0, len(left), 48):
-            batch(ex, left[i:i + 48], sizes, out, work)
+            lost += batch(ex, left[i:i + 48], sizes, out, work)
             say('%d of %d, %.0f s' % (min(i + 48, len(left)), len(left), time.time() - t0))
+    if lost: say('not enlarged, they stay as the game has them: ' + ', '.join(lost))
     return len(left)
 
 def selftest():
@@ -213,7 +225,22 @@ def selftest():
     check(n[64, 84, 0] > 140 and n[64, 44, 0] < 116 and n[84, 64, 1] > 140 and n[44, 64, 1] < 116, 'a dome does not point outwards')
     check((slopes_chain(relief(np.full((64, 64, 3), 90.0), .3))[0][..., :2] == 128).all(), 'a plain colour has bumps')
     with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, 'textures'))
+        with open(os.path.join(d, 'textures', names[3] + '#R.g2t'), 'wb') as f: f.write(b'old')
         check(make(names, sizes, d, os.path.join(d, 'work'), lambda *_: 0) == 4, 'not all made')
+        with open(os.path.join(d, 'textures', names[2] + '.g2t'), 'r+b') as f: f.seek(5000); f.write(b'broken')
+        check(not is_done(names[2], d) and is_done(names[0], d), 'a damaged file is not noticed')
+        global run
+        real = run
+        def without(*a):                                    # the enlarger leaves one out
+            real(*a)
+            if 'realesrgan' in a[0]: os.remove(os.path.join(a[4], names[2] + '.png'))
+        run = without
+        said = []
+        try: make(names[1:3], {**sizes}, os.path.join(d, 'other'), os.path.join(d, 'work'), said.append)
+        finally: run = real
+        check(names[2] in said[-1] and is_done(names[1], os.path.join(d, 'other')) and not is_done(names[2], os.path.join(d, 'other')), 'one picture missing: %s' % said[-1])
+        check(make(names, sizes, d, os.path.join(d, 'work'), lambda *_: 0) == 1, 'the damaged one is not made again')
         t0 = os.stat(os.path.join(d, 'textures', names[0] + '.g2t')).st_mtime_ns
         check(make(names, sizes, d, os.path.join(d, 'work'), lambda *_: 0) == 0 and os.stat(os.path.join(d, 'textures', names[0] + '.g2t')).st_mtime_ns == t0, 'made twice')
         for n in names:

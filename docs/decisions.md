@@ -188,3 +188,24 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 
 - Minor (deferred): with the switch off, the tree triangles stay in memory for the level (about 15 MB in Khorinis) once a pack is there; the tests leave small `g2hd_test_*` folders in %TEMP%; an unmatched fir among broad-leaved trees keeps its old trunk beside the new one; Steam or Store installs of Blender are not found
 - Not looked at in the game: the Valley of Mines
+
+## High-Detail Models: textures (Phase 4C)
+
+### Rulings
+
+- no roughness map, though the design names one - the game's textures hold no such information and a guessed one would shine wrongly - cost: wet or metal surfaces do not glint more than before.
+- relief at half the size of the enlarged picture, BC5 - saves 0.6 GB video memory/disk per 3 GB, bumps are broader than the grain anyway - cost: slightly softer bumps very close.
+- pictures with holes (leaves, grass) get no relief - their light comes from both sides - cost: flat leaves as before.
+- the original's differences are put back at full sharpness (not blurred) - the upscaler smooths grain away - cost: a little of the original's compression noise stays.
+- past the memory limit the pictures unseen for 300 frames go first, and new ones stay original when none is - instead of 'the farthest' from the design; simpler, and nothing in view changes - cost: on small cards some near surfaces may stay original
+- the relief's direction goes into a target of its own and is applied when light and textures are put together, estimated from sun, moon, lamps and probes against the smoothed light - bumps in the traced light would be smoothed away or add noise - cost: where a shadow edge crosses a bump the estimate is off a little.
+- see-through and fading objects lit by rays take no relief - rare, and drawn after the picture is lit - cost: a fading barrel is flat for that moment.
+- lamps and sun rays do not see the bumps themselves (no tiny shadows, no bounced light from them) though the design says rays react - cost: none visible at this scale.
+- brightness guard on a batch's median, not on each picture - one odd texture (a net of holes) must not stop the run - cost: a single badly enlarged picture is only corrected, not reported.
+- The scattered grass keeps the game's own textures: enlarged, lawns looked like a flat carpet - cost: single blades close by stay blurry
+- Relief 1.8 times as strong as made - by eye - cost: may be too much on some texture
+- When memory is short a texture 1.5 times as far away plus 10 m gives way to a nearer one - cost: none seen
+
+### Known flaws, not fixed
+
+- Minor (deferred): a damaged relief is left out without a line in the log

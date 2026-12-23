@@ -1216,7 +1216,7 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {
-            const HdTexDraw td = DrawTex(sb.texId, 0);
+            const HdTexDraw td = {SlotOf(sb.texId), 0};   // the game's own: the enlarged one keeps its share of holes far away, and lawns turned into a carpet
             const UINT tex = td.slot;
             if (sb.texId && !tex) continue;            // its texture has not arrived: no white grass
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
