@@ -1,0 +1,172 @@
+# Decisions and known limits, by stage
+
+Collected from the working notes of each stage. A ruling is a decision taken where plan and design left something open, with what it costs if it was wrong. "Minor (deferred)" is a known flaw that was not fixed.
+
+## Vegetation, grass, previews, glass (1E)
+
+### Rulings
+
+- Task 1: Ruling (a): identity-draw vertices are camera space; vertex count vs ProgMesh not checked - g2render draws the vob's own ProgMesh with the vob trafo plus GPU wind, so the CPU-deformed vertices are never used - cost if wrong: none for drawing; draw-drop must still match by surface.
+- Task 1: Ruling (b): engine sway not measured; strengths 0.001..0.5 span 500x, so sway uses sqrt(strength) with kWindAmp = 100 cm (0.001 -> 3 cm, 0.01 -> 10 cm, 0.5 -> 71 cm), and [Wind] Amplitude in the ini scales it - cost if wrong: plants sway more or less than the game's; tunable without a rebuild.
+- Task 1: Ruling (c): current head positions = morphMesh+0x38 ProgMesh posList, 152-187 per head, change only while talking; copy every frame (cheap) - cost if wrong: a frozen mouth.
+- Task 1: Ruling (d): material read failed, so the face texture comes from the surface the game binds for the head draw, cached per model the first frame; the head stays with the game until that is known - cost if wrong: one frame of game-drawn head per new NPC.
+- Task 1: Ruling (e): previews are 70 px cells and a 163 px selected item at 1080p; the plan's 128 px cell would leave the selected item with the game, so cells are 192 px, 10 per row, 100 cells in the 2048 atlas; a preview = non-world-pass draw whose viewport is smaller than the back buffer - cost if wrong: previews >192 px (4K) stay with the game.
+- Task 1: Ruling (f): rigid mob models (chests, doors, beds, benches, stoves, anvils...) and sheep parts are still drawn by the game; outside 1E's plan, added to Task 3 as node meshes of non-skinned models - cost if wrong: those stay game-drawn until handled.
+- Task 2: Ruling: face texture via zCMorphMesh texAniState +0x40 (reference header) with UpdateTexList, then GetAniTexture as for bodies - supersedes ruling (d)'s surface capture - cost if wrong: a head shows the prototype face; it fails safe to the stream when the call faults.
+- Task 2: Ruling: head mesh id = the morph's +0x38 ProgMesh; per-frame positions are expanded per sent vertex (BuildMeshVerts order) since g2render indexes morph positions by vertex id; a head not yet sent does not hold back the body - cost if wrong: a head drawn by the game on a g2render body for a few frames.
+- Task 2: Ruling: head positions read after the original Render (the engine morphs inside Render), not in RecordModel - cost if wrong: none; a model without positions this frame keeps its head with the game.
+- Task 3: Ruling: no MeshRecord minY/maxY - g2render computes each mesh's height range from its vertices at load (Task 4), so the mesh record layout is unchanged - cost if wrong: none (same data, one pass over vertices at load).
+- Task 3: Ruling: a wind vob's world comes from zCVob +0x3C and is rejected unless its bottom row is (0,0,0,1); wind = strength only for mode != 0 and 0 < strength < 100 - cost if wrong: such a plant stays with the game.
+- Task 3: Ruling: [Vegetation] Source defaults to stream until Task 8 acceptance (as 1D did) - cost if wrong: none.
+- Task 3: Ruling: rigid mob models (ruling f) need the reason first: Probe1E now logs why each model stays with the game; the fix becomes Task 3b after the next session - cost if wrong: mobs stay game-drawn a little longer.
+- Task 4: Ruling: the sent wind is sqrt(engine strength) * [Wind] Amplitude (hook side), the shader uses it linearly; test_wind_top_bounded allows 2% over kWindAmp*wind for the vertical drop (1.1%) - cost if wrong: none for the bound; amplitude tunable.
+- Task 4: Ruling: the bend is added in world space after the world matrix (height from object space), the normal tilted in world space; time = g2render's own clock wrapped at 10000 s, per instance in a new float4 after the lights (vobs.hlsl only; models.hlsl layout unchanged) - cost if wrong: a one-frame jump in sway every 2.8 hours.
+- Task 3b: Ruling: no mob fix task - wind session (docs/logs/phase1e-wind-session.log) shows game-kept model draws ~1.2/frame in town (4185-4535 per 3600 frames vs 196384 left to g2render); each mob's 'meshes not all sent' reason and kept-draw line is logged once (deduped) on its first frame before its async mesh send lands, so rigid mobs (benches, beds, chests, doors) are already drawn by g2render via the 1D rigid-node path - cost if wrong: some furniture stays game-drawn until 1G, no visual difference
+- Task 5: Ruling: kG2MaxPreviews 100 (not 256) with 192 px cells, 10 per row in the 2048 atlas - matches Task 1 ruling (e); 100 > 41 seen - cost if wrong: a screen with >100 items keeps the rest on the stream
+- Task 5: Ruling: preview lights are in item-camera space and objToView stands in for world (viewProj = proj) - one vob shader serves both - cost if wrong: Task 6 must send lights in that space
+- Task 5: Ruling: preview atlas is optional on both sides (open/create failure logs and leaves items to the stream) - cost: none
+- Task 5: Ruling: 'vobs: swaying plants per frame' log added without a test (diagnostic only; user could not recall seeing sway)
+- Task 6: Ruling: one PreviewFrameNote returning Stream/Quad/Drop replaces the brief's Note+Replace pair - same decision, one call per draw - cost: none
+- Task 6: Ruling: the quad itself (rd::BlitPremultiplied) is not unit-tested; the Note/Commit/Cover logic is (test_rd) - GPU blend path checked in game - cost if wrong: items look wrong, Source=stream restores
+- Task 6: Ruling: no 'g2render-preview' snapshot label - snapshot frames are forced stream frames, so no preview is ever replaced in one - cost: none
+- Task 6: Ruling: previews need the atlas: the d3d7 path skips previews when rd::WorldPreview() is null so no item is half-dropped - cost: none
+- Task 6: Ruling: objToView = the draw's WORLD (engine folds the camera in, lights already camera space) - matches vob_frame's finding
+- Task 6: Ruling: preview key is (vob, visual, viewport x, y) - user found selected items invisible (same vob drawn again at 163 px was dropped as a submesh) - test_preview_same_item_in_two_viewports RED->GREEN
+- Task 3c (user 2026-12-21: 'make sure g2render draws EVERYTHING'): Ruling: 1E also takes over (a) vobs of the late poly flush, (b) extra morph meshes (skull staff), (c) a census log of every 3D draw the game still makes by reason; sky/particles/water stay in 1G/1H/1F - cost: 1E grows
+- Task 3c: (b) done: extra morph meshes - test_ensure_collects_extra_morphs, test_extra_morph_positions_reach_the_instance, test_extra_morph_drawn_with_its_positions RED->GREEN; Ruling: up to 3 extra per model, the rest stay with the stream - cost: a 5th animated part would stay game-drawn
+- Session 2026-12-21 19:28: no stall (g2render GPU avg 1.5 ms, 280 MB VRAM); skull staff shards; unmarked trees still. Ruling: morph positions (head and extras) are used only while the mesh builds to the same vertex/index/part counts as sent, else that part is left to the game and logged once - cost: a morph whose layout changes stays game-drawn. Ruling: vegetation with no level wind gets a default by visual name (trees/firs 0.05, bushes/ferns/plants/grass 0.02 engine strength; stumps/trunks/logs/roots/dead none) - user wants all trees to sway; cost: a non-plant name match sways.
+- Alt-tab crash 2026-12-22: Ruling: the event loop's GetForegroundWindow (ret 0x50553B) is told the game is in front, d3d12 mode only - it ended the mode flip/rebuild loop at its source - cost if wrong: the game's background handling (sound mute, minimise) no longer runs on alt-tab. Suite green. In-game check pending.
+- Trees (user 2026-12-22, all weapons confirmed good): Finding: the still trees are level-mesh polygons (NW_NATURE_TREE_04 / BARK_04 ...), not vobs. Ruling: WorldVertex.lmIndex (unused by g2render) became the tree index; WorldTree table in the blob; IPC version 9; engine strength 0.3 for trees, 0.02 without a trunk or under 3 m; bark without leaves still - cost if wrong: a wooden beam near leaves could sway. Checked on the real dump: 1158 trees, 39 of 754140 shared vertices torn. RED (grouping and shader off) -> GREEN.
+- Task 7: Ruling: ground names containing DECAL, SPITZEN or TRANS, and textures with alpha, never grow grass; lightmapped (indoor) ground neither - they are strips, blades or floors - cost: a few bare transition strips.
+- Task 7: Ruling: grass wind is 0.1 (10 cm at the tip), not the plan's 0.5 - blades are only 38 cm high - cost: grass may look too calm.
+- Task 7: Ruling: tests and code were written together, so only the draw test was seen failing (texture sent before the world load, a test fault) - cost: weaker proof for the other clutter tests.
+- Task 7: Ruling: grass radius default 120 m with distance thinning (user: farther, no visible fade-in); Grass Distance slider recorded for the Phase 2 settings screen - cost: far meadows are sparser than near ones.
+- User 2026-12-22: "test it yourself ... keep going until everything is completed. I will do a pass at the end"; "visually test all the updates yourself and judge it as a professional game designer and 3d artist". Ruling: no per-stage user sessions; an in-process debug test mode loads a save and takes snapshots, no keystrokes sent; merges and pushes still asked for - cost: the game window appears while I test.
+- Task 8: Ruling: fading objects are drawn with a depth prepass, then blended - no inner faces show through - cost if wrong: a fade looks slightly different from the original.
+- Task 8: Ruling: glass on held items and in inventory previews stays with the game for now - rare - cost if wrong: that glass misses g2render's lighting.
+- Task 8: Ruling: reflections use the fog/sky colour instead of the game's reflection texture - cost if wrong: shiny items look different from the original.
+- Task 8: Ruling: leaf cards (alpha-tested parts) are lit on the side seen - fixes black foliage - cost if wrong: foliage slightly brighter than the original.
+- Task 8: Finding: that fix first froze the game: the engine holds its texture flag 0x9FC9F8 during Flip, so a load from inside Flip waits for itself. Ruling: load one per frame at the start of zCBspTree::Render - cost: up to 2.4 ms on a frame in the first seconds after a load. Never call engine texture code from Present.
+- Task 8: Ruling: lightmapped (indoor) surfaces fog to 0.3 x the fog colour, at any distance - far doorways glowed like the sky - cost if wrong: long caves look darker far away.
+- Task 8: Ruling: grass colour cooler, with 18 m patches - the monastery lawn was uniformly yellow - cost: none.
+- Final: Ruling: finding 6 (STREET matches TREE) fixed in the same pass although Minor - one line, a swaying street lamp would look absurd - cost if wrong: none.
+- Final: fixed 4 faint objects cut holes in water - test_nearly_gone_vob_leaves_depth_alone RED->GREEN. Ruling: depth is written only up to 50% transparency - cost if wrong: effects behind a half-faded tree show through it.
+- Final: Ruling: declined - engine offsets, looks, alt-tab: checked by disassembly, by pictures, and by the user's 2026-12-22 session - cost if wrong: found in the user's final pass.
+
+### Known flaws, not fixed
+
+- none
+
+## Particles, fire, lamp light (1H)
+
+### Rulings
+
+- Ruling: effects are caught at the Direct3D layer, one frame late — covers every effect class with the game's exact look — a fast effect trails by one frame
+- Ruling: a draw is dropped only if caught, composited and its texture was sent — no gaps or doubles — first frames of an effect come from the game
+- Ruling: only true billboards get the soft edge — flat decals would vanish — some effects keep hard edges
+- Ruling: the level pass hides backs of polygons as the game does — waterfalls are modelled twice — a polygon only visible from behind disappears, as in the original
+- Ruling: the game's two-texture passes on solid level polygons are dropped — they covered g2render's effects — detail/shine missing on those
+- Ruling: sunless materials keep constant light — stained glass went dark at night — none known
+- Ruling: engine lights light the level per pixel without shadows until Phase 3 — night town looked dead — light leaks through walls
+- Ruling: vob bookkeeping hooks are installed even with [Debug] EngineProbe=0 — the light list needs them — a small cost per level load
+- Ruling: glow factor 2.0, judged by eye — 0.25 was invisible — may be too strong on large spells
+- Final: Ruling: without a sky the game draws its effects - g2render's picture has holes there - under water effects keep the old look until 1F
+- Final: Ruling: switched-off lights (Light_Info bit 0x20) not treated - every one of 3404 lights has it set - a triggered light might keep shining
+
+### Known flaws, not fixed
+
+- Final: minor (deferred): one-frame gap at the effect limit; a texture g2render refuses makes its effect invisible; NaN y in the light grid; EffectDraw read several times from shared memory; sent-texture set rebuilt every frame
+
+## Water (1F)
+
+### Rulings
+
+- Ruling: tonemap applies to g2render-drawn parts only until 1D/1G/1H (plan header) - cost: slight contrast difference vs game-drawn characters/sky meanwhile
+- Task 1: Ruling: underwater detection by our own test (camera below the extracted water surface under it), no engine call (GetUnderwaterFX / FindFloorWaterCeiling) - fewer engine calls, works the same for modern fog - cost: a water body the extraction misses would not trigger the underwater view
+- Task 1: Ruling: stream water draws identified in Task 7 by the water materials' texture pointers (texture ids are zCTexture*) - cost: a water texture also used on a non-water surface would drop that surface too
+- Task 1: Ruling: (a) water = matGroup 5 (4 materials in Khorinis), all alpha 2 - cost: a water material in another world with a different group would stay on the stream
+- Task 1: Ruling: (b) no texture flow on any water; sea waves sized from the material (amp 30, grid 500); river kind unused - cost: none until a world has flowing water
+- Task 1: Ruling: waterfalls (OWODWFALL_*, group 0) stay on the stream in 1F and move with 1H effects - cost: waterfalls keep the old look until then
+- Task 1: Ruling: water body kind: sea = wave mode != 0 or extent > 100 m; pond < 20 m; else lake - cost: a large swamp lake could be classed as sea (bigger waves)
+- Task 2: Ruling: water region lives inside the world blob under WorldHeader (not a separate WaterHeader) - one worldSeq covers both, so stale water can never pair with a new world - cost: none; WorldHeader grows to 120 bytes (IPC v3)
+- Task 2: Ruling: bodies = polygons of one material sharing a vertex position (1 cm grid) - cost: two lakes touching at one vertex merge into one body
+- Paused after Task 3 (user 2026-12-16: 'follow the rest of the plan first, then do water once all that is done'): stage order 1D characters, 1E vegetation, then resume this plan at Task 4. Ruling: phase1d branches off phase1f HEAD so it carries the HDR foundation - cost: 1D merges carry Tasks 1-3 of this plan with them
+- Task 1: Ruling (revised 2026-12-16, user: 'there are some small rivers in the game'): the probe saw the whole world's water at load and none has texture flow, so rivers share the lake/swamp materials - on resume, Task 4 classifies river bodies by shape (length/width > 4 or surface height range > 1 m) and takes flow along the long axis downhill - cost: a long narrow lake would get a gentle current
+- Resumed 2026-12-23 on branch phase1f-water off master (after 1H). Ruling: one water module instead of water/spray/post files; whole-frame fallback stays the game's picture (as sky and effects), not the last image - a missed frame shows the game's water once; waves tested through rendered pixels, no CPU twins
+- Ruling: water back faces culled as the level's - the level has undersides of its own - water without an underside is invisible from below
+- Ruling: ripples from a noise texture, not sines - sines showed a lattice - the pattern repeats every 64 bumps
+- Ruling: spray only on shores steeper than ~24 degrees - on beaches it looked like smoke - no spray on flat beaches
+- Ruling: water needs [Sky] Source=engine - it mirrors g2render's sky - with the game's sky the water is the game's too
+- Ruling: open air's fog colour is remembered from the last frame that showed any - costs: in a cave of an outdoor level, far objects get a trace of that colour
+
+### Known flaws, not fixed
+
+- Final: minor (deferred): 5 water jumps once an hour; 6 no fallback to the game's water if g2render cannot make its own; 8 shared memory read again after the torn-copy check; 9 atan2(0,0) looking straight down; 10 possible cracks at swell T-junctions; 11 a water setup failure disables g2render; broken-pixel test samples few pixels
+
+## DLSS, FSR, frame generation, settings screen (Phase 2)
+
+### Rulings
+
+- Ruling: SDK files come from the user's Drakan project (DLSS 310.9.16, FidelityFX loader and frame generation) and the FSR upscaler DLL (4.1.1, AMD-signed) from a game installed on this PC; third_party/ is git-ignored - cost if wrong: another PC must fetch the SDKs itself (README)
+- Task 2: Ruling: a short gap in frames is not a history cut (the motion is against the last frame really drawn, a reset would shimmer) - costs: after a hitch up to 8 frames a little smearing
+- Task 2: Ruling: sky, water and other pixels without own solid motion get the camera's motion from one pass over the depth instead of writing it in their own shaders - fewer targets in every pass - cost if wrong: waves and clouds move without being tracked (water carries a reactive value of 0.25)
+- Task 2: Ruling: a character whose previous bone data has already been overwritten (3-frame ring) uses its previous place with the present bones - cost if wrong: one frame of slightly wrong limb motion
+- Task 2: Ruling: the motion picture is only made when an upscaler or frame generation asks for it (WantMotion) - cost: none visible
+- Task 3: Ruling: the edge test measures a camera turn, not a flat shape sliding over an endless void (DLSS lets go of the latter; motion and jitter shown right by the former) - cost if wrong: smearing on some moving objects
+- Task 3: Ruling: default Mode=auto, Quality=native (DLAA, else FSR native): the PC has time to spare, so the picture gains and nothing gets softer - cost: about 1-2 ms of the graphics card per frame on slower PCs
+- Task 3: Ruling: DLSS chooses its own model; L and M looked the same in the town and were worse on the flat test scene - cost: one ini key to change it
+- Task 3: Ruling: drawing tests wait up to 1 s for the fake g2render, only the lateness tests keep 20 ms (one run failed because the graphics card was busy) - cost: none in the game
+- Task 4: Ruling: ddraw.dll presents both pictures itself from a thread of its own (no DLSS-G/FFX swap chain) - keeps the 32-bit side free of the libraries - cost if wrong: a presenting stall delays the next frame (bounded 5 s)
+- Task 4: Ruling: frame generation off by default, needs the player's choice - this PC reaches the refresh rate alone and it adds half a frame of delay - cost: people must find the switch
+- Task 4: Ruling: FSR needs ffxConfigure with NO_SWAPCHAIN_CONTEXT_NOTIFY, else it returns the current picture (measured 355.5 instead of 335.5); the user's Drakan wrapper leaves it out - tell them
+- Task 5: Ruling: the menu art is read from the player's own archives when F10 is first pressed - no engine addresses, nothing of the game in the repo - cost: other archive layouts (mods with ZIP) give no screen, the ini still works
+- Task 5: Ruling: the game is not paused while the screen is open, so that changes show in the living scene - cost: an enemy can hit the player meanwhile
+- Task 5: Ruling: changes are written one second after the last one and on closing
+
+### Known flaws, not fixed
+
+- Final: minor (deferred): depth for the game's own 3D draws carries the jitter
+
+## Ray-traced light (Phase 3)
+
+### Rulings
+
+- Task 1: Ruling: one bottom level for the whole level instead of 100 m cells - nothing of it streams or moves, one structure traces faster - cost if wrong: one long build (some 10 ms) after a load
+- Task 1: Ruling: characters rebuilt each frame (fast build) instead of refitted; rigid parts are instances of their mesh - simpler, no drift when armour changes - cost if wrong: some graphics card time
+- Task 1: Ruling: fixed on master and pushed, found on the way: black picture after a change of the upscaling quality (787732f) - Phase 2's tours never changed it while playing
+- Task 2: Ruling: the ray scene is built before the solid passes, not after - a failed build can then still be drawn with the present light - cost if wrong: none seen
+- Task 2: Ruling: "picture without ray tracing unchanged" is proven by identical compiled shaders (the new ones are variants of the same files) plus the existing pixel tests - cost if wrong: a changed picture with Enable=0
+- Task 3: Ruling: light is summed in linear terms and encoded once (power 1/2.2) when multiplied with the texture; the scene stays in the present colour space so sky, water, fog and effects are untouched - cost if wrong: brightness balance to retune
+- Task 3: Ruling: a lamp's own fixture must not shade it, so objects within 35 cm of a light do not block it; the level does up to 2 cm, or wall torches would shine through their wall - cost if wrong: lamps built into the level mesh are dark
+- Task 3: Ruling: a flame is a level object whose particle effect has a texture named FIRE, FLAME, TORCH or CANDLE; without a light within 2 m it gets a warm one of 5 m range - measured: every flame seen in the town, monastery and start area has the game's own light about 60 cm away - cost if wrong: an odd effect glows warm
+- Task 3: Ruling: objects within 100 m that the engine did not draw go to g2render for the rays only (VOB_RAYS_ONLY); characters stay known without a time limit within 30 m until the engine removes them - cost if wrong: a shadow of something invisible
+- Task 3: Ruling: the game's round blob shadows (effects that only darken) are left out with ray-traced light - cost if wrong: blood and other dark marks laid the same way vanish too
+- Task 4: Ruling: probes stand at 0.37/0.43/0.31 of a cell, a place no probe sees counts as unknown (dark) instead of taking the nearest ones' light, and nothing is assumed before the far grid exists - no daylight in caves - cost if wrong: a nook too dark
+- Task 4: Ruling: hits use the texture's 1.8th power, at most 0.85, as their own colour - cost if wrong: rooms a little too bright or dull
+- Task 4: Ruling: the corner of a room with walls of no thickness may keep 2 % daylight (test limit 0.03 there) - real walls have rock or another wall behind them - cost if wrong: faint light in thin huts' corners
+- Task 4: Ruling: g2render comes back from a pause once it answers within its deadline, even if the game drew more frames meanwhile - cost if wrong: a short stutter on return
+- Task 5: Ruling: a pixel on a shadow's edge may waver by 3 % (all others 1 %) - cost if wrong: a faint shimmer along edges
+- Task 5: Ruling: history is not fed from the space filter (plain temporal mean of 32 frames, clamped to what the neighbours show) - cost if wrong: a little more noise just after a surface comes into view
+- Task 5: Ruling: lamps and points on them are chosen by an even sequence, two picks half the choice apart, instead of pure chance - cost if wrong: patterns in soft shadows
+- Task 6: Ruling: only effects blended by their alpha take the room's light, additive ones shine by themselves - cost if wrong: a blended flame or spell gets darker (not under a fifth)
+- Task 6: Ruling: effects are lit per vertex, glass and water per pixel, with one hard shadow ray each, since nothing smooths them afterwards - cost if wrong: hard shadow edges on water and glass
+- Task 6: Ruling: low quality mirrors only what the screen shows; reflected places take lamps without shadows - cost if wrong: a mirrored room a little too bright
+- Task 6: Ruling: default quality is medium; the IPC version stays 22 since the packet layout is unchanged - cost if wrong: none seen
+- Task 6: Ruling: under water the sky state keeps its directions with on = 0, so daylight goes on but no sky is drawn - cost if wrong: none seen; without it the land went dark while diving
+- Task 6: Ruling: the least light anywhere is 0.022 (was 0.010) and night sky and moon are about half as bright again - the temple and the monastery at night were too dark to play; the glass test's limit moved from 40 to 50 with it (measured 46) - cost if wrong: caves less black than one may like
+- Task 7: Ruling: lamps are 2.4 times the game's own strength in linear light and carry a little further, still 0 at their range - the tavern was dull next to the original, which adds lamps in display values - cost if wrong: rooms with many lamps too bright
+- Final: Ruling: blob shadows and blood marks left out with rays - real shadows replace the first - cost: blood marks missing on the ground
+- Final: Ruling: one hard shadow ray on water and glass - cost: sharp shadow edges there
+- Final: Ruling: brightness values stay as judged by eye - cost: may be too dark or bright for the player's taste
+- Final: Ruling: one structure for the level, characters rebuilt each frame - cost: more work per frame in crowds
+- Final: Ruling: lamps built into the level mesh stay dark - cost: a lamp without a flame or light gives none
+- Final: Ruling: light settles 2-3 s after a load - cost: visible brightening indoors
+- Final: Ruling: a structure failure turns rays off until restart - cost: baked light until then
+- Final: Ruling: characters out of view beyond 30 m cast no shadow, known ones near the camera are kept - cost: a missing or stale shadow
+- Final: Ruling: 8192 instances, objects out of view leave the ray scene at 100 m - cost: long shadows of far objects may vanish
+- Final: Ruling: directions and rain are carried under water also with Enable=0; fading objects trace in the depth pass too - cost: a little time
+- Final: Ruling: cost of fights and spells not measured - cost: may be slow there
+
+### Known flaws, not fixed
+
+- Final: minor (deferred): Enable=0 still allocates ray targets; character shadows switch at 50 m, fading objects at 0.5; light grid list may overflow; small steps from LampsOn threshold; replaced structures kept until the next level, unlimited log lines when memory runs out; no test for switching Enable/quality while running
