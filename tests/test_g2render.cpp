@@ -3423,7 +3423,7 @@ static void RoundTri(RoundM& m, const float a[3], const float b[3], const float 
     const float u[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]}, w[3] = {c[0]-a[0], c[1]-a[1], c[2]-a[2]};
     float n[3] = {u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]};
     const float l = sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
-    for (const float* p : {a, b, c}) { MeshVertex x = {}; memcpy(x.pos, p, 12); for (int k = 0; k < 3; ++k) x.nrm[k] = n[k] / l; m.i.push_back((uint32_t)m.v.size()); m.v.push_back(x); }
+    for (const float* p : {a, b, c}) { MeshVertex x = {}; x.uv[0] = x.uv[1] = 0.5f; memcpy(x.pos, p, 12); for (int k = 0; k < 3; ++k) x.nrm[k] = n[k] / l; m.i.push_back((uint32_t)m.v.size()); m.v.push_back(x); }
 }
 static RoundM Barrel(int sides, float r, float h, bool smooth) {   // closed at both ends
     RoundM m;
@@ -3498,20 +3498,21 @@ static void test_a_string_does_not_swell() {   // four sides, 1 cm thick, 60 lon
     const RoundM b = Barrel(8, 30, 80, true);   // a barrel's staves are not thin
     CHECK(!g2r::SoftEdges(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), {}).empty());
 }
-static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, bool skinned) {
+static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, int kind, uint32_t secondTex = 0, uint32_t secondAt = 0) {
     const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
     std::vector<uint8_t> pay;
     for (const MeshVertex& v : m.v) {
-        if (!skinned) { Add(pay, v); continue; }
+        if (kind != 1) { Add(pay, v); continue; }
         SkinVertex s = {};
         memcpy(s.local[0], v.pos, 12); memcpy(s.localNrm[0], v.nrm, 12);
         s.weight[0] = 1; s.uv[0] = v.uv[0]; s.uv[1] = v.uv[1];
         Add(pay, s);
     }
     for (uint32_t i : m.i) Add(pay, i);
-    const MeshSub sub = {0, WORLD_OPAQUE, 0, ni, 1.0f};
+    const MeshSub sub = {0, WORLD_OPAQUE, 0, secondTex ? secondAt : ni, 1.0f}, sub2 = {secondTex, WORLD_OPAQUE, secondAt, ni - secondAt, 1.0f};
     Add(pay, sub);
-    MeshRecord r = {id, seq, n, ni, 1, (uint32_t)pay.size(), skinned ? (uint32_t)MESH_SKINNED : (uint32_t)MESH_STATIC, 0};
+    if (secondTex) Add(pay, sub2);
+    MeshRecord r = {id, seq, n, ni, secondTex ? 2u : 1u, (uint32_t)pay.size(), (uint32_t)(kind == 1 ? MESH_SKINNED : kind == 3 ? MESH_MORPH_BASE : MESH_STATIC), 0};
     std::vector<uint8_t> ring(sizeof(TexRingHeader) + pay.size() + 4096);
     G2TexRingInit(ring.data(), ring.size());
     memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
@@ -3522,53 +3523,95 @@ static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, bool skinned) {
 struct RoundScene {                      // something standing before a far wall; how many pixels of the middle row, and of all, it covers
     double clock = 12000;
     int all = 0, holes = 0;
-    bool skinned;
-    explicit RoundScene(const RoundM& m, bool skin) : skinned(skin) {
+    int kind;                            // 0 object, 1 skin, 2 a part on a bone, 3 head
+    RoundScene(const RoundM& m, int k) : kind(k) {
         static const Targets own = MakeTargets(650, 64, 64);
         CHECK(g2r::OpenTargets(GetCurrentProcessId(), 650, 64, 64));
         auto w = MakeWorld(6500, 99, 0xFF0000FF, 0);
         CHECK(g2r::LoadWorld(w.data(), w.size()));
-        PutRound(0x8501, 6500, m, skin);
+        PutRound(0x8501, 6500, m, kind);
     }
     ~RoundScene() { g2r::SetClock(-1); g2r::WaitIdle(); }
     void Draw(bool on, double step) {
         g2r::SetClock(clock += step);
-        FramePacket p = VobPacket(6500, skinned ? 0 : 1);
+        FramePacket p = VobPacket(6500, kind ? 0 : 1);
         p.highDetail = on;
         VobInstance in = InstanceAt(0x8501, 62, 0xFFFFFFFF);
         in.world[13] = -40;
         ModelSlotBuf s;
         s.inst()[0] = ModelAt(62);
         s.inst()[0].world[13] = -40;
-        s.inst()[0].skin[0] = 0x8501; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1;
+        s.inst()[0].nodeCount = 1;
+        if (kind == 1) { s.inst()[0].skin[0] = 0x8501; s.inst()[0].skinCount = 1; }
+        if (kind == 2) { s.inst()[0].rigid[0][0] = 0x8501; s.inst()[0].rigidCount = 1; }
+        if (kind == 3) s.inst()[0].morph = 0x8501;
         NodeAt(s.nodes(), 0, 0, 0);
-        if (skinned) p.modelCount = 1;
-        CHECK(g2r::RenderFrame(p, &in, skinned ? s.b.data() : nullptr));
+        if (kind) p.modelCount = 1;
+        CHECK(g2r::RenderFrame(p, &in, kind ? s.b.data() : nullptr));
     }
     int Width(bool on, double step = 1.0 / 60, bool more = false) {   // reading a pixel back takes a while
         Draw(on, step);
-        int row = 0; all = holes = 0;
-        for (int y = more ? 16 : 32; y <= (more ? 48 : 32); y += 8) {
+        int row = 0, inside = 0; all = holes = 0;   // inside: its other side, seen through a crack
+        for (int y = more ? 16 : 32; y <= (more ? 48 : 32); y += 4) {
             int first = -1, last = -1, n = 0;
-            for (int x = 0; x < 64; ++x) { uint32_t c; float d = 1; g2r::ReadBack(x, y, &c, &d); if (ViewZ(d) < 97) { if (first < 0) first = x; last = x; ++n; } }
+            for (int x = 0; x < 64; ++x) { uint32_t c; float d = 1; g2r::ReadBack(x, y, &c, &d); if (ViewZ(d) < 97) { if (first < 0) first = x; last = x; ++n; inside += ViewZ(d) > 70; } }
             all += n; if (n) holes += last - first + 1 - n;
             if (y == 32) row = n;
         }
+        holes += inside;
         return row;
     }
     int Late(bool on) { for (int i = 0; i < 40; ++i) { Draw(on, 0.05); Sleep(3); } return Width(on, 0.05, true); }
 };
 static void test_round_things_drawn_round() {
-    for (bool skin : {false, true}) {
-        RoundScene s(Barrel(6, 30, 80, true), skin);
+    for (int kind = 0; kind < 4; ++kind) {
+        static const char* const names[4] = {"object", "skin", "part on a bone", "head"};
+        RoundScene s(Barrel(6, 30, 80, true), kind);
         const int off = s.Late(false), offAll = s.all;
         int last = off, jump = 0;
         for (int i = 0; i < 40; ++i) { const int w = s.Width(true, 1.0 / 40); jump = (std::max)(jump, abs(w - last)); last = w; }
         const int on = s.Late(true), onAll = s.all, holes = s.holes;
-        printf("  %s: %d pixels wide, %d when round, by %d at once; %d and %d in all, %d holes\n", skin ? "skinned" : "object", off, on, jump, offAll, onAll, holes);
+        printf("  %s: %d pixels wide, %d when round, by %d at once; %d and %d in all, %d holes\n", names[kind], off, on, jump, offAll, onAll, holes);
         CHECK(on >= off + 3 && jump <= 2 && onAll > offAll && holes == 0);
         CHECK(s.Late(false) == off && s.all == offAll);
     }
+}
+static void test_a_lid_with_a_bevel_stays_flat() {   // 100 x 60, a 6 cm bevel of 30 degrees around it, sides of 40
+    for (bool smooth : {false, true}) {
+        RoundM m;
+        const float in = 6, d = 6 * 0.577f;
+        const float t[4][3] = {{in, 40 + d, in}, {in, 40 + d, 60 - in}, {100 - in, 40 + d, 60 - in}, {100 - in, 40 + d, in}},
+                    o[4][3] = {{0, 40, 0}, {0, 40, 60}, {100, 40, 60}, {100, 40, 0}}, u[4][3] = {{0, 0, 0}, {0, 0, 60}, {100, 0, 60}, {100, 0, 0}};
+        RoundTri(m, t[0], t[1], t[2]); RoundTri(m, t[0], t[2], t[3]);
+        for (int k = 0; k < 4; ++k) {
+            const int n = (k + 1) % 4;
+            RoundTri(m, t[k], o[k], o[n]); RoundTri(m, t[k], o[n], t[n]);
+            RoundTri(m, o[k], u[k], u[n]); RoundTri(m, o[k], u[n], o[n]);
+        }
+        if (smooth) for (MeshVertex& v : m.v) if (v.pos[1] > 1) { v.nrm[0] = v.pos[0] < 50 ? -0.3f : 0.3f; v.nrm[1] = 0.9f; v.nrm[2] = v.pos[2] < 30 ? -0.3f : 0.3f; }
+        float most = 0;
+        for (const auto& s : g2r::RoundShape(m.v.data(), (uint32_t)m.v.size(), m.i.data(), (uint32_t)m.i.size(), {}))
+            for (const float* c : s.c) most = (std::max)(most, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+        printf("  moves by %.2f cm at most\n", most);
+        CHECK(most < 0.1f);
+    }
+}
+static void test_no_crack_beside_a_late_cutout() {   // one half of every stave has a texture that comes later and has holes elsewhere
+    RoundM b = Barrel(6, 30, 80, true), m;
+    m.v = b.v;
+    for (int half = 0; half < 2; ++half)
+        for (size_t t = 0; t < b.i.size() / 3; ++t) if ((t % 4 == 1) == (half == 1)) m.i.insert(m.i.end(), b.i.begin() + t * 3, b.i.begin() + t * 3 + 3);
+    RoundScene s(b, false);
+    PutRound(0x8501, 6500, m, false, 0x6501, (uint32_t)(m.i.size() / 4 * 3));
+    s.Late(true);
+    const int before = s.holes;
+    uint32_t px[16 * 16];
+    for (uint32_t& p : px) p = 0xFFFFFFFF;
+    px[0] = 0x00FFFFFF;                   // the barrel's points all have u, v = 0.5: never seen
+    PutRecord(0x6501, 16, 16, G2TEX_BGRA8, px, sizeof(px));
+    s.Late(true);
+    printf("  %d holes before the texture came, %d after\n", before, s.holes);
+    CHECK(before == 0 && s.holes == 0);
 }
 static void test_item_in_the_inventory_drawn_round() {
     RoundScene s(Barrel(6, 30, 80, true), false);
@@ -3600,6 +3643,9 @@ static void test_box_stays_and_a_new_mesh_has_no_old_curves() {
     for (MeshVertex& v : b.v) { v.pos[0] -= 25; v.pos[2] -= 25; }
     PutRound(0x8501, 6500, b, false);     // at the same address
     const int first = s.Width(true, 1.0 / 60, true), firstAll = s.all;
+    PutRound(0x8501, 6500, Barrel(6, 30, 80, true), false);
+    s.Width(true);                        // its curves are being worked out: what comes back is not for the box
+    PutRound(0x8501, 6500, b, false);
     CHECK(s.Late(true) == first && s.all == firstAll && s.Late(false) == first && s.all == firstAll);
 }
 
@@ -3708,6 +3754,8 @@ int main(int argc, char** argv) {
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
     RUN(test_round_things_drawn_round);
+    RUN(test_a_lid_with_a_bevel_stays_flat);
+    RUN(test_no_crack_beside_a_late_cutout);
     RUN(test_item_in_the_inventory_drawn_round);
     RUN(test_box_stays_and_a_new_mesh_has_no_old_curves);
     RUN(test_big_texture_comes_and_goes);

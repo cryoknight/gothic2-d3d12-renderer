@@ -92,7 +92,7 @@ POut PSMain(VOut i) {
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 plain = normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), bump = Bumped(plain, -i.toEye, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(0, t.rgb, plain, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent, bump);
+    return GOut(0, t.rgb, plain, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent, bump, (alphaTest & 0xF8) != 0);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));

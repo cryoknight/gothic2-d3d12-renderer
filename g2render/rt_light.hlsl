@@ -21,7 +21,6 @@ float4 VSScreen(uint id : SV_VertexID) : SV_Position {
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 // rgb is added, what was there (things that shine by themselves) is multiplied with a
-Texture2D<float4> gBump : register(t7, space3);   // gbuffer.hlsli
 // How much of a light arrives: never more than all; where the plain surface faces away from it, little can be said.
 float Arrives(float has, float plain, float bump) { return saturate(has / (max(plain, 0.5 * bump) + 0.03)); }
 // The light a bump takes, from the light its plain surface has (smoothed, with its shadows): as much more or less as lamps,
@@ -49,7 +48,7 @@ float4 PSCompose(float4 pos : SV_Position) : SV_Target0 {
     if (!s.any) discard;
     const float4 bump = gBump[px];
     const float3 b = normalize(bump.xyz * 2 - 1), has = gLight[px].rgb;
-    const float3 light = pow(max((bump.a > 0 ? OnBump(s, has, b) : has) + ambient, 0), 1 / 2.2);
+    const float3 light = pow(max((bump.a > 0.5 ? OnBump(s, has, b) : has) + ambient, 0), 1 / 2.2);
     float3 c = gAlbedo[px].rgb * light;
     if (s.shine > 0) {   // as vobs.hlsl
         const float3 v = -normalize(RayDir(pos.xy));

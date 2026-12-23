@@ -13,7 +13,7 @@ constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
 enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
-    {"HighDetail", "Models", "High-Detail Models", "Detailed trees in place of the simple ones. Needs the files that tools\\hd\\build.bat makes.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
+    {"HighDetail", "Models", "High-Detail Models", "Round things are drawn round. With the files that tools\\hd\\build.bat makes, also detailed trees and sharper textures.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"Upscale", "Mode", "Upscaling", "Draws a smaller picture and makes a sharp large one of it. Also smooths edges.", C, "auto|dlss|fsr|off", "Automatic|DLSS|FSR|Off", 0, 0, 0, nullptr, "auto"},
     {"Upscale", "Quality", "Upscaling Quality", "How large the scene is drawn. Native only smooths edges; the others are faster.", C, "native|quality|balanced|performance|ultra", "Native|Quality|Balanced|Performance|Ultra Performance", 0, 0, 0, nullptr, "native"},
     {"Upscale", "Model", "DLSS Model", "Which of DLSS's models makes the picture.", C, "0|11|12|13", "Automatic|K|L|M", 0, 0, 0, nullptr, "0"},

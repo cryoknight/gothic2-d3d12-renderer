@@ -60,6 +60,7 @@ VOut DSMain(Bend b, float3 u : SV_DomainLocation, const OutputPatch<VOut, 3> v) 
     o.nrm = MIX(nrm);
     o.toEye = MIX(toEye) - d;
     o.viewZ = MIX(viewZ) + dot(d, viewZ.xyz);
-    o.bent = MIX(bent) + length(d);       // rays meet the original: they start this far outside
+    const float n = length(o.nrm);        // rays meet the original: what moved into it starts so much further out; outwards it is clear
+    o.bent = MIX(bent) + (n > 1e-6 ? max(0, -dot(d, o.nrm) / n) : length(d));
     return o;
 }

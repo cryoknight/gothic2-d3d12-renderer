@@ -18,7 +18,7 @@ V3 Unit(V3 a) { const float l = Len(a); return l > 1e-12f ? a * (1 / l) : V3{0, 
 V3 At(const float* p) { return {p[0], p[1], p[2]}; }
 
 constexpr float kSoft = 0.80f, kSoftIfShaded = 0.42f;   // cos 37: always round; cos 65: round when it is also shaded round
-constexpr float kRim = 0.42f, kMost = 0.25f, kThick = 0.3f, kThin = 0.1f;            // how sharply a rim may turn; how far a point may move, of the edge
+constexpr float kRim = 0.42f, kMost = 0.25f, kThick = 0.3f, kThin = 0.1f, kBevel = 3, kStrip = 3;            // how sharply a rim may turn; how far a point may move, of the edge
 
 // Points at the same place are one; what is different there (texture, shading) does not matter to the shape.
 template <size_t N> std::vector<uint32_t> Weld(uint32_t n, const float* first, size_t stride) {
@@ -70,6 +70,20 @@ std::vector<ShapeTri> RoundShape(const MeshVertex* v, uint32_t nv, const uint32_
     std::vector<V3> face(tris);
     for (uint32_t t = 0; t < tris; ++t) face[t] = Unit(Cross(At(v[ix[t * 3 + 1]].pos) - At(v[ix[t * 3]].pos), At(v[ix[t * 3 + 2]].pos) - At(v[ix[t * 3]].pos)));
     auto flatTri = [&](int t) { return t >= 0 && (size_t)t < flat.size() && flat[t]; };
+    // panels: triangles in one plane. A bevel is much narrower than the panel beside it, and that panel is meant to be flat
+    std::vector<int> panel(tris);
+    for (uint32_t t = 0; t < tris; ++t) panel[t] = (int)t;
+    auto panelOf = [&](int t) { while (panel[t] != t) t = panel[t] = panel[panel[t]]; return t; };
+    for (const Edge& e : es.all) if (e.n == 2 && Dot(face[e.f[0]], face[e.f[1]]) > 0.9998f) panel[panelOf(e.f[0])] = panelOf(e.f[1]);
+    std::vector<std::vector<uint32_t>> corners(tris);
+    for (uint32_t i = 0; i < tris * 3; ++i) corners[panelOf(i / 3)].push_back(ix[i]);
+    auto width = [&](const Edge& e, int s) {
+        const uint32_t* t = ix + e.f[s] * 3;
+        const V3 p = At(v[t[e.e[s]]].pos), across = Cross(face[e.f[s]], Unit(At(v[t[(e.e[s] + 1) % 3]].pos) - p));
+        float w = 0;
+        for (uint32_t c : corners[panelOf(e.f[s])]) w = (std::max)(w, fabsf(Dot(At(v[c].pos) - p, across)));
+        return w;
+    };
     bool any = false;
     for (Edge& e : es.all) {
         if (e.n != 2 || flatTri(e.f[0]) || flatTri(e.f[1])) continue;
@@ -80,6 +94,11 @@ std::vector<ShapeTri> RoundShape(const MeshVertex* v, uint32_t nv, const uint32_
             shaded = shaded && Dot(Unit(At(v[p].nrm)), Unit(At(v[q].nrm))) > 0.98f;
         }
         e.soft = turn > kSoft || (shaded && turn > kSoftIfShaded);
+        if (e.soft && turn < 0.9998f) { 
+            const uint32_t* t = ix + e.f[0] * 3;
+            const float a = width(e, 0), b = width(e, 1), len = Len(At(v[t[(e.e[0] + 1) % 3]].pos) - At(v[t[e.e[0]]].pos));
+            e.soft = a < b * kBevel && b < a * kBevel && (std::min)(a, b) < len * kStrip;   // nor where long strips meet at their ends
+        }
         any = any || (e.soft && turn < 0.9998f);
     }
     if (!any) return {};
@@ -182,6 +201,7 @@ std::vector<uint32_t> SoftEdges(const SkinVertex* v, uint32_t nv, const uint32_t
       bool operator()(const SkinVertex& a, const SkinVertex& b) const {
         // moved by the same bones by as much, and the same direction: then they stay together in every pose
         for (int k = 0; k < 4; ++k) {
+            if (a.weight[k] > 0 && !a.localNrm[k][0] && !a.localNrm[k][1] && !a.localNrm[k][2]) return false;   // it has none
             if (fabsf(a.weight[k] - b.weight[k]) > 1e-4f || (a.weight[k] > 0 && a.node[k] != b.node[k])) return false;
             for (int c = 0; c < 3; ++c) if (a.weight[k] > 0 && fabsf(a.localNrm[k][c] - b.localNrm[k][c]) > 0.01f) return false;
         }

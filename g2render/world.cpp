@@ -190,6 +190,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     float roundMost = 0, roundSize = 0;                  // the farthest a point moves
     double roundSince = 0;
     uint32_t roundJob = 0;
+    std::vector<bool> roundFlat;                         // per sub: it was left as it is, and its neighbours fit that
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
 // Phase 4B: the pack's models in the graphics card's memory; the rays meet the simple Mesh.
@@ -1283,11 +1284,12 @@ HdGpu* HdOf(Mesh& m) {
 struct RoundJob {
     uint32_t meshId, job, kind;
     std::vector<uint8_t> v; std::vector<uint32_t> ix; std::vector<bool> flat;
+    std::vector<MeshSub> subs; std::vector<bool> subFlat;
     std::vector<uint8_t> out; float most = 0;
 };
 std::vector<RoundJob> g_roundWaiting;
 std::future<std::vector<RoundJob>> g_roundWork;
-uint32_t g_roundJobs = 0;
+uint32_t g_roundJobs = 0, g_roundNext = 0;   // the frame to look through the waiting ones again
 void RoundFind(RoundJob& j) {
     const uint32_t ni = (uint32_t)j.ix.size();
     auto keep = [&](const void* p, size_t n) { j.out.assign((const uint8_t*)p, (const uint8_t*)p + n); };
@@ -1304,6 +1306,11 @@ void RoundFind(RoundJob& j) {
     }
     j.v = {}; j.ix = {}; j.flat = {};
 }
+// Which parts have holes shows only in their textures: a mesh waits for all of them.
+bool RoundReady(const RoundJob& j) {
+    for (const MeshSub& sb : j.subs) if (sb.alphaMode == WORLD_OPAQUE && sb.texId && !HasTexture(sb.texId)) return false;
+    return true;
+}
 void RoundFrame(bool on, float dt) {
     g_roundShare = on ? (std::min)(1.0f, g_roundShare + dt * 2) : (std::max)(0.0f, g_roundShare - dt * 2);
     if (g_roundWork.valid() && g_roundWork.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -1316,14 +1323,32 @@ void RoundFrame(bool on, float dt) {
             if (!m.round || FAILED(m.round->Map(0, nullptr, (void**)&p))) { m.round.Reset(); continue; }
             memcpy(p, j.out.data(), j.out.size());
             m.round->Unmap(0, nullptr);
-            m.roundMost = j.most; m.roundSince = g_now;
+            m.roundMost = j.most; m.roundSince = g_now; m.roundFlat = std::move(j.subFlat);
         }
     }
-    if (!g_roundWork.valid() && !g_roundWaiting.empty()) {
+    if (on && !g_roundWork.valid() && !g_roundWaiting.empty() && (int32_t)(g_frameNo - g_roundNext) >= 0) {
         std::vector<RoundJob> now;
-        const size_t n = (std::min)(g_roundWaiting.size(), (size_t)64);
-        now.assign(std::make_move_iterator(g_roundWaiting.begin()), std::make_move_iterator(g_roundWaiting.begin() + n));
-        g_roundWaiting.erase(g_roundWaiting.begin(), g_roundWaiting.begin() + n);
+        size_t kept = 0;
+        for (size_t i = 0; i < g_roundWaiting.size(); ++i) {
+            RoundJob& j = g_roundWaiting[i];
+            const auto it = g_meshes.find(j.meshId);
+            if (it == g_meshes.end() || it->second.roundJob != j.job) continue;   // gone or replaced
+            if (now.size() < 64 && RoundReady(j)) {
+                j.flat.assign(j.ix.size() / 3, false);
+                for (const MeshSub& sb : j.subs) {
+                    const bool flat = sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId) || sb.firstIndex % 3;
+                    j.subFlat.push_back(flat);
+                    if (flat) for (uint32_t t = sb.firstIndex / 3; t < (sb.firstIndex + sb.indexCount + 2) / 3 && t < j.flat.size(); ++t) j.flat[t] = true;
+                }
+                now.push_back(std::move(j));
+            } else {
+                if (kept != i) g_roundWaiting[kept] = std::move(j);
+                ++kept;
+            }
+        }
+        g_roundWaiting.resize(kept);
+        if (now.empty()) g_roundNext = g_frameNo + 8;       // all of them wait for textures
+        else
         g_roundWork = std::async(std::launch::async, [jobs = std::move(now)]() mutable { for (RoundJob& j : jobs) RoundFind(j); return std::move(jobs); });
     }
 }
@@ -1340,7 +1365,8 @@ void DrawMeshSub(ID3D12GraphicsCommandList* cl, const Mesh& m, const MeshSub& sb
     if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : 4));
     cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
 }
-bool RoundSub(const MeshSub& sb, uint32_t alphaTest, int what) { return !(alphaTest & 1) && sb.alphaMode == WORLD_OPAQUE && sb.firstIndex % 3 == 0 && g_roundPso[g_gbuffer][what]; }
+// As it was when the shape was worked out, whatever its texture has become: its neighbours are bent or straight to fit.
+bool RoundSub(const Mesh& m, const MeshSub& sb, int what) { const size_t i = &sb - m.subs.data(); return i < m.roundFlat.size() && !m.roundFlat[i] && g_roundPso[g_gbuffer][what]; }
 
 struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
 // What stands for a mesh in this frame. dist: to the camera, in the model's own size.
@@ -1429,7 +1455,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             c.hasLightmap = 0;
             const HdTexDraw td = DrawTex(sb.texId, fabsf(depth));
             const UINT slot = td.slot;
-            const uint32_t bend = RoundSub(sb, c.alphaTest, 0) ? round : 0;
+            const uint32_t bend = RoundSub(*parts.mesh[k], sb, 0) ? round : 0;
             c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
@@ -1521,7 +1547,7 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         c.hasLightmap = node;   // models.hlsl: drawNode
         const HdTexDraw td = DrawTex(texId, away);
         const UINT slot = td.slot;
-        const uint32_t bend = RoundSub(sb, c.alphaTest, what) ? round : 0;
+        const uint32_t bend = RoundSub(m, sb, what) ? round : 0;
         c.alphaTest |= td.bits | bend << 3;
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
         if (texId && !slot) NoteMissing(texId, "model mesh");
@@ -1747,7 +1773,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
             const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT slot = td.slot;
-            const uint32_t bend = RoundSub(sb, c.alphaTest, 4) ? round : 0;
+            const uint32_t bend = RoundSub(m, sb, 4) ? round : 0;
             c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
@@ -2552,10 +2578,7 @@ void ConsumeMeshes(uint8_t* region) {
                 RoundJob j = {r.meshId, ++g_roundJobs, r.kind};
                 j.v.assign(pay, pay + vb);
                 j.ix.assign((const uint32_t*)(pay + vb), (const uint32_t*)(pay + vb) + r.idxCount);
-                j.flat.assign(r.idxCount / 3, false);
-                for (const MeshSub& sb : m.subs)
-                    if (sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId))
-                        for (uint32_t t = sb.firstIndex / 3; t < (sb.firstIndex + sb.indexCount) / 3 && t < j.flat.size(); ++t) j.flat[t] = true;
+                j.subs.assign(m.subs.begin(), m.subs.end());
                 m.roundJob = j.job;
                 for (uint32_t k = 0; k < r.vtxCount && r.kind != MESH_SKINNED; ++k) {
                     const float* q = ((const MeshVertex*)pay)[k].pos;
@@ -2563,6 +2586,7 @@ void ConsumeMeshes(uint8_t* region) {
                 }
                 if (r.kind != MESH_STATIC) m.roundSize = 100;
                 g_roundWaiting.push_back(std::move(j));
+                g_roundNext = g_frameNo;
             }
             auto it = g_meshes.find(r.meshId);
             if (it != g_meshes.end()) { if (it->second.round) old.push_back(it->second.round); RtForgetMesh(r.meshId, it->second.buf.Get()); old.push_back(it->second.buf); replaced = true; }
