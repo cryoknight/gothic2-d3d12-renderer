@@ -30,5 +30,6 @@ int HdFiles();
 void HdWant(const char* name);           // starts loading it, once
 void HdWantAll();
 bool HdTake(HdModel* out, std::vector<HdTexture>* tex);   // a finished one with the textures not handed out before
+bool HdBusy();                           // something asked for is not handed out yet
 void HdClose();                          // stops the thread
 }  // namespace g2r

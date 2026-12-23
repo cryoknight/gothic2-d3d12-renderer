@@ -65,7 +65,7 @@ std::deque<std::string> g_queue;
 std::deque<Done> g_done;
 std::set<std::string> g_texOut;           // only the worker's
 std::thread g_thread;
-bool g_stop = false;
+bool g_stop = false, g_working = false;
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }   // file names of the game: ASCII
 void Work() {
@@ -78,6 +78,7 @@ void Work() {
             if (g_stop) return;
             name = g_queue.front();
             g_queue.pop_front();
+            g_working = true;
         }
         Done d;
         std::string why;
@@ -90,6 +91,7 @@ void Work() {
             }
         }
         std::lock_guard<std::mutex> l(g_lock);
+        g_working = false;
         if (!why.empty()) {
             RLog("high detail: %s stays as the game has it: %s", name.c_str(), why.c_str());
             g_files.erase(name);
@@ -190,11 +192,12 @@ bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
     g_done.pop_front();
     return true;
 }
+bool HdBusy() { std::lock_guard<std::mutex> l(g_lock); return g_working || !g_queue.empty() || !g_done.empty(); }
 void HdClose() {
     { std::lock_guard<std::mutex> l(g_lock); g_stop = true; }
     g_wake.notify_all();
     if (g_thread.joinable()) g_thread.join();
-    g_stop = false;
+    g_stop = g_working = false;
     g_files.clear(); g_queue.clear(); g_done.clear(); g_texOut.clear();
 }
 }  // namespace g2r

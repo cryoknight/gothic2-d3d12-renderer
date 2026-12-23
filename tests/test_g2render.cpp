@@ -148,12 +148,13 @@ static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& p
     Add(f, ~c);
     return f;
 }
-static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex) {
+static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}) {
     std::vector<uint8_t> p;
     AddName(p, name);
-    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, 1u); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
     if (tex) AddName(p, tex);
-    for (int i = 0; i < 15; ++i) Add(p, (float)i);
+    for (int i = 0; orig.empty() && i < 15; ++i) Add(p, (float)i);
+    for (float f : orig) Add(p, f);
     for (const auto& l : lods) {
         Add(p, l.until); Add(p, (uint32_t)l.v.size()); Add(p, (uint32_t)l.i.size()); Add(p, (uint32_t)l.subs.size());
         for (auto& v : l.v) Add(p, v);
@@ -1211,6 +1212,129 @@ struct HdScene {                         // world 6100: blue far behind; a green
     }
 };
 static Targets g_hdTargets;
+// ---- the level's firs: a green one 6 m away before a white wall; the pack has the same shape in red
+struct FirScene {
+    uint32_t seq;
+    double clock = 7000;
+    static std::vector<uint8_t> Level(uint32_t seq, const g2r::HdModel& m, bool tree) {
+        std::vector<g2r::TreeTri> tris;
+        Plant(&tris, m, 0.6f, 1, 0, -500, 600, 1);
+        const uint32_t nv = (uint32_t)tris.size() * 3 + 4, ni = (uint32_t)tris.size() * 6 + 12;
+        WorldHeader h = {};
+        h.magic = G2WORLD_MAGIC; h.worldSeq = seq; h.vtxCount = nv; h.idxCount = ni; h.matCount = 2; h.groupCount = 2; h.treeCount = 2;
+        uint64_t at = 256;
+        auto take = [&](uint64_t bytes) { const uint64_t r = at; at += (bytes + 15) & ~15ull; return r; };
+        h.vtxOffset = take(nv * sizeof(WorldVertex)); h.idxOffset = take(ni * 4); h.matOffset = take(2 * sizeof(WorldMaterial));
+        h.groupOffset = take(2 * sizeof(WorldGroup)); h.treeOffset = take(2 * sizeof(WorldTree));
+        std::vector<uint8_t> b((size_t)at, 0);
+        memcpy(b.data(), &h, sizeof(h));
+        WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset);
+        uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
+        for (int k = 0; k < 4; ++k) { v[k].pos[0] = k == 1 || k == 2 ? 9000.0f : -9000.0f; v[k].pos[1] = k >= 2 ? 9000.0f : -9000.0f; v[k].pos[2] = 3000; v[k].nrm[2] = -1; v[k].color = 0xFF0000FF; }
+        for (uint32_t k : {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2}) *ix++ = k;       // both sides of everything
+        for (size_t t = 0; t < tris.size(); ++t) {
+            const uint32_t f = 4 + (uint32_t)t * 3;
+            for (int k = 0; k < 3; ++k) { WorldVertex& o = v[f + k]; memcpy(o.pos, tris[t].pos[k], 12); memcpy(o.uv, tris[t].uv[k], 8); o.nrm[2] = -1; o.color = 0xFFFFFFFF; o.tree = tree ? 1 : 0; }
+            for (uint32_t k : {0, 1, 2, 0, 2, 1}) *ix++ = f + k;
+        }
+        WorldMaterial* mt = (WorldMaterial*)(b.data() + h.matOffset);
+        mt[0] = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0, WORLD_NO_TREE};
+        mt[1] = {0x6204, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0, WORLD_NEEDLES};
+        WorldGroup* g = (WorldGroup*)(b.data() + h.groupOffset);
+        g[0] = {0, 0, 0, 12}; g[1] = {1, 0, 12, ni - 12};
+        ((WorldTree*)(b.data() + h.treeOffset))[1] = {-500, 500, 80, 0.7f};
+        return b;
+    }
+    void Load(uint32_t s) {
+        seq = s;
+        auto w = Level(seq, MadeFir("MADE_FIR", 1000, 500, 1), true);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutTexture(0x6204, 0xFF00FF00);
+    }
+    explicit FirScene(uint32_t s) {
+        const g2r::HdModel m = MadeFir("MADE_FIR", 1000, 500, 1);
+        g2r::HdLod l;
+        l.until = 1e9f;
+        for (size_t i = 0; i < m.orig.size(); i += 5) { MeshVertex v = {}; memcpy(v.pos, &m.orig[i], 12); v.nrm[2] = -1; l.v.push_back(v); l.i.push_back((uint32_t)l.i.size()); }
+        l.subs = {{1, WORLD_OPAQUE, 0, (uint32_t)l.i.size(), 1}};
+        const std::wstring d = HdFolder();
+        Put(d + L"\\meshes\\MADE_FIR.g2hd", HdFile("MADE_FIR", 120, 120, {l}, "FIR_RED", m.orig));
+        Put(d + L"\\textures\\FIR_RED.g2t", HdTexFile("FIR_RED", 0xFFFF0000));
+        g2r::HdOpen(d.c_str());
+        Load(s);
+    }
+    ~FirScene() { g2r::SetClock(-1); g2r::HdClose(); }
+    struct Seen { int red = 0, green = 0, other = 0; std::vector<uint32_t> px; };
+    Seen Draw(bool on, double step = 1.0 / 60) {
+        clock += step;
+        g2r::SetClock(clock);
+        FramePacket p = VobPacket(seq, 0);
+        p.farPlane = 20000; p.proj[10] = 20000.0f / 19990; p.proj[14] = -10 * p.proj[10];
+        p.highDetail = on;
+        CHECK(g2r::RenderFrame(p));
+        Seen s;
+        s.px = ReadImage(g_hdTargets, 64, 64);
+        for (uint32_t c : s.px) { const bool r = Ch(c, 0) > 200, g = Ch(c, 1) > 200, b = Ch(c, 2) > 200; s.red += r && !g && !b; s.green += g && !r && !b; s.other += !(r && g && b) && r + g + b != 1; }
+        return s;
+    }
+    bool Settle(bool on) {
+        for (int i = 0; i < 300; ++i, Sleep(5)) { const Seen s = Draw(on, 0.02); if (on ? s.red && !s.green : s.green && !s.red) return true; }
+        return false;
+    }
+};
+static void test_level_fir_replaced() {
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    FirScene s(6201);
+    const auto before = s.Draw(false);
+    CHECK(before.green > 70 && before.red == 0 && before.other == 0);
+    CHECK(s.Settle(true));
+    g2r::SetClock(s.clock);
+    const auto after = s.Draw(true, 0), still = s.Draw(true, 0), old = [&] { s.Settle(false); return s.Draw(false, 0); }();
+    printf("  green %d -> red %d, green %d, neither %d\n", before.green, after.red, after.green, after.other);
+    CHECK(after.green == 0 && after.other == 0 && abs(after.red - before.green) < before.green / 5 && still.red == after.red);
+    CHECK(old.green > 70 && old.red == 0);
+}
+static void test_level_fir_sways_as_before() {   // the same outline at the same moment, whichever is drawn
+    FirScene s(6202);
+    CHECK(s.Settle(true));
+    int most = 0, moves = 0;
+    std::vector<uint32_t> last;
+    for (double t : {9000.0, 9001.3, 9002.9, 9004.4}) {
+        s.clock = t; s.Draw(true, 0);
+        s.clock = t - 1; s.Draw(false, 0); s.clock = t; const auto g = s.Draw(false, 0);
+        s.clock = t - 1; s.Draw(true, 0); s.clock = t; const auto r = s.Draw(true, 0);
+        CHECK(g.red == 0 && r.green == 0);
+        int off = 0;
+        for (size_t i = 0; i < g.px.size(); ++i) off += (Ch(g.px[i], 2) > 200) != (Ch(r.px[i], 2) > 200);
+        most = (std::max)(most, off);
+        if (!last.empty()) for (size_t i = 0; i < last.size(); ++i) moves += last[i] != r.px[i];
+        last = r.px;
+    }
+    printf("  outlines differ in %d pixels at most; the wind moved %d\n", most, moves);
+    CHECK(most <= 4 && moves > 20);
+}
+static void test_level_fir_toggled() {
+    FirScene s(6203);
+    CHECK(s.Settle(true));
+    const uint32_t slots = g2r::TextureSlotsInUse();
+    int bad = 0, mixed = 0;
+    for (int i = 0; i < 20; ++i) for (int k = 0; k < 3; ++k) {
+        const auto r = s.Draw(i & 1, 0.1);
+        bad += r.other + (r.red + r.green < 60);
+        mixed += r.red && r.green;
+    }
+    CHECK(bad == 0 && mixed > 20);
+    CHECK(s.Settle(false) && s.Settle(true) && g2r::TextureSlotsInUse() == slots);
+}
+static void test_level_change_while_matching() {
+    FirScene s(6204);
+    for (uint32_t k = 0; k < 12; ++k) { s.Load(6205 + k); for (uint32_t i = 0; i < k; ++i) s.Draw(true); }
+    CHECK(s.Settle(true));
+    g2r::HdClose();                      // the pack goes
+    s.Load(6230);
+    for (int i = 0; i < 20; ++i) s.Draw(true);
+    CHECK(s.Settle(true));               // the models are in memory already
+}
 static void test_hd_object_drawn_and_back() {
     g_hdTargets = MakeTargets(610, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
@@ -3135,6 +3259,10 @@ int main(int argc, char** argv) {
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_fading_object_stays_detailed);
     RUN(test_hd_rays_meet_original);
+    RUN(test_level_fir_replaced);
+    RUN(test_level_fir_sways_as_before);
+    RUN(test_level_fir_toggled);
+    RUN(test_level_change_while_matching);
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
     RUN(test_fading_vob_blends_and_writes_depth);

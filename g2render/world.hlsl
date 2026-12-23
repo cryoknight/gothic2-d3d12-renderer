@@ -28,6 +28,9 @@ cbuffer Clutter : register(b2) {
 };
 struct GrassInstance { float3 pos; float yaw; float scale; uint color; uint proto; float rank; };
 StructuredBuffer<GrassInstance> grass : register(t3);
+// Phase 4B: detailed firs in the places of the level's own
+struct FirInstance { row_major float4x4 world; uint tree, color, bits, unused; };
+StructuredBuffer<FirInstance> firs : register(t3);
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
 SamplerState texSampler : register(s0);
@@ -50,6 +53,7 @@ struct VOut {
     float3 wpos : TEXCOORD3;
     float3 nrm : NORMAL;
     float4 prevClip : PREVCLIP;   // Phase 2: where it was a frame ago
+    nointerpolation uint hd : HD; // Phase 4B: dissolve.hlsli
 #ifdef GBUFFER
     float3 tint : TINT;           // of the texture (grass)
     nointerpolation uint kind : KIND;
@@ -116,11 +120,40 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     o.viewZ = dot(float4(wp, 1), viewZ);
     o.wpos = wp;
     o.nrm = float3(0, 1, 0);   // as the ground it stands on
+    o.hd = 0;
 #ifdef GBUFFER
     o.light = 0;
     o.tint = lerp(float3(1.1, 1.2, 1.15), float3(1.45, 1.35, 1.2), shade) * lerp(0.72, 1.08, GrassPatch(g.pos.xz));
     o.kind = KIND_GRASS;
     o.bent = 0;                   // grass is not in the ray scene
+#endif
+    return o;
+}
+
+VOut VSFir(float3 pos : POSITION, float3 nrm : NORMAL, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
+    const FirInstance f = firs[id];
+    VOut o;
+    const float4 at = mul(float4(pos, 1), f.world);
+    float4 p = at, q = at;
+    if (f.tree != 0 && f.tree < alpha.z) {             // as the level's own tree bends
+        const float4 t = trees[f.tree];
+        p.xyz += WindBend(at.y, t.x, t.y, t.z * treeWind, t.w, asfloat(alpha.y));
+        q.xyz += WindBend(at.y, t.x, t.y, t.z * treeWind, t.w, prevTime);
+    }
+    o.pos = mul(p, viewProj);
+    o.prevClip = mul(q, prevViewProj);
+    o.uv = uv;
+    o.lmuv = 0;
+    o.light = StaticLight(float3((f.color >> 16) & 255, (f.color >> 8) & 255, f.color & 255) / 255.0, 0);
+    o.viewZ = dot(p, viewZ);
+    o.wpos = p.xyz;
+    o.nrm = normalize(mul(nrm, (float3x3)f.world));
+    o.hd = f.bits;
+#ifdef GBUFFER
+    o.light = 0;
+    o.tint = 1;
+    o.kind = (alphaTest & 1) ? KIND_LEAF : KIND_SOLID;
+    o.bent = length(p.xyz - at.xyz);
 #endif
     return o;
 }
@@ -142,6 +175,7 @@ VOut VSMain(VIn i) {
     o.viewZ = dot(p, viewZ);
     o.wpos = p.xyz;
     o.nrm = i.nrm;
+    o.hd = 0;
 #ifdef GBUFFER
     if (i.col.a != 0) o.light = 0;   // the rays light it; a constant light shines by itself
     o.tint = i.col.a != 0 ? 1 : 0;
@@ -152,11 +186,12 @@ VOut VSMain(VIn i) {
 }
 
 POut PSMain(VOut i) {
-    Dissolve(alphaTest, i.pos.xy);
+    const uint hd = alphaTest | i.hd;
+    Dissolve(hd, i.pos.xy);
     float4 t = tex.SampleBias(texSampler, i.uv, (alphaTest & 1) ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
 #ifdef GBUFFER
-    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent);
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent);
 #else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)
