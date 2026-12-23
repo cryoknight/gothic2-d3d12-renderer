@@ -409,6 +409,8 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
+static std::vector<uint32_t> g_waterTex;   // the published world's water textures
+
 bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int minPolys) {
     TreeKey k;
     k.tree = tree;
@@ -430,12 +432,23 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     for (uint32_t i = 0; i < h.matCount; ++i) if (mats[i].texId) TextureFeedTrack(mats[i].texId);
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
     const WaterBody* bodies = (const WaterBody*)(world + h.waterBodyOffset);
-    for (uint32_t i = 0; i < h.waterBodyCount; ++i) if (bodies[i].texId) TextureFeedTrack(bodies[i].texId);
+    g_waterTex.clear();
+    for (uint32_t i = 0; i < h.waterBodyCount; ++i) {
+        if (!bodies[i].texId) continue;
+        TextureFeedTrack(bodies[i].texId);
+        if (std::find(g_waterTex.begin(), g_waterTex.end(), bodies[i].texId) == g_waterTex.end()) g_waterTex.push_back(bodies[i].texId);
+    }
     MemoryBarrier();
     c->worldSeq = h.worldSeq;
     g_published = k;
     Log("world: published world %u in %lu ms", h.worldSeq, GetTickCount() - t0);
     return true;
+}
+
+bool WorldIsWaterSurface(void* surface) {
+    if (!surface || !g_published.tree) return false;
+    for (uint32_t id : g_waterTex) if (TextureSurface(id) == surface) return true;
+    return false;
 }
 
 bool WorldOnBspRender(void* tree) {

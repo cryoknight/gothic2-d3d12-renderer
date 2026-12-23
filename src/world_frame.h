@@ -34,6 +34,7 @@ struct WorldDrawInfo {
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
     uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
     uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
+    bool waterTex;       // late draws: stage 0 has a texture of the level's water (WorldIsWaterSurface)
 };
 
 // ops null: the real link. deadlineMs <= 0 turns the driver off.

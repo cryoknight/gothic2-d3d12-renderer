@@ -1501,10 +1501,20 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     CHECK(!WorldFrameOnDraw(WorldDraw(0x142, true)));
     WorldFrameBspEnd();
     WorldDrawInfo late = WorldDraw(0x252, true);        // water, after the level
-    late.inBsp = false;
+    late.inBsp = false; late.waterTex = true; late.srcBlend = 5; late.dstBlend = 6;
     CHECK(!WorldFrameOnDraw(late));                     // [Water] Source=stream: the game's
     WorldFrameSetWater(true);
     CHECK(WorldFrameOnDraw(late));
+    WorldDrawInfo shine = late;                         // its detail and shine passes have other textures
+    shine.waterTex = false; shine.srcBlend = 9; shine.dstBlend = 3;
+    CHECK(WorldFrameOnDraw(shine));
+    shine.srcBlend = 5; shine.dstBlend = 2;
+    CHECK(WorldFrameOnDraw(shine));
+    WorldDrawInfo pane = late;                          // a shining glass pane of the level: g2render does not draw it
+    pane.waterTex = false;
+    CHECK(!WorldFrameOnDraw(pane));
+    CHECK(!WorldFrameOnDraw(shine));                    // nor its shine
+    CHECK(WorldFrameOnDraw(late) && WorldFrameOnDraw(shine));
     late.blend = 0;
     CHECK(!WorldFrameOnDraw(late));
     late.blend = 1;

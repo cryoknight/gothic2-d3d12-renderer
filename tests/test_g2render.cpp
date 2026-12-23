@@ -874,6 +874,54 @@ static void test_vob_instance_drawn_at_world_matrix() {
     CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
 }
 
+// A quad 80 cm in front of SeaPacket's camera, facing it.
+static VobInstance BeforeTheSea(uint32_t meshId) {
+    VobInstance in = InstanceAt(meshId, 0, 0xFFFFFFFF);
+    const float s = 0.5f, c = 0.8660254f;
+    in.world[5] = c; in.world[6] = s; in.world[9] = -s; in.world[10] = c;
+    in.world[13] = 300 - 80 * s; in.world[14] = 80 * c;
+    return in;
+}
+static void test_water_shows_behind_a_fading_object() {
+    Targets t = MakeTargets(97, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 97, 128, 128));
+    auto w = MakeSea(110, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6005, 0xFF404040);
+    PutMesh(0x8107, 110, 0x6005);
+    VobInstance in = BeforeTheSea(0x8107);
+    in.transparency = 0.9f;
+    FramePacket p = SeaPacket(110);
+    IdentityLut(p);
+    uint32_t water = 0, through = 0, bed = 0; float d = 0;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &water, &d));
+    p.instanceCount = 1;
+    CHECK(g2r::RenderFrame(p, &in) && g2r::ReadBack(64, 46, &through, &d));
+    p.water = 0;
+    CHECK(g2r::RenderFrame(p, &in) && g2r::ReadBack(64, 46, &bed, &d));
+    printf("  water %08X, behind the object %08X, without water %08X\n", water, through, bed);
+    CHECK(abs(Ch(through, 0) - Ch(water, 0)) < 30 && Ch(bed, 0) - Ch(through, 0) > 40);
+}
+static void test_no_outline_on_water_beside_an_object() {   // the depth was read from the pixel to the left
+    auto w = MakeSea(111, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6005, 0xFF404040);
+    PutMesh(0x8107, 111, 0x6005);
+    VobInstance in = BeforeTheSea(0x8107);
+    FramePacket p = SeaPacket(111);
+    IdentityLut(p);
+    uint32_t open[128], beside[128]; float d0[128], d[128];
+    CHECK(g2r::RenderFrame(p));
+    for (uint32_t x = 64; x < 128; ++x) CHECK(g2r::ReadBack(x, 46, &open[x], &d0[x]));
+    p.instanceCount = 1;
+    CHECK(g2r::RenderFrame(p, &in));
+    for (uint32_t x = 64; x < 128; ++x) CHECK(g2r::ReadBack(x, 46, &beside[x], &d[x]));
+    uint32_t edge = 64;
+    while (edge < 127 && d[edge] != d0[edge]) ++edge;
+    const int off = abs(Ch(beside[edge], 0) - Ch(open[edge], 0));
+    printf("  edge at %u: %08X beside the object, %08X without it\n", edge, beside[edge], open[edge]);
+    CHECK(edge > 70 && edge < 120 && off < 12);
+}
 // A fading object: coverage = its opacity, colour premultiplied, depth written; a nearer solid object hides it.
 static void test_nearly_gone_vob_leaves_depth_alone() {   // else the game's water behind it is cut out
     PutTexture(0x6003, 0xFF4080FF);
@@ -1662,6 +1710,8 @@ int main(int argc, char** argv) {
     RUN(test_water_seen_from_above_hides_its_underside);
     RUN(test_water_has_no_broken_pixels_in_any_light);
     RUN(test_shore_points_and_occasional_bursts);
+    RUN(test_water_shows_behind_a_fading_object);
+    RUN(test_no_outline_on_water_beside_an_object);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);

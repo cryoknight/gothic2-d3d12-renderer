@@ -89,6 +89,7 @@ void NoteMiss() {
         kMissesBeforeBackoff, g_backoffLength);
 }
 bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
+bool g_lateIsWater = false;   // the last late polygons drawn through once (the shine passes that follow belong to them)
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -329,6 +330,7 @@ bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends
 
 void WorldFrameBspBegin(bool publishedWorld) {
     g_afterWorldBsp = false;
+    g_lateIsWater = false;
     g_bspIsWorld = publishedWorld;
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
@@ -393,7 +395,11 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
     // water: drawn in the late pass, with a second, shining texture
-    if (d.fvf == 0x252 && blends && !d.inBsp && g_water && g_afterWorldBsp) return WorldFrameEnabled() && g_lastComposited;
+    if (d.fvf == 0x252 && blends && !d.inBsp && g_water && g_afterWorldBsp) {
+        // the first pass (source alpha over what is there) has the material's texture; detail and shine passes have others
+        if (d.srcBlend == 5 && d.dstBlend == 6) g_lateIsWater = d.waterTex;
+        return g_lateIsWater && WorldFrameEnabled() && g_lastComposited;
+    }
     // level polygons with a detail texture or shine (waterfalls): g2render has drawn them with the level, so all their passes
     // go. Water is blended and comes after the level.
     if (d.fvf == 0x252) return WorldFrameEnabled() && d.inBsp && g_bspIsWorld && g_frame == Frame::Composited;

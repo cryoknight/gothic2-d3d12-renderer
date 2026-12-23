@@ -1903,6 +1903,23 @@ static void test_only_water_materials_extracted() {
     CHECK(wv[2].pos[0] == 100 && wv[2].pos[2] == 100);
 }
 
+static void test_water_surface_known_once_published() {
+    FakeMat rock("A", 1, 0), water("NW_WATER", 2, 0);
+    WaterMat(water);
+    int waterPixels = 0, rockPixels = 0;
+    FakePolyWorld::put<void*>((uint8_t*)water.tex, 0xD4, &waterPixels);
+    FakePolyWorld::put<void*>((uint8_t*)rock.tex, 0xD4, &rockPixels);
+    FakeMesh mesh;
+    mesh.Add(rock, 3); mesh.Add(water, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(!WorldIsWaterSurface(&waterPixels));
+    CHECK(WorldPublish(mesh.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(WorldIsWaterSurface(&waterPixels) && !WorldIsWaterSurface(&rockPixels) && !WorldIsWaterSurface(nullptr));
+    WorldForget();
+    CHECK(!WorldIsWaterSurface(&waterPixels));
+}
 static void test_water_bodies_split_by_connectivity() {
     FakeMat water("NW_WATER", 2, 0);
     WaterMat(water);
@@ -3441,6 +3458,7 @@ int main() {
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
+    RUN(test_water_surface_known_once_published);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);
     RUN(test_blob_too_small_fails_cleanly);

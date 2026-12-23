@@ -781,6 +781,8 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     for (auto& kv : g_meshes) for (auto& sb : kv.second.subs) if (sb.texId) used.insert(sb.texId);
     for (auto& m : mats) if (m.texId) used.insert(m.texId);
     for (auto& g : groups) if (g.lmTexId) used.insert(g.lmTexId);
+    if (h.waterBodyCount && h.waterBodyOffset <= cap && h.waterBodyCount <= (cap - h.waterBodyOffset) / sizeof(WaterBody))
+        for (uint32_t i = 0; i < h.waterBodyCount; ++i) used.insert(((const WaterBody*)(region + h.waterBodyOffset))[i].texId);
     size_t evicted = 0;
     for (auto it = g_tex.begin(); it != g_tex.end();) {
         if (used.count(it->first)) { ++it; continue; }
@@ -1330,12 +1332,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
             if (p.sky.on) {
                 DrawSky(cl, p, c);
-                cl->SetGraphicsRootSignature(g_root.Get());   // the see-through objects' bindings again
-                cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
-                cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
-                cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
             }
-            if (instances && p.instanceCount) DrawSeeThrough(cl, c);
             if (p.water && WaterVertices().SizeInBytes) {   // Phase 1F: over everything solid; effects come on top
                 if (p.sky.on) DrawSkyMap(cl, p, c);
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1344,11 +1341,19 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 const uint32_t bright = p.lightLut[0][170];   // open ground
                 for (int i = 0; i < 3; ++i) wf.sprayLight[i] = bright >> 24 ? ((bright >> (16 - 8 * i)) & 255) / 255.0f : 0.6f;
                 wf.time = WindClock();
+                wf.slot = g_fi;
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
                 WaterDraw(cl, p, wf);
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(2, rtv, FALSE, &dsv);
+            }
+            if (instances && p.instanceCount) {   // after the water: a fading object's depth would cut a hole in it
+                cl->SetGraphicsRootSignature(g_root.Get());   // the see-through objects' bindings again
+                cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
+                cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
+                cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
+                if (instances && p.instanceCount) DrawSeeThrough(cl, c);
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_depthRT.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

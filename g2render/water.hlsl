@@ -165,7 +165,7 @@ VOut DSMain(Factors f, float3 b : SV_DomainLocation, const OutputPatch<CP, 3> p)
 
 // ---- light
 float ZOf(float d) { return d < 1 ? depthToZ.y / (d - depthToZ.x) : 1e7; }
-float SceneZ(float2 uv) { return ZOf(depth.Load(int3(screen.xy + saturate(uv) * (screen.zw - 1), 0))); }
+float SceneZ(float2 uv) { return ZOf(depth.Load(int3(screen.xy + min(floor(saturate(uv) * screen.zw), screen.zw - 1), 0))); }
 float3 SceneAt(float2 uv) {
     float2 size;
     scene.GetDimensions(size.x, size.y);
