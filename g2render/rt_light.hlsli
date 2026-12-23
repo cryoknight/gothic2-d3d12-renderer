@@ -1,5 +1,8 @@
 // Phase 3: constants and helpers of the ray-traced light. All light here is linear: 1 leaves a texture as it is.
-cbuffer RtLight : register(b0) {
+#ifndef RT_SPACE
+#define RT_SPACE space0
+#endif
+cbuffer RtLight : register(b0, RT_SPACE) {
     float3 cam; uint frame;
     float3 dirX; float alphaRef;
     float3 dirY; float skyOn;
@@ -10,10 +13,10 @@ cbuffer RtLight : register(b0) {
     float3 sunCol; float shineOn;
     float3 moonDir; float historyOn;
     float3 moonCol; float passStep;
-    float3 ambient; float pad3;
+    float3 ambient; float picks;     // lamps asked per pixel
     float4 fogColor;                 // a: on
     float2 fogRange; uint2 size;
-    float3 skyCol; float pad4;
+    float3 skyCol; float mirrors;    // the water traces what the screen does not show
     float3 skyGlow; float pad5;      // more around the sun, morning and evening
     int4 probeNow[3];                // rt_probes.hlsli
     int4 probeOld, probeNext;
@@ -22,7 +25,7 @@ cbuffer RtLight : register(b0) {
     float4 prevViewZ;                // rt_denoise.hlsl
 };
 #include "rt_common.hlsli"
-ByteAddressBuffer lightGrid : register(t2);   // lights.h
+ByteAddressBuffer lightGrid : register(t2, RT_SPACE);   // lights.h
 Texture2D<float> gDepth : register(t0, space3);
 Texture2D<float4> gNormal : register(t1, space3);
 Texture2D<float4> gAlbedo : register(t2, space3);
@@ -124,7 +127,7 @@ bool LampSeen(Surface s, float3 lamp, float2 spot) {
     const float d = dot(lamp + a * q.x + b * q.y - from, dir);
     return !Blocked(from, dir, d - 2, 1) && !Blocked(from, dir, d - 35, 6);   // its own fixture does not shade a lamp
 }
-// Two lamps chosen by how much light they would give, half the choice apart, their shadows traced: right on average.
+// Lamps chosen by how much light they would give, evenly through the choice, their shadows traced: right on average.
 float3 LampLight(Surface s, inout Rng rng) {
     const uint list = LampsAt(s.pos), count = list & 255;
     float sum = 0, w;
@@ -133,18 +136,18 @@ float3 LampLight(Surface s, inout Rng rng) {
     const float2 r = float2(Next(rng), Next(rng));
     if (sum <= 0) return 0;
     float3 total = 0;
-    [loop] for (uint k = 0; k < 2; ++k) {
-        float left = 0.5 * (u + k) * sum;
+    [loop] for (uint k = 0; k < (uint)picks; ++k) {
+        float left = (u + k) / picks * sum;
         for (uint n = 0; n < count; ++n) {
             const uint at = LampIndex(list, n);
             const float3 c = LampFrom(s, at, w);
             left -= w;
             if (w <= 0 || (left > 0 && n + 1 < count)) continue;
-            if (LampSeen(s, LampAt(at).pos, DiscAt(float2(Turn(frac(r.x + 0.5 * k), 0.7548777), Turn(r.y, 0.5698403))))) total += c / w;
+            if (LampSeen(s, LampAt(at).pos, DiscAt(float2(Turn(frac(r.x + k / picks), 0.7548777), Turn(r.y, 0.5698403))))) total += c / w;
             break;
         }
     }
-    return 0.5 * sum * total;
+    return sum / picks * total;
 }
 // Sun or moon, whichever chance picks by strength
 float3 SkyLamp(Surface s, inout Rng rng) {

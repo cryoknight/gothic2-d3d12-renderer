@@ -29,6 +29,9 @@ cbuffer Instance : register(b1) {
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
 
+#ifdef RAYS
+#include "rt_draw.hlsli"
+#endif
 struct VIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
@@ -84,7 +87,11 @@ POut PSMain(VOut i) {
 #ifdef GBUFFER
     return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip));
 #else
+#ifdef RAYS   // seen through or fading: drawn after the picture was lit
+    const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));
+#else
     const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
+#endif
     float3 c = t.rgb * light;
     const float shine = ((alphaTest >> 8) & 255) / 255.0;
     if (shine > 0) {   // the open sky (the fog's colour, brighter upwards) or dark ground, stronger at glancing angles
@@ -93,7 +100,7 @@ POut PSMain(VOut i) {
         if (dot(n, v) < 0) n = -n;
         const float up = reflect(-v, n).y;
         const float3 env = lerp(fogColor.rgb * 0.25, fogColor.rgb * 1.2 + 0.1, smoothstep(-0.3, 0.6, up)) *
-                           saturate(0.2 + dot(i.light, 0.4));
+                           saturate(0.2 + dot(light, 0.4));
         const float k = shine * (0.3 + 0.6 * pow(1 - saturate(dot(n, v)), 4));
         c = lerp(c, env, saturate(k));
     }

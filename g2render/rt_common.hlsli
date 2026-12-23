@@ -1,10 +1,13 @@
 // Phase 3: rays into the scene of rt_scene.cpp (shader model 6.5, inline queries). Root signature: RtRoot().
+#ifndef RT_SPACE
+#define RT_SPACE space0      // rt_draw.hlsli: somewhere else, beside a drawing shader's own
+#endif
 struct RtGeometry { uint vb, ib, vbByte, ibByte, tex, stride, flags, pad; };   // flags: 1 texels below the reference are holes
-RaytracingAccelerationStructure rtScene : register(t0);
-StructuredBuffer<RtGeometry> rtGeometry : register(t1);
+RaytracingAccelerationStructure rtScene : register(t0, RT_SPACE);
+StructuredBuffer<RtGeometry> rtGeometry : register(t1, RT_SPACE);
 Texture2D rtTex[] : register(t0, space1);
 ByteAddressBuffer rtBuf[] : register(t0, space2);
-SamplerState rtWrap : register(s0);
+SamplerState rtWrap : register(s0, RT_SPACE);
 
 struct RtFound {
     float t;            // negative: nothing

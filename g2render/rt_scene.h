@@ -57,6 +57,9 @@ constexpr uint32_t kRtPasses = 16;    // tables of 24: t0..t15 in space 3, u0..u
 D3D12_CPU_DESCRIPTOR_HANDLE RtPassSrv(uint32_t pass, uint32_t i);
 D3D12_CPU_DESCRIPTOR_HANDLE RtPassUav(uint32_t pass, uint32_t i);
 D3D12_GPU_DESCRIPTOR_HANDLE RtPassTable(uint32_t pass);
+constexpr uint32_t kRtDrawParams = 6; // what rt_draw.hlsli reads, as the last parameters of a drawing root signature; and its sampler
+void RtDrawParams(D3D12_ROOT_PARAMETER* p);
+D3D12_STATIC_SAMPLER_DESC RtDrawSampler();
 
 void WantRays(bool on);               // tests: without the ray-traced light (world.cpp)
 struct RtHit { float t; uint32_t mask, geometry, prim; };   // t: view-space z, negative: nothing hit

@@ -51,7 +51,7 @@ struct FogParams {
 };
 
 struct SkyState {                 // Phase 1G: the outdoor sky, from the game's sky controller
-    uint32_t on;                  // 0: no sky here (caves, underwater, unknown): pixels without geometry stay empty
+    uint32_t on;                  // 0: no sky is drawn: pixels without geometry stay empty. Under water the directions still tell the light
     float time;                   // of day: 0 noon, 0.5 midnight
     float cloudTime;              // seconds, for the clouds' drift
     float rain;                   // 0..1
@@ -61,6 +61,7 @@ struct SkyState {                 // Phase 1G: the outdoor sky, from the game's 
     float clouds;                 // 0 none, 1 the usual amount
 };
 
+enum RayQuality : uint32_t { RAYS_OFF = 0, RAYS_LOW = 1, RAYS_MEDIUM = 2, RAYS_HIGH = 3 };
 struct FramePacket {
     uint32_t frameSeq;
     uint32_t worldSeq;
@@ -98,7 +99,7 @@ struct FramePacket {
     uint32_t upscale;             // G2Upscale(): DLSS or FSR; its quality then sets the size, renderScale is not used
     uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
     float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
-    uint32_t rays;                // Phase 3: 1 = ray-traced light instead of the baked one, where the card can (0: the present light)
+    uint32_t rays;                // Phase 3: RayQuality: ray-traced light instead of the baked one, where the card can (0: the present light)
     uint32_t reserved;
 };
 

@@ -22,6 +22,8 @@ constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOUR
 ComPtr<ID3D12PipelineState> g_direct, g_compose;
 ComPtr<ID3D12Resource> g_light, g_cb;
 uint8_t* g_cbCpu = nullptr;
+D3D12_GPU_VIRTUAL_ADDRESS g_cbLast = 0, g_lamps = 0;   // this frame's, once the picture is lit
+bool g_lit = false;
 uint32_t g_w = 0, g_h = 0, g_count = 0, g_cbNext = 0, g_cbSlot = 0;
 constexpr uint32_t kCbStride = 512, kCbs = 10;   // per frame: up to 3 grids, the picture, 5 to smooth it
 bool g_bad = false;
@@ -58,6 +60,7 @@ void Barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_ST
 void PutCb(ID3D12GraphicsCommandList* cl, const RtConstants& c) {
     const uint32_t at = (g_cbSlot * kCbs + g_cbNext++ % kCbs) * kCbStride;
     memcpy(g_cbCpu + at, &c, sizeof(c));
+    g_cbLast = g_cb->GetGPUVirtualAddress() + at;
     cl->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + at);
     cl->SetGraphicsRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + at);
 }
@@ -65,7 +68,7 @@ void PutCb(ID3D12GraphicsCommandList* cl, const RtConstants& c) {
 
 SkyLight SkyLightAt(const SkyState& s) {
     SkyLight l = {};
-    if (!s.on) return l;
+    if (!s.on && !s.sunDir[0] && !s.sunDir[1] && !s.sunDir[2]) return l;   // no sky here; under water it is only not drawn
     const float up = s.sunDir[1], day = Smooth(-0.04f, 0.10f, up), high = Smooth(0.0f, 0.45f, up), dry = 1 - 0.8f * s.rain;
     const float dusk = Smooth(-0.25f, 0.0f, up), night = 1 - Smooth(-0.22f, 0.02f, up);
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
@@ -101,10 +104,21 @@ bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resourc
 void RtLightReset() { ProbesReset(); DenoiseReset(); g_direct.Reset(); g_compose.Reset(); g_light.Reset(); g_cb.Reset(); g_cbCpu = nullptr; g_w = g_h = g_count = 0; g_bad = false; }
 void RtLightNewLevel() { ProbesNewLevel(); DenoiseForget(); }
 void RtLightSkipped() { DenoiseForget(); }
+bool RtLit() { return g_lit; }
+void RtLightOver() { g_lit = false; }
+void RtBindDraw(ID3D12GraphicsCommandList* cl, uint32_t first) {
+    cl->SetGraphicsRootConstantBufferView(first, g_cbLast);
+    cl->SetGraphicsRootShaderResourceView(first + 1, RtTlas());
+    cl->SetGraphicsRootShaderResourceView(first + 2, RtGeometryTable());
+    cl->SetGraphicsRootShaderResourceView(first + 3, g_lamps);
+    cl->SetGraphicsRootDescriptorTable(first + 4, RtHeap()->GetGPUDescriptorHandleForHeapStart());
+    cl->SetGraphicsRootDescriptorTable(first + 5, RtPassTable(0));
+}
 ID3D12Resource* RtDirectLight() { return g_light.Get(); }
 ID3D12Resource* RtSmoothLight() { return DenoisedLight() ? DenoisedLight() : g_light.Get(); }
 
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
+    g_lit = false;
     if (!g_light || !RtTlas()) return false;
     const FramePacket& p = *f.p;
     const float* k = RtCamera();
@@ -123,6 +137,8 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     memcpy(c.skyCol, s.sky, 12); memcpy(c.skyGlow, s.glow, 12);
     const float floor[3] = {0.010f, 0.012f, 0.018f};   // nowhere is quite black
     memcpy(c.ambient, floor, 12);
+    c.picks = p.rays == RAYS_LOW ? 1.0f : p.rays == RAYS_HIGH ? 4.0f : 2.0f;
+    c.mirrors = p.rays == RAYS_LOW ? 0.0f : 1.0f;
     c.discSize = 0.0087f;               // half a degree: twice the real sun, softer
     c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
     c.size[0] = g_w; c.size[1] = g_h;
@@ -136,7 +152,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->SetComputeRootDescriptorTable(5, RtPassTable(0));
     cl->SetComputeRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootSignature(RtRoot());
-    ProbesUpdate(cl, &c, PutCb);
+    ProbesUpdate(cl, &c, PutCb, p.rays);
     GpuStepDone(cl, STEP_PROBES);
     PutCb(cl, c);
     cl->SetPipelineState(g_direct.Get());
@@ -151,6 +167,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->OMSetRenderTargets(1, &f.scene, FALSE, nullptr);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
-    return true;
+    g_lamps = f.lightGrid;
+    return g_lit = true;
 }
 }  // namespace g2r

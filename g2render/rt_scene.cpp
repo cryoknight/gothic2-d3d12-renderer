@@ -429,7 +429,7 @@ void RtCharacter(const float world[16], const std::vector<RtDeform>& parts, D3D1
 bool RtBuild() {
     if (!g_haveLevel) return false;
     const D3D12_RESOURCE_STATES uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, common = D3D12_RESOURCE_STATE_COMMON;
-    if (g_movedWritable) Transition(g_moved.Get(), uav, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (g_movedWritable) Transition(g_moved.Get(), uav, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(g_scratch.Get(), common, uav);
     UavBarrier();                                   // the frame before has traced into what is overwritten now
     bool ok = true;
@@ -504,6 +504,27 @@ D3D12_GPU_DESCRIPTOR_HANDLE RtPassTable(uint32_t pass) {
     auto h = g_heap->GetGPUDescriptorHandleForHeapStart();
     h.ptr += (UINT64)(g_base + kPassAt + pass * kPassSlots) * g_inc;
     return h;
+}
+
+void RtDrawParams(D3D12_ROOT_PARAMETER* p) {
+    static const D3D12_DESCRIPTOR_RANGE all[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0}},
+                                        own = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 16, 0, 3, 0};
+    for (uint32_t i = 0; i < kRtDrawParams; ++i) p[i] = {};
+    p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    for (uint32_t i = 0; i < 4; ++i) { p[i].Descriptor.RegisterSpace = 7; p[i].Descriptor.ShaderRegister = i ? i - 1 : 0; }
+    p[4].ParameterType = p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    p[4].DescriptorTable = {2, all};
+    p[5].DescriptorTable = {1, &own};
+}
+D3D12_STATIC_SAMPLER_DESC RtDrawSampler() {
+    D3D12_STATIC_SAMPLER_DESC s = {};
+    s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    s.MaxLOD = D3D12_FLOAT32_MAX;
+    s.RegisterSpace = 7;
+    return s;
 }
 
 bool ReadBackRays(uint32_t n, RtHit* out) {

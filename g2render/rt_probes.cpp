@@ -94,14 +94,17 @@ bool ProbesTargets() {
 void ProbesReset() { g_trace.Reset(); g_fold.Reset(); g_sight.Reset(); for (auto& p : g_pic) p.Reset(); ProbesNewLevel(); }
 void ProbesNewLevel() { for (Grid& g : g_grid) g.ready = false; g_count = 0; }
 
-void ProbesUpdate(ID3D12GraphicsCommandList* cl, RtConstants* c, PutConstants constants) {
+void ProbesUpdate(ID3D12GraphicsCommandList* cl, RtConstants* c, PutConstants constants, uint32_t quality) {
     for (uint32_t l = 0; l < kGrids; ++l) {
         c->probeStep[l] = kStep[l];
         for (int k = 0; k < 3; ++k) c->probeNow[l][k] = g_grid[l].first[k];
         c->probeNow[l][3] = g_grid[l].ready;
     }
     if (!g_grid[0].ready) { for (uint32_t l = 0; l < kGrids; ++l) Update(cl, c, constants, l); return; }   // a new place: all of them, at first without bounces
-    const uint32_t turn = c->frame & 3;   // the near grid every other frame
-    Update(cl, c, constants, turn & 1 ? (turn == 1 ? 1 : 2) : 0);
+    if (quality == RAYS_LOW && (c->frame & 1)) return;
+    const uint32_t turn = (quality == RAYS_LOW ? c->frame >> 1 : c->frame) & 3;   // the near grid every other time
+    const uint32_t wide = turn == 1 ? 1 : 2;
+    if (turn & 1) Update(cl, c, constants, wide);
+    if (!(turn & 1) || quality == RAYS_HIGH) Update(cl, c, constants, 0);
 }
 }  // namespace g2r

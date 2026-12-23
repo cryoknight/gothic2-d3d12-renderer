@@ -98,7 +98,7 @@ void Run(const AutoStep& s) {
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
         case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
-        case AutoStep::Rays: WorldFrameSetRays(s.a[0] != 0); break;
+        case AutoStep::Rays: WorldFrameSetRays((uint32_t)s.a[0]); break;
         case AutoStep::FrameGen: WorldFrameSetFrameGen((uint32_t)s.a[0]); break;
         case AutoStep::Upscale: WorldFrameSetUpscale(G2Upscale((uint32_t)s.a[0], (uint32_t)s.a[1], (uint32_t)s.a[2])); break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;

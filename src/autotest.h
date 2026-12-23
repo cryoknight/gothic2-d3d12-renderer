@@ -12,7 +12,7 @@
 //   scale <s>                g2render draws at this part of the output size
 //   upscale <mode> <quality> <model>   G2Upscale's numbers
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
-//   rays <0|1>                         ray-traced light
+//   rays <0..3>                       ray-traced light: off, low, medium, high
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
 //   quit
 #pragma once

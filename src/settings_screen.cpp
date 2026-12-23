@@ -10,7 +10,7 @@
 // Positions are on a page 1080 high; the panel stands at the left so that the scene beside it shows what a setting does.
 namespace {
 constexpr float kLeft = 60, kTop = 60, kWidth = 1080, kHeight = 960;
-constexpr float kLabelX = 120, kValueX = 610, kValueW = 470, kRowY = 172, kRowH = 49, kNumberW = 120;
+constexpr float kLabelX = 120, kValueX = 610, kValueW = 470, kRowY = 172, kRowH = 44, kNumberW = 120;
 constexpr DWORD kUp = 0xC8, kDown = 0xD0, kLeftKey = 0xCB, kRight = 0xCD, kEsc = 0x01, kEnter = 0x1C, kW = 0x11, kA = 0x1E, kS = 0x1F, kD = 0x20;
 constexpr uint32_t kBright = 0xFFFFFFFF, kPlain = 0xFFC8C0B4, kGrey = 0xFF6E6A64, kWarn = 0xFFFF9070;
 
@@ -168,6 +168,7 @@ void Draw() {
 
 InputGate& SettingsGate() { return g_gate; }
 int SettingsScreenRow() { return g_row; }
+float SettingsScreenRowY(int row) { return kRowY + (row + 0.5f) * kRowH; }
 void SettingsScreenKeepF10() {
     static HHOOK s_hook = SetWindowsHookExW(WH_GETMESSAGE, [](int code, WPARAM w, LPARAM l) -> LRESULT {
         MSG* m = (MSG*)l;

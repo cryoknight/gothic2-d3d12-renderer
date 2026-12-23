@@ -16,6 +16,14 @@
 #include "water_ps.h"
 #include "spray_vs.h"
 #include "spray_ps.h"
+#include "water_r_vs.h"
+#include "water_r_hs.h"
+#include "water_r_ds.h"
+#include "water_r_ps.h"
+#include "spray_r_vs.h"
+#include "spray_r_ps.h"
+#include "rt_light.h"
+#include "rt_scene.h"
 
 using Microsoft::WRL::ComPtr;
 namespace g2r {
@@ -31,6 +39,8 @@ struct SprayConstants { float right[3], pad0, up[3], pad1, light[3], pad2; };
 DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso, g_sprayPso;
+ComPtr<ID3D12RootSignature> g_rayRoot;                  // with rt_draw.hlsli's parameters
+ComPtr<ID3D12PipelineState> g_rayPso, g_raySprayPso;
 ComPtr<ID3D12Resource> g_copy, g_buf, g_frameBuf;   // g_buf: vertices, then indices
 uint8_t* g_frameCpu = nullptr;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
@@ -264,7 +274,7 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     Device()->CreateShaderResourceView(g_noise.Get(), nullptr, noiseView);
     ID3D12Device* dev = Device();
     const D3D12_DESCRIPTOR_RANGE t0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0}, t1[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 1, 0, 1}};
-    D3D12_ROOT_PARAMETER rp[7] = {};
+    D3D12_ROOT_PARAMETER rp[7 + kRtDrawParams] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[1].Constants = {1, 0, sizeof(SprayConstants) / 4};
@@ -279,7 +289,8 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     rp[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[6].Descriptor.ShaderRegister = 5;
     rp[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-    D3D12_STATIC_SAMPLER_DESC s[2] = {};
+    D3D12_STATIC_SAMPLER_DESC s[3] = {};
+    s[2] = RtDrawSampler();
     for (int i = 0; i < 2; ++i) {
         s[i].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         s[i].AddressU = s[i].AddressV = s[i].AddressW = i ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP : D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -288,10 +299,15 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
         s[i].ShaderRegister = i;
         s[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
-    const D3D12_ROOT_SIGNATURE_DESC rs = {7, rp, 2, s, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
-    ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
-        FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) return false;
+    auto root = [&](UINT params, UINT samplers, ComPtr<ID3D12RootSignature>* out) {
+        const D3D12_ROOT_SIGNATURE_DESC rs = {params, rp, samplers, s, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+        ComPtr<ID3DBlob> blob, err;
+        return SUCCEEDED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) &&
+               SUCCEEDED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(out->ReleaseAndGetAddressOf())));
+    };
+    if (!root(7, 2, &g_root)) return false;
+    const bool rays = RtAvailable();
+    if (rays) { RtDrawParams(rp + 7); if (!root(7 + kRtDrawParams, 3, &g_rayRoot)) return false; }
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
     q.pRootSignature = g_root.Get();
@@ -321,6 +337,13 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     q.SampleDesc.Count = 1;
     if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_pso)))) return false;
+    if (rays) {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC g = q;
+        g.pRootSignature = g_rayRoot.Get();
+        g.VS = {g_waterRVS, sizeof(g_waterRVS)}; g.HS = {g_waterRHS, sizeof(g_waterRHS)};
+        g.DS = {g_waterRDS, sizeof(g_waterRDS)}; g.PS = {g_waterRPS, sizeof(g_waterRPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_rayPso)))) return false;
+    }
     q.InputLayout = {};
     q.HS = q.DS = {};
     q.VS = {g_sprayVS, sizeof(g_sprayVS)};
@@ -332,6 +355,11 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     b.SrcBlend = D3D12_BLEND_SRC_ALPHA; b.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; b.BlendOp = D3D12_BLEND_OP_ADD;
     b.SrcBlendAlpha = D3D12_BLEND_ZERO; b.DestBlendAlpha = D3D12_BLEND_ONE; b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
     if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_sprayPso)))) return false;
+    if (rays) {
+        q.pRootSignature = g_rayRoot.Get();
+        q.VS = {g_sprayRVS, sizeof(g_sprayRVS)}; q.PS = {g_sprayRPS, sizeof(g_sprayRPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_raySprayPso)))) return false;
+    }
     g_frameBuf = Upload(kSlotStride * kFrames);
     return g_frameBuf && SUCCEEDED(g_frameBuf->Map(0, nullptr, (void**)&g_frameCpu));
 }
@@ -432,13 +460,15 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     cl->OMSetRenderTargets(2, rtv, FALSE, &f.dsv);
     ID3D12DescriptorHeap* heaps[] = {f.heap};
     cl->SetDescriptorHeaps(1, heaps);
-    cl->SetGraphicsRootSignature(g_root.Get());
+    const bool lit = g_rayPso && RtLit();
+    cl->SetGraphicsRootSignature((lit ? g_rayRoot : g_root).Get());
+    if (lit) RtBindDraw(cl, 7);
     cl->SetGraphicsRootConstantBufferView(0, g_frameBuf->GetGPUVirtualAddress() + at);
     cl->SetGraphicsRootConstantBufferView(2, f.lightCB);
     cl->SetGraphicsRootDescriptorTable(4, f.views);
     cl->SetGraphicsRootShaderResourceView(5, f.pointLights);
     cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
-    cl->SetPipelineState(g_pso.Get());
+    cl->SetPipelineState((lit ? g_rayPso : g_pso).Get());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
     cl->IASetVertexBuffers(0, 1, &g_vbv);
     cl->IASetIndexBuffer(&g_ibv);
@@ -454,7 +484,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     if (n) {
         SprayConstants s = {};
         for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
-        cl->SetPipelineState(g_sprayPso.Get());
+        cl->SetPipelineState((lit ? g_raySprayPso : g_sprayPso).Get());
         cl->SetGraphicsRoot32BitConstants(1, sizeof(s) / 4, &s, 0);
         cl->DrawInstanced(6, n * kDropsPerBurst, 0, 0);
     }
@@ -465,7 +495,7 @@ void WaterReset() {
     if (g_frameBuf && g_frameCpu) g_frameBuf->Unmap(0, nullptr);
     g_frameCpu = nullptr;
     g_noise.Reset(); g_noiseUpload.Reset();
-    g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
+    g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_rayRoot.Reset(); g_rayPso.Reset(); g_raySprayPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
     g_bodies.clear(); g_shore.clear();
     g_vbv = {}; g_ibv = {};
 }

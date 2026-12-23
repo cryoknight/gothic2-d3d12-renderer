@@ -9,6 +9,10 @@
 #include "motion.h"
 #include "effects_vs.h"
 #include "effects_ps.h"
+#include "effects_r_vs.h"
+#include "effects_r_ps.h"
+#include "rt_light.h"
+#include "rt_scene.h"
 #include "glow_vs.h"
 #include "glow_down_ps.h"
 #include "glow_up_ps.h"
@@ -20,8 +24,9 @@ constexpr UINT kFrames = 3, kMips = 6;   // of the glow: full size, then five ha
 constexpr uint64_t kSlotBytes = (uint64_t)kG2MaxEffectVerts * sizeof(EffectVertex);
 struct EffectConstants { float viewProj[16], fogColor[4], fogRange[2], depthToZ[2]; uint32_t flags, kind; };   // effects.hlsl
 DXGI_FORMAT g_scene = DXGI_FORMAT_UNKNOWN;
-ComPtr<ID3D12RootSignature> g_root, g_glowRoot;
-std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> g_pso;   // srcBlend << 8 | dstBlend
+constexpr uint32_t kLit = 16;             // effects.hlsl: takes the light of its place
+ComPtr<ID3D12RootSignature> g_root, g_rayRoot, g_glowRoot;   // g_rayRoot: with rt_draw.hlsli's parameters
+std::unordered_map<uint32_t, ComPtr<ID3D12PipelineState>> g_pso;   // rays << 16 | srcBlend << 8 | dstBlend
 ComPtr<ID3D12PipelineState> g_down, g_up;
 ComPtr<ID3D12Resource> g_verts, g_glow;
 uint8_t* g_cpu = nullptr;
@@ -53,13 +58,14 @@ D3D12_STATIC_SAMPLER_DESC Linear(D3D12_TEXTURE_ADDRESS_MODE mode) {
     s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     return s;
 }
-ID3D12PipelineState* PsoFor(uint32_t src, uint32_t dst) {
-    ComPtr<ID3D12PipelineState>& pso = g_pso[src << 8 | dst];
+ID3D12PipelineState* PsoFor(uint32_t src, uint32_t dst, bool rays) {
+    ComPtr<ID3D12PipelineState>& pso = g_pso[(rays ? 1u << 16 : 0) | src << 8 | dst];
     if (pso) return pso.Get();
     D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
-    q.pRootSignature = g_root.Get();
+    q.pRootSignature = (rays ? g_rayRoot : g_root).Get();
     q.VS = {g_effectsVS, sizeof(g_effectsVS)};
     q.PS = {g_effectsPS, sizeof(g_effectsPS)};
+    if (rays) { q.VS = {g_effectsRVS, sizeof(g_effectsRVS)}; q.PS = {g_effectsRPS, sizeof(g_effectsRPS)}; }
     const D3D12_INPUT_ELEMENT_DESC il[4] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -122,7 +128,7 @@ bool EffectsSetup(DXGI_FORMAT scene) {
     g_scene = scene;
     ID3D12Device* dev = Device();
     const D3D12_DESCRIPTOR_RANGE t0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0}, t1 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1};
-    D3D12_ROOT_PARAMETER rp[3] = {};
+    D3D12_ROOT_PARAMETER rp[3 + kRtDrawParams] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.Num32BitValues = sizeof(EffectConstants) / 4;
     rp[1].ParameterType = rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -131,6 +137,11 @@ bool EffectsSetup(DXGI_FORMAT scene) {
     rp[1].ShaderVisibility = rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     const D3D12_STATIC_SAMPLER_DESC wrap = Linear(D3D12_TEXTURE_ADDRESS_MODE_WRAP), clamp = Linear(D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
     if (!Root({3, rp, 1, &wrap, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT}, &g_root)) return false;
+    if (RtAvailable()) {
+        const D3D12_STATIC_SAMPLER_DESC both[2] = {wrap, RtDrawSampler()};
+        RtDrawParams(rp + 3);
+        if (!Root({3 + kRtDrawParams, rp, 2, both, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT}, &g_rayRoot)) return false;
+    }
     rp[0].Constants.Num32BitValues = 4;
     if (!Root({2, rp, 1, &clamp, D3D12_ROOT_SIGNATURE_FLAG_NONE}, &g_glowRoot)) return false;
 
@@ -199,7 +210,9 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
     cl->OMSetRenderTargets(3, rtv, FALSE, &f.dsv);
     ID3D12DescriptorHeap* heaps[] = {f.heap};
     cl->SetDescriptorHeaps(1, heaps);
-    cl->SetGraphicsRootSignature(g_root.Get());
+    const bool rays = f.traced && g_rayRoot && RtLit();
+    cl->SetGraphicsRootSignature((rays ? g_rayRoot : g_root).Get());
+    if (rays) RtBindDraw(cl, 3);
     cl->SetGraphicsRootDescriptorTable(2, f.depth);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const D3D12_VERTEX_BUFFER_VIEW vb = {g_verts->GetGPUVirtualAddress() + kSlotBytes * f.slot, (UINT)(p.effectVerts * sizeof(EffectVertex)), sizeof(EffectVertex)};
@@ -216,9 +229,10 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
         if (f.traced && d.dstBlend == D3D12_BLEND_ZERO && !(d.flags & EFFECT_LEVEL)) continue;   // only darkens: a round shadow
         D3D12_GPU_DESCRIPTOR_HANDLE srv;
         if (!f.texture(d.texId, &srv)) continue;
-        ID3D12PipelineState* pso = PsoFor(d.srcBlend, d.dstBlend);
+        ID3D12PipelineState* pso = PsoFor(d.srcBlend, d.dstBlend, rays);
         if (!pso) continue;
         k.flags = d.flags & ~(p.fog.enabled ? 0u : (uint32_t)EFFECT_FOG);
+        if (d.srcBlend == D3D12_BLEND_SRC_ALPHA && d.dstBlend == D3D12_BLEND_INV_SRC_ALPHA) k.flags |= kLit;   // covers what is behind it: smoke, dust, glass
         k.kind = d.dstBlend == D3D12_BLEND_ONE ? 1 : d.dstBlend == D3D12_BLEND_ZERO ? 2 : 0;
         light |= k.kind == 1;
         cl->SetPipelineState(pso);
@@ -242,6 +256,6 @@ void EffectsReset() {
     if (g_verts && g_cpu) g_verts->Unmap(0, nullptr);
     g_cpu = nullptr;
     g_pso.clear();
-    g_root.Reset(); g_glowRoot.Reset(); g_down.Reset(); g_up.Reset(); g_verts.Reset(); g_glow.Reset(); g_rtv.Reset(); g_srv.Reset();
+    g_root.Reset(); g_rayRoot.Reset(); g_glowRoot.Reset(); g_down.Reset(); g_up.Reset(); g_verts.Reset(); g_glow.Reset(); g_rtv.Reset(); g_srv.Reset();
 }
 }  // namespace g2r

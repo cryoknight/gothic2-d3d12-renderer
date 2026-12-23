@@ -1357,7 +1357,7 @@ static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const Worl
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
     p.lightCount = count;
-    p.rays = 1;
+    p.rays = 2;
     std::vector<Lit> sum(px.size());
     for (int f = 0; f < frames; ++f) {
         CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
@@ -1374,7 +1374,7 @@ static std::vector<Lit> SmoothAt(FramePacket p, const VobInstance* in, const Wor
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
     p.lightCount = count;
-    p.rays = 1;
+    p.rays = 2;
     for (int f = 0; f < frames; ++f) CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
     std::vector<Lit> l(px.size());
     for (size_t i = 0; i < px.size(); ++i) {
@@ -1500,6 +1500,22 @@ static void test_probes_do_not_leak_through_a_wall() {
     for (int i = 0; i < 3; ++i) { printf("  %.5f of %.3f", Bright(l[i]), Bright(lit[i])); CHECK(Bright(lit[i]) > 0.1f && Bright(l[i]) < 0.02f * Bright(lit[i])); }
     printf("\n");
 }
+static void test_daylight_stays_when_the_camera_dives() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(436, Room(0, 0, true));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = RoomPacket(436, true);
+    const SkyState day = p.sky;
+    p.sky = {};                                      // a level without a sky
+    const float cave = Bright(LightAt(p, nullptr, nullptr, 0, {{32, 60}}, 160)[0]);
+    p.sky = day;
+    LightAt(p, nullptr, nullptr, 0, {{32, 60}}, 800);   // until it stands still
+    const float above = Bright(LightAt(p, nullptr, nullptr, 0, {{32, 60}}, 16)[0]);
+    p.sky.on = 0;                                    // under water: no sky is drawn
+    const float under = Bright(LightAt(p, nullptr, nullptr, 0, {{32, 60}}, 400)[0]);
+    printf("  above %.4f, under water %.4f, no sky %.4f\n", above, under, cave);
+    CHECK(above > 0.01f && fabsf(under - above) < 0.1f * above && cave < 0.1f * above);
+}
 static void test_new_level_starts_with_fresh_probes() {
     if (!g2r::RtAvailable()) return;
     auto w = PaneWorld(434, Room(0, 0));
@@ -1589,13 +1605,33 @@ static void test_baked_light_has_no_effect_with_ray_tracing() {
         const float s[3] = {0.3f, 0.5f, -0.812404f};
         memcpy(p.sky.sunDir, s, 12);
         CHECK(g2r::RenderFrame(p) && g2r::ReadBack(32, 40, &c[i][0], &d));       // the baked light
-        p.rays = 1;
+        p.rays = 2;
         CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(32, 40, &c[i][1], &d));
     }
     printf("  baked dark/bright: %08X %08X, traced: %08X %08X\n", c[0][0], c[1][0], c[0][1], c[1][1]);
     CHECK(Ch(c[1][0], 0) > Ch(c[0][0], 0) + 100);
     for (int k = 0; k < 3; ++k) CHECK(Near(Ch(c[0][1], k), Ch(c[1][1], k), 2));
     CHECK(Ch(c[0][1], 0) > 120 && Ch(c[0][1], 0) < 250);
+}
+// Things drawn after the picture is lit take the same light
+static void test_glass_is_dark_in_a_dark_room() {
+    if (!g2r::RtAvailable()) return;
+    auto w = PaneWorld(436, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6012, 0xFFFFFFFF);
+    PutMesh(0x8115, 436, 0x6012, WORLD_BLEND);
+    VobInstance in = InstanceAt(0x8115, 70, 0xFFFFFFFF);
+    const WorldLight lamp = {{0, 60, 20}, 600, {1, 1, 1}, 3};
+    uint32_t c[3] = {}; float d;
+    FramePacket p = RoomPacket(436, true);
+    p.instanceCount = 1;
+    CHECK(g2r::RenderFrame(Next(p), &in) && g2r::ReadBack(32, 32, &c[0], &d));     // the baked light
+    SmoothAt(p, &in, nullptr, 0, {{32, 32}}, 40);
+    CHECK(g2r::ReadBack(32, 32, &c[1], &d));
+    SmoothAt(p, &in, &lamp, 1, {{32, 32}}, 40);
+    CHECK(g2r::ReadBack(32, 32, &c[2], &d));
+    printf("  glass: as baked %08X, no light %08X, lamp %08X\n", c[0], c[1], c[2]);
+    CHECK(Ch(c[1], 0) < 40 && Ch(c[2], 0) > Ch(c[1], 0) + 40);
 }
 static void test_ray_passes_through_a_hole() {
     if (!g2r::RtAvailable()) return;
@@ -2427,6 +2463,57 @@ static uint32_t EffectPixel(FramePacket p, const EffectScene& e, uint32_t x = 64
     CHECK(g2r::ReadBack(x, y, &c, &d));
     return c;
 }
+static void test_smoke_takes_the_light_of_its_place() {
+    if (!g2r::RtAvailable()) return;
+    static Targets t = MakeTargets(291, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 291, 128, 128));
+    auto w = PaneWorld(437, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(128, 128, 437);
+    p.sky = SkyAt(12);
+    EffectScene smoke, flame, window;
+    smoke.Quad(0, 0, 60, 20, 0xFFC0C0C0, 5, 6);
+    flame.Quad(0, 0, 60, 20, 0xFFC0C0C0, 5, 2);
+    window.Quad(0, 0, 60, 20, 0xFFC8C8C8, 5, 6, 0, 0, EFFECT_LEVEL);
+    const WorldLight lamp = {{0, 50, 20}, 800, {1, 1, 1}, 1};
+    p.rays = 0;
+    const uint32_t baked = EffectPixel(p, smoke);
+    p.rays = 2;
+    for (int i = 0; i < 6; ++i) EffectPixel(p, smoke);
+    const uint32_t dark = EffectPixel(p, smoke), fire = EffectPixel(p, flame), glass = EffectPixel(p, window);
+    memcpy(G2SlotLights(smoke.slot.data()), &lamp, sizeof(lamp));
+    p.lightCount = 1;
+    const uint32_t lit = EffectPixel(p, smoke);
+    printf("  smoke: as sent %08X, dark room %08X, beside a lamp %08X; flame %08X, stained glass %08X\n", baked, dark, lit, fire, glass);
+    CHECK(Ch(dark, 0) < Ch(baked, 0) / 2 && Ch(lit, 0) > Ch(dark, 0) * 3 / 2);
+    CHECK(Ch(fire, 0) > 150 && Near(Ch(glass, 0), Ch(baked, 0) * 200 / 192, 8));    // light of their own
+}
+static void test_water_mirrors_what_the_screen_does_not_show() {
+    if (!g2r::RtAvailable()) return;
+    static Targets t = MakeTargets(292, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 292, 128, 128));
+    auto w = MakeSea(438, WATER_LAKE, 0, 0xFFFFFFFF);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);                        // the ground becomes a red ceiling whose underside the picture leaves out
+    for (int i = 0; i < 4; ++i) { v[i].pos[1] = 350; v[i].nrm[1] = -1; v[i].nrm[2] = 0; }
+    ((WorldMaterial*)(w.data() + h.matOffset))->texId = 0x6013;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6013, 0xFFFF1010);
+    const WorldLight lamp = {{0, 250, 2500}, 3000, {1.5f, 1.5f, 1.5f}, 1};
+    uint32_t c[2] = {}; float d;
+    for (int i = 0; i < 2; ++i) {
+        FramePacket p = SeaPacket(438);
+        p.sky = SkyAt(1);
+        p.rays = 1 + i;                                                             // low quality: the screen only
+        EffectScene e;
+        memcpy(G2SlotLights(e.slot.data()), &lamp, sizeof(lamp));
+        p.lightCount = 1;
+        for (int f = 0; f < 6; ++f) CHECK(g2r::RenderFrame(Next(p), nullptr, nullptr, nullptr, e.slot.data()));
+        CHECK(g2r::ReadBack(64, 48, &c[i], &d));
+    }
+    printf("  water under a red ceiling: screen only %08X, with rays %08X\n", c[0], c[1]);
+    CHECK((int)Ch(c[1], 0) - (int)Ch(c[1], 2) > (int)Ch(c[0], 0) - (int)Ch(c[0], 2) + 15);
+}
 static void test_blob_shadows_make_way_for_real_ones() {
     if (!g2r::RtAvailable()) return;
     static Targets t = MakeTargets(290, 128, 128);
@@ -2438,7 +2525,7 @@ static void test_blob_shadows_make_way_for_real_ones() {
     const WorldLight lamp = {{0, 0, 0}, 2000, {1, 1, 1}, 1};
     for (EffectScene* e : {&none, &blob, &level}) memcpy(G2SlotLights(e->slot.data()), &lamp, sizeof(lamp));
     p.lightCount = 1;
-    p.rays = 1;
+    p.rays = 2;
     const uint32_t c0 = EffectPixel(p, none), c1 = EffectPixel(p, blob), c2 = EffectPixel(p, level);
     p.rays = 0;
     const uint32_t c3 = EffectPixel(p, none), c4 = EffectPixel(p, blob);
@@ -2584,6 +2671,7 @@ int main(int argc, char** argv) {
     RUN(test_moved_object_has_its_own_motion);
     RUN(test_skinned_motion_uses_last_bones);
     RUN(test_ray_hits_level_object_and_character);
+    RUN(test_glass_is_dark_in_a_dark_room);
     RUN(test_ray_passes_through_a_hole);
     RUN(test_gbuffer_holds_texture_and_normal);
     RUN(test_gbuffer_marks_grass);
@@ -2596,6 +2684,7 @@ int main(int argc, char** argv) {
     RUN(test_room_with_a_window_gets_daylight);
     RUN(test_red_wall_tints_the_floor);
     RUN(test_probes_do_not_leak_through_a_wall);
+    RUN(test_daylight_stays_when_the_camera_dives);
     RUN(test_new_level_starts_with_fresh_probes);
     RUN(test_ray_scene_follows_a_level_change);
     RUN(test_swaying_leaf_motion);
@@ -2663,6 +2752,8 @@ int main(int argc, char** argv) {
     RUN(test_far_rooms_in_rain_are_not_black);
     RUN(test_snow_falls_in_flakes_not_streaks);
     RUN(test_effects_blend_as_the_engine_asked);
+    RUN(test_smoke_takes_the_light_of_its_place);
+    RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);

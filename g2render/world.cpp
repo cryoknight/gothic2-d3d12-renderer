@@ -22,6 +22,8 @@
 #include "models_g_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
+#include "vobs_r_vs.h"
+#include "vobs_r_ps.h"
 #include "models_skin_vs.h"
 #include "models_rigid_vs.h"
 #include "post_vs.h"
@@ -89,6 +91,8 @@ ComPtr<ID3D12PipelineState> g_vobPso;
 ComPtr<ID3D12PipelineState> g_psoG, g_clutterPsoG, g_vobPsoG, g_rigidPsoG, g_skinPsoG;
 bool g_gbuffer = false;               // this frame's solid passes write it
 ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGlassPso;
+ComPtr<ID3D12RootSignature> g_rayRoot;                 // g_root and rt_draw.hlsli's parameters
+ComPtr<ID3D12PipelineState> g_vobRayPso[4];            // the same four, lit by rays
 struct Mesh;
 struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
@@ -305,7 +309,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[9] = {};
+    D3D12_ROOT_PARAMETER params[9 + kRtDrawParams] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -331,7 +335,8 @@ bool Setup() {
     params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b3: Phase 2, motion.hlsli
     params[8].Descriptor.ShaderRegister = 3;
-    D3D12_STATIC_SAMPLER_DESC samp[2] = {};
+    D3D12_STATIC_SAMPLER_DESC samp[3] = {};
+    samp[2] = RtDrawSampler();
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[0].MaxLOD = D3D12_FLOAT32_MAX; samp[0].ShaderRegister = 0; samp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -345,6 +350,13 @@ bool Setup() {
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
         RLog("root signature failed");
         return false;
+    }
+    if (RtAvailable()) {
+        RtDrawParams(params + 9);
+        const D3D12_ROOT_SIGNATURE_DESC ray = {9 + kRtDrawParams, params, 3, samp, rs.Flags};
+        blob.Reset();
+        if (FAILED(D3D12SerializeRootSignature(&ray, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+            FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_rayRoot)))) { RLog("root signature for rays failed"); return false; }
     }
     D3D12_INPUT_ELEMENT_DESC il[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -405,7 +417,14 @@ bool Setup() {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.BlendState.IndependentBlendEnable = TRUE;
         for (int i = 0; i < 3; ++i) q.BlendState.RenderTarget[i].RenderTargetWriteMask = 0;
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso)))) { RLog("vob depth PSO failed"); return false; }
+        auto lit = [&](int i) {
+            if (!g_rayRoot) return true;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC g = q;
+            g.pRootSignature = g_rayRoot.Get();
+            g.VS = {g_vobRVS, sizeof(g_vobRVS)}; g.PS = {g_vobRPS, sizeof(g_vobRPS)};
+            return SUCCEEDED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&g_vobRayPso[i])));
+        };
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobDepthPso))) || !lit(0)) { RLog("vob depth PSO failed"); return false; }
         auto& rt = q.BlendState.RenderTarget[0];
         rt.BlendEnable = TRUE;
         rt.SrcBlend = D3D12_BLEND_SRC_ALPHA; rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D12_BLEND_OP_ADD;
@@ -413,13 +432,13 @@ bool Setup() {
         rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
         q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the engine: D3DCULL_CW
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso)))) { RLog("vob glass PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobGlassPso))) || !lit(3)) { RLog("vob glass PSO failed"); return false; }
         q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
         q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso))) || !lit(1)) { RLog("vob fade PSO failed"); return false; }
         q.BlendState.RenderTarget[1].RenderTargetWriteMask = q.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso)))) { RLog("vob faint PSO failed"); return false; }
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso))) || !lit(2)) { RLog("vob faint PSO failed"); return false; }
     }
     {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
@@ -906,8 +925,8 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     Begin();
     if (vbBytes) g_cl->CopyBufferRegion(vb.Get(), 0, up.Get(), 0, vbBytes);
     if (ibBytes) g_cl->CopyBufferRegion(ib.Get(), 0, up.Get(), vbBytes, ibBytes);
-    Barrier(vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    Barrier(vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Barrier(ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Submit();
     WaitIdle();
     RtNewLevel();
@@ -1187,8 +1206,12 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)s.cb * kVobStride);
         cl->IASetVertexBuffers(0, 1, &s.mesh->vbv);
         cl->IASetIndexBuffer(&s.mesh->ibv);
-        if (s.fading) { draw(s, g_vobDepthPso.Get(), false); draw(s, (s.faint ? g_vobFaintPso : g_vobFadePso).Get(), false); }
-        draw(s, g_vobGlassPso.Get(), true);
+        const bool lit = RtLit();
+        if (s.fading) {
+            draw(s, (lit ? g_vobRayPso[0] : g_vobDepthPso).Get(), false);
+            draw(s, (lit ? g_vobRayPso[s.faint ? 2 : 1] : s.faint ? g_vobFaintPso : g_vobFadePso).Get(), false);
+        }
+        draw(s, (lit ? g_vobRayPso[3] : g_vobGlassPso).Get(), true);
     }
     g_seeThrough.clear();
 }
@@ -1697,7 +1720,8 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
             if (instances && p.instanceCount) {   // after the water: a fading object's depth would cut a hole in it
-                cl->SetGraphicsRootSignature(g_root.Get());   // the see-through objects' bindings again
+                cl->SetGraphicsRootSignature((RtLit() ? g_rayRoot : g_root).Get());   // the see-through objects' bindings again
+                if (RtLit()) RtBindDraw(cl, 9);
                 cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
                 cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
@@ -1734,6 +1758,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             g_histNext.slot = g_fi;
         }
         std::swap(g_hist, g_histNext);
+        RtLightOver();
         PostTonemap(cl, p, glow, upscaled);
         if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
@@ -1946,6 +1971,7 @@ void ShutdownWorld() {
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
     g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobFaintPso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
+    g_rayRoot.Reset(); for (auto& q : g_vobRayPso) q.Reset();
     g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }

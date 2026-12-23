@@ -24,6 +24,10 @@ void RtLightNewLevel();                         // nothing of the old place in t
 void RtLightSkipped();                          // a frame without it: the next one follows no other
 // Between RtBuild and the sky. depth, normal, albedo and motion are readable from every shader; leaves other bindings set.
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f);
+// For what is drawn after it: binds rt_draw.hlsli's parameters from "first" on. False: no ray-traced light in this frame.
+bool RtLit();
+void RtBindDraw(ID3D12GraphicsCommandList* cl, uint32_t first);
+void RtLightOver();                             // the frame is drawn
 ID3D12Resource* RtDirectLight();                // RGBA16F, PIXEL | NON_PIXEL_SHADER_RESOURCE between frames
 ID3D12Resource* RtSmoothLight();                // the same as the picture uses it
 // The colours of sun, moon and sky light (linear) for an hour and weather.

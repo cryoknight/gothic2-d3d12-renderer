@@ -1823,7 +1823,7 @@ static void test_sky_state_rejects_bad_controllers() {
     CHECK(!ReadSkyState(nan.b, &s) && s.on == 0);
     CHECK(!ReadSkyState(empty.b, &s) && s.on == 0);
     CHECK(ReadSkyState(wet.b, &s) && s.rain == 1);
-    CHECK(!ReadSkyState(dive.b, &s) && s.on == 0);
+    CHECK(ReadSkyState(dive.b, &s) && s.on == 0 && fabsf(s.sunDir[0]) + fabsf(s.sunDir[1]) > 0.5f);   // no sky to draw, but its light goes on
     CHECK(!SkyControllerIsOutdoor(wild.b) && !SkyControllerIsOutdoor(nullptr));
 }
 
@@ -3551,6 +3551,20 @@ static void test_ray_tracing_setting() {
     SettingStep(i, 1);
     CHECK(SettingNote(i) && strstr(SettingNote(i), "ray tracing"));    // no g2render here that could
 }
+static void test_ray_tracing_quality_row() {
+    IniFile ini("[RayTracing]\r\nEnable=0\r\nQuality=high\r\n");
+    SettingsLoad({true, true});
+    const int on = SettingFind("RayTracing", "Enable"), q = SettingFind("RayTracing", "Quality");
+    CHECK(q >= 0);
+    if (q < 0) return;
+    CHECK(!strcmp(SettingText(q), "High") && WorldFrameRayQuality() == RAYS_OFF);
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "off"));      // nothing to choose
+    SettingStep(on, 1);
+    CHECK(WorldFrameRayQuality() == RAYS_HIGH);
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "ray tracing"));   // on, but no card for it
+    SettingStep(q, 1);
+    CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
+}
 static void test_changed_setting_is_written_and_nothing_else() {
     IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
     SettingsLoad({true, true});
@@ -3570,6 +3584,7 @@ static void test_screen_keys_and_mouse() {
     CHECK(SettingsScreenRow() == 0);                 // closed: keys do nothing
     Press(kSettingsKey);
     CHECK(SettingsGate().open);
+    CHECK(SettingsScreenRowY(SettingCount() - 1) + 22 <= 972 - 86);   // three lines of help fit above the last line of the panel
     const int dist = SettingFind("Clutter", "Radius");
     while (SettingsScreenRow() != dist && SettingsScreenRow() < SettingCount() - 1) Press(0xD0);
     Press(0xCD);
@@ -3579,7 +3594,7 @@ static void test_screen_keys_and_mouse() {
     SettingsScreenMouse(8, 120);
     CHECK(!strcmp(SettingValue(dist), "120"));
     SettingsScreenMouse(0, (DWORD)-5000); SettingsScreenMouse(4, (DWORD)-5000);   // the pointer to the top left, then onto the row's slider
-    SettingsScreenMouse(4, 112 + dist * 49 + 24); SettingsScreenMouse(0, 550 + 338);
+    SettingsScreenMouse(4, (DWORD)(SettingsScreenRowY(dist) - 60)); SettingsScreenMouse(0, 550 + 338);
     CHECK(SettingsScreenRow() == dist);
     SettingsScreenMouse(12, 0x80);
     CHECK(!strcmp(SettingValue(dist), "200"));
@@ -3696,6 +3711,7 @@ int main() {
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
     RUN(test_ray_tracing_setting);
+    RUN(test_ray_tracing_quality_row);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
     RUN(test_wild_numbers_in_the_ini_are_limited);

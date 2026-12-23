@@ -46,7 +46,7 @@ int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not 
 float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
 static uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
-bool g_rays = false;
+uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
@@ -223,7 +223,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
-    p->rays = g_rays && (c->upscalers & 16) ? 1 : 0;
+    p->rays = c->upscalers & 16 ? g_rays : RAYS_OFF;
     DynLightsWantStatic(p->rays != 0);
     ModelFrameKeepNear(p->rays != 0);
     float cam[3];
@@ -486,7 +486,8 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
-void WorldFrameSetRays(bool on) { g_rays = on; }
+void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
+uint32_t WorldFrameRayQuality() { return g_rays; }
 void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
 void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }
