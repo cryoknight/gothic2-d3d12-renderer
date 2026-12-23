@@ -1,3 +1,4 @@
+#include "autotest.h"
 #define NOMINMAX
 #include "draw_origin.h"
 #include "crash_log.h"
@@ -32,7 +33,7 @@ static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
     const bool pairHalf = !s_pairStem.empty();
-    if (pairHalf || SnapshotKeyPressed()) {
+    if (pairHalf || SnapshotKeyPressed() || AutoTestTakeShot()) {
         UINT w = 0, h = 0;
         rd::GetRTSize(w, h);
         std::vector<uint32_t> px;
@@ -60,6 +61,7 @@ static void PresentFrame() {
         if (pairHalf) s_pairStem.clear();
     }
     { ProfileScope p(kProfPresent); rd::Present(); }
+    AutoTestOnFrame();
     HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     { ProfileScope p(kProfTexFeed); TextureFeedFlush(); }   // [World] Source=engine: re-filled world textures go to g2render

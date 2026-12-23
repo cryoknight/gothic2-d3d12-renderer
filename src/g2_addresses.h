@@ -22,6 +22,15 @@ constexpr uintptr_t World_FoundIntersection = 0x44;
 constexpr uintptr_t zCCamera_Activate = 0x0054A700;           // void zCCamera::Activate() (thiscall): view matrices from the connected vob
 constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190), thiscall, no args
 
+// ---- unattended tests (autotest.cpp)
+constexpr uintptr_t CGameManager_Menu = 0x004292D0;           // void CGameManager::Menu(int) (thiscall): the main or in-game menu
+constexpr uint8_t CGameManager_Menu_prologue[7] = {0x6A, 0xFF, 0x68, 0x35, 0x9A, 0x7E, 0x00};
+constexpr uintptr_t CGameManager_Read_Savegame = 0x0042A040;  // void CGameManager::Read_Savegame(int slot) (thiscall)
+constexpr uintptr_t oCGame_SetTime = 0x006C4DE0;              // void oCGame::SetTime(int day, int hour, int minute) (thiscall)
+constexpr uintptr_t zCVob_SetPositionWorld = 0x0061BB70;      // void zCVob::SetPositionWorld(const zVEC3&) (thiscall)
+constexpr uintptr_t zCVob_SetHeadingYWorld = 0x0061C450;      // void zCVob::SetHeadingYWorld(zCVob* at) (thiscall): reads only at's position
+constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
+
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*

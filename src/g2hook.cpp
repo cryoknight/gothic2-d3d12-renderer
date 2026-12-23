@@ -1,6 +1,7 @@
 // g2hook ddraw.dll: forwards every DirectDraw export to GOG's wrapper (ddraw_gog.dll next to us; the system
 // ddraw.dll if that is missing) and runs G2HookInit on the first call (never inside DllMain/loader lock).
 // With [Renderer] Mode=d3d12 on the supported exe, DirectDrawCreateEx and DirectDrawEnumerate* are ours instead.
+#include "autotest.h"
 #include "input_hook.h"
 #include "common.h"
 #include "build_id.h"
@@ -114,6 +115,7 @@ static void InitOnce() {
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (engineModels || IniInt("Debug", "ModelProbe", 0) != 0))
         ModelProbeInstall(IniInt("Debug", "ModelProbe", 0) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
+    if (known) AutoTestInstall();
     G2HookInitWithChecksum(checksum);
 }
 

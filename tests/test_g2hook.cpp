@@ -1,3 +1,4 @@
+#include "../src/autotest.h"
 // Unit tests for g2hook. Build: build_test.bat; run: build\test_g2hook.exe (exit code = failures).
 #define WIN32_LEAN_AND_MEAN
 #include <algorithm>
@@ -1698,6 +1699,19 @@ static void test_level_mesh_trees_extracted() {
     for (uint32_t i = 0; i < h.vtxCount; ++i) CHECK(Verts(blob, h)[i].tree == 0);
 }
 
+static void test_autotest_script_parsed() {
+    AutoScript s;
+    std::string e;
+    CHECK(ParseAutoScript("slot 1  # the town\r\nwait 2.5\npos 1 -2 3\nlook 4 5\ntime 12 30\nshot\n\nquit", &s, &e));
+    CHECK(s.slot == 1 && s.steps.size() == 6);
+    CHECK(s.steps[0].kind == AutoStep::Wait && s.steps[0].a[0] == 2.5f);
+    CHECK(s.steps[1].kind == AutoStep::Pos && s.steps[1].a[1] == -2 && s.steps[1].a[2] == 3);
+    CHECK(s.steps[3].kind == AutoStep::Time && s.steps[3].a[1] == 30 && s.steps[5].kind == AutoStep::Quit);
+    CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
+    CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
+    CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
+}
+
 static void test_clutter_material_flag_from_names() {
     FakeMat grass("NW_GROUND_GRASS_01", 1, 0), wall("NW_CITY_WALL", 1, 0), decal("NW_NATURE_GRASS_DECAL_01", 1, 0),
             path("NW_NATURE_TRANS_KIES_WALDBODEN_01", 1, 0), blades("NW_GRASS_BLADES", 1, 1 /* has alpha */);
@@ -3204,6 +3218,7 @@ int main() {
     RUN(test_tree_part_by_name);
     RUN(test_trees_grouped_from_level_mesh);
     RUN(test_level_mesh_trees_extracted);
+    RUN(test_autotest_script_parsed);
     RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
