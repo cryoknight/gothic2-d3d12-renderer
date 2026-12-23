@@ -1190,14 +1190,15 @@ static void test_match_many_and_stop() {   // a level's worth: soon enough, and 
 struct HdScene {                         // world 6100: blue far behind; a green quad named `name`, and a pack that has it in red
     VobInstance in;
     double clock = 5000;
-    HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6) {
+    float seeTo = 0;                     // 0: as in the other tests
+    HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6, float wall = 90) {
         const std::string tex = std::string(name) + "_RED";
         const std::wstring d = HdFolder();
         const std::string n = name;
         Put(d + L"\\meshes\\" + std::wstring(n.begin(), n.end()) + L".g2hd", HdFile(name, origVtx, origIdx, lods, tex.c_str()));
         Put(d + L"\\textures\\" + std::wstring(tex.begin(), tex.end()) + L".g2t", HdTexFile(tex.c_str(), 0xFFFF0000));
         g2r::HdOpen(d.c_str());
-        auto w = MakeWorld(6100, 90, 0xFF0000FF, 0);
+        auto w = MakeWorld(6100, wall, 0xFF0000FF, 0);
         CHECK(g2r::LoadWorld(w.data(), w.size()));
         PutTexture(0x6104, 0xFF00FF00);
         PutNamedMesh(0x8101, 6100, 0x6104, name);
@@ -1208,6 +1209,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
         clock += step;
         g2r::SetClock(clock);
         FramePacket p = VobPacket(6100, 1);
+        if (seeTo) { p.farPlane = seeTo; p.proj[10] = seeTo / (seeTo - 1); p.proj[14] = -p.proj[10]; }
         p.highDetail = on;
         CHECK(g2r::RenderFrame(p, &in));
         uint32_t c = 0; float d;
@@ -1610,6 +1612,33 @@ static void test_hd_distance_versions_dissolve() {   // the second version is sm
     CHECK(holes == 0);
     printf("  ring %d of %d, centre holes %d\n", ring, n, holes);
     CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
+}
+static void test_hd_leaves_thin_out_before_the_camera() {
+    g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
+    leaf.subs[0].alphaMode = WORLD_ALPHA_TEST;
+    int seen[2][3] = {};
+    auto forget = [] { auto w = MakeWorld(6199, 90, 0, 0); CHECK(g2r::LoadWorld(w.data(), w.size())); };   // else level 6100 stays, with its other wall
+    forget();
+    for (int cut = 0; cut < 2; ++cut) {
+        HdScene s(cut ? "QUAD_L" : "QUAD_W", {cut ? leaf : wood}, 4, 6, 900);
+        s.seeTo = 2000;
+        CHECK(s.Settle(true, 1));
+        int k = 0;
+        for (float z : {60.0f, 200.0f, 400.0f}) {
+            s.in.world[14] = z;
+            s.Draw(true);
+            int green;
+            s.Count(g_hdTargets, &seen[cut][k], &green);
+            s.Draw(true);
+            CHECK(green == 0);
+            ++k;
+        }
+    }
+    printf("  leaves %d %d %d, wood %d %d %d\n", seen[1][0], seen[1][1], seen[1][2], seen[0][0], seen[0][1], seen[0][2]);
+    CHECK(seen[1][0] == 0 && seen[0][0] > 2500);
+    CHECK(seen[1][1] > seen[0][1] / 4 && seen[1][1] < seen[0][1] * 3 / 4);
+    CHECK(seen[1][2] == seen[0][2] && seen[0][2] > 50);
+    forget();
 }
 static void test_hd_of_another_mesh_not_used() {   // the pack was made from another version of the model
     HdScene s("QUAD_C", {HdQuad(1e9f, 50)}, 5, 6);
@@ -3747,6 +3776,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);
+    RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);
     RUN(test_hd_fading_object_stays_detailed);
