@@ -151,6 +151,12 @@ Settled by me after the builder check (correctable):
 
 - **Grass Distance** slider (2026-12-22): sets `[Clutter] Radius`, 10 to 200 m, default 120; applies at once.
 
+### Phase 3 lighting, requested by the user (2026-12-22)
+
+- Every in-game flame, lamp, torch, fire and similar effect is a ray-traced light source, **instead of the baked lightmaps**.
+  Lights fade smoothly with distance and never switch on or off in view. Test: each light the engine places (lamps, fireplaces,
+  torches, candles, forges, spells) is in the list g2render traces, and a flame without an engine light gets one of its own.
+
 ## 11. Requested for after the full plan (user, 2026-12-22; not designed yet)
 
 After Phase 3, as options in the settings screen, which the user calls the Enhanced Settings panel:

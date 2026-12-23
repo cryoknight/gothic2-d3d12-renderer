@@ -7,10 +7,10 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 13u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 15u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
-                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G)
+                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
 
 #pragma pack(push, 8)
 
@@ -75,6 +75,9 @@ struct FramePacket {
     float clutterRadius;          // cm
     uint32_t clutterMesh[4];      // its meshes (MESH_STATIC ids, 0 = unused)
     SkyState sky;
+    uint32_t effectDraws, effectVerts;   // Phase 1H: in slot frameSeq % kG2FramePackets of the effect region
+    float glow;                   // [Effects] Glow: strength of the light around bright effects (0: none)
+    uint32_t lightCount;          // Phase 1H: WorldLights behind the effects in the same slot (G2SlotLights)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -115,7 +118,7 @@ struct WorldVertex {
     float nrm[3];
     float uv[2];
     float lmuv[2];                // lightmap uv (0 without lightmap)
-    uint32_t color;               // static vertex light (zCVertFeature lightStat, D3DCOLOR)
+    uint32_t color;               // static vertex light (zCVertFeature lightStat, D3DCOLOR); alpha 0: constant light, no day table
     uint32_t tree;                // index in the WorldTree table, 0 = does not move
 };
 
@@ -254,8 +257,31 @@ struct PreviewInstance {
     VobLight lights[kG2MaxVobLights];   // item camera space
 };
 
+// ---- effects (Phase 1H): the frame before's particles, decals, trails and see-through level polygons as world-space
+// triangle lists, in drawing order. Per packet slot: EffectDraw[kG2MaxEffectDraws], then EffectVertex[kG2MaxEffectVerts].
+static const uint32_t kG2MaxEffectDraws = 1024, kG2MaxEffectVerts = 49152;
+enum EffectFlags : uint32_t { EFFECT_TEX_COLOR = 1, EFFECT_TEX_ALPHA = 2, EFFECT_FOG = 4,
+                              EFFECT_LEVEL = 8 };   // a polygon of the level, often laid exactly on a solid one: wins that tie
+struct EffectVertex {
+    float pos[3];                 // world space
+    uint32_t color;               // D3DCOLOR, already times the texture factor where the engine uses it
+    float uv[2];
+    float soft;                   // cm over which it fades into geometry behind it; 0 = not at all (marks on surfaces)
+};
+struct EffectDraw {
+    uint32_t texId, first, count; // vertices [first, first + count)
+    uint32_t srcBlend, dstBlend;  // D3DBLEND_* (same numbers as D3D12_BLEND)
+    uint32_t flags;               // EffectFlags
+    uint32_t pad[2];
+};
+// A light that is not part of the static light: colour (already faded with distance) * falloff towards the range
+struct WorldLight { float pos[3]; float range; float color[3]; uint32_t id; };   // id: the same light has the same one every frame
+static const uint32_t kG2MaxWorldLights = 512;
+
 #pragma pack(pop)
 
+static_assert(sizeof(WorldLight) == 32, "layout differs between builds");
+static_assert(sizeof(EffectVertex) == 28 && sizeof(EffectDraw) == 32, "layout differs between builds");
 static_assert(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56, "layout differs between builds");
 inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
     out[0] = (cell % kG2PreviewPerRow) * kG2PreviewCell;
@@ -301,7 +327,18 @@ inline uint64_t G2PreviewRegion() { return (3 * G2PreviewSlotBytes() + 0xFFFF) &
 inline uint64_t G2PreviewSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
     return G2PreviewOffset(blobSize) + (frameSeq % 3) * G2PreviewSlotBytes();
 }
-inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2PreviewOffset(blobSize) + G2PreviewRegion(); }
+inline uint64_t G2EffectSlotBytes() {
+    return (uint64_t)kG2MaxEffectDraws * sizeof(EffectDraw) + (uint64_t)kG2MaxEffectVerts * sizeof(EffectVertex) +
+           (uint64_t)kG2MaxWorldLights * sizeof(WorldLight);
+}
+inline uint8_t* G2SlotLights(uint8_t* effectSlot) { return effectSlot + G2EffectSlotBytes() - (uint64_t)kG2MaxWorldLights * sizeof(WorldLight); }
+inline uint64_t G2EffectOffset(uint64_t blobSize) { return G2PreviewOffset(blobSize) + G2PreviewRegion(); }
+inline uint64_t G2EffectRegion() { return (3 * G2EffectSlotBytes() + 0xFFFF) & ~0xFFFFull; }
+inline uint64_t G2EffectSlotOffset(uint64_t blobSize, uint32_t frameSeq) {
+    return G2EffectOffset(blobSize) + (frameSeq % 3) * G2EffectSlotBytes();
+}
+static const uint32_t kG2MinBlobMB = 128;   // [World] BlobMB below this is raised to it
+inline uint64_t G2WorldRegionOffset(uint64_t blobSize) { return G2EffectOffset(blobSize) + G2EffectRegion(); }
 inline uint64_t G2MeshRecordSize(uint32_t payload) { return (sizeof(MeshRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline void G2TexRingInit(uint8_t* region, uint64_t regionBytes) {
     TexRingHeader* h = (TexRingHeader*)region;
@@ -319,6 +356,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

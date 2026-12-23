@@ -28,7 +28,7 @@ bool LinkStartVersion(const wchar_t* exeDir, uint32_t version) {
         return false;
     }
     int mb = IniInt("World", "BlobMB", 256);
-    if (mb < 16) mb = 16;
+    if (mb < (int)kG2MinBlobMB) mb = kG2MinBlobMB;
     if (mb > 1024) mb = 1024;
     g_blobSize = (size_t)mb << 20;
     const uint64_t total = (uint64_t)kG2BlobOffset + g_blobSize;

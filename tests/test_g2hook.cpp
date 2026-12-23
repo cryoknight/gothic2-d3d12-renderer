@@ -14,6 +14,7 @@
 #include "hook.h"
 #include "g2hook_init.h"
 #include "engine_probe.h"
+#include "dyn_lights.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -1316,6 +1317,40 @@ static void test_probe_survives_bad_pointer() {
     VirtualFree(page, 0, MEM_RELEASE);
 }
 
+static void SetLight(FakeObj& l, float x, float range, uint32_t color, uint32_t info) {
+    l.set<float>(g2::Vob_WorldPosX, x); l.set<uint32_t>(g2::Light_Color, color);
+    l.set<float>(g2::Light_Range, range); l.set<uint32_t>(g2::Light_Info, info);
+}
+static void test_moving_lights_are_committed_fresh_and_fade_with_distance() {
+    const float cam[3] = {};
+    WorldLight out[4];
+    FakeObj lamp(g2::ClassDef_zCVobLight), baked(g2::ClassDef_zCVobLight), off(g2::ClassDef_zCVobLight), far1(g2::ClassDef_zCVobLight), item(g2::ClassDef_oCItem);
+    SetLight(lamp, 500, 400, 0xFFFF8000u, 0x2A); SetLight(baked, 500, 400, 0xFFFFFFFFu, 0x12B);   // bit 0: static
+    SetLight(off, 500, 0, 0xFFFFFFFFu, 0x2A); SetLight(far1, kDynLightReach * 0.9f, 400, 0xFFFF8000u, 0x2A);
+    for (FakeObj* o : {&lamp, &baked, &off, &far1, &item}) ProbeOnVobAdded(kW1, o->ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 2);
+    CHECK(out[0].pos[0] == 500 && out[0].range == 400 && fabsf(out[0].color[0] - 1) < 1e-4f && fabsf(out[0].color[1] - 128 / 255.0f) < 1e-4f && out[0].color[2] == 0);
+    CHECK(out[1].color[0] > 0.01f && out[1].color[0] < 0.5f && out[1].id != out[0].id);
+    lamp.set<uint32_t>(g2::Light_Color, 0xFF800000u); lamp.set<float>(g2::Vob_WorldPosX, kDynLightReach + 1);
+    CHECK(DynLightsCommit(out, 4, cam) == 1);                          // it moved out of reach
+    lamp.set<float>(g2::Vob_WorldPosX, 100.0f);
+    CHECK(DynLightsCommit(out, 4, cam) == 2 && fabsf(out[0].color[0] - 128 / 255.0f) < 1e-4f);   // it flickers
+    ProbeOnVobRemoved(kW1, lamp.ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 1);
+    ProbeOnDispose(kW1);
+    CHECK(DynLightsCommit(out, 4, cam) == 0);
+}
+static void test_lights_without_room_leave_smoothly() {   // the first one left out has strength 0, its neighbour hardly any
+    const float cam[3] = {};
+    std::vector<FakeObj*> l;
+    for (int i = 0; i < 20; ++i) { l.push_back(new FakeObj(g2::ClassDef_zCVobLight)); SetLight(*l[i], 100.0f * (i + 1), 300, 0xFFFFFFFFu, 0x2A); ProbeOnVobAdded(kW1, l[i]->ptr()); }
+    WorldLight out[10];
+    CHECK(DynLightsCommit(out, 10, cam) == 10);
+    CHECK(out[0].color[0] == 1 && out[0].pos[0] == 100 && out[9].pos[0] == 1000 && out[9].color[0] < 0.25f);
+    ProbeOnDispose(kW1);
+    for (FakeObj* o : l) delete o;
+}
+
 static void test_light_fields_decode() {
     FakeObj l(g2::ClassDef_zCVobLight);
     l.set<float>(g2::Vob_WorldPosX, 100.0f); l.set<float>(g2::Vob_WorldPosY, 200.0f); l.set<float>(g2::Vob_WorldPosZ, -300.0f);
@@ -1817,6 +1852,27 @@ static void test_alpha_func_read_as_one_byte() {
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(h.vtxCount == 3 && h.matCount == 1);
     CHECK(WorldExtractLastSkips().blended == 0);
+}
+
+// Phase 1H: the monastery's stained-glass windows (zCMaterial +0x78 = 1, "ignore the sun") are drawn with the constant
+// light C8C8C8 at any hour; alpha 0 tells g2render to use the colour as it is, and the learner must not take
+// such a vertex for a sample of the day/night table.
+static void test_sunless_material_keeps_constant_light() {
+    FakeMat wall("WALL", 1, 0), glass("WINDOW", 1, 0);
+    FakePolyWorld::put<uint32_t>(glass.m, 0x78, 1);
+    FakeMesh mesh;
+    float x = 0;   // find a quad offset whose first corner is one the learner keeps
+    for (;; x += 100) { const float p[3] = {x, 0, 0}; if (LightKeepsPosition(p)) break; }
+    mesh.Add(wall, 3, 1e6f); mesh.Add(glass, 3, x);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    const WorldVertex* v = (const WorldVertex*)(blob.data() + h.vtxOffset);
+    int sunless = 0, lit = 0;
+    for (uint32_t i = 0; i < h.vtxCount; ++i) { sunless += v[i].color == 0x00C8C8C8u; lit += (v[i].color >> 24) == 255; }
+    CHECK(sunless == 3 && lit == 3);
+    struct { float p[3]; uint32_t dif; } s = {{x, 0, 0}, 0xFFC8C8C8u};
+    CHECK(LightSampleStream((const uint8_t*)&s, sizeof(s), 1, 12, false) == 0);
 }
 
 static FakeMat& WaterMat(FakeMat& m) { FakePolyWorld::put<uint32_t>(m.m, 0x40, 5); FakePolyWorld::put<float>(m.m, 0x84, 30.0f); return m; }
@@ -3353,6 +3409,8 @@ int main() {
     RUN(test_sampling_queries_memory_map_rarely);   // before the bad-pointer test disables "vobs"
     RUN(test_world_cleared_on_dispose);
     RUN(test_probe_survives_bad_pointer);
+    RUN(test_moving_lights_are_committed_fresh_and_fade_with_distance);
+    RUN(test_lights_without_room_leave_smoothly);
     RUN(test_light_fields_decode);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);
@@ -3375,6 +3433,7 @@ int main() {
     RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
+    RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);

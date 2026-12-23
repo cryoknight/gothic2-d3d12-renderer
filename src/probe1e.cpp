@@ -134,3 +134,24 @@ void CensusReport() {
 bool Probe1ECopy(void* dst, const void* src, size_t n) {
     __try { memcpy(dst, src, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+
+namespace {
+struct EffectKind { uint32_t draws, corners; };
+std::map<std::string, EffectKind> g_effects;
+}
+void Probe1EEffect(const char* key, const void* verts, uint32_t nv, const float w[16], const float vw[16]) {
+    EffectKind& e = g_effects[key];
+    if (!e.draws++) {
+        struct V { float x, y, z; uint32_t diffuse; float u, v; } c[6] = {};
+        const uint32_t n = nv < 6 ? nv : 6;
+        Probe1ECopy(c, verts, n * sizeof(V));
+        Log("effect kind (%u corners): %s", nv, key);
+        Log("  world %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f at %.1f %.1f %.1f; view row3 %.1f %.1f %.1f", w[0], w[1], w[2], w[4], w[5], w[6], w[8], w[9], w[10], w[12], w[13], w[14], vw[12], vw[13], vw[14]);
+        for (uint32_t i = 0; i < n; ++i) Log("  corner %u: %.1f %.1f %.1f diffuse %08X uv %.3f %.3f", i, c[i].x, c[i].y, c[i].z, c[i].diffuse, c[i].u, c[i].v);
+    }
+    e.corners += nv;
+}
+void Probe1EEffectReport() {
+    for (auto& e : g_effects) Log("effect total: %6u draws %7u corners | %s", e.second.draws, e.second.corners, e.first.c_str());
+    g_effects.clear();
+}

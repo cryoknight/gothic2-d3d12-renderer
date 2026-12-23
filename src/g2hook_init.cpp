@@ -12,5 +12,5 @@ void G2HookInitWithChecksum(uint32_t checksum) {
         return;
     }
     Log("g2hook: exe checksum 0x%08X build %s", checksum, BuildName(b));
-    if (IniInt("Debug", "EngineProbe", 1)) EngineProbeInstall();
+    EngineProbeInstall(IniInt("Debug", "EngineProbe", 1) != 0);
 }

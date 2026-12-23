@@ -1,5 +1,6 @@
 #include "sky_state.h"
 #include "world_frame.h"
+#include "dyn_lights.h"
 #include "probe1e.h"
 #include "render_link.h"
 #include "rd/renderer.h"
@@ -32,8 +33,14 @@ uint8_t* LinkPreviewSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2PreviewSlotOffset(size, frameSeq) : nullptr;
 }
+uint8_t* LinkEffectSlot(uint32_t frameSeq) {
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    return blob ? blob + G2EffectSlotOffset(size, frameSeq) : nullptr;
+}
+float g_glow = 1.0f;                // [Effects] Glow
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
-                               LinkPreviewSlot};
+                               LinkPreviewSlot, LinkEffectSlot};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -121,6 +128,7 @@ void CompareCameraView(const float* drawView) {
 
 WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
 bool g_haveDraw = false;
+bool g_drawSeen = false;         // g_lastDraw is this frame's
 
 bool StartFrame(const WorldDrawInfo& d) {
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
@@ -195,6 +203,15 @@ bool StartFrame(const WorldDrawInfo& d) {
     // Phase 1E: last frame's inventory previews, rendered into their atlas cells
     uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
     p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;
+    uint8_t* es = g_ops->effectSlot ? g_ops->effectSlot(seq) : nullptr;   // Phase 1H: last frame's effects
+    // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
+    p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
+    p->glow = g_glow;
+    if (es) {   // the light of lamps, fires and spells, as it is now
+        float cam[3];
+        for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
+        p->lightCount = DynLightsCommit((WorldLight*)G2SlotLights(es), kG2MaxWorldLights, cam);
+    }
     g_modelSum += p->modelCount;
     if (p->modelCount > g_modelMax) g_modelMax = p->modelCount;
     p->fenceWait = g_released;
@@ -316,6 +333,8 @@ void WorldFrameBspBegin(bool publishedWorld) {
     VobFrameUncover();   // until this frame's packet commits its instances
     ModelFrameUncover();
     PreviewFrameUncover();
+    EffectFrameBegin();
+    g_drawSeen = false;
     if (g_backingOff) ++g_backoffAge;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
@@ -332,6 +351,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
                 "world %u, see-through world %u, other 3D (sky, particles, effects) %u",
                 gs.count[0], gs.count[1], gs.count[2], gs.count[3], gs.count[4], gs.count[5]);
             CensusReport();
+            Probe1EEffectReport();
         }
         g_modelSum = 0;
         g_modelMax = 0;
@@ -348,6 +368,8 @@ void WorldFrameBspEnd() {
         WorldDrawInfo d = g_lastDraw;
         float v[16];
         if (ActiveCameraView(v)) memcpy(d.worldView, v, sizeof(v));
+        g_lastDraw = d;
+        g_drawSeen = true;
         VobFrameSetView(d.worldView);
         ModelFrameSetView(d.worldView);
         if (StartFrame(d)) g_frame = Frame::Composited;
@@ -357,6 +379,7 @@ void WorldFrameBspEnd() {
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
     ProfileScope prof(kProfWorldEnd);
+    if (LightDumpActive()) { EffectFrameDump(); DynLightsDump(); }
     LightFrameEnd();
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
@@ -367,6 +390,9 @@ void WorldFrameForceStreamOnce() { g_forceStream = true; }
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
+    // level polygons with a detail texture or shine (waterfalls): g2render has drawn them with the level, so all their passes
+    // go. Water is blended and comes after the level.
+    if (d.fvf == 0x252) return WorldFrameEnabled() && d.inBsp && g_bspIsWorld && g_frame == Frame::Composited;
     if (!WorldFrameEnabled() || !d.inBsp || !g_bspIsWorld || blends || !IsWorldFvf(d.fvf)) return false;
     if (d.alphaRef) g_alphaRef = d.alphaRef;
     const int set = d.fvf == 0x242 ? 1 : 0;
@@ -377,9 +403,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     VobFrameSetView(d.worldView);   // vob draws of this frame are moved to world space with it
     ModelFrameSetView(d.worldView);
     if (g_frame == Frame::Composited) return true;
+    if (!g_drawSeen) { g_lastDraw = d; g_haveDraw = g_drawSeen = true; }
     if (g_frame == Frame::Stream) return false;
-    g_lastDraw = d;
-    g_haveDraw = true;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
     if (g_frame == Frame::Stream) { VobFrameUncover(); ModelFrameUncover(); }   // g2render's are not on screen
     return g_frame == Frame::Composited;
@@ -393,4 +418,14 @@ void WorldFrameOnPresent() {
 }
 
 void WorldFrameSetLook(bool filmic, float exposure) { g_look = filmic ? 1u : 0u; g_exposure = exposure > 0 ? exposure : 1.0f; }
+bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
+    if (!EffectFrameEnabled() || !WorldFrameEnabled() || !g_afterWorldBsp || !g_drawSeen) return false;
+    EffectCamera c;
+    memcpy(c.view, g_lastDraw.worldView, sizeof(c.view));
+    memcpy(c.proj, g_lastDraw.proj, sizeof(c.proj));
+    memcpy(c.viewport, g_lastDraw.viewport, sizeof(c.viewport));
+    for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
+    return EffectFrameNote(in, c) && g_lastComposited;
+}
+void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

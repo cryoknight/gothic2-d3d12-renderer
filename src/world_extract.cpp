@@ -55,9 +55,11 @@ bool ReadPtr(uintptr_t list, int i, uintptr_t* out) {
 }
 
 constexpr size_t Mat_Group = 0x40;
+constexpr size_t Mat_IgnoreSun = 0x78;   // 1: drawn with a constant light at any hour (stained-glass windows)
+constexpr uint32_t kSunlessLight = 0x00C8C8C8;   // that light (measured at night, 1H); alpha 0: g2render uses it as it is
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
-struct MatInfo { bool skip, water; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
+struct MatInfo { bool skip, water, sunless; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
 WorldSkips g_lastSkips = {};
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
@@ -69,6 +71,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
         out->m.color = At<uint32_t>((void*)mat, Mat_Color);
         out->m.flags = At<uint32_t>((void*)mat, Mat_Flags);
         alphaFunc = At<uint8_t>((void*)mat, Mat_AlphaFunc);   // one byte: the next bytes are other fields
+        out->sunless = At<uint8_t>((void*)mat, Mat_IgnoreSun) != 0;
         if (out->m.texId) texFlags = At<uint32_t>((void*)(uintptr_t)out->m.texId, Tex_Flags);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     char* name = out->name;
@@ -199,6 +202,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     struct P { uintptr_t ptr; uint32_t group; uint32_t n; uint32_t treePoly; };   // treePoly: index + 1 in treePolys
     std::vector<TreePoly> treePolys;
     std::vector<TreePart> matPart;                       // per mats entry
+    std::vector<bool> matSunless;                        // per mats entry
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
@@ -221,7 +225,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             if (!ReadMatInfo(wp.material, &mi)) { memset(&mi, 0, sizeof(mi)); mi.skip = true; mi.why = Unreadable; }
             if (mi.skip && !mi.water) skipMats[wp.material] = {0, mi.alphaFunc, mi.why, mi.name};
             slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
-            if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); }
+            if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); matSunless.push_back(mi.sunless); }
             matSlot[wp.material] = slot;
         }
         if (slot == -2) {
@@ -338,6 +342,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         bool ok = ReadWorldPoly((const void*)pg.ptr, &wp) && wp.n == nv;
         if (!ok) ++lost;
         const uint32_t base = vtxAt[g];
+        const bool sunless = matSunless[groups[g].mat] && !groups[g].lm;
         for (uint32_t i = 0; i < nv; ++i) {
             WorldVertex& o = vout[base + i];
             memset(&o, 0, sizeof(o));
@@ -345,14 +350,15 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             memcpy(o.pos, wp.pos[i], 12);
             memcpy(o.nrm, wp.nrm[i], 12);
             o.uv[0] = wp.uv[i][0]; o.uv[1] = wp.uv[i][1];
-            o.color = wp.lightStat[i];
+            o.color = sunless ? kSunlessLight : wp.lightStat[i] | 0xFF000000u;
             o.tree = pg.treePoly ? treeOf[pg.treePoly - 1] : 0;
             if (wp.lightmap) {
                 const float q[3] = {wp.pos[i][0] - wp.lmOrigin[0], wp.pos[i][1] - wp.lmOrigin[1], wp.pos[i][2] - wp.lmOrigin[2]};
                 o.lmuv[0] = q[0] * wp.lmRight[0] + q[1] * wp.lmRight[1] + q[2] * wp.lmRight[2];
                 o.lmuv[1] = q[0] * wp.lmUp[0] + q[1] * wp.lmUp[1] + q[2] * wp.lmUp[2];
             }
-            LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv, (const void*)wp.feature[i]);
+            if (sunless) LightExcludePosition(o.pos);
+            else LightAddWorldVertex(o.pos, o.color, wp.lightmap != 0, o.uv, o.lmuv, (const void*)wp.feature[i]);
             for (int a = 0; a < 3; ++a) {
                 if (o.pos[a] < bmin[a]) bmin[a] = o.pos[a];
                 if (o.pos[a] > bmax[a]) bmax[a] = o.pos[a];
@@ -437,6 +443,7 @@ bool WorldOnBspRender(void* tree) {
     size_t size = 0;
     uint8_t* blob = LinkBlob(&size);
     const size_t ring = (size_t)G2WorldRegionOffset(size);
+    if (!blob || ring >= size) return false;
     return WorldPublish(tree, blob + ring, size - ring, LinkControl(), 1000);
 }
 

@@ -18,6 +18,8 @@ bool LightKeepsPosition(const float pos[3]);
 // feature: the vertex's zCVertFeature in the game (diagnostics read its current lightStat / lightDyn), may be null
 void LightAddWorldVertex(const float pos[3], uint32_t lightStat, bool lightmapped, const float* uv = nullptr,
                          const float* lmuv = nullptr, const void* feature = nullptr);
+// A vertex drawn with a constant light: samples at this position teach nothing (nor those of polygons sharing it).
+void LightExcludePosition(const float pos[3]);
 // Learns from a draw's vertices (position at offset 0, diffuse at diffuseOffset); returns how many matched.
 int LightSampleStream(const uint8_t* v, uint32_t stride, uint32_t count, uint32_t diffuseOffset, bool lightmapped);
 

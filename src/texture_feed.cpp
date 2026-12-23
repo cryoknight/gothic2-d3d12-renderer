@@ -37,6 +37,7 @@ std::unordered_set<void*> g_dirty;
 std::vector<uint8_t> g_bytes;
 
 bool SurfaceOf(uintptr_t tex, void** out) {
+    if (tex & 1) { *out = (void*)(tex & ~(uintptr_t)1); return true; }   // known by its surface only (Phase 1H effects)
     __try { memcpy(out, (const uint8_t*)tex + Tex_Surface, sizeof(void*)); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -108,6 +109,11 @@ void TextureFeedTrack(uintptr_t id) {
 bool TextureFeedSent(uintptr_t id) {
     auto it = g_index.find(id);
     return it != g_index.end() && g_tracked[it->second].sends > 0;
+}
+
+void TextureFeedSentSurfaces(std::unordered_set<uint32_t>* out) {
+    out->clear();
+    for (const Tracked& t : g_tracked) if ((t.id & 1) && t.sends) out->insert((uint32_t)t.id);
 }
 
 void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirty.insert(surface); }

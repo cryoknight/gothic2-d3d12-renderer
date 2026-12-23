@@ -24,6 +24,9 @@ struct CensusDraw {
     uint32_t texW, texH;               // bound texture's size (0: untextured)
     float alpha;                       // material diffuse alpha (a fading object: below 1)
 };
+// Phase 1H probe: an unlit, blended draw of the late pass, counted by its states; the first of each kind in full.
+void Probe1EEffect(const char* key, const void* verts, uint32_t nv, const float world[16], const float view[16]);
+void Probe1EEffectReport();
 bool Probe1ECopy(void* dst, const void* src, size_t n);   // fault-safe
 bool CensusNote(const CensusDraw& d);  // true: first time this signature is seen
 uint32_t CensusCount(const CensusDraw& d);
