@@ -46,6 +46,7 @@ uint32_t g_frameGen = 0;           // 0 off, 1 DLSS, 2 FSR
 bool g_frameGenSent = false;       // this frame's packet asked for the motion it needs
 int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not come; frames without asking after that
 float g_renderScale = 0;           // 0: the full size
+bool g_highDetail = false;         // [HighDetail] Models
 float g_glow = 1.0f;                // [Effects] Glow
 static uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
 uint32_t g_rays = RAYS_OFF;
@@ -253,6 +254,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
+    p->highDetail = g_highDetail;
     p->renderScale = g_renderScale;
     p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
@@ -546,5 +548,6 @@ uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model)
     return m ? G2Upscale(m, q, model) : 0;
 }
 void WorldFrameSetRenderScale(float scale) { g_renderScale = scale > 0 && scale < 1 ? scale : 0; }
+void WorldFrameSetHighDetail(bool on) { g_highDetail = on; }
 void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

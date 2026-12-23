@@ -9,11 +9,19 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <string>
+#include <map>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include "world_vs.h"
 #include "clutter_vs.h"
+#include "fir_vs.h"
+#include "fir_g_vs.h"
 #include "clutter.h"
+#include "hd_pack.h"
+#include "hd_draw.h"
+#include "tree_match.h"
 #include "world_ps.h"
 #include "world_g_vs.h"
 #include "world_g_ps.h"
@@ -73,7 +81,7 @@ ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
 uint32_t g_treeCount = 0;
 // Phase 1E grass clutter: gathered when the camera has moved or the settings changed; the ones in view are copied to each frame's slot
-ComPtr<ID3D12PipelineState> g_clutterPso;
+ComPtr<ID3D12PipelineState> g_clutterPso, g_firPso, g_firPsoG;
 ComPtr<ID3D12Resource> g_clutterBuf, g_clutterCB;
 uint8_t *g_clutterCpu = nullptr, *g_clutterCbCpu = nullptr;
 std::vector<ClutterInstance> g_clutter;
@@ -166,8 +174,46 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     D3D12_INDEX_BUFFER_VIEW ibv;
     std::vector<MeshSub> subs;
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
+    std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
+    uint32_t vtxCount = 0, idxCount = 0;
+    bool asked = false;
+    struct HdGpu* hd = nullptr;
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
+// Phase 4B: the pack's models in the graphics card's memory; the rays meet the simple Mesh.
+struct HdGpu {
+    HdModel info;                     // without the vertices
+    std::vector<float> until;
+    std::vector<Mesh> lods;
+    float reach = 0;                  // from its trunk, for the view test
+    float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
+};
+std::map<std::string, HdGpu> g_hd;
+struct { bool has = false; HdModel m; std::vector<HdTexture> tex; double clock = 0; } g_hdNext;   // on its way
+constexpr float kHdFadeTime = 0.5f;
+// The level's own firs, found on a worker once the pack's models are there. Until then, and for the rays, the level stays as it is.
+struct FirInstance { float world[16]; uint32_t tree, color, bits, unused; };   // see world.hlsl
+struct LevelFirs {
+    std::vector<uint32_t> idx;            // a copy of the level's; both empty when it has no firs, or once they are done
+    std::vector<TreeTri> tris;
+    std::vector<HdGpu*> models;
+    std::future<TreeMatch> job;
+    std::atomic<bool> stop{false};
+    bool asked = false;
+    std::vector<FoundTree> found;
+    ComPtr<ID3D12Resource> ib, inst;      // each group's kept triangles first, those replaced behind
+    D3D12_INDEX_BUFFER_VIEW ibv = {};
+    std::vector<uint32_t> kept;           // indices, per group
+    uint8_t* cpu = nullptr;
+    float share = 0;
+} g_firs;
+void FirsStop() {                         // also before the models go
+    g_firs.stop = true;
+    if (g_firs.job.valid()) g_firs.job.get();
+    g_firs.stop = false;
+    g_firs.idx.clear(); g_firs.tris.clear(); g_firs.models.clear(); g_firs.found.clear(); g_firs.kept.clear();
+    g_firs.ib.Reset(); g_firs.inst.Reset(); g_firs.cpu = nullptr; g_firs.asked = false; g_firs.share = 0;
+}
 // Phase 1E: the vob Instance cbuffer of vobs.hlsl: VobGpu, then wind (minY, maxY, wind, time)
 struct StaticGpu {
     VobGpu v;
@@ -408,6 +454,9 @@ bool Setup() {
     pd.VS = {g_clutterVS, sizeof(g_clutterVS)};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_clutterPso)))) { RLog("clutter PSO failed"); return false; }
     gvariant({g_clutterGVS, sizeof(g_clutterGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_clutterPsoG);
+    pd.VS = {g_firVS, sizeof(g_firVS)};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_firPso)))) { RLog("fir PSO failed"); return false; }
+    gvariant({g_firGVS, sizeof(g_firGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_firPsoG);
     pd.VS = {g_vobVS, sizeof(g_vobVS)};
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
@@ -889,6 +938,34 @@ uint32_t LoadedWorldSeq() { return g_worldSeq; }
 bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
+// The triangles of a new level's trees. The graphics card is idle, g_groups and g_mats are the new ones.
+void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, uint32_t idxCount) {
+    FirsStop();
+    if (!HdFiles() && g_hd.empty()) return;                  // no pack
+    if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES; })) return;
+    for (const WorldGroup& g : g_groups) {
+        const uint32_t part = g_mats[g.matIndex].treePart;
+        if (part == WORLD_NO_TREE) continue;
+        for (uint32_t i = g.firstIndex; i + 3 <= g.firstIndex + g.indexCount; i += 3) {
+            TreeTri t = {};
+            uint32_t c[3] = {};
+            bool ok = true;
+            for (int k = 0; k < 3; ++k) {
+                if (idx[i + k] >= vtxCount) { ok = false; break; }
+                const WorldVertex& w = v[idx[i + k]];
+                memcpy(t.pos[k], w.pos, 12); memcpy(t.uv[k], w.uv, 8);
+                t.tree = w.tree;
+                for (int s = 0; s < 3; ++s) c[s] += w.color >> (8 * s) & 255;
+            }
+            if (!ok || !t.tree) continue;   // stumps, logs; everything when the game sways its trees itself
+            t.first = i; t.part = part;
+            t.color = 0xFF000000u | c[2] / 3 << 16 | c[1] / 3 << 8 | c[0] / 3;
+            g_firs.tris.push_back(t);
+        }
+    }
+    if (!g_firs.tris.empty()) g_firs.idx.assign(idx, idx + idxCount);
+}
+
 bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!Setup() || cap < sizeof(WorldHeader)) return false;
     WorldHeader h;
@@ -949,6 +1026,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     size_t evicted = 0;
     for (auto it = g_tex.begin(); it != g_tex.end();) {
         if (used.count(it->first)) { ++it; continue; }
+        if ((it->first & 3) == 2) { ++it; continue; }   // the pack's: for every level
         // an effect's texture (odd id) may have come for this very level just before it: gone at the next one if not sent again
         if ((it->first & 1) && !it->second.old) { it->second.old = true; ++it; continue; }
         g_freeSlots.push_back(it->second.slot);
@@ -963,6 +1041,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
+    FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
@@ -1087,6 +1166,38 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
 void CameraOf(const FramePacket& p, float* cam) {   // the view is a rotation and a translation
     for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
 }
+// Phase 4B: the detailed model of a mesh, once it is there; asks for it.
+HdGpu* HdOf(Mesh& m) {
+    if (m.hd || m.name.empty()) return m.hd;
+    auto it = g_hd.find(m.name);
+    if (it == g_hd.end()) {
+        if (!m.asked) { m.asked = true; HdWant(m.name.c_str()); }
+        return nullptr;
+    }
+    if (it->second.info.origVtx != m.vtxCount || it->second.info.origIdx != m.idxCount) {
+        RLog("high detail: %s was made from another model (%u vertices, here %u): not used", m.name.c_str(), it->second.info.origVtx, m.vtxCount);
+        m.name.clear();
+        return nullptr;
+    }
+    return m.hd = &it->second;
+}
+struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
+// What stands for a mesh in this frame. dist: to the camera, in the model's own size.
+HdParts HdChoose(Mesh& m, bool on, float dist) {
+    HdParts r;
+    HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
+    if (!h || h->share <= 0) { r.Add(&m, 0); return r; }
+    const HdPick k = HdPickLod(h->until, dist);
+    if (h->share < 1) {                   // coming or going: the simple one has the rest
+        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | kHdDetailed);
+        r.Add(&m, HdDither(h->share, true));
+    } else if (k.other < 0) r.Add(&h->lods[k.lod], kHdDetailed);
+    else {
+        r.Add(&h->lods[k.lod], HdDither(k.in, false) | kHdDetailed);
+        r.Add(&h->lods[k.other], HdDither(k.in, true) | kHdDetailed);
+    }
+    return r;
+}
 uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
@@ -1106,6 +1217,9 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = it->second;
+        const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
+        const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
+        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1));
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -1140,19 +1254,21 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({&m, drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
         if (fading) continue;
-        cl->IASetVertexBuffers(0, 1, &m.vbv);
-        cl->IASetIndexBuffer(&m.ibv);
-        for (const MeshSub& sb : m.subs) {
+        for (int k = 0; k < parts.n; ++k) {
+        cl->IASetVertexBuffers(0, 1, &parts.mesh[k]->vbv);
+        cl->IASetIndexBuffer(&parts.mesh[k]->ibv);
+        for (const MeshSub& sb : parts.mesh[k]->subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;
-            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb);
+            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
             c.hasLightmap = 0;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             const UINT slot = SlotOf(sb.texId);
             if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        }
         }
     }
     static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
@@ -1571,6 +1687,8 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
+void HdFrame(bool on);
+void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, const float* cam);
 bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
                  const uint8_t* effectSlot) {
     if (!Setup()) return false;
@@ -1590,6 +1708,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     ++g_sinceBetween;
     g_cut = true;
     bool upscaled = false;
+    HdFrame(p.highDetail != 0);
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
     if (targets) {
@@ -1681,7 +1800,10 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 memcpy(g_pointCpu + (size_t)g_fi * kLightWords, grid.data(), used * 4ull);
                 cl->SetGraphicsRootShaderResourceView(7, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi);
             }
-            for (const WorldGroup& g : g_groups) {
+            const bool firs = g_firs.ib && g_firs.share > 0;
+            if (firs) cl->IASetIndexBuffer(&g_firs.ibv);
+            for (size_t gi = 0; gi < g_groups.size(); ++gi) {
+                const WorldGroup& g = g_groups[gi];
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
@@ -1690,8 +1812,15 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 if (m.texId && !slot) NoteMissing(m.texId, "world material");
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
-                cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
+                const uint32_t kept = firs ? g_firs.kept[gi] : g.indexCount;
+                if (kept) cl->DrawIndexedInstanced(kept, 1, g.firstIndex, 0, 0);
+                if (kept < g.indexCount && g_firs.share < 1) {   // the firs of the level itself, going or coming back
+                    c.alphaTest |= HdDither(g_firs.share, true);
+                    cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+                    cl->DrawIndexedInstanced(g.indexCount - kept, 1, g.firstIndex + kept, 0, 0);
+                }
             }
+            DrawFirs(cl, p, c, cam);
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
@@ -1960,7 +2089,10 @@ GpuStats GpuFrameStats(bool reset) {
 double LastGpuFrameMs() { return g_lastGpuMs; }
 
 void ShutdownWorld() {
+    HdClose();
     if (Device()) WaitIdle();
+    FirsStop();
+    g_hd.clear(); g_hdNext = {};
     g_tsHeap.Reset(); g_tsRead.Reset();
     for (bool& b : g_tsPending) b = false;
     g_tex.clear();
@@ -1992,6 +2124,176 @@ void ShutdownWorld() {
     g_nextSlot = 1;
     g_freeSlots.clear();
 }
+// One texture or model a frame goes to the graphics card; and the shares move on. Not inside Begin .. Submit.
+bool HdUpload(HdModel& m) {
+    HdGpu g;
+    uint64_t all = 0;
+    for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4;
+    for (const HdLod& l : m.lods) for (const MeshVertex& v : l.v) g.reach = (std::max)(g.reach, hypotf(v.pos[0], v.pos[2]));
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, all, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, all, D3D12_RESOURCE_STATE_COMMON);
+    if (!all || !up || !vram) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
+    uint8_t* p = nullptr;
+    up->Map(0, nullptr, (void**)&p);
+    uint64_t at = 0;
+    for (HdLod& l : m.lods) {
+        const uint64_t vb = l.v.size() * sizeof(MeshVertex), ib = l.i.size() * 4;
+        memcpy(p + at, l.v.data(), (size_t)vb);
+        memcpy(p + at + vb, l.i.data(), (size_t)ib);
+        Mesh k = {};
+        k.kind = MESH_STATIC;
+        k.buf = vram;
+        k.vbv = {vram->GetGPUVirtualAddress() + at, (UINT)vb, sizeof(MeshVertex)};
+        k.ibv = {vram->GetGPUVirtualAddress() + at + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+        k.subs = l.subs;
+        g.lods.push_back(std::move(k));
+        g.until.push_back(l.until);
+        at += vb + ib;
+    }
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(vram.Get(), 0, up.Get(), 0, all);
+    Submit();
+    WaitIdle();
+    RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
+    m.lods.clear();
+    g.info = std::move(m);
+    const std::string name = g.info.name;
+    g_hd.emplace(name, std::move(g));
+    return true;
+}
+void FirsReady() {                        // the worker is done: a second index buffer, room for the instances
+    LevelFirs& f = g_firs;
+    const TreeMatch m = f.job.get();
+    std::vector<uint8_t> at(f.idx.size(), 0);   // by a triangle's first index: replaced
+    size_t n = 0, exact = 0;
+    for (size_t i = 0; i < m.gone.size(); ++i) if (m.gone[i]) { at[f.tris[i].first] = 1; ++n; }
+    for (const FoundTree& t : m.trees) exact += t.exact;
+    RLog("high detail: %zu of the level's firs found, %zu replaced by the size (%zu of %zu tree triangles)", exact, m.trees.size() - exact, n, f.tris.size());
+    std::vector<uint32_t> to = f.idx;
+    f.kept.clear();
+    for (const WorldGroup& g : g_groups) {
+        uint32_t w = g.firstIndex;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (uint32_t i = g.firstIndex; i + 3 <= g.firstIndex + g.indexCount; i += 3)
+                if (at[i] == pass) { memcpy(&to[w], &f.idx[i], 12); w += 3; }
+            if (!pass) f.kept.push_back(w - g.firstIndex);
+        }
+    }
+    f.found = m.trees;
+    f.idx.clear(); f.idx.shrink_to_fit(); f.tris.clear(); f.tris.shrink_to_fit();
+    if (f.found.empty()) return;
+    const uint64_t bytes = to.size() * 4;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ), ib = Buffer(D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_COMMON);
+    f.inst = Buffer(D3D12_HEAP_TYPE_UPLOAD, f.found.size() * 2 * sizeof(FirInstance) * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* p = nullptr;
+    if (!up || !ib || !f.inst || FAILED(up->Map(0, nullptr, &p)) || FAILED(f.inst->Map(0, nullptr, (void**)&f.cpu))) { RLog("high detail: no memory for the level's firs"); f.found.clear(); return; }
+    memcpy(p, to.data(), (size_t)bytes);
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(ib.Get(), 0, up.Get(), 0, bytes);
+    Submit();
+    WaitIdle();
+    f.ib = ib;
+    f.ibv = {ib->GetGPUVirtualAddress(), (UINT)bytes, DXGI_FORMAT_R32_UINT};
+}
+void FirsFrame() {                        // once a frame while the switch is on
+    LevelFirs& f = g_firs;
+    if (f.job.valid()) { if (f.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) FirsReady(); return; }
+    if (f.tris.empty()) return;
+    if (!f.asked) { f.asked = true; HdWantAll(); }
+    if (g_hdNext.has || HdBusy()) return;
+    std::vector<const HdModel*> models;
+    for (auto& kv : g_hd) if (kv.second.info.trees) { f.models.push_back(&kv.second); models.push_back(&kv.second.info); }
+    if (models.empty()) { f.tris.clear(); f.idx.clear(); return; }
+    f.job = std::async(std::launch::async, [models] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        const ULONGLONG t0 = GetTickCount64();
+        TreeMatch m = MatchTrees(g_firs.tris, models, g_firs.stop);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);   // it goes back to a pool
+        RLog("high detail: looked for firs among %zu triangles, %llu ms", g_firs.tris.size(), GetTickCount64() - t0);
+        return m;
+    });
+}
+void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, const float* cam) {
+    LevelFirs& f = g_firs;
+    if (!f.ib || f.share <= 0) return;
+    static std::map<const Mesh*, std::vector<FirInstance>> parts;
+    for (auto& kv : parts) kv.second.clear();
+    const float sx = sqrtf(p.proj[0] * p.proj[0] + 1), sy = sqrtf(p.proj[5] * p.proj[5] + 1);
+    for (const FoundTree& t : f.found) {
+        const HdGpu& h = *f.models[t.model];
+        const float* w = t.world;
+        const float up = sqrtf(w[4] * w[4] + w[5] * w[5] + w[6] * w[6]), size = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        const float mid = (t.minY + t.maxY) / 2, r = (std::max)((t.maxY - t.minY) / 2 * up, h.reach * size) * 1.25f + 100;   // the wind, looser branches
+        const float at[3] = {w[12] + w[4] * mid, w[13] + w[5] * mid, w[14] + w[6] * mid};
+        float v[3];
+        for (int k = 0; k < 3; ++k) v[k] = at[0] * p.view[k] + at[1] * p.view[4 + k] + at[2] * p.view[8 + k] + p.view[12 + k];
+        if (v[2] < -r || fabsf(v[0]) * p.proj[0] - v[2] > r * sx || fabsf(v[1]) * p.proj[5] - v[2] > r * sy) continue;
+        const float d[3] = {w[12] - cam[0], w[13] - cam[1], w[14] - cam[2]};
+        const HdPick k = HdPickLod(h.until, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / (size > 1e-3f ? size : 1));
+        FirInstance i;
+        memcpy(i.world, w, sizeof(i.world));
+        i.tree = t.tree; i.color = t.color; i.unused = 0;
+        if (f.share < 1) {
+            i.bits = HdDither(f.share, false) | kHdDetailed;
+            parts[&h.lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod]].push_back(i);
+            continue;
+        }
+        i.bits = k.other < 0 ? kHdDetailed : HdDither(k.in, false) | kHdDetailed;
+        parts[&h.lods[k.lod]].push_back(i);
+        if (k.other >= 0) { i.bits = HdDither(k.in, true) | kHdDetailed; parts[&h.lods[k.other]].push_back(i); }
+    }
+    cl->SetPipelineState((g_gbuffer ? g_firPsoG : g_firPso).Get());
+    const uint64_t slot = (uint64_t)g_fi * f.found.size() * 2;
+    size_t at = 0;
+    c.hasLightmap = 0;
+    for (auto& kv : parts) {
+        if (kv.second.empty()) continue;
+        const Mesh& m = *kv.first;
+        memcpy(f.cpu + (slot + at) * sizeof(FirInstance), kv.second.data(), kv.second.size() * sizeof(FirInstance));
+        cl->SetGraphicsRootShaderResourceView(5, f.inst->GetGPUVirtualAddress() + (slot + at) * sizeof(FirInstance));
+        cl->IASetVertexBuffers(0, 1, &m.vbv);
+        cl->IASetIndexBuffer(&m.ibv);
+        for (const MeshSub& sb : m.subs) {
+            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            const UINT tex = SlotOf(sb.texId);
+            if (sb.texId && !tex) { NoteMissing(sb.texId, "detailed fir"); continue; }
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(tex));
+            cl->DrawIndexedInstanced(sb.indexCount, (UINT)kv.second.size(), sb.firstIndex, 0, 0);
+        }
+        at += kv.second.size();
+    }
+}
+void HdFrame(bool on) {
+    const double dt = g_now - g_hdNext.clock;
+    g_hdNext.clock = g_now;
+    for (auto& kv : g_hd) {
+        const float step = dt > 0 ? (float)dt / kHdFadeTime : 0;
+        kv.second.share = on ? (std::min)(1.0f, kv.second.share + step) : (std::max)(0.0f, kv.second.share - step);
+    }
+    const float fs = dt > 0 ? (float)dt / kHdFadeTime : 0;
+    g_firs.share = on && g_firs.ib ? (std::min)(1.0f, g_firs.share + fs) : (std::max)(0.0f, g_firs.share - fs);
+    if (!on) return;
+    FirsFrame();
+    if (!g_hdNext.has) g_hdNext.has = HdTake(&g_hdNext.m, &g_hdNext.tex);
+    if (!g_hdNext.has) return;
+    if (!g_hdNext.tex.empty()) {
+        HdTexture t = std::move(g_hdNext.tex.back());
+        g_hdNext.tex.pop_back();
+        std::vector<ComPtr<ID3D12Resource>> keep;
+        Begin();
+        if (!AddTexture(t.r, t.bytes.data(), keep)) RLog("high detail: texture %s refused", t.r.name);
+        Submit();
+        WaitIdle();
+        return;
+    }
+    HdModel& m = g_hdNext.m;
+    if (!std::all_of(m.tex.begin(), m.tex.end(), [](const std::string& t) { return HasTexture(HdTexId(t.c_str())); })) RLog("high detail: %s stays as the game has it: a texture is missing", m.name.c_str());
+    else if (!g_hd.count(m.name)) HdUpload(m);
+    g_hdNext.has = false;
+}
+
 void ConsumeMeshes(uint8_t* region) {
     if (!Setup()) return;
     TexRingHeader* rh = (TexRingHeader*)region;
@@ -2033,6 +2335,8 @@ void ConsumeMeshes(uint8_t* region) {
             m.vbv = {va, (UINT)vb, stride};
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
+            m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
+            if (r.kind == MESH_STATIC) m.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 m.minY = m.maxY = mv[0].pos[1];

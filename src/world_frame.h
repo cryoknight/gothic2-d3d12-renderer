@@ -91,6 +91,7 @@ uint64_t WorldFrameBetween();
 void WorldFrameSetUpscale(uint32_t upscale);   // Phase 2: G2Upscale(), mode 3 = the best this PC has
 uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model);   // [Upscale] Mode, Quality, Model
 void WorldFrameSetRenderScale(float scale);   // Phase 2: FramePacket::renderScale
+void WorldFrameSetHighDetail(bool on);          // [HighDetail] Models (Phase 4B)
 void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameSetVanilla(bool on);  // Phase 4A: the game draws every frame

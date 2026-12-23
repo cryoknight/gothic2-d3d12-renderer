@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 22u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 23u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -29,7 +29,7 @@ struct ControlBlock {
     uint32_t rendererWorldSeq;    // the world drawn in that frame (0: none - targets cleared only)
     uint64_t blobSize;            // bytes of the blob region
     char message[256];            // renderer's last error, NUL-terminated
-    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing, bit 5 these are known
+    uint32_t upscalers;           // Phase 2: bit 0 DLSS, bit 1 FSR can be used, bits 2 and 3 their frame generation, bit 4 ray tracing, bit 5 these are known, bit 6 there is a high-detail pack
     char fsrName[36];             // with its version
     // Phase 2, frame generation: ddraw.dll's finished picture lies in the "final" target; g2render makes the one before it.
     // A request of its own beside the frame packets, by the same events.
@@ -100,7 +100,7 @@ struct FramePacket {
     uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
     float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
     uint32_t rays;                // Phase 3: RayQuality: ray-traced light instead of the baked one, where the card can (0: the present light)
-    uint32_t reserved;
+    uint32_t highDetail;          // Phase 4B: 1: detailed models from the pack where there are some
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -148,6 +148,8 @@ struct WorldVertex {
 // A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
 struct WorldTree { float minY, maxY, wind, phase; };
 
+enum WorldTreePart : uint32_t { WORLD_NO_TREE = 0, WORLD_NEEDLES = 1, WORLD_BARK = 2, WORLD_LEAVES = 3 };
+
 enum WorldAlphaMode : uint32_t { WORLD_OPAQUE = 0, WORLD_ALPHA_TEST = 1, WORLD_BLEND = 2 };
 
 struct WorldMaterial {
@@ -156,6 +158,7 @@ struct WorldMaterial {
     uint32_t flags;               // zCMaterial flags as stored
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
     uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
+    uint32_t treePart;            // Phase 4B: WorldTreePart
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap
@@ -182,6 +185,7 @@ struct TexRecord {
     uint32_t fmt;                 // G2TexFmt; levels packed tightly, largest first (BC: 4x4 blocks)
     uint32_t bytes;               // payload size
     uint32_t pad[2];
+    char name[64];                // the texture's, as MeshRecord::name
 };
 
 // ---- mesh ring (static-mesh vob visuals, Phase 1C). Same rules as the texture ring; a record with meshId 0 means
@@ -193,6 +197,7 @@ struct MeshRecord {
     uint32_t bytes;               // payload size
     uint32_t kind;                // MeshKind
     uint32_t pad;
+    char name[64];                // the visual's, upper case without extension; empty: unknown (Phase 4B)
 };
 // MESH_STATIC: MeshVertex[]; MESH_SKINNED: SkinVertex[] (zCMeshSoftSkin); MESH_MORPH_BASE: MeshVertex[] whose positions
 // are replaced per frame (zCMorphMesh head). Then indices and MeshSub[] as for static meshes.
@@ -320,7 +325,7 @@ inline uint64_t G2ModelSlotBytes() {
 }
 static_assert(sizeof(VobLight) == 56, "layout differs between builds");
 static_assert(sizeof(VobInstance) == 16 + 64 + 8 * 56 + 16, "layout differs between builds");
-static_assert(sizeof(MeshRecord) == 32, "layout differs between builds");
+static_assert(sizeof(MeshRecord) == 96, "layout differs between builds");
 static_assert(sizeof(MeshVertex) == 32, "layout differs between builds");
 static_assert(sizeof(SkinVertex) == 124, "layout differs between builds");
 static_assert(sizeof(MeshSub) == 24, "layout differs between builds");
@@ -329,7 +334,7 @@ static_assert(sizeof(WorldVertex) == 48, "layout differs between builds");
 static_assert(sizeof(WorldHeader) == 128, "layout differs between builds");
 static_assert(sizeof(WaterVertex) == 24, "layout differs between builds");
 static_assert(sizeof(WaterBody) == 64, "layout differs between builds");
-static_assert(sizeof(TexRecord) == 32, "layout differs between builds");
+static_assert(sizeof(TexRecord) == 96, "layout differs between builds");
 
 inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + (uint64_t)payload + 15) & ~15ull; }
 inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }

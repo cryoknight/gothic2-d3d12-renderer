@@ -610,6 +610,16 @@ static void test_rays_only_where_the_card_can() {
     }
     WorldFrameSetRays(false);
 }
+static void test_packet_carries_high_detail() {
+    for (int on = 0; on < 2; ++on) {
+        ResetFake(7, 7);
+        WorldFrameInstall(&kFakeOps, kPatient);
+        WorldFrameSetHighDetail(on != 0);
+        CHECK(PlainFrame());
+        CHECK(g_fp[g_fc.frameSeq % 3].highDetail == (uint32_t)on);
+    }
+    WorldFrameSetHighDetail(false);
+}
 static void test_packet_carries_look() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -1855,6 +1865,7 @@ int main() {
     RUN(test_both_pictures_are_shown);
     RUN(test_pacing);
     RUN(test_automatic_upscaler_is_the_best_there_is);
+    RUN(test_packet_carries_high_detail);
     RUN(test_packet_carries_look);
     RUN(test_rays_only_where_the_card_can);
     RUN(test_packet_carries_models);

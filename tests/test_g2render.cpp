@@ -24,6 +24,9 @@
 #include "../g2render/wind.h"
 #include "../g2render/clutter.h"
 #include "../g2render/rt_scene.h"
+#include "../g2render/hd_pack.h"
+#include "../g2render/hd_draw.h"
+#include "../g2render/tree_match.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -133,6 +136,124 @@ static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uin
 static int Ch(uint32_t rgba, int i) { return (rgba >> (8 * i)) & 255; }   // R8G8B8A8: byte 0 = R
 static bool Near(int a, int b, int tol) { return a - b <= tol && b - a <= tol; }
 
+// ---- Phase 4B: the pack
+template <class T> static void Add(std::vector<uint8_t>& b, const T& v) { b.insert(b.end(), (const uint8_t*)&v, (const uint8_t*)(&v + 1)); }
+static void AddName(std::vector<uint8_t>& b, const char* s) { char n[64] = {}; strcpy_s(n, s); Add(b, n); }
+static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& pay) {
+    std::vector<uint8_t> f;
+    Add(f, magic); Add(f, g2r::kHdVersion); Add(f, (uint32_t)pay.size());
+    f.insert(f.end(), pay.begin(), pay.end());
+    uint32_t c = ~0u;                    // CRC32 as zlib's, bit by bit
+    for (uint8_t x : pay) { c ^= x; for (int k = 0; k < 8; ++k) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); }
+    Add(f, ~c);
+    return f;
+}
+static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}) {
+    std::vector<uint8_t> p;
+    AddName(p, name);
+    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    if (tex) AddName(p, tex);
+    for (int i = 0; orig.empty() && i < 15; ++i) Add(p, (float)i);
+    for (float f : orig) Add(p, f);
+    for (const auto& l : lods) {
+        Add(p, l.until); Add(p, (uint32_t)l.v.size()); Add(p, (uint32_t)l.i.size()); Add(p, (uint32_t)l.subs.size());
+        for (auto& v : l.v) Add(p, v);
+        for (auto i : l.i) Add(p, i);
+        for (auto& s : l.subs) Add(p, s);
+    }
+    return Packed(g2r::kHdMeshMagic, p);
+}
+static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra, uint32_t fmt = G2TEX_BGRA8) {
+    std::vector<uint8_t> p;
+    TexRecord r = {};
+    r.w = r.h = r.levels = 1; r.fmt = fmt; r.bytes = 4;
+    strcpy_s(r.name, name);
+    Add(p, r); Add(p, bgra);
+    return Packed(g2r::kHdTexMagic, p);
+}
+static g2r::HdLod HdQuad(float until, float half, float z = 0) {   // facing -z, one part with texture 1
+    g2r::HdLod l;
+    l.until = until;
+    for (int k = 0; k < 4; ++k) { MeshVertex v = {}; v.pos[0] = k == 1 || k == 2 ? half : -half; v.pos[1] = k >= 2 ? half : -half; v.pos[2] = z; v.nrm[2] = -1; l.v.push_back(v); }
+    l.i = {0, 1, 2, 0, 2, 3};
+    l.subs.push_back({1, WORLD_OPAQUE, 0, 6, 1.0f, 0.0f});
+    return l;
+}
+static std::wstring HdFolder() {
+    wchar_t t[MAX_PATH];
+    GetTempPathW(MAX_PATH, t);
+    static int n = 0;
+    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(++n);
+    CreateDirectoryW(d.c_str(), nullptr); CreateDirectoryW((d + L"\\meshes").c_str(), nullptr); CreateDirectoryW((d + L"\\textures").c_str(), nullptr);
+    return d;
+}
+static void Put(const std::wstring& path, const std::vector<uint8_t>& b, size_t n = ~(size_t)0) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") || !f) return;
+    fwrite(b.data(), 1, n < b.size() ? n : b.size(), f);
+    fclose(f);
+}
+static bool TakeSoon(g2r::HdModel* m, std::vector<g2r::HdTexture>* t, int ms = 3000) {
+    for (; ms > 0; ms -= 5) { if (g2r::HdTake(m, t)) return true; Sleep(5); }
+    return false;
+}
+static void test_hd_file_round_trip() {
+    const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
+    Put(p, HdFile("FIR", 86, 297, {HdQuad(1200, 3), HdQuad(1e9f, 5)}, "BARK"));
+    g2r::HdModel m;
+    std::string why;
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && why.empty());
+    CHECK(m.name == "FIR" && m.origVtx == 86 && m.origIdx == 297 && m.orig.size() == 15 && m.orig[14] == 14 && m.tex.size() == 1 && m.tex[0] == "BARK");
+    CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 3);
+    CHECK(m.lods.size() == 2 && m.lods[0].subs[0].texId == g2r::HdTexId("BARK") && (g2r::HdTexId("BARK") & 3) == 2 && g2r::HdTexId("BARK") != g2r::HdTexId("TWIG"));
+}
+static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an index past the end: an answer, never a crash
+    const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
+    const auto good = HdFile("FIR", 86, 297, {HdQuad(1200, 3)}, "BARK");
+    g2r::HdModel m;
+    int wrong = 0;
+    for (size_t n = 0; n < good.size(); n += 97) { std::string why; Put(p, good, n); wrong += g2r::HdRead(p.c_str(), &m, &why) || why.empty(); }
+    CHECK(wrong == 0);
+    auto bad = good;
+    bad[good.size() / 2] ^= 4;
+    Put(p, bad);
+    std::string why;
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
+    auto l = HdQuad(1200, 3);
+    l.i[4] = 4;
+    Put(p, HdFile("FIR", 86, 297, {l}, "BARK"));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    CHECK(!g2r::HdRead(L"C:\\nowhere\\x.g2hd", &m, &why));
+}
+static void test_hd_loads_once() {
+    const std::wstring d = HdFolder();
+    Put(d + L"\\meshes\\FIR.g2hd", HdFile("FIR", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\FIR2.g2hd", HdFile("FIR2", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\TORN.g2hd", HdFile("TORN", 4, 6, {HdQuad(1e9f, 3)}, "BARK"), 200);
+    Put(d + L"\\textures\\BARK.g2t", HdTexFile("BARK", 0xFF112233));
+    g2r::HdOpen(d.c_str());
+    CHECK(g2r::HdFiles() == 3 && g2r::HdHas("FIR") && !g2r::HdHas("OAK"));
+    g2r::HdWant("FIR"); g2r::HdWant("FIR"); g2r::HdWant("OAK"); g2r::HdWant("TORN");
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    CHECK(TakeSoon(&m, &t) && m.name == "FIR" && t.size() == 1 && t[0].r.id == g2r::HdTexId("BARK") && t[0].bytes.size() == 4 && t[0].bytes[0] == 0x33);
+    CHECK(!TakeSoon(&m, &t, 200) && !g2r::HdHas("TORN"));
+    g2r::HdWantAll();
+    CHECK(TakeSoon(&m, &t) && m.name == "FIR2" && t.empty());   // its texture went out with the first
+    CHECK(!TakeSoon(&m, &t, 100));
+    g2r::HdClose();
+    CHECK(!g2r::HdHas("FIR"));
+}
+static void test_hd_no_folder() {
+    g2r::HdOpen(L"C:\\nowhere\\at all");
+    CHECK(g2r::HdFiles() == 0 && !g2r::HdHas("FIR"));
+    g2r::HdWant("FIR"); g2r::HdWantAll();
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    CHECK(!g2r::HdTake(&m, &t));
+    g2r::HdClose();
+}
+
 static void test_triangle_world_renders() {
     Targets t = MakeTargets(1, 64, 64);
     CHECK(t.color.h && t.depth.h);
@@ -164,7 +285,7 @@ static void test_level_mesh_tree_follows_the_wind_setting() {
     float range[2] = {};
     for (int still = 0; still < 2; ++still) {
         float lo = 99, hi = -99;
-        for (int f = 0; f < 14; ++f, Sleep(80)) {
+        for (int f = 0; f < 14 || (!still && hi - lo <= 1 && f < 75); ++f, Sleep(80)) {   // longer in a lull of the wind
             FramePacket p = Packet(64, 64, 940);
             p.treeWind = still ? 0.0f : 1.0f;
             CHECK(g2r::RenderFrame(p));
@@ -914,6 +1035,396 @@ static void test_vob_instance_drawn_at_world_matrix() {
     CHECK(g2r::RenderFrame(VobPacket(60, 1), &in));
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(fabsf(d - DepthAt(90)) < 1e-5f);
+}
+
+// ---- Phase 4B: detailed models
+static void PutNamedMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const char* name) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    MeshRecord r;
+    auto pay = MeshPayload(texId, WORLD_OPAQUE, &r, id, worldSeq);
+    strcpy_s(r.name, name);
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r));
+    memcpy(data + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+static void test_hd_pick_is_continuous() {
+    const std::vector<float> until = {1200, 3500, 9000, 1e9f};
+    std::vector<float> was;
+    float jump = 0;
+    bool whole = true;
+    for (int d = 0; d < 20000; ++d) {
+        const g2r::HdPick k = g2r::HdPickLod(until, (float)d);
+        std::vector<float> now(4, 0.0f);
+        now[k.lod] += k.in;
+        if (k.other >= 0) now[k.other] += 1 - k.in; else whole = whole && k.in == 1;
+        for (int i = 0; i < 4 && !was.empty(); ++i) jump = (std::max)(jump, fabsf(now[i] - was[i]));
+        was = now;
+    }
+    CHECK(whole && jump < 0.02f);
+    CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
+}
+// ---- finding the level's firs. A made-up one: 32 needle triangles around a trunk of 8, 1000 high, 500 wide
+static g2r::HdModel MadeFir(const char* name, float high, float wide, uint32_t seed) {
+    g2r::HdModel m;
+    m.name = name;
+    srand(seed);
+    auto rnd = [] { return rand() / (float)RAND_MAX; };
+    for (int t = 0; t < 40; ++t) {
+        const float a = t * 2.4f, y = t < 32 ? 100 + (high - 100) * t / 31.0f : high * 0.7f * (t - 32) / 8, r = t < 32 ? wide / 2 * (1 - 0.9f * t / 31) : 12;
+        const float c[3] = {cosf(a) * r, y, sinf(a) * r};
+        for (int k = 0; k < 3; ++k) {
+            const float in = t < 32 ? (k == 0 ? 1.0f : 0.3f) : 1, turn = k == 2 ? 0.5f : k == 1 ? -0.5f : 0;
+            const float v[5] = {c[0] * in * cosf(turn) - c[2] * in * sinf(turn), k == 0 ? y : (std::max)(0.0f, y - 40), c[0] * in * sinf(turn) + c[2] * in * cosf(turn), rnd(), rnd()};
+            m.orig.insert(m.orig.end(), v, v + 5);
+        }
+    }
+    return m;
+}
+static void Plant(std::vector<g2r::TreeTri>* to, const g2r::HdModel& m, float yaw, float size, float x, float y, float z, uint32_t tree, float squeeze = 1, bool otherUv = false) {
+    for (size_t t = 0; t < m.orig.size() / 15; ++t) {
+        g2r::TreeTri q = {};
+        for (int k = 0; k < 3; ++k) {
+            const float* v = &m.orig[t * 15 + k * 5];
+            q.pos[k][0] = (v[0] * cosf(yaw) + v[2] * sinf(yaw)) * size * squeeze + x;
+            q.pos[k][1] = v[1] * size + y;
+            q.pos[k][2] = (v[2] * cosf(yaw) - v[0] * sinf(yaw)) * size * squeeze + z;
+            q.uv[k][0] = v[3] + 2 + (otherUv ? 0.37f * k : 0); q.uv[k][1] = v[4] - 1;   // whole turns of the texture do not matter
+        }
+        q.first = (uint32_t)to->size() * 3; q.tree = tree; q.color = 0xFF204060; q.part = t < 32 ? WORLD_NEEDLES : WORLD_BARK;
+        to->push_back(q);
+    }
+}
+static const std::atomic<bool> g_go{false};
+static float Off(const g2r::FoundTree& t, float x, float y, float z) { return sqrtf(powf(t.world[12] - x, 2) + powf(t.world[13] - y, 2) + powf(t.world[14] - z, 2)); }
+static size_t Gone(const g2r::TreeMatch& m) { size_t n = 0; for (uint8_t g : m.gone) n += g; return n; }
+static void test_match_turned_and_scaled() {
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), b = MadeFir("B", 2000, 600, 2);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, b, 1.2217f, 1.3f, 5000, -300, 70000, 7);
+    const auto m = g2r::MatchTrees(tris, {&a, &b}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    if (m.trees.size() != 1) return;
+    const g2r::FoundTree& t = m.trees[0];
+    const float size = sqrtf(t.world[0] * t.world[0] + t.world[1] * t.world[1] + t.world[2] * t.world[2]);
+    CHECK(t.model == 1 && t.exact && t.tree == 7 && Off(t, 5000, -300, 70000) < 2 && fabsf(size - 1.3f) < 0.013f);
+    CHECK(fabsf(t.world[0] / size - cosf(1.2217f)) < 0.01f && t.color == 0xFF204060 && t.minY == 0 && fabsf(t.maxY - 2000) < 1);
+}
+static void test_match_two_touching() {   // one WorldTree for both
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0.4f, 1, 0, 0, 0, 3);
+    Plant(&tris, a, 2.0f, 0.8f, 260, 20, 100, 3);
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 2 && Gone(m) == 80);
+    if (m.trees.size() == 2) CHECK((std::min)(Off(m.trees[0], 0, 0, 0), Off(m.trees[1], 0, 0, 0)) < 2 && (std::min)(Off(m.trees[0], 260, 20, 100), Off(m.trees[1], 260, 20, 100)) < 2);
+}
+static void test_unmatched_gets_same_size() {   // nobody's texture coordinates: a fir of that height and width stands there
+    g2r::HdModel a = MadeFir("A", 1000, 500, 1), slim = MadeFir("B", 1000, 250, 2), grove = MadeFir("C", 1000, 340, 3);
+    grove.trees = 3;
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 1, 1.5f, 900, 40, 800, 4, 0.7f, true);   // 1500 high, 525 wide
+    const auto m = g2r::MatchTrees(tris, {&a, &slim, &grove}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    if (m.trees.size() != 1) return;
+    const g2r::FoundTree& t = m.trees[0];
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    const g2r::HdModel& k = t.model == 0 ? a : slim;
+    float reach = 0;
+    for (size_t i = 0; i < k.orig.size(); i += 5)
+        for (int c = 0; c < 3; ++c) {
+            const float p = k.orig[i] * t.world[c] + k.orig[i + 1] * t.world[4 + c] + k.orig[i + 2] * t.world[8 + c] + t.world[12 + c];
+            lo[c] = (std::min)(lo[c], p); hi[c] = (std::max)(hi[c], p);
+            if (c == 2) reach = (std::max)(reach, hypotf(k.orig[i] * t.world[0] + k.orig[i + 2] * t.world[8], p - t.world[14]));
+        }
+    printf("  model %d, %.0f high, reaches %.0f\n", t.model, hi[1] - lo[1], reach);
+    CHECK(!t.exact && t.model != 2 && fabsf(hi[1] - lo[1] - 1500) < 75 && fabsf(reach - 262.5f) < 30);
+    CHECK(fabsf(lo[1] - 40) < 5 && fabsf(t.world[12] - 900) < 30 && fabsf(t.world[14] - 800) < 30);
+}
+static void test_unmatched_ignores_a_stray_branch() {   // one long branch does not make the whole tree wide
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 1, 1, 900, 40, 800, 4, 1, true);
+    for (int k = 0; k < 3; ++k) tris[3].pos[k][0] += 900;
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 1);
+    if (m.trees.size() == 1) { const float* w = m.trees[0].world; const float wide = hypotf(w[0], w[2]); printf("  %.2f times as wide\n", wide); CHECK(wide > 0.85f && wide < 1.2f); }
+}
+static void test_match_leaves_others() {   // broad leaves in the same tree, and the bark they may hang on, stay
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), oak = MadeFir("O", 900, 700, 9);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0.4f, 1, 0, 0, 0, 3);
+    Plant(&tris, oak, 0, 1, 300, 0, 0, 3);
+    for (size_t i = 40; i < 72; ++i) tris[i].part = WORLD_LEAVES;
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 1 && Gone(m) == 40);
+    for (size_t i = 40; i < 80; ++i) CHECK(!m.gone[i]);
+}
+static void test_match_no_firs() {
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    CHECK(g2r::MatchTrees({}, {&a}, g_go).trees.empty());
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 0, 1, 0, 0, 0, 3);
+    const auto m = g2r::MatchTrees(tris, {}, g_go);
+    CHECK(m.trees.empty() && Gone(m) == 0 && m.gone.size() == 40);
+}
+static void test_match_many_and_stop() {   // a level's worth: soon enough, and at once when the level goes away
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1), b = MadeFir("B", 2000, 600, 2);
+    std::vector<g2r::TreeTri> tris;
+    for (int i = 0; i < 1000; ++i) Plant(&tris, i & 1 ? a : b, i * 0.7f, 0.7f + i % 7 * 0.1f, (i % 40) * 450.0f, i % 5 * 30.0f, (i / 40) * 450.0f, 1 + i);
+    ULONGLONG t0 = GetTickCount64();
+    const auto m = g2r::MatchTrees(tris, {&a, &b}, g_go);
+    size_t exact = 0;
+    for (auto& t : m.trees) exact += t.exact;
+    printf("  %zu of 1000 exact, %llu ms\n", exact, GetTickCount64() - t0);
+    CHECK(exact >= 990 && m.trees.size() <= 1005);
+    const std::atomic<bool> stop{true};
+    t0 = GetTickCount64();
+    CHECK(g2r::MatchTrees(tris, {&a, &b}, stop).trees.empty() && GetTickCount64() - t0 < 50);
+}
+struct HdScene {                         // world 6100: blue far behind; a green quad named `name`, and a pack that has it in red
+    VobInstance in;
+    double clock = 5000;
+    HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6) {
+        const std::string tex = std::string(name) + "_RED";
+        const std::wstring d = HdFolder();
+        const std::string n = name;
+        Put(d + L"\\meshes\\" + std::wstring(n.begin(), n.end()) + L".g2hd", HdFile(name, origVtx, origIdx, lods, tex.c_str()));
+        Put(d + L"\\textures\\" + std::wstring(tex.begin(), tex.end()) + L".g2t", HdTexFile(tex.c_str(), 0xFFFF0000));
+        g2r::HdOpen(d.c_str());
+        auto w = MakeWorld(6100, 90, 0xFF0000FF, 0);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutTexture(0x6104, 0xFF00FF00);
+        PutNamedMesh(0x8101, 6100, 0x6104, name);
+        in = InstanceAt(0x8101, 80, 0xFFFFFFFF);
+    }
+    ~HdScene() { g2r::SetClock(-1); g2r::HdClose(); }
+    uint32_t Draw(bool on, double step = 1.0 / 60) {
+        clock += step;
+        g2r::SetClock(clock);
+        FramePacket p = VobPacket(6100, 1);
+        p.highDetail = on;
+        CHECK(g2r::RenderFrame(p, &in));
+        uint32_t c = 0; float d;
+        g2r::ReadBack(32, 32, &c, &d);
+        return c;
+    }
+    bool Settle(bool on, int wantRed) {  // until the pack's file has been read, and a second more
+        for (int i = 0; i < 200; ++i, Sleep(5)) if ((Ch(Draw(on), 0) > 200) == (wantRed != 0)) { Draw(on, 1); return (Ch(Draw(on), 0) > 200) == (wantRed != 0); }
+        return false;
+    }
+    void Count(const Targets& t, int* red, int* green) {
+        *red = *green = 0;
+        for (uint32_t c : ReadImage(t, 64, 64)) { *red += Ch(c, 0) > 200 && Ch(c, 1) < 50; *green += Ch(c, 1) > 200 && Ch(c, 0) < 50; }
+    }
+};
+static Targets g_hdTargets;
+// ---- the level's firs: a green one 6 m away before a white wall; the pack has the same shape in red
+struct FirScene {
+    uint32_t seq;
+    double clock = 7000;
+    static std::vector<uint8_t> Level(uint32_t seq, const g2r::HdModel& m, bool tree) {
+        std::vector<g2r::TreeTri> tris;
+        Plant(&tris, m, 0.6f, 1, 0, -500, 600, 1);
+        const uint32_t nv = (uint32_t)tris.size() * 3 + 4, ni = (uint32_t)tris.size() * 6 + 12;
+        WorldHeader h = {};
+        h.magic = G2WORLD_MAGIC; h.worldSeq = seq; h.vtxCount = nv; h.idxCount = ni; h.matCount = 2; h.groupCount = 2; h.treeCount = 2;
+        uint64_t at = 256;
+        auto take = [&](uint64_t bytes) { const uint64_t r = at; at += (bytes + 15) & ~15ull; return r; };
+        h.vtxOffset = take(nv * sizeof(WorldVertex)); h.idxOffset = take(ni * 4); h.matOffset = take(2 * sizeof(WorldMaterial));
+        h.groupOffset = take(2 * sizeof(WorldGroup)); h.treeOffset = take(2 * sizeof(WorldTree));
+        std::vector<uint8_t> b((size_t)at, 0);
+        memcpy(b.data(), &h, sizeof(h));
+        WorldVertex* v = (WorldVertex*)(b.data() + h.vtxOffset);
+        uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
+        for (int k = 0; k < 4; ++k) { v[k].pos[0] = k == 1 || k == 2 ? 9000.0f : -9000.0f; v[k].pos[1] = k >= 2 ? 9000.0f : -9000.0f; v[k].pos[2] = 3000; v[k].nrm[2] = -1; v[k].color = 0xFF0000FF; }
+        for (uint32_t k : {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2}) *ix++ = k;       // both sides of everything
+        for (size_t t = 0; t < tris.size(); ++t) {
+            const uint32_t f = 4 + (uint32_t)t * 3;
+            for (int k = 0; k < 3; ++k) { WorldVertex& o = v[f + k]; memcpy(o.pos, tris[t].pos[k], 12); memcpy(o.uv, tris[t].uv[k], 8); o.nrm[2] = -1; o.color = 0xFFFFFFFF; o.tree = tree ? 1 : 0; }
+            for (uint32_t k : {0, 1, 2, 0, 2, 1}) *ix++ = f + k;
+        }
+        WorldMaterial* mt = (WorldMaterial*)(b.data() + h.matOffset);
+        mt[0] = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0, WORLD_NO_TREE};
+        mt[1] = {0x6204, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0, WORLD_NEEDLES};
+        WorldGroup* g = (WorldGroup*)(b.data() + h.groupOffset);
+        g[0] = {0, 0, 0, 12}; g[1] = {1, 0, 12, ni - 12};
+        ((WorldTree*)(b.data() + h.treeOffset))[1] = {-500, 500, 80, 0.7f};
+        return b;
+    }
+    void Load(uint32_t s, bool tree = true) {
+        seq = s;
+        auto w = Level(seq, MadeFir("MADE_FIR", 1000, 500, 1), tree);
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        PutTexture(0x6204, 0xFF00FF00);
+    }
+    explicit FirScene(uint32_t s) {
+        const g2r::HdModel m = MadeFir("MADE_FIR", 1000, 500, 1);
+        g2r::HdLod l;
+        l.until = 1e9f;
+        for (size_t i = 0; i < m.orig.size(); i += 5) { MeshVertex v = {}; memcpy(v.pos, &m.orig[i], 12); v.nrm[2] = -1; l.v.push_back(v); l.i.push_back((uint32_t)l.i.size()); }
+        l.subs = {{1, WORLD_OPAQUE, 0, (uint32_t)l.i.size(), 1}};
+        const std::wstring d = HdFolder();
+        Put(d + L"\\meshes\\MADE_FIR.g2hd", HdFile("MADE_FIR", 120, 120, {l}, "FIR_RED", m.orig));
+        Put(d + L"\\textures\\FIR_RED.g2t", HdTexFile("FIR_RED", 0xFFFF0000));
+        g2r::HdOpen(d.c_str());
+        Load(s);
+    }
+    ~FirScene() { g2r::SetClock(-1); g2r::HdClose(); }
+    struct Seen { int red = 0, green = 0, other = 0; std::vector<uint32_t> px; };
+    Seen Draw(bool on, double step = 1.0 / 60) {
+        clock += step;
+        g2r::SetClock(clock);
+        FramePacket p = VobPacket(seq, 0);
+        p.farPlane = 20000; p.proj[10] = 20000.0f / 19990; p.proj[14] = -10 * p.proj[10];
+        p.highDetail = on;
+        CHECK(g2r::RenderFrame(p));
+        Seen s;
+        s.px = ReadImage(g_hdTargets, 64, 64);
+        for (uint32_t c : s.px) { const bool r = Ch(c, 0) > 200, g = Ch(c, 1) > 200, b = Ch(c, 2) > 200; s.red += r && !g && !b; s.green += g && !r && !b; s.other += !(r && g && b) && r + g + b != 1; }
+        return s;
+    }
+    bool Settle(bool on) {
+        for (int i = 0; i < 300; ++i, Sleep(5)) { const Seen s = Draw(on, 0.02); if (on ? s.red && !s.green : s.green && !s.red) return true; }
+        return false;
+    }
+};
+static void test_level_fir_replaced() {
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    FirScene s(6201);
+    const auto before = s.Draw(false);
+    CHECK(before.green > 70 && before.red == 0 && before.other == 0);
+    CHECK(s.Settle(true));
+    g2r::SetClock(s.clock);
+    const auto after = s.Draw(true, 0), still = s.Draw(true, 0), old = [&] { s.Settle(false); return s.Draw(false, 0); }();
+    printf("  green %d -> red %d, green %d, neither %d\n", before.green, after.red, after.green, after.other);
+    CHECK(after.green == 0 && after.other == 0 && abs(after.red - before.green) < before.green / 5 && still.red == after.red);
+    CHECK(old.green > 70 && old.red == 0);
+}
+static void test_level_fir_sways_as_before() {   // the same outline at the same moment, whichever is drawn
+    FirScene s(6202);
+    CHECK(s.Settle(true));
+    int most = 0, moves = 0;
+    std::vector<uint32_t> last;
+    for (double t : {9000.0, 9001.3, 9002.9, 9004.4}) {
+        s.clock = t; s.Draw(true, 0);
+        s.clock = t - 1; s.Draw(false, 0); s.clock = t; const auto g = s.Draw(false, 0);
+        s.clock = t - 1; s.Draw(true, 0); s.clock = t; const auto r = s.Draw(true, 0);
+        CHECK(g.red == 0 && r.green == 0);
+        int off = 0;
+        for (size_t i = 0; i < g.px.size(); ++i) off += (Ch(g.px[i], 2) > 200) != (Ch(r.px[i], 2) > 200);
+        most = (std::max)(most, off);
+        if (!last.empty()) for (size_t i = 0; i < last.size(); ++i) moves += last[i] != r.px[i];
+        last = r.px;
+    }
+    printf("  outlines differ in %d pixels at most; the wind moved %d\n", most, moves);
+    CHECK(most <= 4 && moves > 20);
+}
+static void test_level_fir_toggled() {
+    FirScene s(6203);
+    CHECK(s.Settle(true));
+    const uint32_t slots = g2r::TextureSlotsInUse();
+    int bad = 0, mixed = 0;
+    for (int i = 0; i < 20; ++i) for (int k = 0; k < 3; ++k) {
+        const auto r = s.Draw(i & 1, 0.1);
+        bad += r.other + (r.red + r.green < 60);
+        mixed += r.red && r.green;
+    }
+    CHECK(bad == 0 && mixed > 20);
+    CHECK(s.Settle(false) && s.Settle(true) && g2r::TextureSlotsInUse() == slots);
+}
+static void test_level_without_tree_numbers_keeps_its_firs() {   // [Vegetation] Source=stream: all needles say tree 0
+    FirScene s(6240);
+    s.Load(6241, false);
+    int red = 0, green = 1 << 20;
+    for (int i = 0; i < 120; ++i, Sleep(5)) { const auto r = s.Draw(true, 0.05); red = (std::max)(red, r.red); green = (std::min)(green, r.green); }
+    printf("  red %d, green %d\n", red, green);
+    CHECK(red == 0 && green > 60);
+}
+static void test_level_change_while_matching() {
+    FirScene s(6204);
+    for (uint32_t k = 0; k < 12; ++k) { s.Load(6205 + k); for (uint32_t i = 0; i < k; ++i) s.Draw(true); }
+    CHECK(s.Settle(true));
+    g2r::HdClose();                      // the pack goes
+    s.Load(6230);
+    for (int i = 0; i < 20; ++i) s.Draw(true);
+    CHECK(s.Settle(true));               // the models are in memory already
+}
+static void test_hd_object_drawn_and_back() {
+    g_hdTargets = MakeTargets(610, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    HdScene s("QUAD_A", {HdQuad(1e9f, 50)});
+    CHECK(Ch(s.Draw(false), 1) == 255);
+    CHECK(s.Settle(true, 1));
+    int red, green;
+    s.Count(g_hdTargets, &red, &green);
+    CHECK(red > 1000 && green == 0);
+    s.Draw(false, 0.25);                 // half way back: every pixel one of the two
+    int red2, green2;
+    s.Count(g_hdTargets, &red2, &green2);
+    CHECK(red2 + green2 == red && red2 > red * 4 / 10 && red2 < red * 6 / 10);
+    printf("  %d red; half way %d red, %d green\n", red, red2, green2);
+    CHECK(s.Settle(false, 0));
+    s.Count(g_hdTargets, &red2, &green2);
+    CHECK(red2 == 0 && green2 == red);
+}
+static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
+    HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    CHECK(s.Settle(true, 1));
+    s.in.world[14] = 88;                 // the last 15 before 100 dissolve: 12 / 15 of the first are left
+    s.Draw(true);
+    const auto px = ReadImage(g_hdTargets, 64, 64);
+    int holes = 0, ring = 0, n = 0;
+    for (int y = 16; y < 48; ++y) for (int x = 16; x < 48; ++x) {
+        const uint32_t c = px[(size_t)y * 64 + x];
+        const bool red = Ch(c, 0) > 200 && Ch(c, 1) < 50;   // the level behind is white
+        if (x >= 27 && x < 37 && y >= 27 && y < 37) holes += !red;
+        else if (x < 24 || x >= 40 || y < 24 || y >= 40) { ring += red; ++n; }
+    }
+    CHECK(holes == 0);
+    printf("  ring %d of %d, centre holes %d\n", ring, n, holes);
+    CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
+}
+static void test_hd_of_another_mesh_not_used() {   // the pack was made from another version of the model
+    HdScene s("QUAD_C", {HdQuad(1e9f, 50)}, 5, 6);
+    for (int i = 0; i < 40; ++i, Sleep(5)) s.Draw(true);
+    CHECK(Ch(s.Draw(true, 1), 1) == 255);
+}
+static void test_hd_unusable_texture_keeps_original() {   // a file with another texture in it, one the card refuses
+    for (int k = 0; k < 2; ++k) {
+        HdScene s(k ? "QUAD_G" : "QUAD_F", {HdQuad(1e9f, 50)});
+        g2r::HdClose();
+        const std::wstring d = HdFolder(), n = k ? L"QUAD_G" : L"QUAD_F";
+        const std::string t = k ? "QUAD_G_RED" : "QUAD_F_RED";
+        Put(d + L"\\meshes\\" + n + L".g2hd", HdFile(k ? "QUAD_G" : "QUAD_F", 4, 6, {HdQuad(1e9f, 50)}, t.c_str()));
+        Put(d + L"\\textures\\" + n + L"_RED.g2t", HdTexFile(k ? t.c_str() : "SOMETHING_ELSE", 0xFFFF0000, k ? 77 : G2TEX_BGRA8));
+        g2r::HdOpen(d.c_str());
+        for (int i = 0; i < 40; ++i, Sleep(5)) s.Draw(true);
+        const uint32_t c = s.Draw(true, 1);
+        printf("  %08X\n", c);
+        CHECK(Ch(c, 1) == 255 && Ch(c, 0) < 50);
+    }
+}
+static void test_hd_fading_object_stays_detailed() {
+    HdScene s("QUAD_D", {HdQuad(1e9f, 50)});
+    CHECK(s.Settle(true, 1));
+    s.in.transparency = 0.3f;
+    const uint32_t c = s.Draw(true);
+    printf("  fading %08X\n", c);
+    CHECK(Ch(c, 0) > 200 && Near(Ch(c, 1), 77, 3));   // red over the white level; the simple one is green
+}
+static void test_hd_rays_meet_original() {
+    if (!g2r::RaysReady()) { printf("  no ray tracing here\n"); return; }
+    HdScene s("QUAD_E", {HdQuad(1e9f, 5)});   // the detailed one is much smaller: only the simple one reaches the corners
+    s.Settle(true, 1);
+    g2r::WantRays(true);
+    s.Draw(true); s.Draw(true);
+    std::vector<g2r::RtHit> rays(64 * 64);
+    CHECK(g2r::ReadBackRays(64, rays.data()));
+    CHECK(fabsf(rays[32 * 64 + 45].t - 80) < 0.5f);
+    g2r::WantRays(false);
 }
 
 // A quad 80 cm in front of SeaPacket's camera, facing it.
@@ -2685,6 +3196,10 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
     if (argc == 3 && strcmp(argv[1], "sky") == 0) return SkySheet(argv[2]);
+    RUN(test_hd_file_round_trip);
+    RUN(test_hd_file_broken);
+    RUN(test_hd_loads_once);
+    RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
     RUN(test_tonemap_off_is_identity_clamped);
@@ -2764,6 +3279,25 @@ int main(int argc, char** argv) {
     RUN(test_lightmapped_stages_add_lightmap_and_vertex_light);
     RUN(test_alpha_test_uses_engine_reference);
     RUN(test_new_world_evicts_textures_it_does_not_use);
+    RUN(test_match_turned_and_scaled);
+    RUN(test_match_two_touching);
+    RUN(test_unmatched_gets_same_size);
+    RUN(test_unmatched_ignores_a_stray_branch);
+    RUN(test_match_leaves_others);
+    RUN(test_match_no_firs);
+    RUN(test_match_many_and_stop);
+    RUN(test_hd_pick_is_continuous);
+    RUN(test_hd_object_drawn_and_back);
+    RUN(test_hd_distance_versions_dissolve);
+    RUN(test_hd_of_another_mesh_not_used);
+    RUN(test_hd_unusable_texture_keeps_original);
+    RUN(test_hd_fading_object_stays_detailed);
+    RUN(test_hd_rays_meet_original);
+    RUN(test_level_fir_replaced);
+    RUN(test_level_fir_sways_as_before);
+    RUN(test_level_fir_toggled);
+    RUN(test_level_without_tree_numbers_keeps_its_firs);
+    RUN(test_level_change_while_matching);
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
     RUN(test_fading_vob_blends_and_writes_depth);

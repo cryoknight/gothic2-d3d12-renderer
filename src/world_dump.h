@@ -21,6 +21,7 @@ struct WorldPoly {
 bool ReadWorldPoly(const void* poly, WorldPoly* out);
 // Reads a zSTRING's characters (fault-safe, at most cap-1 chars). False if unreadable.
 bool ReadZString(const void* zstring, char* buf, size_t cap);
+void ReadObjectName(const void* object, char (&out)[64]);   // zCObject::objectName in upper case, without extension; empty if unreadable
 
 // Writes the dump of bspTree (zCBspTree*). Returns the number of polygons written (0 on failure).
 uint32_t DumpWorld(const void* bspTree, const wchar_t* path);

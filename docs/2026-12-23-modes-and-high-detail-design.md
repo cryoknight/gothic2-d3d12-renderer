@@ -95,6 +95,8 @@ and may go into the repo.
 **Trees merged into the landscape.** 1,158 trees in Khorinis are part of the level mesh. Each is compared with the known
 tree models, turned and scaled; where one fits, the detailed model stands in its place. Where none fits, the tree keeps the
 automatic improvement. If fewer than 80 % fit, I report that before going on.
+Measured 2026-12-23: 88 % of the fir needles and 53 % of the broad leaves can be matched. The user decided: a fir without a
+match gets a detailed fir of the same height and width on the same spot.
 
 ## Stages
 

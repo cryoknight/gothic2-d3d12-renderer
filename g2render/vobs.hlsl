@@ -26,6 +26,7 @@ cbuffer Instance : register(b1) {
 #include "wind.hlsli"
 #include "motion.hlsli"
 #include "classic.hlsli"
+#include "dissolve.hlsli"
 Texture2D tex : register(t0);
 SamplerState texSampler : register(s0);
 
@@ -84,10 +85,11 @@ VOut VSMain(VIn i) {
 }
 
 POut PSMain(VOut i) {
+    Dissolve(alphaTest, i.pos.xy);
     const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
 #ifdef GBUFFER
-    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), i.bent);
+    return GOut(0, t.rgb, dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, 1) : i.bent);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));

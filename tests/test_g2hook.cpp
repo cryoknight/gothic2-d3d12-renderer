@@ -1843,6 +1843,8 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nmode 0\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Mode && s.steps[0].a[0] == 0);
     CHECK(!ParseAutoScript("slot 1\nmode 3\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
+    CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
@@ -2176,7 +2178,7 @@ static void test_texture_ring_full_defers() {
     alignas(4) uint8_t tex[0x100] = {};
     FakeSurf s = {{5, 6, 7, 8}};
     FakePolyWorld::put<void*>(tex, 0xD4, &s);
-    std::vector<uint8_t> region(sizeof(TexRingHeader) + 64);   // room for one 48-byte record
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 160);   // room for one 112-byte record
     G2TexRingInit(region.data(), region.size());
     TextureFeedReset();
     TextureFeedSetReader(&FakeReader);
@@ -3117,6 +3119,47 @@ static void test_mesh_sent_once_per_world() {
     CHECK(recs.size() == 1 && recs[0].worldSeq == 3);
 }
 
+// Phase 4B: g2render finds detailed files by these names
+static void PutName(uint8_t* object, const char* name) {   // zCObject::objectName at +0x10: text at +8, length at +12
+    FakePolyWorld::put<const char*>(object, 0x18, name);
+    FakePolyWorld::put<uint32_t>(object, 0x1C, (uint32_t)strlen(name));
+}
+static void test_mesh_record_has_name() {
+    FakeProgMesh m;
+    FakeMat mat("ROCK", 0, 0);
+    SetSubMaterial(m, mat.m);
+    PutName(m.proto, "nw_nature_tanne_100p.3DS");
+    MeshRecord r;
+    std::vector<uint8_t> pay;
+    std::vector<uint32_t> tex;
+    CHECK(BuildMeshRecord(m.proto, 1, &r, &pay, &tex) && !strcmp(r.name, "NW_NATURE_TANNE_100P"));
+}
+static void test_long_name_is_cut() {
+    alignas(4) uint8_t object[0x40] = {};
+    const std::string s(80, 'a');
+    PutName(object, s.c_str());
+    char out[64];
+    ReadObjectName(object, out);
+    CHECK(strlen(out) == 63 && out[0] == 'A');
+    ReadObjectName(nullptr, out);
+    CHECK(!out[0]);
+}
+static void test_texture_record_has_name() {
+    alignas(4) uint8_t tex[0x100] = {};
+    FakeSurf s = {{1, 2, 3, 4}};
+    FakePolyWorld::put<void*>(tex, 0xD4, &s);
+    PutName(tex, "NW_NATURE_BARK_02.TGA");
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedReset();
+    TextureFeedSetReader(&FakeReader);
+    TextureFeedTrack((uintptr_t)tex);
+    TextureFeedFlushTo(region.data());
+    auto recs = ReadRing(region.data());
+    CHECK(recs.size() == 1 && !strcmp(recs[0].first.name, "NW_NATURE_BARK_02"));
+    TextureFeedReset();
+}
+
 static void test_mesh_id_reused_after_world_change_resends() {
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(region.data(), region.size());
@@ -3156,7 +3199,7 @@ static void test_vanilla_collects_no_meshes() {
     TextureFeedReset();
 }
 static void test_mesh_waits_for_ring_room() {
-    std::vector<uint8_t> region(sizeof(TexRingHeader) + 256);   // room for one 32+184-byte record
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 320);   // room for one 96+184-byte record
     G2TexRingInit(region.data(), region.size());
     FakeProgMesh a, b;
     FakeMat mat("ROCK", 0, 0);
@@ -3673,6 +3716,30 @@ static void test_rtx_uses_the_defaults_and_keeps_the_values() {
     SettingSet(m, "enhanced");
     CHECK(!strcmp(SettingInUse(wind), "3") && !strcmp(SettingInUse(Row("Clutter", "Enable")), "0"));
 }
+static void test_high_detail_row() {
+    IniFile ini("");
+    ModeLink link(kKnown | kCanTrace | 64);          // 64: g2render found a pack
+    SettingsLoad({true, true});
+    const int d = Row("HighDetail", "Models"), m = Row("Graphics", "Mode");
+    CHECK(d == 1 && !strcmp(SettingValue(d), "1") && !SettingBlocked(d) && !SettingNote(d));
+    SettingSet(d, "0");
+    CHECK(!strcmp(SettingInUse(d), "0") && !SettingNote(d));   // the player's own choice in RTX too
+    SettingSet(m, "enhanced");
+    CHECK(!SettingBlocked(d) && !strcmp(SettingInUse(d), "0"));
+    SettingSet(m, "vanilla");
+    CHECK(SettingBlocked(d) && strstr(SettingBlocked(d), "Vanilla"));
+}
+static void test_high_detail_without_a_pack() {
+    IniFile ini("");
+    ModeLink link(0);
+    SettingsLoad({true, true});
+    const int d = Row("HighDetail", "Models");
+    CHECK(!SettingNote(d));                          // not known yet
+    g_modeBlock.upscalers = kKnown | kCanTrace;
+    CHECK(SettingNote(d) && strstr(SettingNote(d), "build.bat"));
+    SettingSet(d, "0");
+    CHECK(!SettingNote(d));
+}
 static void test_vanilla_greys_all_but_vsync() {
     IniFile ini("[Graphics]\r\nMode=vanilla\r\n");
     ModeLink link(0);                                // g2render has no device before its first frame
@@ -3871,6 +3938,8 @@ int main() {
     RUN(test_graphics_mode_row);
     RUN(test_old_ray_tracing_key_means_enhanced);
     RUN(test_rtx_uses_the_defaults_and_keeps_the_values);
+    RUN(test_high_detail_row);
+    RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);
     RUN(test_rtx_without_ray_tracing_is_enhanced);
     RUN(test_abilities_not_known_yet);
@@ -4042,6 +4111,9 @@ int main() {
     RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
+    RUN(test_mesh_record_has_name);
+    RUN(test_long_name_is_cut);
+    RUN(test_texture_record_has_name);
     RUN(test_mesh_id_reused_after_world_change_resends);
     RUN(test_mesh_waits_for_ring_room);
     RUN(test_vanilla_sends_no_textures_and_forgets_no_change);

@@ -24,11 +24,11 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
-            if (!strcmp(w, k.word) && n - 1 == k.args && (k.kind != AutoStep::Mode || a[0] == 0 || a[0] == 1 || a[0] == 2)) { out->steps.push_back({k.kind, {a[0], a[1], a[2]}}); ok = true; }
+            if (!strcmp(w, k.word) && n - 1 == k.args && (k.kind != AutoStep::Mode && k.kind != AutoStep::Detail || a[0] == 0 || a[0] == 1 || a[0] == 2 && k.kind == AutoStep::Mode)) { out->steps.push_back({k.kind, {a[0], a[1], a[2]}}); ok = true; }
         if (!ok) { *error = "line " + std::to_string(line) + ": " + s; return false; }
     }
     if (out->slot < 0) { *error = "no slot"; return false; }
@@ -100,6 +100,7 @@ void Run(const AutoStep& s) {
         case AutoStep::Load: g_load = (int)s.a[0]; break;
         case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
         case AutoStep::Mode: SettingSet(SettingFind("Graphics", "Mode"), s.a[0] == 0 ? "vanilla" : s.a[0] == 1 ? "enhanced" : "rtx"); break;   // not into the ini
+        case AutoStep::Detail: SettingSet(SettingFind("HighDetail", "Models"), s.a[0] ? "1" : "0"); break;
         case AutoStep::Rays: WorldFrameSetRays((uint32_t)s.a[0]); break;
         case AutoStep::FrameGen: WorldFrameSetFrameGen((uint32_t)s.a[0]); break;
         case AutoStep::Upscale: WorldFrameSetUpscale(G2Upscale((uint32_t)s.a[0], (uint32_t)s.a[1], (uint32_t)s.a[2])); break;
