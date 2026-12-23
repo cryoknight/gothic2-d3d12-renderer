@@ -25,11 +25,22 @@
 #include "world_extract.h"
 #include "preview_frame.h"
 #include "world_frame.h"
+#include "texture_feed.h"
+#include "g2_addresses.h"
 #include <string.h>
 #include <wchar.h>
 
 extern "C" void* g_fn[kExportCount] = {};
 static ReentrantOnce g_once;
+
+// Queues a texture for the engine's own loader thread (the game never loads those of rooms it does not draw).
+static void QueueTextureLoad(uintptr_t tex) {
+    __try {
+        void* man = *(void**)g2::Var_ResourceManager;
+        if (!man || (*(const uint8_t*)(tex + 0x4C) & 3) != 0) return;   // cache state: 0 = not loaded, not queued
+        ((int(__fastcall*)(void*, void*, uintptr_t, float))g2::zCResourceManager_CacheIn)(man, nullptr, tex, 0.0f);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { LOG_ONCE("texture feed: queueing %08X failed", (uint32_t)tex); }
+}
 
 static HMODULE LoadTarget() {
     wchar_t path[MAX_PATH];
@@ -78,8 +89,10 @@ static void InitOnce() {
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
     Log("vobs: %s", engineWorld && _stricmp(vobSource, "engine") == 0 ? "g2render draws static objects" : "the stream draws every object");
+    if (engineWorld && memcmp((const void*)g2::zCResourceManager_CacheIn, g2::zCResourceManager_CacheIn_head, sizeof(g2::zCResourceManager_CacheIn_head)) == 0)
+        TextureFeedSetLoader(&QueueTextureLoad);
     char vegSource[16];
-    IniStr("Vegetation", "Source", "stream", vegSource, sizeof(vegSource));
+    IniStr("Vegetation", "Source", "engine", vegSource, sizeof(vegSource));
     VobFrameEnableVegetation(_stricmp(vegSource, "engine") == 0);   // Phase 1E: wind-animated trees and grass
     char windAmp[16];
     IniStr("Wind", "Amplitude", "1.0", windAmp, sizeof(windAmp));
@@ -87,7 +100,7 @@ static void InitOnce() {
     WorldTreesEnable(engineWorld && _stricmp(vegSource, "engine") == 0, (float)atof(windAmp));   // the level mesh's own trees
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
     char clutterOn[16], clutterDensity[16], clutterRadius[16], clutterMats[256];   // Phase 1E: grass around the player
-    IniStr("Clutter", "Enable", "0", clutterOn, sizeof(clutterOn));
+    IniStr("Clutter", "Enable", "1", clutterOn, sizeof(clutterOn));
     IniStr("Clutter", "Density", "6", clutterDensity, sizeof(clutterDensity));
     IniStr("Clutter", "Radius", "120", clutterRadius, sizeof(clutterRadius));
     IniStr("Clutter", "Materials", "GRASS,WIESE,MOOS,WALDBODEN,FOREST", clutterMats, sizeof(clutterMats));
@@ -96,7 +109,7 @@ static void InitOnce() {
     WorldFrameSetClutter(clutter ? (float)atof(clutterDensity) : 0.0f, (float)atof(clutterRadius));
     Log("clutter: %s", clutter ? "g2render scatters grass" : "off");
     char previewSource[16];
-    IniStr("Previews", "Source", "stream", previewSource, sizeof(previewSource));
+    IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;
     PreviewFrameEnable(previews);   // Phase 1E: inventory, chest and trade items
     Log("previews: %s", previews ? "g2render draws inventory items" : "the stream draws inventory items");

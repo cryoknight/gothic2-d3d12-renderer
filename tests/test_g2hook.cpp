@@ -1984,6 +1984,30 @@ static void test_texture_feed_reports_unsent() {
     u = TextureFeedUnsent(1);
     CHECK(u.unreadable == 0 && u.noSurface == 1);   // sent now
 }
+static std::vector<uintptr_t> g_loadAsked;
+static void test_texture_feed_asks_for_unloaded_textures() {   // rooms seen through a far doorway were white
+    TextureFeedReset();
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedSetReader(&FakeReader);
+    g_loadAsked.clear();
+    TextureFeedSetLoader([](uintptr_t id) { g_loadAsked.push_back(id); });
+    alignas(4) static uint8_t t[3][0x100];
+    memset(t, 0, sizeof(t));
+    for (auto& x : t) TextureFeedTrack((uintptr_t)x);
+    for (int i = 0; i < 60; ++i) TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.empty());                       // the game gets a second to load them by itself
+    TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.size() == 2);                   // at most two a frame
+    TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.size() == 3);                   // each once
+    for (int i = 0; i < 300; ++i) TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.size() == 3);
+    for (int i = 0; i < 400; ++i) TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.size() == 6);                   // still not there: asked again later
+    TextureFeedSetLoader(nullptr);
+    TextureFeedReset();
+}
 static void test_view_from_camera_vob() {
     alignas(4) uint8_t vob[0x120] = {};
     alignas(4) uint8_t cam[0x930] = {};
@@ -3256,6 +3280,7 @@ int main() {
     RUN(test_texture_unlock_same_pixels_not_resent);
     RUN(test_texture_ring_full_defers);
     RUN(test_texture_feed_reports_unsent);
+    RUN(test_texture_feed_asks_for_unloaded_textures);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
     RUN(test_light_unseen_levels_follow_the_sky);
