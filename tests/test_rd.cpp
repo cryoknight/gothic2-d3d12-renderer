@@ -10,6 +10,7 @@
 #include <vector>
 #include <initializer_list>
 #include "render_link.h"
+#include "frame_pace.h"
 #include "world_frame.h"
 #include "vob_frame.h"
 #include "vob_mesh.h"
@@ -402,6 +403,18 @@ static int g_waits = 0;
 static bool FWaitAck(DWORD) { ++g_waits; if (!g_ackNow) return false; FakeRender(); return true; }
 static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
 
+static bool g_betweenNow = true;
+static uint32_t g_betweenMade = 1;
+static int g_betweens = 0;
+static void FSendBetween() { ++g_fc.betweenSeq; ++g_betweens; }
+static bool FWaitBetween(DWORD) {
+    if (!g_betweenNow) return false;
+    rd::DebugSignalWorldFence(g_fc.betweenSignal);
+    g_fc.betweenMade = g_betweenMade;
+    g_fc.betweenDone = g_fc.betweenSeq;
+    return true;
+}
+static const WorldLinkOps kFakeBetweenOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, nullptr, nullptr, nullptr, FSendBetween, FWaitBetween};
 static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
     WorldDrawInfo d = {};
     d.fvf = fvf; d.blend = blend; d.inBsp = true;
@@ -426,6 +439,113 @@ static bool PlainFrame() {   // an ordinary composited frame
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     return composited;
+}
+// Frame generation
+static void BetweenFake() {
+    ResetFake(7, 7);
+    g_betweens = 0; g_betweenNow = true;
+    WorldFrameInstall(&kFakeBetweenOps, kPatient);
+    WorldFrameSetFrameGen(1);
+    g_fc.upscalers = 4;        // DLSS frame generation
+    g_betweenMade = 1;
+}
+static bool WorldOnly() {      // a composited frame up to its present
+    WorldFrameBspBegin();
+    const bool composited = WorldFrameOnDraw(WorldDraw());
+    WorldFrameBspEnd();
+    return composited;
+}
+static void test_between_frame_is_asked_for_with_the_text_in_it() {
+    BetweenFake();
+    Clear(0xFF000000);
+    CHECK(WorldOnly());
+    CHECK(g_fp[1].frameGen == 1);
+    rd::DrawState s = Flat();
+    FullQuad(s, 0xFF102030, 0.1f);                // "text", over the world
+    const uint64_t ready = WorldFrameBetween();
+    CHECK(ready != 0 && g_betweens == 1 && g_fc.betweenMode == 1);
+    CHECK(ready == g_fc.betweenSignal && g_fc.betweenSignal == g_fc.betweenWait + 1);
+    std::vector<uint32_t> px;
+    CHECK(rd::ReadWorldFinal(px) && px.size() == (size_t)W * H && (px[W * 30 + 30] & 0xFFFFFF) == 0x102030);
+    rd::PresentWithBetween(ready);
+    WorldFrameOnPresent();
+    // the next packet follows on: a fence value that went back would let g2render draw into a picture still in use, or wait for ever
+    CHECK(WorldOnly());
+    const FramePacket& p = g_fp[g_fc.frameSeq % 3];
+    CHECK(p.fenceWait == ready && p.fenceSignal == ready + 1);
+    CHECK(WorldFrameBetween() > ready + 1);
+    WorldFrameSetFrameGen(0);
+    rd::Present();
+}
+static void test_no_between_frame_in_menus() {   // nor for frames the game drew itself, nor without the libraries
+    BetweenFake();
+    CHECK(WorldOnly());
+    CHECK(WorldFrameBetween() != 0);
+    rd::Present(); WorldFrameOnPresent();
+    CHECK(WorldFrameBetween() == 0);             // no world in this frame
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameForceStreamOnce();
+    CHECK(!WorldOnly());
+    CHECK(WorldFrameBetween() == 0);
+    rd::Present(); WorldFrameOnPresent();
+    g_betweenMade = 0;                        // a cut: asked for, but there is none
+    CHECK(WorldOnly());
+    CHECK(WorldFrameBetween() == 0 && g_betweens == 2);
+    rd::Present(); WorldFrameOnPresent();
+    g_fc.upscalers = 3;
+    CHECK(WorldOnly());
+    CHECK(g_fp[g_fc.frameSeq % 3].frameGen == 0);
+    CHECK(WorldFrameBetween() == 0 && g_betweens == 2);
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameSetFrameGen(0);
+}
+static void test_late_between_frame_is_waited_for() {
+    BetweenFake();
+    CHECK(WorldOnly());
+    g_betweenNow = false;
+    CHECK(WorldFrameBetween() == 0);             // no answer: this frame alone
+    const uint64_t signal = g_fc.betweenSignal;
+    rd::Present(); WorldFrameOnPresent();
+    CHECK(!WorldOnly());                         // g2render may still read the picture
+    rd::Present(); WorldFrameOnPresent();
+    g_fc.betweenDone = g_fc.betweenSeq;
+    rd::DebugSignalWorldFence(signal);
+    CHECK(WorldOnly());
+    CHECK(g_fp[g_fc.frameSeq % 3].fenceWait > signal);
+    rd::Present(); WorldFrameOnPresent();
+    WorldFrameSetFrameGen(0);
+}
+static void test_both_pictures_are_shown() {
+    BetweenFake();
+    rd::Present();
+    rd::PacingStats(true);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(WorldOnly());
+        const uint64_t ready = WorldFrameBetween();
+        CHECK(ready != 0);
+        rd::PresentWithBetween(ready);
+        WorldFrameOnPresent();
+        Sleep(16);
+    }
+    rd::Present();                               // waits for the last real picture
+    const rd::PaceStats s = rd::PacingStats(true);
+    printf("  %u between, %u real, %u late\n", s.betweens, s.reals, s.late);
+    CHECK(s.betweens == 6 && s.reals == 6 && s.late == 0);
+    WorldFrameSetFrameGen(0);
+}
+static void test_pacing() {   // even gaps, with frames of 15 to 18 ms
+    FramePace pace;
+    double t = 1000, shown = 0, worst = 0, real = 0;
+    for (int i = 0; i < 200; ++i) {
+        t = (t + 15 + (i * 7 % 4) > real ? t + 15 + (i * 7 % 4) : real);
+        if (shown && i > 20) worst = fmax(worst, fabs(t - shown - 8.25) / 8.25);
+        real = pace.RealAt(t);
+        if (i > 20) worst = fmax(worst, fabs(real - t - 8.25) / 8.25);
+        shown = real;
+    }
+    printf("  worst gap %.0f %% off\n", worst * 100);
+    CHECK(worst < 0.2);
+    CHECK(pace.RealAt(t + 5000) - (t + 5000) < 12);   // after a pause (loading) no long wait
 }
 static int LogCount(const char* needle) {
     wchar_t path[MAX_PATH];
@@ -1666,6 +1786,11 @@ int main() {
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
     RUN(test_upscaler_named_in_the_ini);
+    RUN(test_between_frame_is_asked_for_with_the_text_in_it);
+    RUN(test_no_between_frame_in_menus);
+    RUN(test_late_between_frame_is_waited_for);
+    RUN(test_both_pictures_are_shown);
+    RUN(test_pacing);
     RUN(test_automatic_upscaler_is_the_best_there_is);
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);

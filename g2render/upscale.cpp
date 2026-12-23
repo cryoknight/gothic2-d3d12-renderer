@@ -5,9 +5,7 @@
 #include "device.h"
 #include "log.h"
 #include "upscale.h"
-#ifndef G2_NO_NGX
-#include "nvsdk_ngx_helpers.h"
-#endif
+#include "upscale_libs.h"
 #ifndef G2_NO_FFX
 #include "ffx_api.h"
 #include "ffx_api_types.h"
@@ -132,6 +130,14 @@ void UpscaleInit(const wchar_t* dir) {
     RLog("upscalers: DLSS %s, %s %s", g_avail & 1 ? "ready" : "unavailable", g_fsrName, g_avail & 2 ? "ready" : "unavailable");
 }
 uint32_t UpscaleAvailable() { return g_avail; }
+#ifndef G2_NO_NGX
+NVSDK_NGX_Parameter* NgxParameters() { return g_params; }
+#endif
+#ifndef G2_NO_FFX
+HMODULE FfxLoader() { return g_ffxDll; }
+#else
+HMODULE FfxLoader() { return nullptr; }
+#endif
 const char* UpscaleName(UpscaleMode m) { return m == UpscaleMode::Dlss ? "DLSS" : m == UpscaleMode::Fsr ? g_fsrName : "Off"; }
 float UpscaleRatio(uint32_t quality) {
     static const float k[5] = {1.0f, 1.5f, 1.7f, 2.0f, 3.0f};

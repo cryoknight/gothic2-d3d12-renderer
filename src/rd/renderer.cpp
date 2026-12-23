@@ -2,6 +2,7 @@
 // flip-model swap chain on the game window. Structure adapted from the user's Drakan wrapper backend
 // (upload ring per frame, PSO cache keyed by fixed-function state, staging SRV heap + per-frame GPU tables).
 #define NOMINMAX
+#include "../frame_pace.h"
 #include "rd/renderer.h"
 #include "rd/shaders.h"
 #include "ipc/g2ipc.h"
@@ -237,7 +238,7 @@ D3D12_BLEND MapBlend(uint8_t b, bool src) {
     }
 }
 
-enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2, PSO_COMPOSITE = 3, PSO_BLIT_PREMUL = 4 };
+enum PsoKind : uint8_t { PSO_3D = 0, PSO_BLIT = 1, PSO_PRESENT = 2, PSO_COMPOSITE = 3, PSO_BLIT_PREMUL = 4, PSO_FINAL = 5 };   // FINAL: PRESENT into a shared (RGBA) target
 
 uint64_t PsoKey(PsoKind kind, const DrawState* s) {
     uint64_t k = kind;
@@ -323,6 +324,7 @@ ID3D12PipelineState* GetPso(PsoKind kind, const DrawState* s) {
         d.VS = {g_vsBlit->GetBufferPointer(), g_vsBlit->GetBufferSize()};
         d.PS = {g_psPresent->GetBufferPointer(), g_psPresent->GetBufferSize()};
         d.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        if (kind == PSO_FINAL) d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
     ComPtr<ID3D12PipelineState> pso;
     HRESULT hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
@@ -443,25 +445,26 @@ void CreateTargets(UINT w, UINT h) {
 Tex* g_worldColor = nullptr;
 Tex* g_worldDepth = nullptr;
 Tex* g_worldPreview = nullptr;   // Phase 1E: g2render's inventory preview atlas (kG2PreviewAtlas square)
-HANDLE g_worldHandle[3] = {};
+Tex *g_worldFinal = nullptr, *g_worldBetween = nullptr;   // Phase 2: the finished picture, and g2render's halfway to it
+HANDLE g_worldHandle[5] = {};
 ComPtr<ID3D12Fence> g_worldFence;
 HANDLE g_worldFenceHandle = nullptr;
 uint64_t g_worldFenceValue = 0;
 
 void DropWorldTargets() {
-    for (Tex** t : {&g_worldColor, &g_worldDepth, &g_worldPreview})
+    for (Tex** t : {&g_worldColor, &g_worldDepth, &g_worldPreview, &g_worldFinal, &g_worldBetween})
         if (*t) { g_freeSrv.push_back((*t)->srv); delete *t; *t = nullptr; }
     for (HANDLE& h : g_worldHandle)
         if (h) { CloseHandle(h); h = nullptr; }
 }
 
-Tex* SharedTarget(DXGI_FORMAT fmt, UINT w, UINT h, const wchar_t* name, HANDLE* handle) {
+Tex* SharedTarget(DXGI_FORMAT fmt, UINT w, UINT h, const wchar_t* name, HANDLE* handle, bool uav = false) {
     Tex* t = new Tex();
     t->w = w; t->h = h; t->fmt = fmt; t->state = D3D12_RESOURCE_STATE_COMMON;
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
-    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | (uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&t->res))) ||
         FAILED(g_dev->CreateSharedHandle(t->res.Get(), nullptr, GENERIC_ALL, name, handle))) {
         delete t;
@@ -574,7 +577,7 @@ bool Init(HWND hwnd, UINT rtW, UINT rtH) {
         D3D12_DESCRIPTOR_HEAP_DESC d = {t, n, vis ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
         return SUCCEEDED(g_dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&out)));
     };
-    if (!heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSwapBuffers + 3, false, g_rtvHeap) || !heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false, g_dsvHeap) ||
+    if (!heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSwapBuffers + 4, false, g_rtvHeap) || !heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false, g_dsvHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kStagingSrv, false, g_stagingHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kGpuSrvPerFrame * kFrames, true, g_gpuSrvHeap) ||
         !heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerHeap, true, g_samplerHeap)) { Log("rd: descriptor heaps failed"); return false; }
@@ -858,6 +861,8 @@ bool ReadRT(const RECT& rIn, std::vector<uint32_t>& out) {
     return true;
 }
 
+static void PacerWait(bool gpu);   // Phase 2, below
+static void PacerStop();
 void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b) {
     if (!g_ready) return;
     bool identity = !r || !g || !b;
@@ -870,6 +875,7 @@ void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b) {
     }
     g_gammaOn = !identity;
     if (!g_gammaOn) return;
+    PacerWait(false);   // it reads the table
     uint16_t lut[256 * 4];
     for (int i = 0; i < 256; ++i) { lut[i * 4] = r[i]; lut[i * 4 + 1] = g[i]; lut[i * 4 + 2] = b[i]; lut[i * 4 + 3] = 0xFFFF; }
     EnsureList();
@@ -888,11 +894,282 @@ void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b) {
     TexState(g_gammaLut, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
+// ---- Phase 2: the thread that shows g2render's picture between and then, half a frame later, the real one. While a job is
+// under way the swap chain, the shared "final" and "between" targets and the gamma table are its own: PacerWait first.
+namespace {
+struct Pacer {
+    HANDLE thread = nullptr, go = nullptr, idle = nullptr, fenceEvent = nullptr, worldEvent = nullptr, timer = nullptr;
+    bool stop = false, failed = false;
+    ComPtr<ID3D12CommandAllocator> alloc[2];     // one for each of the last two jobs
+    ComPtr<ID3D12GraphicsCommandList> cl;
+    ComPtr<ID3D12DescriptorHeap> srv, samp;      // [between, gamma, final, gamma]; [clamp, clamp]
+    ComPtr<ID3D12Resource> cb;
+    uint8_t* cbCpu = nullptr;
+    ComPtr<ID3D12Fence> fence;
+    uint64_t value = 0, done[2] = {};
+    UINT slot = 0;
+    uint64_t ready = 0;                          // the job
+    ID3D12PipelineState* pso = nullptr;
+    FramePace pace;
+    double lastShown = 0;
+    PaceStats stats = {};
+} g_pacer;
+constexpr UINT kPacerCb = 2048;
+
+void PacerSleepUntil(double t) {
+    const double left = t - NowMs();
+    if (left <= 0 || left > 60) return;
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)((left - 0.3) * 10000);
+    if (left > 0.5 && g_pacer.timer && SetWaitableTimer(g_pacer.timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(g_pacer.timer, 100);
+    while (NowMs() < t) YieldProcessor();
+}
+void PacerShow(UINT which) {   // 0 between, 1 the real picture
+    Pacer& p = g_pacer;
+    const UINT bi = g_swap->GetCurrentBackBufferIndex();
+    ID3D12Resource* bb = g_swapBuf[bi].Get();
+    p.cl->Reset(p.alloc[p.slot].Get(), nullptr);
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {bb, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
+    p.cl->ResourceBarrier(1, &b);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvCpu(bi);
+    p.cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    const float black[4] = {0, 0, 0, 1};
+    p.cl->ClearRenderTargetView(rtv, black, 0, nullptr);
+    const D3D12_VIEWPORT vp = {0, 0, (float)g_swapW, (float)g_swapH, 0, 1};
+    const D3D12_RECT sc = {0, 0, (LONG)g_swapW, (LONG)g_swapH};
+    p.cl->RSSetViewports(1, &vp);
+    p.cl->RSSetScissorRects(1, &sc);
+    ID3D12DescriptorHeap* heaps[] = {p.srv.Get(), p.samp.Get()};
+    p.cl->SetDescriptorHeaps(2, heaps);
+    p.cl->SetGraphicsRootSignature(g_rootSig.Get());
+    p.cl->SetPipelineState(p.pso);
+    p.cl->SetGraphicsRootConstantBufferView(0, p.cb->GetGPUVirtualAddress() + p.slot * kPacerCb);
+    D3D12_GPU_DESCRIPTOR_HANDLE t = p.srv->GetGPUDescriptorHandleForHeapStart();
+    t.ptr += (UINT64)which * 2 * g_srvInc;
+    p.cl->SetGraphicsRootDescriptorTable(1, t);   // the shared targets are COMMON: promoted for reading, and back by themselves
+    p.cl->SetGraphicsRootDescriptorTable(2, p.samp->GetGPUDescriptorHandleForHeapStart());
+    p.cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    p.cl->DrawInstanced(6, 1, 0, 0);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    p.cl->ResourceBarrier(1, &b);
+    p.cl->Close();
+    ID3D12CommandList* l[] = {p.cl.Get()};
+    g_queue->ExecuteCommandLists(1, l);
+    const HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, (!g_vsync && g_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (FAILED(hr)) LOG_ONCE("rd: Present failed %08lX", hr);
+    const double now = NowMs();
+    if (p.lastShown > 0 && now - p.lastShown < 100) {
+        p.stats.gapSum += now - p.lastShown;
+        p.stats.gapMax = std::max(p.stats.gapMax, now - p.lastShown);
+    }
+    p.lastShown = now;
+    ++(which ? p.stats.reals : p.stats.betweens);
+}
+DWORD WINAPI PacerThread(void*) {
+    Pacer& p = g_pacer;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    for (;;) {
+        WaitForSingleObject(p.go, INFINITE);
+        if (p.stop) return 0;
+        uint64_t have = g_worldFence->GetCompletedValue();
+        if (have < p.ready && SUCCEEDED(g_worldFence->SetEventOnCompletion(p.ready, p.worldEvent))) {
+            const double until = NowMs() + 50;     // the event may also belong to an earlier wait: only the value counts
+            while ((have = g_worldFence->GetCompletedValue()) < p.ready && NowMs() < until) WaitForSingleObject(p.worldEvent, 5);
+        }
+        if (have >= p.ready && have != UINT64_MAX) {
+            const double real = p.pace.RealAt(NowMs());
+            PacerShow(0);
+            PacerSleepUntil(real);
+        } else {
+            ++p.stats.late;
+        }
+        PacerShow(1);
+        g_queue->Signal(p.fence.Get(), p.done[p.slot] = ++p.value);
+        SetEvent(p.idle);
+    }
+}
+bool PacerStart() {
+    Pacer& p = g_pacer;
+    if (p.thread) return true;
+    if (p.failed) return false;
+    p.failed = true;
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&p.srv)))) return false;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER; hd.NumDescriptors = 2;
+    if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&p.samp)))) return false;
+    Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 2; sa.mip = 1;
+    D3D12_SAMPLER_DESC sd;
+    FillSampler(sd, sa);
+    D3D12_CPU_DESCRIPTOR_HANDLE h = p.samp->GetCPUDescriptorHandleForHeapStart();
+    g_dev->CreateSampler(&sd, h);
+    h.ptr += g_sampInc;
+    g_dev->CreateSampler(&sd, h);
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_UPLOAD};
+    D3D12_RESOURCE_DESC bd = {};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 2 * kPacerCb; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&p.cb))) ||
+        FAILED(p.cb->Map(0, nullptr, (void**)&p.cbCpu))) return false;
+    for (auto& a : p.alloc)
+        if (FAILED(g_dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)))) return false;
+    if (FAILED(g_dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, p.alloc[0].Get(), nullptr, IID_PPV_ARGS(&p.cl))) ||
+        FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&p.fence)))) return false;
+    p.cl->Close();
+    p.value = p.done[0] = p.done[1] = 0;
+    p.go = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    p.idle = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    p.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    p.worldEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    p.timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    if (!p.timer) p.timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    p.stop = false;
+    p.thread = CreateThread(nullptr, 0, PacerThread, nullptr, 0, nullptr);
+    if (!p.thread) return false;
+    p.failed = false;
+    Log("rd: frame generation: presenting thread started");
+    return true;
+}
+void PacerFence(uint64_t v) {
+    if (g_pacer.fence && g_pacer.fence->GetCompletedValue() < v && SUCCEEDED(g_pacer.fence->SetEventOnCompletion(v, g_pacer.fenceEvent)))
+        WaitForSingleObject(g_pacer.fenceEvent, 1000);
+}
+}  // namespace
+// Until the presenting thread has shown its last picture (gpu: and the graphics card is done with it). Lets messages other
+// threads send to the game's window through: Present may wait for one.
+static void PacerWait(bool gpu) {
+    if (!g_pacer.thread) return;
+    const double t0 = NowMs();
+    while (WaitForSingleObject(g_pacer.idle, 0) != WAIT_OBJECT_0 && NowMs() - t0 < 5000) {
+        if (MsgWaitForMultipleObjectsEx(1, &g_pacer.idle, 100, QS_SENDMESSAGE, 0) == WAIT_OBJECT_0 + 1) {
+            MSG m;
+            PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | (QS_SENDMESSAGE << 16));
+        }
+    }
+    if (gpu) PacerFence(g_pacer.value);
+}
+static void PacerStop() {
+    Pacer& p = g_pacer;
+    if (p.thread) {
+        PacerWait(true);
+        p.stop = true;
+        SetEvent(p.go);
+        WaitForSingleObject(p.thread, 2000);
+        CloseHandle(p.thread);
+    }
+    for (HANDLE h : {p.go, p.idle, p.fenceEvent, p.worldEvent, p.timer}) if (h) CloseHandle(h);
+    g_pacer = Pacer();
+}
+PaceStats PacingStats(bool reset) {
+    PacerWait(false);
+    const PaceStats s = g_pacer.stats;
+    if (reset) g_pacer.stats = {};
+    return s;
+}
+static void EndFrameSlot() {   // the submitted frame's resources until its fence, and the next frame's slot
+    g_frame[g_fi].fence = g_fenceValue;
+    g_fi = (g_fi + 1) % kFrames;
+    RetireFrame(g_frame[g_fi]);
+    g_frame[g_fi].alloc->Reset();
+    g_frame[g_fi].ringOff = 0;
+    g_frame[g_fi].srvNext = 0;
+    ++g_frameIndex;
+}
+static CB PresentConstants() {   // letterbox: keep the scene's aspect ratio inside the window
+    const float sa_ = (float)g_rtW / g_rtH, wa = (float)g_swapW / g_swapH;
+    float sx = 1, sy = 1;
+    if (wa > sa_) sx = sa_ / wa; else sy = wa / sa_;
+    CB cb = {};
+    cb.blitSrc[0] = 0; cb.blitSrc[1] = 0; cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
+    cb.blitDst[0] = -sx; cb.blitDst[1] = sy; cb.blitDst[2] = sx; cb.blitDst[3] = -sy;
+    cb.misc[0] = g_gammaOn ? 1 : 0;
+    return cb;
+}
+uint64_t ReleaseFinal() {
+    if (!g_ready || !g_worldFence || !WorldFinal() || g_worldFinal->w != g_rtW || g_worldFinal->h != g_rtH) return 0;
+    ID3D12PipelineState* pso = GetPso(PSO_FINAL, nullptr);
+    if (!pso) return 0;
+    PacerWait(false);
+    EnsureList();
+    CB cb = {};
+    cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
+    cb.blitDst[0] = -1; cb.blitDst[1] = 1; cb.blitDst[2] = 1; cb.blitDst[3] = -1;
+    Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 1; sa.mip = 1;
+    D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
+    D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;
+    for (int attempt = 0; attempt < 2; ++attempt) {   // as in Draw
+        const UINT64 flushes = g_flushes;
+        srv = SrvTable(g_rtSrv, g_gammaLut->srv);
+        smp = SamplerTable(sa, sa);
+        cbGpu = PushCB(cb);
+        if (g_flushes == flushes) break;
+    }
+    RTState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    TexState(g_gammaLut, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    TexState(g_worldFinal, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = RtvCpu(kRtvScene + 3);
+    g_cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    const D3D12_VIEWPORT vp = {0, 0, (float)g_rtW, (float)g_rtH, 0, 1};
+    const D3D12_RECT sc = {0, 0, (LONG)g_rtW, (LONG)g_rtH};
+    g_cl->RSSetViewports(1, &vp);
+    g_cl->RSSetScissorRects(1, &sc);
+    g_cl->SetPipelineState(pso);
+    g_cl->SetGraphicsRootConstantBufferView(0, cbGpu);
+    g_cl->SetGraphicsRootDescriptorTable(1, srv);
+    g_cl->SetGraphicsRootDescriptorTable(2, smp);
+    g_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_cl->DrawInstanced(6, 1, 0, 0);
+    TexState(g_worldFinal, D3D12_RESOURCE_STATE_COMMON);
+    RTState(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    g_cl->Close();                                    // submitted without waiting: the frame's slot stays in use
+    ID3D12CommandList* l[] = {g_cl.Get()};
+    g_queue->ExecuteCommandLists(1, l);
+    g_listOpen = false;
+    const uint64_t v = g_worldFenceValue + 1;
+    g_queue->Signal(g_worldFence.Get(), v);
+    g_worldFenceValue = v + 1;                        // v + 1 is g2render's
+    return v;
+}
+void PresentWithBetween(uint64_t ready) {
+    UINT cw = 0, ch = 0;
+    if (g_ready && g_swap) ClientSize(cw, ch);
+    ID3D12PipelineState* pso = g_ready ? GetPso(PSO_PRESENT, nullptr) : nullptr;
+    if (!ready || g_captureReq || !pso || !g_swap || cw != g_swapW || ch != g_swapH || !WorldFinal() || !PacerStart()) { Present(); return; }
+    PacerWait(false);
+    Pacer& p = g_pacer;
+    p.slot ^= 1;
+    PacerFence(p.done[p.slot]);
+    p.alloc[p.slot]->Reset();
+    const CB cb = PresentConstants();
+    memcpy(p.cbCpu + p.slot * kPacerCb, &cb, sizeof(cb));
+    static_assert(sizeof(CB) <= kPacerCb, "constants fit");
+    D3D12_CPU_DESCRIPTOR_HANDLE h = p.srv->GetCPUDescriptorHandleForHeapStart();
+    for (UINT s : {g_worldBetween->srv, g_gammaLut->srv, g_worldFinal->srv, g_gammaLut->srv}) {   // the same ones unless the targets are new
+        g_dev->CopyDescriptorsSimple(1, h, StagingCpu(s), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        h.ptr += g_srvInc;
+    }
+    p.pso = pso;
+    p.ready = ready;
+    if (g_listOpen) {                                 // whatever came after ReleaseFinal
+        g_cl->Close();
+        ID3D12CommandList* l[] = {g_cl.Get()};
+        g_queue->ExecuteCommandLists(1, l);
+        g_listOpen = false;
+    }
+    g_queue->Signal(g_fence.Get(), ++g_fenceValue);
+    ResetEvent(p.idle);
+    SetEvent(p.go);
+    EndFrameSlot();
+}
+
 void Present() {
     if (!g_ready || !g_swap) return;
+    PacerWait(false);
     UINT cw, ch;
     ClientSize(cw, ch);
     if (cw != g_swapW || ch != g_swapH) {
+        PacerWait(true);
         SubmitAndWait();
         WaitIdle();
         for (auto& b : g_swapBuf) b.Reset();
@@ -905,14 +1182,7 @@ void Present() {
     ID3D12Resource* bb = g_swapBuf[bi].Get();
     Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 2; sa.mip = 1;
     ID3D12PipelineState* pso = GetPso(PSO_PRESENT, nullptr);
-    // letterbox: keep the scene's aspect ratio inside the window
-    float sa_ = (float)g_rtW / g_rtH, wa = (float)g_swapW / g_swapH;
-    float sx = 1, sy = 1;
-    if (wa > sa_) sx = sa_ / wa; else sy = wa / sa_;
-    CB cb = {};
-    cb.blitSrc[0] = 0; cb.blitSrc[1] = 0; cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
-    cb.blitDst[0] = -sx; cb.blitDst[1] = sy; cb.blitDst[2] = sx; cb.blitDst[3] = -sy;
-    cb.misc[0] = g_gammaOn ? 1 : 0;
+    const CB cb = PresentConstants();
     // allocations before the barriers: a flush inside them would submit the barriers and reopen the list with
     // the scene target back in RENDER_TARGET state (see Draw)
     D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
@@ -975,13 +1245,7 @@ void Present() {
     if (FAILED(hr)) LOG_ONCE("rd: Present failed %08lX", hr);
     g_queue->Signal(g_fence.Get(), ++g_fenceValue);
     if (capture) { WaitIdle(); g_capReady = true; }
-    g_frame[g_fi].fence = g_fenceValue;
-    g_fi = (g_fi + 1) % kFrames;
-    RetireFrame(g_frame[g_fi]);
-    g_frame[g_fi].alloc->Reset();
-    g_frame[g_fi].ringOff = 0;
-    g_frame[g_fi].srvNext = 0;
-    ++g_frameIndex;
+    EndFrameSlot();
 }
 
 void CaptureNextPresent() { g_captureReq = true; g_capReady = false; }
@@ -1005,6 +1269,7 @@ uint32_t FrameIndex() { return g_frameIndex; }
 
 bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
     if (!g_ready || !w || !h) return false;
+    PacerWait(true);
     SubmitAndWait();
     WaitIdle();
     DropWorldTargets();
@@ -1036,6 +1301,11 @@ bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
     swprintf(name, 96, L"Local\\g2r_%lu_g%u_preview", pid, gen);   // optional: without it items stay with the stream
     g_worldPreview = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, kG2PreviewAtlas, kG2PreviewAtlas, name, &g_worldHandle[2]);
     if (!g_worldPreview) Log("rd: shared preview atlas failed - inventory items stay with the stream");
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_final", pid, gen);   // optional: without them no frame generation
+    g_worldFinal = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, name, &g_worldHandle[3], true);
+    swprintf(name, 96, L"Local\\g2r_%lu_g%u_between", pid, gen);
+    g_worldBetween = SharedTarget(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, name, &g_worldHandle[4], true);
+    if (g_worldFinal && g_worldBetween) g_dev->CreateRenderTargetView(g_worldFinal->res.Get(), nullptr, RtvCpu(kRtvScene + 3));
     g_dev->CreateRenderTargetView(g_worldColor->res.Get(), nullptr, RtvCpu(kRtvScene + 1));
     g_dev->CreateRenderTargetView(g_worldDepth->res.Get(), nullptr, RtvCpu(kRtvScene + 2));
     Log("rd: shared world targets %ux%u, generation %u", w, h, gen);
@@ -1078,9 +1348,9 @@ bool WaitWorldFence(uint64_t v, DWORD ms) {
     if (v > g_worldFenceValue) g_worldFenceValue = v;   // rd's next release signals above g2render's last signal
     return true;
 }
-bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
-    if (!g_ready || !g_worldColor) return false;
-    const UINT tw = g_worldColor->w, th = g_worldColor->h;
+static bool ReadShared(Tex* t, const RECT& rIn, std::vector<uint32_t>& out) {
+    if (!g_ready || !t) return false;
+    const UINT tw = t->w, th = t->h;
     RECT r = {std::max<LONG>(0, rIn.left), std::max<LONG>(0, rIn.top), std::min<LONG>((LONG)tw, rIn.right), std::min<LONG>((LONG)th, rIn.bottom)};
     if (r.right <= r.left || r.bottom <= r.top) return false;
     UINT w = r.right - r.left, h = r.bottom - r.top, pitch = (w * 4 + 255) & ~255u;
@@ -1091,14 +1361,14 @@ bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
     ComPtr<ID3D12Resource> rb;
     if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb)))) return false;
     EnsureList();
-    TexState(g_worldColor, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    TexState(t, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
-    src.pResource = g_worldColor->res.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.pResource = t->res.Get(); src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource = rb.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch};
     D3D12_BOX box = {(UINT)r.left, (UINT)r.top, 0, (UINT)r.right, (UINT)r.bottom, 1};
     g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-    TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
+    TexState(t, D3D12_RESOURCE_STATE_COMMON);
     SubmitAndWait();
     uint8_t* p = nullptr;
     D3D12_RANGE rr = {0, (SIZE_T)pitch * h};
@@ -1114,6 +1384,10 @@ bool ReadWorldColor(const RECT& rIn, std::vector<uint32_t>& out) {
     return true;
 }
 
+bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out) { return ReadShared(g_worldColor, r, out); }
+Tex* WorldFinal() { return g_worldFinal && g_worldBetween ? g_worldFinal : nullptr; }
+bool ReadWorldFinal(std::vector<uint32_t>& out) { return ReadShared(g_worldFinal, RECT{0, 0, 1 << 20, 1 << 20}, out); }
+bool ReadWorldBetween(std::vector<uint32_t>& out) { return ReadShared(g_worldBetween, RECT{0, 0, 1 << 20, 1 << 20}, out); }
 bool CompositeWorld() {
     if (!g_ready || !g_worldColor || !g_worldDepth || g_worldColor->w != g_rtW || g_worldColor->h != g_rtH) return false;
     EnsureList();
@@ -1166,6 +1440,7 @@ void DebugSignalWorldFence(uint64_t v) {
 
 void Shutdown() {
     if (!g_ready) return;
+    PacerStop();
     SubmitAndWait();
     WaitIdle();
     DropWorldTargets();

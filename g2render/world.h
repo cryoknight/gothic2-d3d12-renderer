@@ -37,6 +37,10 @@ void ModelConstants(const ModelInstance& m, uint32_t morphEnd, uint32_t out[4]);
 // Then (Phase 1E) the previews (p.previewCount of them) into their cells of the preview atlas, when it is open.
 bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr, const uint8_t* modelSlot = nullptr,
                  const PreviewInstance* previews = nullptr, const uint8_t* effectSlot = nullptr);
+// Phase 2: the picture halfway between the frame before and the one RenderFrame drew last, from ddraw.dll's finished picture
+// (Local\\g2r_<pid>_g<gen>_final) into Local\\g2r_<pid>_g<gen>_between. mode: 1 DLSS, 2 FSR. Waits for one fence value and
+// signals the other in any case. False: there is none (the first frame, a cut, nothing to make it with).
+bool RenderBetween(uint32_t mode, uint64_t fenceWait, uint64_t fenceSignal);
 bool HasPreviewAtlas();   // Local\g2r_<pid>_g<gen>_preview was opened with the targets
 bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba);   // tests: one atlas pixel
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.

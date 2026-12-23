@@ -33,6 +33,7 @@ static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
     const bool pairHalf = !s_pairStem.empty();
+    const uint64_t between = WorldFrameBetween();   // Phase 2: g2render makes the picture halfway to this one
     if (pairHalf || SnapshotKeyPressed() || AutoTestTakeShot()) {
         UINT w = 0, h = 0;
         rd::GetRTSize(w, h);
@@ -43,6 +44,7 @@ static void PresentFrame() {
             else if (engine) {
                 s_pairStem = SnapshotStem();
                 const std::wstring engineBmp = SaveSnapshot(px.data(), w, h, s_pairStem + L"-engine");
+                if (between && rd::WaitWorldFence(between, 200) && rd::ReadWorldBetween(px)) SaveSnapshot(px.data(), w, h, s_pairStem + L"-between");
                 if (!engineBmp.empty()) {   // the stream frame that follows also dumps how the engine lit each sampled vertex
                     LightDumpNextFrame((engineBmp.substr(0, engineBmp.size() - 11) + L"-light.csv").c_str());
                     CameraTraceWrite((engineBmp.substr(0, engineBmp.size() - 11) + L"-camera.csv").c_str());
@@ -60,7 +62,14 @@ static void PresentFrame() {
         }
         if (pairHalf) s_pairStem.clear();
     }
-    { ProfileScope p(kProfPresent); rd::Present(); }
+    { ProfileScope p(kProfPresent); if (between) rd::PresentWithBetween(between); else rd::Present(); }
+    static uint32_t s_paced = 0;
+    if (between && ++s_paced % 600 == 0) {
+        const rd::PaceStats s = rd::PacingStats(true);
+        const uint32_t shown = s.betweens + s.reals;
+        Log("frame generation: %u pictures between and %u real ones, %u too late; %.2f ms apart, at most %.1f", s.betweens, s.reals, s.late,
+            shown ? s.gapSum / shown : 0.0, s.gapMax);
+    }
     AutoTestOnFrame();
     HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them

@@ -123,6 +123,25 @@ bool LinkWaitAck(DWORD ms) {
     }
 }
 
+void LinkSendBetween() {
+    if (!g_view) return;
+    MemoryBarrier();
+    InterlockedIncrement((volatile LONG*)&((ControlBlock*)g_view)->betweenSeq);
+    SetEvent(g_req);
+}
+bool LinkWaitBetween(DWORD ms) {
+    if (!g_view) return false;
+    ControlBlock* c = (ControlBlock*)g_view;
+    const double t0 = NowMs();
+    for (;;) {
+        if (*(volatile uint32_t*)&c->betweenDone == c->betweenSeq) return true;
+        const double spent = NowMs() - t0;
+        if (spent >= ms) return false;
+        HANDLE hs[2] = {g_ack, g_proc};
+        if (WaitForMultipleObjects(2, hs, FALSE, (DWORD)(ms - spent) + 1) == WAIT_OBJECT_0 + 1) return false;   // renderer died
+    }
+}
+
 HANDLE LinkProcess() { return g_proc; }
 
 void LinkStop() {

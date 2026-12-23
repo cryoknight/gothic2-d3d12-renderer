@@ -134,7 +134,10 @@ static void InitOnce() {
     IniStr("Upscale", "Mode", "auto", upscaler, sizeof(upscaler));
     IniStr("Upscale", "Quality", "native", upscaleQuality, sizeof(upscaleQuality));
     WorldFrameSetUpscale(UpscaleFromNames(upscaler, upscaleQuality, (uint32_t)IniInt("Upscale", "Model", 0)));   // Phase 2
-    Log("upscaling: %s, %s", upscaler, upscaleQuality);
+    char frameGen[16];
+    IniStr("Upscale", "FrameGen", "off", frameGen, sizeof(frameGen));
+    WorldFrameSetFrameGen(FrameGenFromName(frameGen));
+    Log("upscaling: %s, %s; frame generation: %s", upscaler, upscaleQuality, frameGen);
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;

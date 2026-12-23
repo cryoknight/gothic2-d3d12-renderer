@@ -15,6 +15,7 @@
 #include "../g2render/world.h"
 #include "../g2render/motion.h"
 #include "../g2render/upscale.h"
+#include "../g2render/framegen.h"
 #include "../g2render/models.h"
 #include <initializer_list>
 #include <utility>
@@ -33,14 +34,14 @@ static Shared MakeShared(const wchar_t* name, DXGI_FORMAT fmt, UINT w, UINT h) {
     D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
-    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    rd.Format = fmt; rd.SampleDesc.Count = 1; rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | (fmt == DXGI_FORMAT_R8G8B8A8_UNORM ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     if (FAILED(g2r::Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&s.res))))
         return s;
     g2r::Device()->CreateSharedHandle(s.res.Get(), nullptr, GENERIC_ALL, name, &s.h);
     return s;
 }
-struct Targets { Shared color, depth, preview; };
-static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
+struct Targets { Shared color, depth, preview, final, between; };
+static Targets MakeTargets(uint32_t gen, UINT w, UINT h, bool betweens = false) {
     wchar_t n[96];
     Targets t;
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", GetCurrentProcessId(), gen);
@@ -48,6 +49,13 @@ static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_depth", GetCurrentProcessId(), gen);
     t.depth = MakeShared(n, DXGI_FORMAT_R32_FLOAT, w, h);
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", GetCurrentProcessId(), gen);
+    if (betweens) {
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_final", GetCurrentProcessId(), gen);
+        t.final = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_between", GetCurrentProcessId(), gen);
+        t.between = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, w, h);
+        swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", GetCurrentProcessId(), gen);
+    }
     t.preview = MakeShared(n, DXGI_FORMAT_R8G8B8A8_UNORM, kG2PreviewAtlas, kG2PreviewAtlas);
     return t;
 }
@@ -1460,6 +1468,95 @@ static void test_thin_bars_stay_at_a_lower_size() {   // the lantern in the town
         CHECK(fabsf(d - DepthAt(80)) < 1e-4f);
     }
 }
+// Frame generation: a white square of 80 pixels before a striped wall, moving right 40 pixels a frame.
+static const UINT kFg = 512;
+static void CopyToFinal(const Targets& t) {   // what ddraw.dll does, without text and bars
+    static ComPtr<ID3D12CommandAllocator> al; static ComPtr<ID3D12GraphicsCommandList> cl;
+    if (!al) {
+        g2r::Device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
+        g2r::Device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl));
+        cl->Close();
+    }
+    g2r::WaitIdle();
+    al->Reset(); cl->Reset(al.Get(), nullptr);
+    cl->CopyResource(t.final.res.Get(), t.color.res.Get());
+    cl->Close();
+    ID3D12CommandList* l[] = {cl.Get()};
+    g2r::Queue()->ExecuteCommandLists(1, l);
+    g2r::WaitIdle();
+}
+static float SquareCentre(const Shared& s) {   // of the white pixels in the middle row; -1: none
+    Targets t; t.color = s;
+    auto px = ReadImage(t, kFg, kFg);
+    float sum = 0, n = 0;
+    for (UINT x = 0; x < kFg; ++x) if (Ch(px[(size_t)kFg / 2 * kFg + x], 1) > 128) { sum += x; ++n; }
+    return n > 20 ? sum / n : -1;
+}
+struct FgScene {
+    Targets t;
+    FramePacket p;
+    VobInstance in;
+    float x = 0;
+    bool Frame(uint32_t mode, float step) {   // draws the next frame and asks for the one between
+        in.world[12] = (x += step) / (kFg / 2.0f) * 80;
+        CHECK(g2r::RenderFrame(p = Next(p), &in));
+        CopyToFinal(t);
+        return g2r::RenderBetween(mode, 0, 0);
+    }
+};
+static FgScene MakeFgScene(uint32_t seq) {
+    MotionScene(seq + 100);
+    auto wall = MakeWorld(seq, 90, 0xFF000028, 0);   // dark: only the square is counted
+    CHECK(g2r::LoadWorld(wall.data(), wall.size()));
+    g2r::WantMotion(false);
+    static uint32_t gen = 600;
+    FgScene s;
+    s.t = MakeTargets(++gen, kFg, kFg, true);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, kFg, kFg));
+    PutTexture(0x6300, 0xFFFFFFFF);
+    PutMesh(0x8300, seq, 0x6300);
+    s.p = Packet(kFg, kFg, seq);
+    IdentityLut(s.p);
+    s.p.instanceCount = 1;
+    s.p.frameGen = 1;
+    s.in = InstanceAt(0x8300, 80, 0xFFFFFFFF);
+    s.in.world[0] = s.in.world[5] = 80.0f / kFg;   // +-50 -> 80 pixels at depth 80
+    s.in.world[0] *= 1.6f; s.in.world[5] *= 1.6f;
+    s.in.key = 77;
+    s.x = -140;
+    return s;
+}
+static void BetweenIsHalfway(uint32_t mode, uint32_t seq) {
+    if (!(g2r::FrameGenAvailable() & mode)) { printf("  SKIPPED: not available here (%s)\n", g2r::FrameGenNote()); return; }
+    FgScene s = MakeFgScene(seq);
+    CHECK(!s.Frame(mode, 0));                    // the first: nothing before it
+    bool made = false;
+    float was = 0;
+    for (int i = 0; i < 6; ++i) { was = SquareCentre(s.t.color); made = s.Frame(mode, 40); }
+    CHECK(made);
+    const float now = SquareCentre(s.t.color), between = SquareCentre(s.t.between);
+    printf("  before %.1f, between %.1f, now %.1f\n", was, between, now);
+    CHECK(fabsf(now - was - 40) < 1.5f && fabsf(between - (was + now) / 2) < 4);
+}
+static void test_dlss_between_frame_is_halfway() { BetweenIsHalfway(1, 330); }
+static void test_fsr_between_frame_is_halfway() { BetweenIsHalfway(2, 331); }
+static void test_no_between_frame_after_a_cut() {
+    for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::FrameGenAvailable() & mode)) continue;
+        FgScene s = MakeFgScene(331 + mode);
+        s.Frame(mode, 0);
+        CHECK(s.Frame(mode, 4));
+        s.p.view[14] = -600;                     // somewhere else
+        CHECK(!s.Frame(mode, 4));
+        CHECK(s.Frame(mode, 4));
+        CHECK(g2r::RenderFrame(s.p = Next(s.p), &s.in));   // one frame without a request (a menu): the next follows nothing
+        CHECK(!s.Frame(mode, 4));
+        CHECK(s.Frame(mode, 4));
+        s.p.frameGen = 0;                        // no motion was made for this one
+        CHECK(!s.Frame(mode, 4));
+    }
+    CHECK(!g2r::RenderBetween(0, 0, 0));
+}
 static void test_missing_library_falls_back() {
     g2r::UpscaleShutdown();
     g2r::UpscaleInit(L"C:\\no such folder");
@@ -2001,9 +2098,13 @@ int main(int argc, char** argv) {
         GetModuleFileNameW(nullptr, dir, MAX_PATH);
         *wcsrchr(dir, L'\\') = 0;
         g2r::UpscaleInit(dir);
+        g2r::FrameGenInit(dir);
     }
     RUN(test_dlss_sharpens_a_still_edge);
     RUN(test_fsr_sharpens_a_still_edge);
+    RUN(test_dlss_between_frame_is_halfway);
+    RUN(test_fsr_between_frame_is_halfway);
+    RUN(test_no_between_frame_after_a_cut);
     RUN(test_missing_library_falls_back);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);

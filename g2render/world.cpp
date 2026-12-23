@@ -25,6 +25,7 @@
 #include "effects.h"
 #include "motion.h"
 #include "upscale.h"
+#include "framegen.h"
 #include "lights.h"
 #include "water.h"
 #include "sky_map_ps.h"
@@ -171,6 +172,11 @@ struct History {
 float g_jitter[2] = {};
 double g_now = 0, g_testClock = -1;                      // the wind's clock, one value a frame
 bool g_motion = false;                                   // somebody reads the motion picture
+ComPtr<ID3D12Resource> g_final, g_between;   // Phase 2, shared: the finished picture and the one halfway to it
+bool g_cut = true;                          // the last drawn frame follows no other
+float g_betweenBack[16], g_betweenDt = 16.7f;   // the drawn frame's clip space -> the one before's; milliseconds between them
+uint32_t g_sinceBetween = 0;                // frames drawn since the last RenderBetween
+uint32_t g_betweenMode = 0;
 ComPtr<ID3D12Resource> g_upscaled;                       // DLSS's or FSR's picture, output size, HDR; PIXEL_SHADER_RESOURCE between frames
 uint32_t g_jitterFrame = 0;
 
@@ -735,6 +741,7 @@ static uint32_t Scaled(uint32_t size, float scale) {   // a third at least; 0, m
 bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
+    g_final.Reset(); g_between.Reset(); g_cut = true;
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
@@ -753,6 +760,12 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     Device()->CreateRenderTargetView(g_color.Get(), nullptr, Rtv(0));
     Device()->CreateRenderTargetView(g_depthRT.Get(), nullptr, Rtv(5));
     g_w = w; g_h = h;
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_final", (unsigned long)pid, gen);   // optional: without them no frame generation
+    g_final = OpenByName(n);
+    swprintf(n, 96, L"Local\\g2r_%lu_g%u_between", (unsigned long)pid, gen);
+    g_between = OpenByName(n);
+    auto fits = [&](const ComPtr<ID3D12Resource>& r) { return r && r->GetDesc().Width == w && r->GetDesc().Height == h; };
+    if (!fits(g_final) || !fits(g_between)) { g_final.Reset(); g_between.Reset(); }
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_preview", (unsigned long)pid, gen);   // optional: without it no previews
     g_preview = OpenByName(n);
     if (g_preview) {
@@ -1418,7 +1431,9 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         const float ratio = UpscaleRatio(quality);
         Halton(++g_jitterFrame % (uint32_t)ceilf(8 * ratio * ratio), g_jitter);
     } else if (g_jitterFrame) { g_jitter[0] = g_jitter[1] = 0; g_jitterFrame = 0; }
-    const bool wantMotion = g_motion || mode != UpscaleMode::Off;
+    const bool wantMotion = g_motion || mode != UpscaleMode::Off || p.frameGen;
+    ++g_sinceBetween;
+    g_cut = true;
     bool upscaled = false;
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
@@ -1551,15 +1566,16 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
             float back[16];
             if (wantMotion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
+                memcpy(g_betweenBack, back, sizeof(back));
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, dw = D3D12_RESOURCE_STATE_DEPTH_WRITE;
                 Barrier(g_solidMotion.Get(), rt, sr); Barrier(g_sceneZ.Get(), rt, sr); Barrier(g_dsv.Get(), dw, sr); Barrier(g_motionRT.Get(), sr, rt);
                 MotionFill(cl, Rtv(8), g_rw, g_rh, back, mc.viewport, g_jitter, p.proj[10]);
                 Barrier(g_solidMotion.Get(), sr, rt); Barrier(g_sceneZ.Get(), sr, rt); Barrier(g_dsv.Get(), sr, dw); Barrier(g_motionRT.Get(), rt, sr);
             }
-            if (mode != UpscaleMode::Off) {
-                const double dt = g_hist.valid ? (g_now - g_hist.time) * 1000 : 0;
-                upscaled = Upscale(cl, p, mode, !g_hist.valid, (float)(dt > 0.1 && dt < 200 ? dt : 16.7));
-            }
+            const double dt = g_hist.valid ? (g_now - g_hist.time) * 1000 : 0;
+            g_betweenDt = (float)(dt > 0.1 && dt < 200 ? dt : 16.7);
+            if (mode != UpscaleMode::Off) upscaled = Upscale(cl, p, mode, !g_hist.valid, g_betweenDt);
+            g_cut = !g_hist.valid || !wantMotion;
             g_histNext.valid = true;
             g_histNext.packet = p;
             g_histNext.time = g_now;
@@ -1578,6 +1594,45 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         g_lastSignal = p.fenceSignal;
     }
     return targets;
+}
+
+bool RenderBetween(uint32_t mode, uint64_t fenceWait, uint64_t fenceSignal) {
+    const bool follows = g_sinceBetween == 1 && g_betweenMode == mode && !g_cut;   // it has seen the frame before
+    const bool can = Device() && (FrameGenAvailable() & mode) && mode <= 2 && g_final && g_between && g_hist.valid && g_motionRT && g_sceneZ;
+    g_sinceBetween = 0;
+    g_betweenMode = can ? mode : 0;
+    if (!Device()) return false;
+    if (can && FrameGenNeedsIdle(mode, g_rw, g_rh, g_w, g_h)) { WaitIdle(); FrameGenRelease(); }
+    ID3D12GraphicsCommandList* cl = Begin();
+    bool made = false;
+    if (can) {
+        const FramePacket& p = g_hist.packet;
+        const D3D12_RESOURCE_STATES co = D3D12_RESOURCE_STATE_COMMON, ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                    all = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        struct { ID3D12Resource* r; D3D12_RESOURCE_STATES from, to; } b[5] = {{g_final.Get(), co, all}, {g_color.Get(), co, all}, {g_motionRT.Get(), ps, all},
+            {g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, all}, {g_between.Get(), co, D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+        for (auto& x : b) Barrier(x.r, x.from, x.to);
+        BetweenInputs in = {g_final.Get(), g_color.Get(), g_motionRT.Get(), g_sceneZ.Get(), g_between.Get(), g_rw, g_rh, g_w, g_h};
+        memcpy(in.viewToClip, p.proj, sizeof(in.viewToClip));
+        const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        if (!Reprojection(p.proj, identity, in.clipToView)) memcpy(in.clipToView, identity, sizeof(identity));
+        memcpy(in.clipToPrevClip, g_betweenBack, sizeof(g_betweenBack));
+        if (!Reprojection(g_betweenBack, identity, in.prevClipToClip)) memcpy(in.prevClipToClip, identity, sizeof(identity));
+        in.jitter[0] = g_jitter[0]; in.jitter[1] = g_jitter[1];
+        in.dtMs = g_betweenDt;
+        in.nearZ = p.proj[10] > 1 ? -p.proj[14] / p.proj[10] : 1;
+        in.farZ = p.proj[10] > 1 ? -p.proj[14] / (p.proj[10] - 1) : 100000;
+        in.fovY = 2 * atanf(1 / (p.proj[5] > 0.01f ? p.proj[5] : 1));
+        in.reset = !follows;
+        static uint64_t id = 0;
+        in.frameId = ++id;
+        made = FrameGenRecord(cl, mode, in) && follows;
+        for (auto& x : b) Barrier(x.r, x.to, x.from);
+    }
+    if (g_shared && fenceWait) Queue()->Wait(g_shared.Get(), fenceWait);
+    Submit();
+    if (g_shared && fenceSignal) { Queue()->Signal(g_shared.Get(), fenceSignal); g_lastSignal = fenceSignal; }
+    return made;
 }
 
 static float Half(uint16_t h) {
@@ -1679,7 +1734,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
-    UpscaleShutdown(); g_upscaled.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
+    FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
     g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
