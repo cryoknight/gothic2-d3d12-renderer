@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "ipc/g2ipc.h"
 
+void DynLightsWantStatic(bool on);   // ray-traced light: also the lights baked into the static light (Phase 3)
 constexpr float kDynLightReach = 15000.0f;   // cm: farther lights are not sent; they fade out over the last third
 
 void DynLightAdded(void* world, void* vob);     // game thread only, as the vob hooks

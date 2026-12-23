@@ -599,6 +599,17 @@ static void test_automatic_upscaler_is_the_best_there_is() {
     CHECK(SentUpscale(G2Upscale(3, 2, 0), 0) == 0);                   // neither: the plain picture at full size
     CHECK(SentUpscale(G2Upscale(2, 2, 0), 3) == G2Upscale(2, 2, 0));  // named: that one
 }
+static void test_rays_only_where_the_card_can() {
+    for (uint32_t have : {0u, 16u}) for (int on = 0; on < 2; ++on) {
+        ResetFake(7, 7);
+        WorldFrameInstall(&kFakeOps, kPatient);
+        WorldFrameSetRays(on != 0);
+        g_fc.upscalers = have;
+        CHECK(PlainFrame());
+        CHECK(g_fp[g_fc.frameSeq % 3].rays == (on && have ? 1u : 0u));
+    }
+    WorldFrameSetRays(false);
+}
 static void test_packet_carries_look() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -1793,6 +1804,7 @@ int main() {
     RUN(test_pacing);
     RUN(test_automatic_upscaler_is_the_best_there_is);
     RUN(test_packet_carries_look);
+    RUN(test_rays_only_where_the_card_can);
     RUN(test_packet_carries_models);
     RUN(test_morph_positions_reach_the_instance);
     RUN(test_extra_morph_positions_reach_the_instance);

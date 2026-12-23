@@ -1344,6 +1344,35 @@ static void test_moving_lights_are_committed_fresh_and_fade_with_distance() {
     ProbeOnDispose(kW1);
     CHECK(DynLightsCommit(out, 4, cam) == 0);
 }
+static void test_static_lights_are_sent_for_ray_tracing() {
+    const float cam[3] = {};
+    WorldLight out[4];
+    FakeObj baked(g2::ClassDef_zCVobLight);
+    SetLight(baked, 500, 400, 0xFF800000u, 0x12B);
+    ProbeOnVobAdded(kW1, baked.ptr());
+    CHECK(DynLightsCommit(out, 4, cam) == 0);                          // in the baked light already
+    DynLightsWantStatic(true);
+    CHECK(DynLightsCommit(out, 4, cam) == 1 && out[0].range == 400);
+    DynLightsWantStatic(false);
+    CHECK(DynLightsCommit(out, 4, cam) == 0);
+    ProbeOnDispose(kW1);
+}
+static void test_light_strength_is_continuous_over_distance() {        // no step above 3 % within a metre
+    const float cam[3] = {};
+    WorldLight out[1];
+    FakeObj lamp(g2::ClassDef_zCVobLight);
+    SetLight(lamp, 0, 400, 0xFFFFFFFFu, 0x2A);
+    ProbeOnVobAdded(kW1, lamp.ptr());
+    float before = 1, worst = 0;
+    for (float x = 0; x < kDynLightReach + 500; x += 100) {
+        lamp.set<float>(g2::Vob_WorldPosX, x);
+        const float now = DynLightsCommit(out, 1, cam) ? out[0].color[0] : 0;
+        worst = fmaxf(worst, fabsf(now - before));
+        before = now;
+    }
+    CHECK(worst < 0.03f && before == 0);
+    ProbeOnDispose(kW1);
+}
 static void test_lights_without_room_leave_smoothly() {   // the first one left out has strength 0, its neighbour hardly any
     const float cam[3] = {};
     std::vector<FakeObj*> l;
@@ -3415,6 +3444,16 @@ static void test_settings_read_and_step() {
     SettingSet(SettingFind("Clutter", "Enable"), "0");
     CHECK(SettingBlocked(dist) != nullptr);
 }
+static void test_ray_tracing_setting() {
+    IniFile ini("[RayTracing]\r\nEnable=0\r\n");
+    SettingsLoad({true, true});
+    const int i = SettingFind("RayTracing", "Enable");
+    CHECK(i >= 0);
+    if (i < 0) return;
+    CHECK(!strcmp(SettingText(i), "Off") && !SettingNote(i));
+    SettingStep(i, 1);
+    CHECK(SettingNote(i) && strstr(SettingNote(i), "ray tracing"));    // no g2render here that could
+}
 static void test_changed_setting_is_written_and_nothing_else() {
     IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
     SettingsLoad({true, true});
@@ -3559,6 +3598,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_ray_tracing_setting);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
     RUN(test_wild_numbers_in_the_ini_are_limited);
@@ -3650,6 +3690,8 @@ int main() {
     RUN(test_probe_survives_bad_pointer);
     RUN(test_moving_lights_are_committed_fresh_and_fade_with_distance);
     RUN(test_lights_without_room_leave_smoothly);
+    RUN(test_static_lights_are_sent_for_ray_tracing);
+    RUN(test_light_strength_is_continuous_over_distance);
     RUN(test_light_fields_decode);
     RUN(test_execute_only_page_not_readable);
     RUN(test_reentrant_init_does_not_deadlock);

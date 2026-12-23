@@ -44,6 +44,7 @@ bool g_frameGenSent = false;       // this frame's packet asked for the motion i
 int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not come; frames without asking after that
 float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
+bool g_rays = false;
 bool g_water = false;
 float g_treeWind = 1;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
@@ -236,6 +237,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->renderScale = g_renderScale;
     p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
+    p->rays = g_rays && (c->upscalers & 16) ? 1 : 0;
+    DynLightsWantStatic(p->rays != 0);
     p->treeWind = g_treeWind;
     g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
     p->frameGen = g_frameGenSent ? 1 : 0;
@@ -468,6 +471,7 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
+void WorldFrameSetRays(bool on) { g_rays = on; }
 void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
 void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }

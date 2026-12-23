@@ -77,6 +77,7 @@ uint32_t WorldFrameComposites();
 bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+void WorldFrameSetRays(bool on);      // [RayTracing] Enable: ray-traced light where the card can (Phase 3)
 void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
 void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level
 uint32_t WorldFrameUpscalers(const char** frameGenNote);   // ControlBlock::upscalers; why DLSS frame generation is missing
