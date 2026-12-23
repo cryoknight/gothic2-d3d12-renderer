@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdint.h>
 #include <string.h>
+#include "autotest.h"
 #include "input_hook.h"
 #include "input_trace.h"
 #include "diagonal.h"
@@ -49,6 +50,7 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
     const Patched* p = Find(self);
     if (!p) return E_FAIL;
     const HRESULT r = p->state(self, cb, data);
+    if (SUCCEEDED(r) && data && AutoTestActive()) memset(data, 0, cb);   // what the user types elsewhere is not for a test game
     const int w = Which(self);
     if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0) {
@@ -68,6 +70,7 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
     if (!p) return E_FAIL;
     const DWORD capacity = inOut ? *inOut : 0;
     const HRESULT r = p->data(self, cbObj, rgdod, inOut, flags);
+    if (SUCCEEDED(r) && inOut && AutoTestActive()) *inOut = 0;
     const int w = Which(self);
     if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0 && inOut && !(flags & kPeek)) {

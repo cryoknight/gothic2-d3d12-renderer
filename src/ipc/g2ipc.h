@@ -7,10 +7,10 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 11u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 12u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
-                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E)
+                           // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G)
 
 #pragma pack(push, 8)
 
@@ -35,6 +35,17 @@ struct FogParams {
     uint32_t enabled;
     uint32_t color;               // ARGB
     float start, end;
+};
+
+struct SkyState {                 // Phase 1G: the outdoor sky, from the game's sky controller
+    uint32_t on;                  // 0: no sky here (caves, underwater, unknown): pixels without geometry stay empty
+    float time;                   // of day: 0 noon, 0.5 midnight
+    float cloudTime;              // seconds, for the clouds' drift
+    float rain;                   // 0..1
+    float sunDir[3];              // world space, towards the sun; below the horizon at night
+    float fogScale;
+    float moonDir[3];
+    uint32_t pad;
 };
 
 struct FramePacket {
@@ -63,6 +74,7 @@ struct FramePacket {
     float clutterDensity;         // Phase 1E: grass per square metre around the camera (0: none)
     float clutterRadius;          // cm
     uint32_t clutterMesh[4];      // its meshes (MESH_STATIC ids, 0 = unused)
+    SkyState sky;
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -307,6 +319,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16 + 48, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

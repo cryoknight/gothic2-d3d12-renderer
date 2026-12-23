@@ -107,7 +107,7 @@ static void test_skin_vertex_layout() {
     CHECK(offsetof(SkinVertex, localNrm) == 48 && offsetof(SkinVertex, weight) == 96);
     CHECK(offsetof(SkinVertex, node) == 112 && offsetof(SkinVertex, uv) == 116);
     CHECK(sizeof(MeshRecord) == 32 && offsetof(MeshRecord, kind) == 24);
-    CHECK(G2IPC_VERSION == 11u);
+    CHECK(G2IPC_VERSION == 12u);
     CHECK(sizeof(ModelInstance) == 976 && kG2MaxModelExtraMorphs == 3);
     CHECK(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56);
     CHECK(kG2MaxPreviews == 100 && kG2PreviewCell == 192 && kG2PreviewPerRow == 10 && kG2PreviewAtlas == 2048);

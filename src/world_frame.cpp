@@ -1,3 +1,4 @@
+#include "sky_state.h"
 #include "world_frame.h"
 #include "probe1e.h"
 #include "render_link.h"
@@ -152,6 +153,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->alphaRef = g_alphaRef;
     p->look = g_look;
     p->exposure = g_exposure;
+    SkyStateForFrame(&p->sky);
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
