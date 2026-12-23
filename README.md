@@ -58,6 +58,11 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
+### Settings screen
+Press F10 in the game for the Enhanced Settings: upscaling, frame generation, grass and its distance, wind, clouds, glow, water and
+more. Arrow keys or the mouse change them, at once and visible in the scene beside the panel; Esc or F10 closes it and
+`system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
+
 ### Upscaling
 DLSS and FSR are not part of this repository. To build with them, put these files in `third_party` (without them the renderer builds and runs, only without upscaling):
 - `third_party/dlss`: from the NVIDIA DLSS SDK 310 or newer: `include/`, `lib/nvsdk_ngx_s.lib`, `bin/nvngx_dlss.dll`, `bin/nvngx_dlssg.dll`

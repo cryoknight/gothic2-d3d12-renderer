@@ -1,5 +1,6 @@
 #include "autotest.h"
 #define NOMINMAX
+#include "settings_screen.h"
 #include "draw_origin.h"
 #include "crash_log.h"
 #include "d3d7/ddraw7.h"
@@ -29,10 +30,20 @@ DDraw* g_mainDD = nullptr;
 // came from g2render is saved as <time>-engine.bmp and the next frame, forced to the stream's world, as
 // <time>-stream.bmp: the same camera within a frame, for tools/imgdiff.py.
 static size_t LiveTextureCount();
+static const wchar_t* GameDir() {   // the folder above system, with its backslash at the end
+    static std::wstring dir;
+    if (dir.empty()) {
+        dir = ModuleDir();
+        const size_t cut = dir.size() > 1 ? dir.find_last_of(L"\\/", dir.size() - 2) : std::wstring::npos;
+        if (cut != std::wstring::npos) dir.resize(cut + 1);
+    }
+    return dir.c_str();
+}
 static void PresentFrame() {
     // the scene before gamma, like the gog-mode snapshot (read from GOG's back buffer), so the two compare 1:1
     static std::wstring s_pairStem;   // non-empty: this frame is the stream half of a pair
     const bool pairHalf = !s_pairStem.empty();
+    SettingsScreenFrame(GameDir(), NowMs());
     const uint64_t between = WorldFrameBetween();   // Phase 2: g2render makes the picture halfway to this one
     if (pairHalf || SnapshotKeyPressed() || AutoTestTakeShot()) {
         UINT w = 0, h = 0;

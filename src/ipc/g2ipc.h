@@ -97,7 +97,7 @@ struct FramePacket {
     float renderScale;
     uint32_t upscale;             // G2Upscale(): DLSS or FSR; its quality then sets the size, renderScale is not used
     uint32_t frameGen;            // 1: RenderBetween may follow, the motion is needed
-    uint32_t pad2;
+    float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next

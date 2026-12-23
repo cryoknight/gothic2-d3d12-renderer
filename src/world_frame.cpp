@@ -45,6 +45,7 @@ int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not 
 float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
 bool g_water = false;
+float g_treeWind = 1;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
                                LinkPreviewSlot, LinkEffectSlot, LinkSendBetween, LinkWaitBetween};
 
@@ -230,6 +231,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->renderScale = g_renderScale;
     p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
+    p->treeWind = g_treeWind;
     g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
     p->frameGen = g_frameGenSent ? 1 : 0;
     if (g_frameGen && !(c->upscalers >> 2 & g_frameGen)) LOG_ONCE("frame generation: not available: %s", g_frameGen == 1 ? c->frameGenNote : "FSR's libraries are not installed");
@@ -463,6 +465,12 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
 }
 void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
+void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }
+uint32_t WorldFrameUpscalers(const char** note) {
+    const ControlBlock* c = g_ops && g_ops->alive() ? g_ops->control() : nullptr;
+    if (note) *note = c ? c->frameGenNote : "";
+    return c ? c->upscalers : 0;
+}
 void WorldFrameSetFrameGen(uint32_t mode) {
     g_frameGen = mode <= 2 ? mode : 0;
     g_betweenMisses = g_betweenPause = 0;

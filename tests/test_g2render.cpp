@@ -104,6 +104,7 @@ static FramePacket Packet(UINT w, UINT h, uint32_t seq) {
     Perspective(p.proj);
     p.viewport[2] = (float)w; p.viewport[3] = (float)h;
     p.farPlane = kFar;
+    p.treeWind = 1;
     return p;
 }
 
@@ -149,6 +150,32 @@ static void test_triangle_world_renders() {
 }
 
 // Trees built into the level mesh bend like the sway formula says; the same mesh without a tree stays put.
+static void test_level_mesh_tree_follows_the_wind_setting() {
+    auto w = MakeWorld(940, 10, 0xFF00FF00, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    h.treeCount = 2; h.treeOffset = (w.size() + 15) & ~(size_t)15;
+    w.resize((size_t)h.treeOffset + 2 * sizeof(WorldTree), 0);
+    ((WorldTree*)(w.data() + h.treeOffset))[1] = {-5.0f, 5.0f, 0.03f, 0.7f};
+    for (int i = 0; i < 3; ++i) ((WorldVertex*)(w.data() + h.vtxOffset))[i].tree = 1;
+    memcpy(w.data(), &h, sizeof(h));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    float range[2] = {};
+    for (int still = 0; still < 2; ++still) {
+        float lo = 99, hi = -99;
+        for (int f = 0; f < 14; ++f, Sleep(80)) {
+            FramePacket p = Packet(64, 64, 940);
+            p.treeWind = still ? 0.0f : 1.0f;
+            CHECK(g2r::RenderFrame(p));
+            int top = 0, n = 0;
+            for (int x = 0; x < 64; ++x) { uint32_t c = 0; float d; CHECK(g2r::ReadBack(x, 20, &c, &d)); if (Ch(c, 3)) { top += x; ++n; } }
+            const float m = n ? (float)top / n : -50.0f;
+            if (m < lo) lo = m; if (m > hi) hi = m;
+        }
+        range[still] = hi - lo;
+    }
+    CHECK(range[0] > 1.0f);
+    CHECK(range[1] < 0.01f);
+}
 static void test_level_mesh_tree_sways() {
     auto w = MakeWorld(1, 10, 0xFF00FF00, 0);
     WorldHeader h; memcpy(&h, w.data(), sizeof(h));
@@ -2138,6 +2165,7 @@ int main(int argc, char** argv) {
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);
     RUN(test_level_mesh_tree_sways);
+    RUN(test_level_mesh_tree_follows_the_wind_setting);
     RUN(test_clutter_density);
     RUN(test_clutter_points_stable);
     RUN(test_clutter_reaches_far_and_thins_out);

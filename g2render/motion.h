@@ -13,7 +13,7 @@ struct MotionConstants {   // motion.hlsli
     float prevViewProj[16];
     float viewport[4];
     float jitter[2];       // pixels, right and down
-    float prevTime, mipBias, cutoutBias, pad[3];
+    float prevTime, mipBias, cutoutBias, treeWind, pad[2];
 };
 // The frames before are of no use to this one: another level, a jump, a turn of more than 45 degrees, a long gap.
 bool HistoryCut(const FramePacket& prev, const FramePacket& cur);

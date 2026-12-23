@@ -6,6 +6,8 @@
 #include "input_hook.h"
 #include "input_trace.h"
 #include "diagonal.h"
+#include "input_gate.h"
+#include "settings_screen.h"
 #include "g2_addresses.h"
 #include "common.h"
 
@@ -55,6 +57,7 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
         memset(data, 0, cb);
         if (w == 0 && cb == 256 && AutoTestHeldKey()) ((uint8_t*)data)[AutoTestHeldKey()] = 0x80;
     }
+    if (SUCCEEDED(r) && data && w >= 0 && SettingsGate().open) memset(data, 0, cb);
     if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0) {
         if (!g_seenState[w]) { g_seenState[w] = true; Log("input: %s read with GetDeviceState (%u bytes)", w ? "mouse" : "keyboard", (unsigned)cb); }
@@ -72,8 +75,9 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
     const Patched* p = Find(self);
     if (!p) return E_FAIL;
     const DWORD capacity = inOut ? *inOut : 0;
-    const HRESULT r = p->data(self, cbObj, rgdod, inOut, flags);
+    HRESULT r = p->data(self, cbObj, rgdod, inOut, flags);
     const int w = Which(self);
+    if (FAILED(r) && AutoTestActive() && w >= 0) r = S_OK;   // its window never has the focus, its keys arrive all the same
     if (SUCCEEDED(r) && inOut && AutoTestActive()) {
         *inOut = 0;
         int key; bool down;
@@ -90,6 +94,9 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
         if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);
         if (w == 0 && g_filterOn && rgdod)   // diagonal running: the game sees strafe up while it is hidden
             *inOut = StrafeFilterEvents(&g_filter, rgdod, cbObj, *inOut, capacity, g_strafe, HideNow());
+        if (rgdod && cbObj >= 16)            // Phase 2: F10, and everything while the settings screen is open
+            *inOut = GateRecords(SettingsGate(), w == 1, rgdod, cbObj, *inOut, capacity, w == 1 ? SettingsScreenMouse : SettingsScreenKey);
+        if (SettingsGate().open) InputForgetHeld();
     }
     return r;
 }

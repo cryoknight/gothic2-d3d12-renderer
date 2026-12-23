@@ -1479,6 +1479,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             mc.viewport[0] = vp.TopLeftX; mc.viewport[1] = vp.TopLeftY; mc.viewport[2] = vp.Width; mc.viewport[3] = vp.Height;
             memcpy(mc.jitter, g_jitter, sizeof(mc.jitter));
             mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
+            mc.treeWind = p.treeWind;
             mc.cutoutBias = log2f((float)g_rw / g_w);
             mc.mipBias = mc.cutoutBias - (mode == UpscaleMode::Off ? 0 : 0.5f);
             const float jitterNdc[2] = {2 * g_jitter[0] / vp.Width, -2 * g_jitter[1] / vp.Height};

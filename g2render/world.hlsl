@@ -113,7 +113,8 @@ VOut VSMain(VIn i) {
     VOut o;
     float4 p = float4(i.pos, 1), q = p;
     if (i.tree != 0 && i.tree < alpha.z) {
-        const float4 t = trees[i.tree];
+        float4 t = trees[i.tree];
+        t.z *= treeWind;
         p.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, asfloat(alpha.y));
         q.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, prevTime);
     }

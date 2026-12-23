@@ -1076,6 +1076,7 @@ static void EndFrameSlot() {   // the submitted frame's resources until its fenc
     g_frame[g_fi].srvNext = 0;
     ++g_frameIndex;
 }
+void SetVSync(bool on) { g_vsync = on ? 1 : 0; }
 static CB PresentConstants() {   // letterbox: keep the scene's aspect ratio inside the window
     const float sa_ = (float)g_rtW / g_rtH, wa = (float)g_swapW / g_swapH;
     float sx = 1, sy = 1;

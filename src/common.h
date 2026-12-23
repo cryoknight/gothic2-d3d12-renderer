@@ -11,6 +11,7 @@ void Log(const char* fmt, ...);
 #define LOG_ONCE(...) do { static bool _o = false; if (!_o) { _o = true; Log(__VA_ARGS__); } } while (0)
 // Reads an integer from <ModuleDir>\gothic_d3d12.ini.
 int IniInt(const char* section, const char* key, int def);
+bool IniWrite(const char* section, const char* key, const char* value);   // one key; the rest of the file stays as it is
 // Milliseconds from the high-resolution counter (GetTickCount moves in ~15.6 ms steps: too coarse for deadlines).
 double NowMs();
 // Reads a string from <ModuleDir>\gothic_d3d12.ini (def when missing); always NUL-terminated.

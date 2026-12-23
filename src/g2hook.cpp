@@ -25,6 +25,7 @@
 #include "vob_frame.h"
 #include "world_extract.h"
 #include "preview_frame.h"
+#include "settings.h"
 #include "world_frame.h"
 #include "texture_feed.h"
 #include "g2_addresses.h"
@@ -82,12 +83,6 @@ static void InitOnce() {
         engineWorld = false;
     }
     if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
-    {   // [Look] (Phase 1F): Tonemap=filmic|off, Exposure (float, default 1.0)
-        char tm[16] = {}, ex[16] = {};
-        IniStr("Look", "Tonemap", "filmic", tm, sizeof(tm));
-        IniStr("Look", "Exposure", "1.0", ex, sizeof(ex));
-        WorldFrameSetLook(_stricmp(tm, "off") != 0, (float)atof(ex));
-    }
     char vobSource[16];
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects
@@ -97,47 +92,21 @@ static void InitOnce() {
     char vegSource[16];
     IniStr("Vegetation", "Source", "engine", vegSource, sizeof(vegSource));
     VobFrameEnableVegetation(_stricmp(vegSource, "engine") == 0);   // Phase 1E: wind-animated trees and grass
-    char windAmp[16];
-    IniStr("Wind", "Amplitude", "1.0", windAmp, sizeof(windAmp));
-    VobFrameSetWindScale((float)atof(windAmp));
-    WorldTreesEnable(engineWorld && _stricmp(vegSource, "engine") == 0, (float)atof(windAmp));   // the level mesh's own trees
+    WorldTreesEnable(engineWorld && _stricmp(vegSource, "engine") == 0, 1.0f);   // the level mesh's own trees; [Wind] scales them each frame
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
-    char clutterOn[16], clutterDensity[16], clutterRadius[16], clutterMats[256];   // Phase 1E: grass around the player
-    IniStr("Clutter", "Enable", "1", clutterOn, sizeof(clutterOn));
-    IniStr("Clutter", "Density", "6", clutterDensity, sizeof(clutterDensity));
-    IniStr("Clutter", "Radius", "120", clutterRadius, sizeof(clutterRadius));
+    char clutterMats[256];   // Phase 1E: grass around the player; [Clutter] Enable, Density and Radius: settings.cpp
     IniStr("Clutter", "Materials", "GRASS,WIESE,MOOS,WALDBODEN,FOREST", clutterMats, sizeof(clutterMats));
-    const bool clutter = engineWorld && atoi(clutterOn) != 0;
-    WorldClutterMaterials(clutter ? clutterMats : "");
-    WorldFrameSetClutter(clutter ? (float)atof(clutterDensity) : 0.0f, (float)atof(clutterRadius));
-    Log("clutter: %s", clutter ? "g2render scatters grass" : "off");
+    WorldClutterMaterials(engineWorld ? clutterMats : "");
     char skySource[16];
     IniStr("Sky", "Source", "engine", skySource, sizeof(skySource));
     const bool sky = engineWorld && _stricmp(skySource, "engine") == 0;
-    char cloudAmount[16];
-    IniStr("Sky", "Clouds", "1.0", cloudAmount, sizeof(cloudAmount));
-    SkyStateEnable(sky, (float)atof(cloudAmount));   // Phase 1G
     Log("sky: %s", sky ? "g2render draws it" : "the game draws it");
-    char effectSource[16], glow[16];
+    char effectSource[16];
     IniStr("Effects", "Source", "engine", effectSource, sizeof(effectSource));
-    IniStr("Effects", "Glow", "1.0", glow, sizeof(glow));
     const bool effects = sky && _stricmp(effectSource, "engine") == 0;   // over the game's own sky g2render's picture has no pixels
     EffectFrameEnable(effects);   // Phase 1H
-    WorldFrameSetGlow((float)atof(glow));
     Log("effects: %s", effects ? "g2render draws them" : "the game draws them");
-    char waterSource[16];
-    IniStr("Water", "Source", "engine", waterSource, sizeof(waterSource));
-    const bool water = sky && _stricmp(waterSource, "engine") == 0;   // it mirrors g2render's sky
-    WorldFrameSetWater(water);    // Phase 1F
-    Log("water: %s", water ? "g2render draws it" : "the game draws it");
-    char upscaler[16], upscaleQuality[16];
-    IniStr("Upscale", "Mode", "auto", upscaler, sizeof(upscaler));
-    IniStr("Upscale", "Quality", "native", upscaleQuality, sizeof(upscaleQuality));
-    WorldFrameSetUpscale(UpscaleFromNames(upscaler, upscaleQuality, (uint32_t)IniInt("Upscale", "Model", 0)));   // Phase 2
-    char frameGen[16];
-    IniStr("Upscale", "FrameGen", "off", frameGen, sizeof(frameGen));
-    WorldFrameSetFrameGen(FrameGenFromName(frameGen));
-    Log("upscaling: %s, %s; frame generation: %s", upscaler, upscaleQuality, frameGen);
+    SettingsLoad({engineWorld, sky});   // Phase 2: everything on the settings screen (F10)
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;
