@@ -13,7 +13,7 @@ cbuffer Light : register(b1) {
     uint4 lut[128];      // [0..255] vertex-lit, [256..511] lightmapped; D3DCOLOR, alpha 0 = use the vertex colour
     uint4 ops;           // stage 0 / 1 op: x, y vertex-lit; z, w lightmapped (D3DTOP; 0 = MODULATE)
     uint4 srcs;          // what each stage samples, same order: 1 material texture, 2 lightmap, 0 = default
-    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table
+    uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table; w: how much of the fog's light rooms get (float bits)
 };
 #include "wind.hlsli"
 // Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
@@ -130,7 +130,7 @@ POut PSMain(VOut i) {
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         // rooms (lightmapped) fade to the dark of a doorway: outdoor haze inside made far doors glow like the sky
-        c = lerp(fogColor.rgb * (hasLightmap != 0 ? 0.3 : 1.0), c, f);
+        c = lerp(fogColor.rgb * (hasLightmap != 0 ? asfloat(alpha.w) : 1.0), c, f);
     }
     POut o;
     o.color = float4(c, 1);

@@ -48,6 +48,36 @@ static Targets MakeTargets(uint32_t gen, UINT w, UINT h) {
     return t;
 }
 
+static std::vector<uint32_t> ReadImage(const Targets& t, UINT w, UINT h) {   // the whole shared colour target, R in the low byte
+    static ComPtr<ID3D12CommandAllocator> al; static ComPtr<ID3D12GraphicsCommandList> cl;
+    ComPtr<ID3D12Resource> rb;
+    ID3D12Device* dev = g2r::Device();
+    const UINT pitch = (w * 4 + 255) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC rd = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)pitch * h, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb));
+    if (!al) {
+        dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al));
+        dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al.Get(), nullptr, IID_PPV_ARGS(&cl));
+        cl->Close();
+    }
+    g2r::WaitIdle();
+    al->Reset(); cl->Reset(al.Get(), nullptr);
+    D3D12_TEXTURE_COPY_LOCATION from = {t.color.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX}, to = {rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    to.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch};
+    cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);   // COMMON promotes and decays by itself
+    cl->Close();
+    ID3D12CommandList* l[] = {cl.Get()};
+    g2r::Queue()->ExecuteCommandLists(1, l);
+    g2r::WaitIdle();
+    std::vector<uint32_t> px((size_t)w * h);
+    uint8_t* q = nullptr;
+    rb->Map(0, nullptr, (void**)&q);
+    for (UINT y = 0; y < h; ++y) memcpy(&px[(size_t)y * w], q + (size_t)y * pitch, w * 4);
+    rb->Unmap(0, nullptr);
+    return px;
+}
+
 static const float kNear = 1, kFar = 100;
 static void Identity(float* m) { memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; }
 static void Perspective(float* m) {   // D3D left-handed, fov 90 degrees, square
@@ -161,6 +191,106 @@ static void test_gpu_frame_time_and_memory_measured() {
 }
 
 // Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
+// Phase 1G: the sky, seen in a direction. Uses world 1 from test_triangle_world_renders.
+static SkyState SkyAt(float hour, float rain = 0, float clouds = 0) {   // as ReadSkyState turns sun and moon
+    SkyState s = {};
+    s.on = 1; s.rain = rain; s.clouds = clouds; s.cloudTime = 100;
+    s.time = fmodf(hour + 12, 24) / 24;
+    const float pi = 3.14159265f, n = s.time <= 0.5f ? s.time : s.time - 1;
+    const float a = fabsf(n) <= 0.3f ? pi * (0.5f + 0.5f * n / 0.3f) : pi * (1 + (s.time - 0.3f) / 0.4f), m = (s.time - 0.3f) * 2.5f * pi;
+    const float sun[3] = {-0.514f, 0.857f * sinf(a), 0.857f * cosf(a)}, moon[3] = {-0.351f, 0.936f * sinf(m), 0.936f * cosf(m)};
+    for (int i = 0; i < 3; ++i) {
+        s.sunDir[i] = sun[i] / sqrtf(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+        s.moonDir[i] = moon[i] / sqrtf(moon[0] * moon[0] + moon[1] * moon[1] + moon[2] * moon[2]);
+    }
+    return s;
+}
+static const uint32_t kDayFog = 0xFF424C70, kNightFog = 0xFF04040A;
+struct Rgb { float r, g, b; float lum() const { return 0.30f * r + 0.59f * g + 0.11f * b; } };
+static Rgb SkySeen(const SkyState& s, uint32_t fog, float x, float y, float z, uint32_t* alpha = nullptr, float* depth = nullptr) {
+    const float len = sqrtf(x * x + y * y + z * z), f[3] = {x / len, y / len, z / len}, h = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    const float r[3] = {h > 1e-3f ? f[2] / h : 1, 0, h > 1e-3f ? -f[0] / h : 0};
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    FramePacket p = Packet(64, 64, 1);
+    for (int k = 0; k < 3; ++k) { p.view[k * 4] = r[k]; p.view[k * 4 + 1] = u[k]; p.view[k * 4 + 2] = f[k]; }
+    p.view[14] = -100;   // the triangle is behind the camera
+    p.fog = {1, fog, 1000, 5000};
+    p.sky = s;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    if (alpha) *alpha = Ch(c, 3);
+    if (depth) *depth = d;
+    return {Ch(c, 0) / 255.0f, Ch(c, 1) / 255.0f, Ch(c, 2) / 255.0f};
+}
+static void test_sky_fills_pixels_without_geometry() {
+    uint32_t alpha = 0; float depth = 0;
+    SkySeen(SkyAt(12), kDayFog, 0, 0.5f, 1, &alpha, &depth);
+    CHECK(alpha == 255 && depth == 1.0f);
+    SkyState off = SkyAt(12); off.on = 0;
+    SkySeen(off, kDayFog, 0, 0.5f, 1, &alpha, &depth);
+    CHECK(alpha == 0);                               // caves: the game's own background stays
+    FramePacket p = Packet(64, 64, 1);
+    p.sky = SkyAt(12);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 1) == 0 && d < 1);   // geometry is in front of it
+}
+static void test_sky_colours_follow_the_day() {
+    const Rgb horizon = SkySeen(SkyAt(12), kDayFog, 1, 0.001f, 0.3f), zenith = SkySeen(SkyAt(12), kDayFog, 0.2f, 1, 0.1f);
+    printf("  noon horizon %.2f %.2f %.2f zenith %.2f %.2f %.2f\n", horizon.r, horizon.g, horizon.b, zenith.r, zenith.g, zenith.b);
+    const Rgb fog = {0x42 / 255.0f, 0x4C / 255.0f, 0x70 / 255.0f}, below = SkySeen(SkyAt(12), kDayFog, 1, -0.5f, 0.3f);
+    CHECK(horizon.lum() > 1.15f * fog.lum() && horizon.lum() < 1.9f * fog.lum());   // far land stands out against it
+    CHECK(fabsf(horizon.b / horizon.r - fog.b / fog.r) < 0.35f);                      // in the haze's own hue
+    CHECK(fabsf(below.r - fog.r) < 0.02f && fabsf(below.g - fog.g) < 0.02f && fabsf(below.b - fog.b) < 0.02f);
+    CHECK((zenith.b - zenith.r) / zenith.lum() > (horizon.b - horizon.r) / horizon.lum());
+    const Rgb night = SkySeen(SkyAt(0), kNightFog, 0.7f, 0.7f, -0.2f);
+    printf("  midnight %.3f\n", night.lum());
+    CHECK(night.lum() > 0.02f && night.lum() < 0.09f);
+    const Rgb sunSide = SkySeen(SkyAt(19), kDayFog, -0.5f, 0.12f, -0.85f), away = SkySeen(SkyAt(19), kDayFog, 0.5f, 0.12f, 0.85f);
+    printf("  dusk sun side %.2f %.2f %.2f away %.2f %.2f %.2f\n", sunSide.r, sunSide.g, sunSide.b, away.r, away.g, away.b);
+    CHECK(sunSide.r / sunSide.b > 1.3f * away.r / away.b);
+    CHECK(away.r > away.g);                          // rosy, not green
+    float last = -1, step = 0; int when = 0;         // no jump in brightness over the day
+    for (int m = 0; m <= 24 * 12; ++m) {
+        const float l = SkySeen(SkyAt(m / 12.0f), kDayFog, 0.6f, 0.8f, 0.2f).lum();
+        if (last >= 0 && fabsf(l - last) > step) { step = fabsf(l - last); when = m; }
+        last = l;
+    }
+    printf("  largest step in 5 minutes %.3f at %d:%02d\n", step, when / 12, when % 12 * 5);
+    for (int m = when - 4; m <= when + 4; ++m) printf("  %d:%02d %.3f", m / 12, m % 12 * 5, SkySeen(SkyAt(m / 12.0f), kDayFog, 0.6f, 0.8f, 0.2f).lum());
+    printf("\n");
+    CHECK(step < 0.03f);
+}
+static void test_sun_and_moon_where_the_state_says() {
+    const SkyState noon = SkyAt(12), night = SkyAt(0);
+    const Rgb sun = SkySeen(noon, kDayFog, noon.sunDir[0], noon.sunDir[1], noon.sunDir[2]);
+    CHECK(sun.r > 0.95f && sun.g > 0.9f);
+    CHECK(SkySeen(noon, kDayFog, -noon.sunDir[0], noon.sunDir[1], noon.sunDir[2]).lum() < 0.6f);
+    CHECK(SkySeen(night, kNightFog, night.moonDir[0], night.moonDir[1], night.moonDir[2]).lum() > 0.35f);
+}
+static float CloudCover(float rain, float at, float* change = nullptr) {
+    int covered = 0, n = 0; float sum = 0;
+    for (int i = 0; i < 16; ++i)
+        for (int k = 0; k < 10; ++k, ++n) {
+            const float a = i * 6.2831853f / 16, y = 0.35f + 0.06f * k, h = sqrtf(1 - y * y);
+            SkyState with = SkyAt(12, rain, 1), without = SkyAt(12, rain, 0);
+            with.cloudTime = without.cloudTime = at;
+            const Rgb c = SkySeen(with, kDayFog, h * cosf(a), y, h * sinf(a)), s = SkySeen(without, kDayFog, h * cosf(a), y, h * sinf(a));
+            if (fabsf(c.r - s.r) + fabsf(c.g - s.g) + fabsf(c.b - s.b) > (rain > 0 ? 0.03f : 0.06f)) ++covered;   // grey on grey
+            if (change) { with.cloudTime += 1; sum += fabsf(SkySeen(with, kDayFog, h * cosf(a), y, h * sinf(a)).lum() - c.lum()); }
+        }
+    if (change) *change = sum / n;
+    return (float)covered / n;
+}
+static void test_clouds_cover_the_sky_with_the_weather() {
+    float change = 0;
+    const float fair = CloudCover(0, 100, &change), fair2 = CloudCover(0, 5000), rain = CloudCover(1, 100);
+    printf("  cover fair %.2f %.2f rain %.2f, change per second %.4f\n", fair, fair2, rain, change);
+    CHECK(fair > 0.2f && fair < 0.75f && fair2 > 0.2f && fair2 < 0.75f && rain > 0.9f && change < 0.02f);
+    CHECK(SkySeen(SkyAt(12, 1, 1), kDayFog, 0.3f, 0.9f, 0.2f).lum() < 0.45f);   // rain clouds are not bright
+}
 static void test_tonemap_applied_by_post() {
     FramePacket p = Packet(64, 64, 1);   // world 1 from test_triangle_world_renders: full red
     p.look = 1;
@@ -178,6 +308,71 @@ static void test_tonemap_applied_by_post() {
     CHECK(Ch(c, 0) > (int)(want[0] * 255 + 0.5f));   // brighter exposure: brighter result
 }
 
+static void PutTexture(uint32_t id, uint32_t argb);
+// Phase 1G rain: pixels that change within 50 ms (the clouds hardly do) in a level with one flat surface at a height.
+static int RainPixels(const Targets& t, uint32_t seq, float height, float rain, float snow = 0, int* tallest = nullptr) {
+    auto w = MakeWorld(seq, 10, 0xFF404040, 0);
+    WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
+    const float at[3][3] = {{-9000, height, -9000}, {0, height, 9000}, {9000, height, -9000}};
+    for (int i = 0; i < 3; ++i) memcpy(v[i].pos, at[i], 12);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(256, 256, seq);
+    p.proj[10] = 20000.0f / 19990.0f; p.proj[14] = -10 * p.proj[10];
+    p.fog = {1, 0xFF505050, 3000, 9000};
+    p.sky = SkyAt(12, rain, 1);
+    p.sky.snow = snow;
+    std::vector<uint32_t> px[2];
+    for (int i = 0; i < 2; ++i) {
+        p.sky.cloudTime = 100 + 0.05f * i;
+        CHECK(g2r::RenderFrame(p));
+        px[i] = ReadImage(t, 256, 256);
+    }
+    int changed = 0;
+    for (size_t i = 0; i < px[0].size(); ++i) changed += abs((int)Ch(px[0][i], 1) - (int)Ch(px[1][i], 1)) > 5;
+    if (tallest) {
+        *tallest = 0;
+        for (int x = 0; x < 256; ++x)
+            for (int y = 0, run = 0; y < 256; ++y) {
+                const size_t i = (size_t)y * 256 + x;
+                run = abs((int)Ch(px[0][i], 1) - (int)Ch(px[1][i], 1)) > 5 ? run + 1 : 0;
+                if (run > *tallest) *tallest = run;
+            }
+    }
+    return changed;
+}
+static void test_snow_falls_in_flakes_not_streaks() {
+    static Targets t = MakeTargets(75, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 75, 256, 256));
+    int streak = 0, flake = 0;
+    RainPixels(t, 75, -170, 0.3f, 0, &streak);
+    const int snow = RainPixels(t, 76, -170, 0.3f, 1, &flake), roof = RainPixels(t, 77, 300, 1, 1);
+    printf("  tallest: rain %d, snow %d; snow pixels %d, under a roof %d\n", streak, flake, snow, roof);
+    CHECK(snow > 300 && flake < streak / 2 && roof < 20);
+}
+static void test_rain_falls_outside_and_not_under_a_roof() {
+    static Targets t = MakeTargets(70, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 70, 256, 256));
+    const int open = RainPixels(t, 70, -170, 1), light = RainPixels(t, 71, -170, 0.3f), dry = RainPixels(t, 72, -170, 0), roof = RainPixels(t, 73, 300, 1);
+    printf("  pixels changed: open %d, light rain %d, dry %d, under a roof %d\n", open, light, dry, roof);
+    CHECK(open > 1500 && light > open / 8 && light < open / 2 && dry < 20 && roof < 20);
+}
+// Rooms seen through the fog of heavy rain: the haze outside the door hides their dark.
+static void test_far_rooms_in_rain_are_not_black() {
+    auto w = MakeWorld(74, 10, 0xFFFFFFFF, 0);
+    PutTexture(0x2003, 0xFF808080);
+    ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2003;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = Packet(256, 256, 74);
+    p.fog = {1, 0xFF808080, 0, 10};
+    uint32_t c[2] = {}; float d = 0;
+    for (int i = 0; i < 2; ++i) {
+        p.sky = SkyAt(12, (float)i, 0);
+        CHECK(g2r::RenderFrame(p));
+        CHECK(g2r::ReadBack(128, 128, &c[i], &d));
+    }
+    printf("  dry %08X rain %08X\n", c[0], c[1]);
+    CHECK(Ch(c[0], 1) < 0x40 && Ch(c[1], 1) > 0x60);
+}
 static void test_vertex_colour_modulates() {
     std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(ring.data(), ring.size());
@@ -1118,16 +1313,62 @@ static void test_clutter_drawn_on_the_ground() {
     CHECK(GreenPixels() == 0);
 }
 
-int main() {
+// test_g2render.exe sky <file.bmp>: the sky at 12 times of day, for judging it without the game.
+static int SkySheet(const char* file) {
+    const int w = 480, h = 270, cols = 3, rows = 4;
+    Targets t = MakeTargets(1, w, h);
+    if (!g2r::OpenTargets(GetCurrentProcessId(), 1, w, h)) return 1;
+    auto world = MakeWorld(1, 10, 0xFFFF0000, 0);
+    if (!g2r::LoadWorld(world.data(), world.size())) return 1;
+    // hour, rain, looking along z (sunrise is at +z, sunset at -z), up, fog as the game sets it
+    const struct { float hour, rain, z, up; uint32_t fog; } shot[] = {
+        {0, 0, 1, 0.45f, 0xFF04040A}, {4.5f, 0, 1, 0.25f, 0xFF2A2030}, {5, 0, 1, 0.25f, 0xFF403C51}, {6.5f, 0, 1, 0.35f, 0xFF464C6C},
+        {9, 0, 1, 0.35f, 0xFF424C70}, {12, 0, 1, 0.35f, 0xFF424C70}, {15, 0, -1, 0.35f, 0xFF424C70}, {18, 0, -1, 0.35f, 0xFF4C5070},
+        {19, 0, -1, 0.25f, 0xFF785858}, {19, 0, 1, 0.25f, 0xFF785858}, {20.5f, 0, -1, 0.35f, 0xFF302430}, {13, 1, 1, 0.35f, 0xFF424C70}};
+    std::vector<uint8_t> out((size_t)w * cols * h * rows * 3);
+    for (int i = 0; i < cols * rows; ++i) {
+        FramePacket p = Packet(w, h, 1);
+        const float len = sqrtf(1 + shot[i].up * shot[i].up), c = 1 / len, s = shot[i].up / len, z = shot[i].z;
+        const float r[3] = {z, 0, 0}, u[3] = {0, c, -s * z}, f[3] = {0, s, c * z};
+        for (int k = 0; k < 3; ++k) { p.view[k * 4] = r[k]; p.view[k * 4 + 1] = u[k]; p.view[k * 4 + 2] = f[k]; }
+        p.view[14] = -1000;
+        p.proj[0] = 1.0f; p.proj[5] = (float)w / h;
+        p.fog = {1, shot[i].fog, 1000, 5000};
+        p.sky = SkyAt(shot[i].hour, shot[i].rain, 1);
+        g2r::RenderFrame(p);
+        const std::vector<uint32_t> px = ReadImage(t, w, h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                uint8_t* o = &out[((size_t)(rows * h - 1 - (i / cols * h + y)) * w * cols + i % cols * w + x) * 3];
+                const uint32_t c = px[(size_t)y * w + x];   // R in the low byte
+                o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c;
+            }
+    }
+    BITMAPFILEHEADER fh = {0x4D42, (DWORD)(54 + out.size()), 0, 0, 54};
+    BITMAPINFOHEADER ih = {40, w * cols, h * rows, 1, 24};
+    FILE* fp = fopen(file, "wb");
+    if (!fp) return 1;
+    fwrite(&fh, 14, 1, fp); fwrite(&ih, 40, 1, fp); fwrite(out.data(), 1, out.size(), fp);
+    fclose(fp);
+    return 0;
+}
+
+int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
+    if (argc == 3 && strcmp(argv[1], "sky") == 0) return SkySheet(argv[2]);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
     RUN(test_tonemap_off_is_identity_clamped);
     RUN(test_triangle_world_renders);
     RUN(test_gpu_frame_time_and_memory_measured);
     RUN(test_tonemap_applied_by_post);
+    RUN(test_sky_fills_pixels_without_geometry);
+    RUN(test_sky_colours_follow_the_day);
+    RUN(test_sun_and_moon_where_the_state_says);
+    RUN(test_clouds_cover_the_sky_with_the_weather);
     RUN(test_vertex_colour_modulates);
+
     RUN(test_fog_linear);
     RUN(test_generation_reopen);
     RUN(test_torn_world_is_not_loaded);
@@ -1171,6 +1412,9 @@ int main() {
     RUN(test_clutter_drawn_on_the_ground);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
+    RUN(test_rain_falls_outside_and_not_under_a_roof);
+    RUN(test_far_rooms_in_rain_are_not_black);
+    RUN(test_snow_falls_in_flakes_not_streaks);
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

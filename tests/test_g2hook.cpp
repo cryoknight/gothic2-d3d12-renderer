@@ -1,4 +1,5 @@
 #include "../src/autotest.h"
+#include "../src/sky_state.h"
 // Unit tests for g2hook. Build: build_test.bat; run: build\test_g2hook.exe (exit code = failures).
 #define WIN32_LEAN_AND_MEAN
 #include <algorithm>
@@ -1699,6 +1700,64 @@ static void test_level_mesh_trees_extracted() {
     for (uint32_t i = 0; i < h.vtxCount; ++i) CHECK(Verts(blob, h)[i].tree == 0);
 }
 
+// ---- Phase 1G: the sky controller
+struct FakeSky {
+    alignas(4) uint8_t b[0x700] = {};
+    float& f(size_t off) { return *(float*)(b + off); }
+    FakeSky(float time) {   // the values of a real controller (2026-12-22)
+        f(0x80) = time; f(0x69C) = 0.25f; *(int*)(b + 0x30) = 1;   // 1 rain, 0 snow
+        const float sun[7] = {200, -0.514f, 0, 0.857f, 1, 0, 0}, moon[7] = {400, -0.351f, 0, 0.936f, 1, 0, 0};
+        memcpy(b + 0x5F4 + 0x24, sun, sizeof(sun)); memcpy(b + 0x634 + 0x24, moon, sizeof(moon));
+    }
+};
+static void test_sky_state_from_controller() {
+    SkyState s;
+    FakeSky noon(0.0f), midnight(0.5f), rise(0.7f), set(0.3f), before(0.999f), after(0.001f);
+    CHECK(ReadSkyState(noon.b, &s) && s.on == 1 && s.time == 0 && s.rain == 0.25f && s.snow == 0);
+    CHECK(s.sunDir[1] > 0.8f && fabsf(s.sunDir[2]) < 0.01f && s.moonDir[1] < 0);
+    CHECK(fabsf(s.sunDir[0] * s.sunDir[0] + s.sunDir[1] * s.sunDir[1] + s.sunDir[2] * s.sunDir[2] - 1) < 1e-3f);
+    CHECK(ReadSkyState(midnight.b, &s) && s.sunDir[1] < -0.5f && s.moonDir[1] > 0.8f);
+    CHECK(ReadSkyState(rise.b, &s) && fabsf(s.sunDir[1]) < 0.01f && s.sunDir[2] > 0.8f);     // the engine's 4:48
+    CHECK(ReadSkyState(set.b, &s) && fabsf(s.sunDir[1]) < 0.01f && s.sunDir[2] < -0.8f);     // and 19:12, opposite
+    SkyState a, z;
+    CHECK(ReadSkyState(before.b, &a) && ReadSkyState(after.b, &z));
+    CHECK(fabsf(a.sunDir[2] - z.sunDir[2]) < 0.02f);                                          // no jump at noon
+}
+static void test_sky_state_tells_snow_from_rain() {
+    SkyState s;
+    FakeSky c(0.1f);
+    CHECK(ReadSkyState(c.b, &s) && s.snow == 0);
+    *(int*)(c.b + 0x30) = 0;
+    CHECK(ReadSkyState(c.b, &s) && s.snow == 1 && s.rain == 0.25f);
+}
+static void test_sky_clock_is_fine_grained() {   // rain falls 11 m/s: a clock in 16 ms steps shows as judder
+    const float start = SkyClock();
+    float last = start, step = 0;
+    int steps = 0;
+    for (LARGE_INTEGER f, a, b = (QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a), a); (b.QuadPart - a.QuadPart) * 20 < f.QuadPart; QueryPerformanceCounter(&b)) {
+        const float t = SkyClock();
+        if (t != last) { step = fmaxf(step, t - last); ++steps; last = t; }
+    }
+    CHECK(fabsf(last - start - 0.05f) < 0.005f && steps > 50);
+}
+static void test_sky_state_rejects_bad_controllers() {
+    SkyState s;
+    memset(&s, 0xFF, sizeof(s));
+    CHECK(!ReadSkyState(nullptr, &s) && s.on == 0);
+    CHECK(!ReadSkyState((const void*)(uintptr_t)16, &s) && s.on == 0);
+    FakeSky wild(7.0f), nan(0.2f), empty(0.2f), wet(0.2f), dive(0.2f);
+    nan.f(0x80) = sqrtf(-1.0f);
+    memset(empty.b + 0x5F4, 0, 0x80);          // an indoor controller, or one not built yet
+    wet.f(0x69C) = 40;
+    *(int*)(dive.b + 0x4C) = 1;                // the camera is under water
+    CHECK(!ReadSkyState(wild.b, &s) && s.on == 0);
+    CHECK(!ReadSkyState(nan.b, &s) && s.on == 0);
+    CHECK(!ReadSkyState(empty.b, &s) && s.on == 0);
+    CHECK(ReadSkyState(wet.b, &s) && s.rain == 1);
+    CHECK(!ReadSkyState(dive.b, &s) && s.on == 0);
+    CHECK(!SkyControllerIsOutdoor(wild.b) && !SkyControllerIsOutdoor(nullptr));
+}
+
 static void test_autotest_script_parsed() {
     AutoScript s;
     std::string e;
@@ -1710,8 +1769,8 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
     CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
-    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
-    CHECK(s.steps.size() == 3 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
+    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
+    CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
 }
 
 static void test_clutter_material_flag_from_names() {
@@ -3308,6 +3367,10 @@ int main() {
     RUN(test_tree_part_by_name);
     RUN(test_trees_grouped_from_level_mesh);
     RUN(test_level_mesh_trees_extracted);
+    RUN(test_sky_state_from_controller);
+    RUN(test_sky_state_tells_snow_from_rain);
+    RUN(test_sky_clock_is_fine_grained);
+    RUN(test_sky_state_rejects_bad_controllers);
     RUN(test_autotest_script_parsed);
     RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);

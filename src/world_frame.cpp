@@ -1,3 +1,4 @@
+#include "sky_state.h"
 #include "world_frame.h"
 #include "probe1e.h"
 #include "render_link.h"
@@ -59,16 +60,25 @@ float g_exposure = 1.0f;            // [Look] Exposure
 uint32_t g_alphaRef = 0;           // the engine's alpha-test reference for world foliage (FramePacket::alphaRef)
 bool g_inWorldBsp = false;          // between BspBegin(published) and its BspEnd
 bool g_bspIsWorld = true;          // the zCBspTree being rendered is the published world
-constexpr int kMissesBeforeBackoff = 3, kBackoffFrames = 300;
+// Backing off: the stream draws the world and nothing waits for g2render, but it is still sent frames - left idle, it
+// starts slowly again and would miss every time. It is used again once it answers in time.
+constexpr int kMissesBeforeBackoff = 3, kBackoffMin = 10, kBackoffMax = 300, kAnswersBeforeReturn = 3;
 int g_missesInRow = 0;             // deadline misses / late signals since the last composite
-int g_backoff = 0;                 // frames left in which the stream draws the world without asking g2render
+bool g_backingOff = false;
+int g_backoffAge = 0;              // frames since it began
+int g_backoffLength = kBackoffMin; // at least this many; doubles each time, short again after a good stretch
+int g_answers = 0;                 // packets in a row that were done by the next frame
+uint32_t g_goodFrames = 0;         // composited since the last back-off
 
 void NoteMiss() {
     if (++g_missesInRow < kMissesBeforeBackoff) return;
     g_missesInRow = 0;
-    g_backoff = kBackoffFrames;
-    Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for the next %d frames",
-        kMissesBeforeBackoff, kBackoffFrames);
+    if (g_goodFrames >= (uint32_t)kBackoffMax) g_backoffLength = kBackoffMin;
+    g_goodFrames = 0;
+    g_backingOff = true;
+    g_backoffAge = g_answers = 0;
+    Log("world: g2render missed %d frames in a row - backing off: the stream draws the world for at least %d frames",
+        kMissesBeforeBackoff, g_backoffLength);
 }
 bool g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 bool g_viewLogged = false;
@@ -92,25 +102,32 @@ bool EnsureTargets(ControlBlock* c) {
     return true;
 }
 
+bool ActiveCameraView(float v[16]) {
+    const void* cam = nullptr;
+    __try { cam = *(const void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return cam && WorldViewFromCamera(cam, v);
+}
+
 // Once per 600 frames: how far the camera vob's view is from the draw's WORLD*VIEW (diagnostic for Task 7).
 void CompareCameraView(const float* drawView) {
     if (g_viewLogged && g_frames % 600) return;
     g_viewLogged = true;
-    const void* cam = nullptr;
-    __try { cam = *(const void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     float v[16];
-    if (!cam || !WorldViewFromCamera(cam, v)) return;
+    if (!ActiveCameraView(v)) return;
     float worst = 0;
     for (int i = 0; i < 16; ++i) worst = fmaxf(worst, fabsf(v[i] - drawView[i]));
     Log("world: camera-vob view vs the draw's WORLD*VIEW: max difference %.4f", worst);
 }
 
+WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
+bool g_haveDraw = false;
+
 bool StartFrame(const WorldDrawInfo& d) {
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
-    if (g_backoff > 0) return false;
+    const bool answered = g_outstanding || g_pendingSignal;   // so far: a packet is under way
     if (g_outstanding) {
-        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) return false;   // still busy with an old packet
+        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) { g_answers = 0; return false; }   // still busy with an old packet
         g_outstanding = false;
         g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
         g_pendingSince = NowMs();
@@ -118,6 +135,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     }
     if (g_pendingSignal) {
         if (!rd::WaitWorldFence(g_pendingSignal, 0)) {
+            g_answers = 0;
             const double waited = NowMs() - g_pendingSince;
             if (waited > 2000 && !g_pendingLogged) {
                 g_pendingLogged = true;
@@ -126,9 +144,17 @@ bool StartFrame(const WorldDrawInfo& d) {
             }
             return false;
         }
-        if (g_lateSignals <= 5)
+        if (g_lateSignals <= 5 && !g_backingOff)
             Log("world: late fence signal %llu arrived after about %.1f ms", (unsigned long long)g_pendingSignal, NowMs() - g_pendingSince);
         g_pendingSignal = 0;
+    }
+    if (g_backingOff) {
+        if (answered) ++g_answers;
+        if (g_answers >= kAnswersBeforeReturn && g_backoffAge >= g_backoffLength) {
+            g_backingOff = false;
+            g_backoffLength = g_backoffLength * 2 < kBackoffMax ? g_backoffLength * 2 : kBackoffMax;
+            Log("world: g2render answers in time again after %d frames", g_backoffAge);
+        }
     }
     if (!EnsureTargets(c)) return false;
     if (!g_released) g_released = rd::ReleaseWorldTargets();
@@ -152,6 +178,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->alphaRef = g_alphaRef;
     p->look = g_look;
     p->exposure = g_exposure;
+    SkyStateForFrame(&p->sky);
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
@@ -178,6 +205,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_outSeq = seq;
     g_outSignal = g_released + 1;
     g_released = 0;
+    if (g_backingOff) return false;
     if (!g_ops->waitAck((DWORD)g_deadline)) {
         ++g_misses;
         NoteMiss();
@@ -186,7 +214,13 @@ bool StartFrame(const WorldDrawInfo& d) {
     }
     g_outstanding = false;
     const double acked = NowMs() - t0;
-    if (!rd::WaitWorldFence(g_outSignal, acked < g_deadline ? (DWORD)(g_deadline - acked) + 1 : 1)) {
+    const uint64_t release = g_outSignal - 1;   // the game's own queue has to reach this first
+    const bool reached = rd::WaitWorldFence(release, acked < g_deadline ? (DWORD)(g_deadline - acked) + 1 : 1);
+    const double ownQueue = NowMs() - t0;
+    if (!rd::WaitWorldFence(g_outSignal, ownQueue < g_deadline ? (DWORD)(g_deadline - ownQueue) + 1 : 1)) {
+        if (g_lateSignals < 40)
+            Log("world: late frame: asked after %.1f ms, the game's own queue %s after %.1f ms, given up after %.1f ms", acked,
+                reached ? "done" : "still busy", ownQueue, NowMs() - t0);
         g_pendingSignal = g_outSignal;
         g_pendingSince = NowMs();
         g_pendingLogged = false;
@@ -208,6 +242,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (!rd::CompositeWorld()) return false;
     PreviewFrameCover();
     ++g_composites;
+    ++g_goodFrames;
     g_missesInRow = 0;
     memcpy(g_frameView, d.worldView, sizeof(g_frameView));
     CompareCameraView(d.worldView);
@@ -224,7 +259,10 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_released = 0;
     g_tw = g_th = 0;
     g_missesInRow = 0;
-    g_backoff = 0;
+    g_backingOff = false;
+    g_backoffLength = kBackoffMin;
+    g_goodFrames = 0;
+    g_haveDraw = false;
 }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
@@ -278,7 +316,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
     VobFrameUncover();   // until this frame's packet commits its instances
     ModelFrameUncover();
     PreviewFrameUncover();
-    if (g_backoff > 0) --g_backoff;
+    if (g_backingOff) ++g_backoffAge;
     g_frame = g_forceStream ? Frame::Stream : Frame::Idle;
     g_forceStream = false;
     if (++g_frames % 3600 == 0 || g_frames == 300) {
@@ -306,6 +344,15 @@ void WorldFrameBspBegin(bool publishedWorld) {
 void WorldFrameBspEnd() {
     g_inWorldBsp = false;
     if (!g_bspIsWorld) { g_lastComposited = false; g_bspIsWorld = true; return; }
+    if (g_frame == Frame::Idle && g_haveDraw && WorldFrameEnabled()) {   // no level polygon in view (looking at the sky): still our frame
+        WorldDrawInfo d = g_lastDraw;
+        float v[16];
+        if (ActiveCameraView(v)) memcpy(d.worldView, v, sizeof(v));
+        VobFrameSetView(d.worldView);
+        ModelFrameSetView(d.worldView);
+        if (StartFrame(d)) g_frame = Frame::Composited;
+        else { VobFrameUncover(); ModelFrameUncover(); }
+    }
     g_lastComposited = g_frame == Frame::Composited;
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
@@ -331,6 +378,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     ModelFrameSetView(d.worldView);
     if (g_frame == Frame::Composited) return true;
     if (g_frame == Frame::Stream) return false;
+    g_lastDraw = d;
+    g_haveDraw = true;
     g_frame = StartFrame(d) ? Frame::Composited : Frame::Stream;
     if (g_frame == Frame::Stream) { VobFrameUncover(); ModelFrameUncover(); }   // g2render's are not on screen
     return g_frame == Frame::Composited;

@@ -1,0 +1,9 @@
+// Reads the game's sky controller (zCSkyControler_Outdoor) into the frame packet's SkyState (Phase 1G).
+#pragma once
+#include "ipc/g2ipc.h"
+
+bool SkyControllerIsOutdoor(const void* controller);           // by its class name: caves have another kind
+bool ReadSkyState(const void* controller, SkyState* out);      // false and all zero when unreadable or implausible
+void SkyStateEnable(bool on, float clouds);                    // [Sky] Source=engine, Clouds
+float SkyClock();                                              // seconds, for what moves: clouds, rain
+void SkyStateForFrame(SkyState* out);                          // the active controller's; on = 0 when there is no sky to draw

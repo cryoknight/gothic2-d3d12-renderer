@@ -16,6 +16,7 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "render_link.h"
+#include "sky_state.h"
 #include "vob_probe.h"
 #include "probe1e.h"
 #include "water_probe.h"
@@ -110,6 +111,13 @@ static void InitOnce() {
     WorldClutterMaterials(clutter ? clutterMats : "");
     WorldFrameSetClutter(clutter ? (float)atof(clutterDensity) : 0.0f, (float)atof(clutterRadius));
     Log("clutter: %s", clutter ? "g2render scatters grass" : "off");
+    char skySource[16];
+    IniStr("Sky", "Source", "engine", skySource, sizeof(skySource));
+    const bool sky = engineWorld && _stricmp(skySource, "engine") == 0;
+    char cloudAmount[16];
+    IniStr("Sky", "Clouds", "1.0", cloudAmount, sizeof(cloudAmount));
+    SkyStateEnable(sky, (float)atof(cloudAmount));   // Phase 1G
+    Log("sky: %s", sky ? "g2render draws it" : "the game draws it");
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;
