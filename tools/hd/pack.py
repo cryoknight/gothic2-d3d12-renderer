@@ -1,6 +1,6 @@
 """Makes the high-detail pack in the game's system folder from the player's own game files. See build.bat.
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
-import argparse, concurrent.futures, glob, hashlib, os, struct, sys, zlib
+import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
 import fir, mrm
 
@@ -144,6 +144,17 @@ def selftest():
             if not same: bad.append(name + ': does not come back as written')
             if trees != (9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
+    with tempfile.TemporaryDirectory() as d:
+        for n in FIRS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
+        for n in TEX: write(os.path.join(d, 'textures', n + '.g2t'), packed(TEXTURE, b'x' * 99))
+        with open(os.path.join(d, 'made-from.txt'), 'w') as f: f.write(stamp(d))
+        now = [up_to_date(d)]
+        with open(os.path.join(d, 'textures', TEX[0] + '.g2t'), 'r+b') as f: f.seek(40); f.write(b'y')
+        now.append(up_to_date(d))
+        write(os.path.join(d, 'textures', TEX[0] + '.g2t'), packed(TEXTURE, b'x' * 99))
+        os.remove(os.path.join(d, 'meshes', FIRS[3] + '.g2hd'))
+        now.append(up_to_date(d))
+        if now != [True, False, False]: bad.append('a damaged or missing file is not noticed: %s' % now)
     a = np.zeros((8, 16, 4))
     a[2:5, 3:9] = [10, 200, 30, 255]
     l = levels(a.copy(), True)
@@ -159,6 +170,16 @@ def stamp(out):
     for n in FIRS: h.update(mrm.read(n + '.MRM'))
     return h.hexdigest()
 
+def up_to_date(out):
+    try:
+        with open(os.path.join(out, 'made-from.txt')) as f:
+            if f.read() != stamp(out): return False
+        for p in [('meshes', n + '.g2hd') for n in FIRS] + [('textures', n + '.g2t') for n in TEX]:
+            with open(os.path.join(out, *p), 'rb') as f: b = f.read()
+            if len(b) < 16 or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
+        return True
+    except OSError: return False
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument('--selftest', action='store_true')
@@ -169,9 +190,7 @@ def main():
     if a.selftest: return selftest()
     mark = os.path.join(a.out, 'made-from.txt')
     if a.check:                                             # 0: nothing to do
-        try:
-            with open(mark) as f: return f.read() != stamp(a.out)
-        except OSError: return 1
+        return not up_to_date(a.out)
     if os.path.exists(mark): os.remove(mark)
     for n in TEX:
         t = png(os.path.join(a.textures, n + '.png'))

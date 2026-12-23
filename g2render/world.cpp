@@ -941,6 +941,7 @@ uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 // The triangles of a new level's trees. The graphics card is idle, g_groups and g_mats are the new ones.
 void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, uint32_t idxCount) {
     FirsStop();
+    if (!HdFiles() && g_hd.empty()) return;                  // no pack
     if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES; })) return;
     for (const WorldGroup& g : g_groups) {
         const uint32_t part = g_mats[g.matIndex].treePart;
@@ -956,7 +957,7 @@ void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, 
                 t.tree = w.tree;
                 for (int s = 0; s < 3; ++s) c[s] += w.color >> (8 * s) & 255;
             }
-            if (!ok || (part == WORLD_BARK && !t.tree)) continue;   // stumps, logs
+            if (!ok || !t.tree) continue;   // stumps, logs; everything when the game sways its trees itself
             t.first = i; t.part = part;
             t.color = 0xFF000000u | c[2] / 3 << 16 | c[1] / 3 << 8 | c[0] / 3;
             g_firs.tris.push_back(t);
@@ -2088,10 +2089,10 @@ GpuStats GpuFrameStats(bool reset) {
 double LastGpuFrameMs() { return g_lastGpuMs; }
 
 void ShutdownWorld() {
-    FirsStop();
     HdClose();
-    g_hd.clear(); g_hdNext = {};
     if (Device()) WaitIdle();
+    FirsStop();
+    g_hd.clear(); g_hdNext = {};
     g_tsHeap.Reset(); g_tsRead.Reset();
     for (bool& b : g_tsPending) b = false;
     g_tex.clear();
@@ -2287,7 +2288,9 @@ void HdFrame(bool on) {
         WaitIdle();
         return;
     }
-    if (!g_hd.count(g_hdNext.m.name)) HdUpload(g_hdNext.m);
+    HdModel& m = g_hdNext.m;
+    if (!std::all_of(m.tex.begin(), m.tex.end(), [](const std::string& t) { return HasTexture(HdTexId(t.c_str())); })) RLog("high detail: %s stays as the game has it: a texture is missing", m.name.c_str());
+    else if (!g_hd.count(m.name)) HdUpload(m);
     g_hdNext.has = false;
 }
 

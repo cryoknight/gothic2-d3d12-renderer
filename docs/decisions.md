@@ -170,3 +170,21 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 ### Known flaws, not fixed
 
 - Final: minor (deferred): Enable=0 still allocates ray targets; character shadows switch at 50 m, fading objects at 0.5; light grid list may overflow; small steps from LampsOn threshold; replaced structures kept until the next level, unlimited log lines when memory runs out; no test for switching Enable/quality while running
+
+## High-Detail Models: the firs (Phase 4B)
+
+### Rulings
+
+- Pack textures get numbers ending in binary 10 - addresses of the game's own textures never do - no cost
+- Shadow rays start 10-12 cm outside detailed surfaces and meet the original simple tree - cost: small light specks on trunks
+- Triangles per version at most 32,000 / 8,000 / 4,000 / 900 for one tree, 60,000 / 26,000 / 9,000 / 3,600 for a grove of nine; the plan had less for the far ones, which looked thin - cost: more triangles far away, no measurable time
+- The farthest version uses large twigs instead of picture cards - cost: none seen
+- A version may be 12 / 12 / 15 / 25 % narrower than the original - cost: slightly slimmer far crowns
+- A fir that matches no model exactly gets one of the same height and reach (user, 2026-12-23) - cost: its branches differ from the original's
+- With `[Vegetation] Source=stream` the level's own firs stay as they are; only firs that are separate objects are detailed - cost: old and new firs side by side with that setting
+- g2render ends at once when the game is gone, without giving anything back - Windows does that - cost: none
+
+### Known flaws, not fixed
+
+- Minor (deferred): with the switch off, the tree triangles stay in memory for the level (about 15 MB in Khorinis) once a pack is there; the tests leave small `g2hd_test_*` folders in %TEMP%; an unmatched fir among broad-leaved trees keeps its old trunk beside the new one; Steam or Store installs of Blender are not found
+- Not looked at in the game: the Valley of Mines

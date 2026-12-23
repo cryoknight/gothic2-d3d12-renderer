@@ -163,10 +163,10 @@ static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t 
     }
     return Packed(g2r::kHdMeshMagic, p);
 }
-static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra) {
+static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra, uint32_t fmt = G2TEX_BGRA8) {
     std::vector<uint8_t> p;
     TexRecord r = {};
-    r.w = r.h = r.levels = 1; r.fmt = G2TEX_BGRA8; r.bytes = 4;
+    r.w = r.h = r.levels = 1; r.fmt = fmt; r.bytes = 4;
     strcpy_s(r.name, name);
     Add(p, r); Add(p, bgra);
     return Packed(g2r::kHdTexMagic, p);
@@ -1254,9 +1254,9 @@ struct FirScene {
         ((WorldTree*)(b.data() + h.treeOffset))[1] = {-500, 500, 80, 0.7f};
         return b;
     }
-    void Load(uint32_t s) {
+    void Load(uint32_t s, bool tree = true) {
         seq = s;
-        auto w = Level(seq, MadeFir("MADE_FIR", 1000, 500, 1), true);
+        auto w = Level(seq, MadeFir("MADE_FIR", 1000, 500, 1), tree);
         CHECK(g2r::LoadWorld(w.data(), w.size()));
         PutTexture(0x6204, 0xFF00FF00);
     }
@@ -1335,6 +1335,14 @@ static void test_level_fir_toggled() {
     CHECK(bad == 0 && mixed > 20);
     CHECK(s.Settle(false) && s.Settle(true) && g2r::TextureSlotsInUse() == slots);
 }
+static void test_level_without_tree_numbers_keeps_its_firs() {   // [Vegetation] Source=stream: all needles say tree 0
+    FirScene s(6240);
+    s.Load(6241, false);
+    int red = 0, green = 1 << 20;
+    for (int i = 0; i < 120; ++i, Sleep(5)) { const auto r = s.Draw(true, 0.05); red = (std::max)(red, r.red); green = (std::min)(green, r.green); }
+    printf("  red %d, green %d\n", red, green);
+    CHECK(red == 0 && green > 60);
+}
 static void test_level_change_while_matching() {
     FirScene s(6204);
     for (uint32_t k = 0; k < 12; ++k) { s.Load(6205 + k); for (uint32_t i = 0; i < k; ++i) s.Draw(true); }
@@ -1383,6 +1391,21 @@ static void test_hd_of_another_mesh_not_used() {   // the pack was made from ano
     HdScene s("QUAD_C", {HdQuad(1e9f, 50)}, 5, 6);
     for (int i = 0; i < 40; ++i, Sleep(5)) s.Draw(true);
     CHECK(Ch(s.Draw(true, 1), 1) == 255);
+}
+static void test_hd_unusable_texture_keeps_original() {   // a file with another texture in it, one the card refuses
+    for (int k = 0; k < 2; ++k) {
+        HdScene s(k ? "QUAD_G" : "QUAD_F", {HdQuad(1e9f, 50)});
+        g2r::HdClose();
+        const std::wstring d = HdFolder(), n = k ? L"QUAD_G" : L"QUAD_F";
+        const std::string t = k ? "QUAD_G_RED" : "QUAD_F_RED";
+        Put(d + L"\\meshes\\" + n + L".g2hd", HdFile(k ? "QUAD_G" : "QUAD_F", 4, 6, {HdQuad(1e9f, 50)}, t.c_str()));
+        Put(d + L"\\textures\\" + n + L"_RED.g2t", HdTexFile(k ? t.c_str() : "SOMETHING_ELSE", 0xFFFF0000, k ? 77 : G2TEX_BGRA8));
+        g2r::HdOpen(d.c_str());
+        for (int i = 0; i < 40; ++i, Sleep(5)) s.Draw(true);
+        const uint32_t c = s.Draw(true, 1);
+        printf("  %08X\n", c);
+        CHECK(Ch(c, 1) == 255 && Ch(c, 0) < 50);
+    }
 }
 static void test_hd_fading_object_stays_detailed() {
     HdScene s("QUAD_D", {HdQuad(1e9f, 50)});
@@ -3267,11 +3290,13 @@ int main(int argc, char** argv) {
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_of_another_mesh_not_used);
+    RUN(test_hd_unusable_texture_keeps_original);
     RUN(test_hd_fading_object_stays_detailed);
     RUN(test_hd_rays_meet_original);
     RUN(test_level_fir_replaced);
     RUN(test_level_fir_sways_as_before);
     RUN(test_level_fir_toggled);
+    RUN(test_level_without_tree_numbers_keeps_its_firs);
     RUN(test_level_change_while_matching);
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);

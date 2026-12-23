@@ -179,5 +179,5 @@ int wmain(int argc, wchar_t** argv) {
         c->rendererFrameDone = seq;
         SetEvent(ack);
     }
-    return 0;
+    _exit(0);                                // at once: the loader and other threads still run, and there is nothing to save
 }

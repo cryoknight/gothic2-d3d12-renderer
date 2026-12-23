@@ -86,7 +86,7 @@ void Work() {
             for (const std::string& t : d.m.tex) {
                 if (g_texOut.count(t)) continue;
                 HdTexture x;
-                if (!HdReadTexture((g_folder + L"\\textures\\" + Wide(t) + L".g2t").c_str(), &x, &why)) { why = "its texture " + t + ": " + why; break; }
+                if (!HdReadTexture((g_folder + L"\\textures\\" + Wide(t) + L".g2t").c_str(), &x, &why) || (t != x.r.name && !(why = "it holds " + std::string(x.r.name)).empty())) { why = "its texture " + t + ": " + why; break; }
                 d.tex.push_back(std::move(x));
             }
         }
