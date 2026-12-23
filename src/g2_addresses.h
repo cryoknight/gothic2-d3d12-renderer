@@ -26,7 +26,7 @@ constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly 
 constexpr uintptr_t CGameManager_Menu = 0x004292D0;           // void CGameManager::Menu(int) (thiscall): the main or in-game menu
 constexpr uint8_t CGameManager_Menu_prologue[7] = {0x6A, 0xFF, 0x68, 0x35, 0x9A, 0x7E, 0x00};
 constexpr uintptr_t CGameManager_Read_Savegame = 0x0042A040;  // void CGameManager::Read_Savegame(int slot) (thiscall)
-constexpr uintptr_t zCResourceManager_CacheIn = 0x005DD040;   // int CacheIn(zCResource*, float priority) (thiscall); priority >= 0 queues it for the loader thread
+constexpr uintptr_t zCResourceManager_CacheIn = 0x005DD040;   // int CacheIn(zCResource*, float priority) (thiscall); priority >= 0 queues it for the loader thread, < 0 loads it at once
 constexpr uint8_t zCResourceManager_CacheIn_head[13] = {0x64, 0xA1, 0, 0, 0, 0, 0x6A, 0xFF, 0x68, 0x08, 0x7E, 0x80, 0x00};
 constexpr uintptr_t Var_ResourceManager = 0x0099AB30;         // zCResourceManager*
 constexpr uintptr_t oCGame_SetTime = 0x006C4DE0;              // void oCGame::SetTime(int day, int hour, int minute) (thiscall)

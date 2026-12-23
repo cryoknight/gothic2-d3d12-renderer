@@ -8,6 +8,7 @@
 #include "input_hook.h"
 #include "input_trace.h"
 #include "draw_origin.h"
+#include "texture_feed.h"
 #include "common.h"
 #include "hook.h"
 #include "g2_addresses.h"
@@ -68,6 +69,7 @@ void* ActiveCamera() {
     __try { return *(void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 void __fastcall D_BspRender(void* self, void*) {
+    TextureFeedLoadWanted();   // here, where the engine loads its own textures
     // the draw phase holds our camera in the vob too: effects (smoke) read it while drawn; the engine's camera logic
     // runs after this call, from its own matrix
     CameraActivateBegin(ActiveCamera());

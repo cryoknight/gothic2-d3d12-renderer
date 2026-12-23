@@ -651,6 +651,7 @@ HRESULT DDraw::CreateClipper(DWORD, LPDIRECTDRAWCLIPPER* c, IUnknown*) {
 }
 
 HRESULT DDraw::CreateSurface(LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE7* out, IUnknown*) {
+    LogDistinct("ddraw: CreateSurface on thread %lu", GetCurrentThreadId());
     if (!d || !out) return DDERR_INVALIDPARAMS;
     Surface* s = nullptr;
     HRESULT hr = CreateSurfaceImpl(d, &s);

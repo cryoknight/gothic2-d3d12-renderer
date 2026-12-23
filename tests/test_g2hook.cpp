@@ -1998,12 +1998,16 @@ static void test_texture_feed_asks_for_unloaded_textures() {   // rooms seen thr
     for (int i = 0; i < 60; ++i) TextureFeedFlushTo(region.data());
     CHECK(g_loadAsked.empty());                       // the game gets a second to load them by itself
     TextureFeedFlushTo(region.data());
-    CHECK(g_loadAsked.size() == 2);                   // at most two a frame
-    TextureFeedFlushTo(region.data());
+    CHECK(g_loadAsked.empty());                       // never while flushing (inside Flip): the engine would hang
+    TextureFeedLoadWanted();
+    TextureFeedLoadWanted();
+    CHECK(g_loadAsked.size() == 1);                   // one a frame
+    auto frames = [&](int n) { for (int i = 0; i < n; ++i) { TextureFeedFlushTo(region.data()); TextureFeedLoadWanted(); } };
+    frames(2);
     CHECK(g_loadAsked.size() == 3);                   // each once
-    for (int i = 0; i < 300; ++i) TextureFeedFlushTo(region.data());
+    frames(300);
     CHECK(g_loadAsked.size() == 3);
-    for (int i = 0; i < 400; ++i) TextureFeedFlushTo(region.data());
+    frames(400);
     CHECK(g_loadAsked.size() == 6);                   // still not there: asked again later
     TextureFeedSetLoader(nullptr);
     TextureFeedReset();

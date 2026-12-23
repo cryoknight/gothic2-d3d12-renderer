@@ -6,6 +6,7 @@
 
 static int AppendModuleFrames(char* line, int n, int cap, const uintptr_t* sp, int words, HMODULE m, const char* name);
 
+#include <tlhelp32.h>
 namespace {
 volatile LONG g_logged = 0;
 const LONG kMaxLogged = 8;
@@ -77,16 +78,18 @@ const char* ModName(const void* at, uintptr_t* off) {
 }
 
 bool InFront() {
+    static const bool autotest = GetEnvironmentVariableA("G2_AUTOTEST", nullptr, 0) != 0;   // unattended: never in front
+    if (autotest) return true;
     DWORD pid = 0;
     HWND f = GetForegroundWindow();
     return f && GetWindowThreadProcessId(f, &pid) && pid == GetCurrentProcessId();
 }
 
-void ReportHang(DWORD tid, unsigned since) {
+void ReportThread(DWORD tid, unsigned since, const char* who) {
     HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
-    if (!t) { Log("hang: no frame for %u ms (main thread not readable)", since); return; }
+    if (!t) { Log("hang: no frame for %u ms (%s not readable)", since, who); return; }
     char line[1024];
-    int n = sprintf_s(line, "hang: no frame for %u ms; main thread", since);
+    int n = sprintf_s(line, "hang: no frame for %u ms; %s", since, who);
     // While the thread is suspended it may hold the loader lock, the heap lock or our log lock: take only its
     // context and a bounded copy of its stack (never a fault, never a lock), resume it, then resolve and log.
     static uintptr_t stack[4096];
@@ -131,6 +134,24 @@ void ReportHang(DWORD tid, unsigned since) {
         n = AppendModuleFrames(line, n, sizeof(line), stack, (int)words, GetModuleHandleA("ddraw.dll"), "ddraw.dll");
     }
     Log("%s", line);
+}
+
+void ReportHang(DWORD tid, unsigned since) {
+    ReportThread(tid, since, "main thread");
+    // the thread it waits for may be another one of the game's (its texture loader)
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te = {sizeof(te)};
+        int n = 0;
+        for (BOOL ok = Thread32First(snap, &te); ok && n < 40; ok = Thread32Next(snap, &te)) {
+            if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == tid || te.th32ThreadID == GetCurrentThreadId()) continue;
+            char who[32];
+            sprintf_s(who, "thread %lu", te.th32ThreadID);
+            ReportThread(te.th32ThreadID, since, who);
+            ++n;
+        }
+        CloseHandle(snap);
+    }
     // a modal dialog (an error message box) on the game's thread would explain a frozen game with music playing
     EnumThreadWindows(tid, [](HWND w, LPARAM) -> BOOL {
         if (!IsWindowVisible(w)) return TRUE;
