@@ -1371,7 +1371,7 @@ static void test_big_texture_near_one_first() {
     g2r::HdTexLimit(one * 3 / 2);
     const int nearG = run(8000, 60, 300);
     CHECK((nearG & 2) == 2);
-    g2r::HdTexStats(&there, &one, &busy);
+    for (int i = 0; i < 40 && (g2r::HdTexStats(&there, &one, &busy), there != 1); ++i) run(8000, 60, 50);   // the other one goes when the card is done with it
     CHECK(there == 1);
     run(60, 8000, 300);
     CHECK((run(60, 60, 1) & 3) == 1);

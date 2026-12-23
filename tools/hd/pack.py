@@ -32,7 +32,7 @@ def mesh_file(mesh, versions, trees, tex=TEX):
     p = name64(mesh.name) + struct.pack('<8I', mesh.vertices, mesh.indices, trees, kind, sum(len(a) for t, a in parts if 'BARK' not in t), len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
     for until, v, i, subs in versions:
         p += struct.pack('<f3I', until, len(v), len(i), len(subs)) + v.tobytes() + i.tobytes()
-        p += b''.join(struct.pack('<4I2f', t + 1, 1 if 'TWIG' in tex[t] else 0, first, n, 1, 0) for t, first, n in subs)
+        p += b''.join(struct.pack('<4I2f', part % 2 + 1, part > 0, first, n, 1, 0) for part, first, n in subs)   # 1: with holes, fades near the camera
     return packed(MESH, p)
 
 def read_mesh_file(b):
@@ -149,7 +149,7 @@ def outline(name, m, versions):
                 lo, hi = leafy.shown(m)[:, c].min(), leafy.shown(m)[:, c].max()
                 d = max(hi - np.percentile(v[:, c], 99.9), np.percentile(v[:, c], 99.9) - hi) if c == 1 else max(lo - v[:, c].min(), v[:, c].max() - hi)
                 if abs(d) > .08 * (hi - lo): bad.append('%s version %d: %s off by %d cm' % (name, k, what, d))
-            low = v[i[s[1][1]:], 1].min()
+            low = v[i[s[-1][1]:], 1].min()
             if low < lowest - 40: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, lowest - low))
             if len(i) // 3 > leafy.VERSIONS[k][1]: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))
         return bad
@@ -159,8 +159,8 @@ def outline(name, m, versions):
         w = (np.ptp(v[:, 0]) + np.ptp(v[:, 2])) / (np.ptp(p[:, 0]) + np.ptp(p[:, 2])) - 1
         if abs(h) > .06 or not -(.12, .12, .15, .25)[k] < w < .12: bad.append('%s version %d: height %+.0f %%, width %+.0f %%' % (name, k, h * 100, w * 100))
         low = np.concatenate([a[..., 1].ravel() for t, a in m.parts if 'NEEDLE_03' in t]).min()
-        if v[i[len(i) - versions[k][3][1][2]:], 1].min() < low - 20: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, low - v[i[len(i) - versions[k][3][1][2]:], 1].min()))
-        y = v[np.unique(i[len(i) - versions[k][3][1][2]:]), 1] - low
+        if v[i[len(i) - versions[k][3][-1][2]:], 1].min() < low - 20: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, low - v[i[len(i) - versions[k][3][-1][2]:], 1].min()))
+        y = v[np.unique(i[len(i) - versions[k][3][-1][2]:]), 1] - low
         flat = np.histogram(y[y < 80], np.arange(-40, 81, 8))[0]     # a crown cut off at one height
         if k < 3 and not grove and flat.max() > .3 * flat.sum(): bad.append('%s version %d: flat underside, %d %% of the lowest corners at one height' % (name, k, 100 * flat.max() / flat.sum()))
         if len(i) // 3 > fir.VERSIONS[k][2 if grove else 1]: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))

@@ -153,7 +153,7 @@ def build(mesh, tips, twig, branch):
             r = np.r_[r[:-1], r[-1] * .4]
             if r[0] < thin: continue
             keep = np.arange(len(l)) if v < 2 else np.unique(np.linspace(0, len(l) - 1, max(2, len(l) // 3)).astype(int))
-            fir.tube(o, l[keep], r[keep], sides, 220, max(1, round(r[0] / 12)))
+            fir.tube(o, l[keep], r[keep], sides, 220, max(1, round(r[0] / 12)), part=2 if r[0] < 9 else 0)
         each = {3: 8, 2: 4, 1: 2}[steps]
         count = (most - o.triangles()) // each
         full = (VERSIONS[0][1] * .85) / 8
@@ -170,11 +170,5 @@ def build(mesh, tips, twig, branch):
             fir.spray(o, Crown(c), b - dirn * L * .5, dirn, side, L, r2.uniform(.1, .35), r2.integers(4), r2.random() < .5, steps)
             low = o.p[1][-1][:, 1].min() - cloud[:, 1].min()
             if low < 0: o.p[1][-1][:, 1] += r2.uniform(0, 90) - low      # people walk below; no two at one height
-        vs, ix, subs, base, first = [], [], [], 0, 0
-        for m in (0, 1):
-            P, I = np.concatenate(o.p[m]), np.concatenate(o.i[m]).ravel()
-            vs.append(np.c_[P, unit(np.concatenate(o.n[m])), np.concatenate(o.u[m])])
-            ix.append(I + base); subs.append((m, first, len(I)))
-            base += len(P); first += len(I)
-        out.append((until, np.concatenate(vs).astype('<f4'), np.concatenate(ix).astype('<u4'), subs))
+        out.append((until, *o.joined()))
     return out, 1

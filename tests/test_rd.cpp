@@ -781,7 +781,10 @@ static void test_world_frame_composites_and_drops() {
     WorldFrameInstall(&kFakeOps, kPatient);
     Clear(0xFF000000);
     WorldFrameBspBegin();
-    CHECK(WorldFrameOnDraw(WorldDraw()));                 // first world draw: packet, ack, composite; dropped
+    const ULONGLONG t0 = GetTickCount64();
+    const bool first = WorldFrameOnDraw(WorldDraw());     // first world draw: packet, ack, composite; dropped
+    if (!first) printf("  refused after %llu ms: %d packets, %d waits, signal %llu, fence at %llu\n", GetTickCount64() - t0, g_sent, g_waits, (unsigned long long)g_fp[1].fenceSignal, (unsigned long long)rd::WorldFenceCompleted());
+    CHECK(first);
     CHECK(g_sent == 1);
     CHECK(g_fc.gen != 0 && g_fc.rtW == W && g_fc.rtH == H && g_fc.adapterLuidLo == (uint32_t)rd::AdapterLuid());
     const FramePacket& p = g_fp[1];
