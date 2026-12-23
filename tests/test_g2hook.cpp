@@ -1841,6 +1841,8 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
     CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
     CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
+    CHECK(ParseAutoScript("slot 1\nmode 0\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Mode && s.steps[0].a[0] == 0);
+    CHECK(!ParseAutoScript("slot 1\nmode 3\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
