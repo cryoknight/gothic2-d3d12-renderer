@@ -87,7 +87,7 @@ uint32_t PreviewFrameCommit(PreviewInstance* slot, uint32_t cap) {
     for (auto& kv : g_entries) {
         const Entry& e = kv.second;
         if (e.lastFrame + 1 != g_frame || n == cap) continue;   // not in the last finished frame
-        if (!MeshFeedRequest(std::get<1>(kv.first))) continue;          // not in g2render yet: the stream keeps drawing it
+        if (!MeshFeedRequest(std::get<1>(kv.first)) || !MeshFeedTexturesSent(std::get<1>(kv.first))) continue;          // not in g2render yet: the stream keeps drawing it
         slot[n++] = e.inst;
         g_committed[kv.first] = e.cell;
     }

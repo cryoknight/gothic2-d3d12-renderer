@@ -1710,6 +1710,8 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
     CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
+    CHECK(s.steps.size() == 3 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
 }
 
 static void test_clutter_material_flag_from_names() {
@@ -1854,6 +1856,22 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+// Review 1E: textures of the level left behind must not be asked for again, even when the new level is not published.
+static void test_failed_extraction_forgets_old_textures() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(TextureFeedTrackedCount() == 1);
+    CHECK(!WorldPublish(w2.Tree(), blob.data(), 64, &c, 1));
+    CHECK(TextureFeedTrackedCount() == 0);
+    WorldForget();
 }
 
 static void test_water_textures_tracked_at_publish() {
@@ -2009,6 +2027,25 @@ static void test_texture_feed_asks_for_unloaded_textures() {   // rooms seen thr
     CHECK(g_loadAsked.size() == 3);
     frames(400);
     CHECK(g_loadAsked.size() == 6);                   // still not there: asked again later
+    TextureFeedSetLoader(nullptr);
+    TextureFeedReset();
+}
+static void test_texture_request_kept_until_loaded() {   // menus flush without ever rendering a level
+    TextureFeedReset();
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(region.data(), region.size());
+    TextureFeedSetReader(&FakeReader);
+    g_loadAsked.clear();
+    TextureFeedSetLoader([](uintptr_t id) { g_loadAsked.push_back(id); });
+    alignas(4) static uint8_t t[2][0x100];
+    memset(t, 0, sizeof(t));
+    for (auto& x : t) TextureFeedTrack((uintptr_t)x);
+    for (int i = 0; i < 70; ++i) TextureFeedFlushTo(region.data());   // nothing takes the request
+    TextureFeedLoadWanted();
+    TextureFeedFlushTo(region.data());
+    TextureFeedLoadWanted();
+    CHECK(g_loadAsked.size() == 2);
+    CHECK(g_loadAsked.size() == 2 && g_loadAsked[0] == (uintptr_t)t[0] && g_loadAsked[1] == (uintptr_t)t[1]);
     TextureFeedSetLoader(nullptr);
     TextureFeedReset();
 }
@@ -3285,6 +3322,7 @@ int main() {
     RUN(test_texture_ring_full_defers);
     RUN(test_texture_feed_reports_unsent);
     RUN(test_texture_feed_asks_for_unloaded_textures);
+    RUN(test_texture_request_kept_until_loaded);
     RUN(test_view_from_camera_vob);
     RUN(test_light_learner_tracks_min_and_rises_slowly);
     RUN(test_light_unseen_levels_follow_the_sky);
@@ -3296,6 +3334,7 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_failed_extraction_forgets_old_textures);
     RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);
     RUN(test_progmesh_reads_fake_mesh);

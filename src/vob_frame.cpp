@@ -120,6 +120,7 @@ float DefaultVegetationWind(const char* visualName) {
     up[n] = 0;
     for (const char* still : {"STUMP", "TRUNK", "LOG", "ROOT", "DEAD", "STUMPF"})
         if (strstr(up, still)) return 0;
+    for (char* p = up; (p = strstr(p, "STREET")) != nullptr; ) memset(p, '_', 6);   // not a tree
     for (const char* tree : {"TREE", "TANNE", "BAUM", "FICHTE", "BIRKE", "PALM"})
         if (strstr(up, tree)) return 0.05f;
     for (const char* low : {"BUSH", "FARN", "PLANT", "STRAUCH", "SHRUB", "GRASS"})

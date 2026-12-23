@@ -878,6 +878,33 @@ static void test_blended_model_submesh_kept() {
     WorldFrameInstall(nullptr, 0);
 }
 
+static void test_head_left_to_stream_keeps_its_swapped_face() {   // else the character has no head
+    VobScene sc;
+    alignas(4) static uint8_t face[0x100];
+    VobScene::put(face, 0xD4, &sc.surfB);
+    TextureFeedTrack((uintptr_t)face);
+    TextureFeedFlushTo(sc.texRing.data());
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeModelOps, 20);
+    ModelFrameReset();
+    ModelFrameEnable(true);
+    ModelMeshSet set = {};
+    set.skin[0] = 5; set.skinCount = 1;                       // the body: some other mesh
+    set.morph = (uint32_t)(uintptr_t)sc.proto;                // the head: no positions this frame, so not in the packet
+    set.texRemap[0][0] = (uint32_t)(uintptr_t)sc.tex; set.texRemap[0][1] = (uint32_t)(uintptr_t)face; set.texRemapCount = 1;
+    const float node[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float w[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 5, 1};
+    ModelFrameRecord(&g_coverModel, set, w, node, 1, 0, 1);
+    ModelFrameEndFrame(0);
+    WorldFrameBspBegin();
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(ModelFrameCovers(&g_coverModel));
+    CHECK(!WorldFrameDropModelDraw(&g_coverModel, &sc.surfB, false));
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    ModelFrameEnable(false);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_model_swapped_texture_dropped() {   // a body drawn with the NPC's variant texture (surfB) is g2render's too
     VobScene sc;
     alignas(4) static uint8_t tex2[0x100];
@@ -979,6 +1006,24 @@ static void test_preview_replaced_after_cell_rendered() {
     CHECK(q.cell == 0 && q.dst[0] == 300 && q.dst[1] == 200 && q.dst[2] == 370 && q.dst[3] == 270);
     CHECK(q.src[0] == 0 && q.src[1] == 0 && q.src[2] == 70 && q.src[3] == 70);
     CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Drop);   // the rest of it
+    EndPreviewFrame();
+    StopPreviews();
+}
+static void test_preview_waits_for_its_textures() {   // else g2render's cell shows the item white
+    VobScene sc;
+    TextureFeedReset();
+    TextureFeedTrack((uintptr_t)sc.tex);   // known, but its pixels are not over there yet
+    StartPreviews(sc, true);
+    float proj[16]; Identity(proj);
+    PreviewQuad q;
+    for (int i = 0; i < 2; ++i) {
+        const FramePacket& p = PreviewFrame();
+        CHECK(p.previewCount == 0);
+        CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, kItemVp, &q) == PreviewAction::Stream);
+        EndPreviewFrame();
+    }
+    TextureFeedFlushTo(sc.texRing.data());
+    CHECK(PreviewFrame().previewCount == 1);
     EndPreviewFrame();
     StopPreviews();
 }
@@ -1153,6 +1198,7 @@ static void test_default_wind_for_unmarked_vegetation() {
     CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > 0);
     CHECK(DefaultVegetationWind("nw_nature_tanne_p1.3ds") > 0);
     CHECK(DefaultVegetationWind("OW_BUSH_01.3DS") > 0);
+    CHECK(DefaultVegetationWind("NW_CITY_STREETLAMP_01.3DS") == 0);
     CHECK(DefaultVegetationWind("NW_NATURE_FARN_01.3DS") > 0);
     CHECK(DefaultVegetationWind("NW_NATURE_PLANT_05.3DS") > 0);
     CHECK(DefaultVegetationWind("NW_NATURE_BIGTREE_356P.3DS") > DefaultVegetationWind("OW_BUSH_01.3DS"));
@@ -1309,6 +1355,7 @@ int main() {
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);
     RUN(test_preview_replaced_after_cell_rendered);
+    RUN(test_preview_waits_for_its_textures);
     RUN(test_preview_larger_than_cell_left_to_stream);
     RUN(test_preview_world_draw_not_a_preview);
     RUN(test_preview_cells_freed_when_unused);
@@ -1331,6 +1378,7 @@ int main() {
     RUN(test_blended_model_submesh_kept);
     RUN(test_model_part_g2render_lacks_kept);
     RUN(test_model_swapped_texture_dropped);
+    RUN(test_head_left_to_stream_keeps_its_swapped_face);
     rd::Shutdown();
     DestroyWindow(hwnd);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

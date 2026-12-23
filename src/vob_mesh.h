@@ -30,6 +30,7 @@ bool MeshVertexPositions(const void* progMesh, std::vector<float>* out);
 uint32_t MeshFeedWorldSeq();                    // the worldSeq new records carry
 bool MeshFeedCovers(const void* visual, uint32_t texId);   // sent, and a submesh with this texture is in it
 bool MeshFeedCoversSurface(const void* visual, const void* surface);
+bool MeshFeedTexturesSent(const void* visual);   // g2render has every texture of it
 void MeshFeedTextures(const void* visual, std::vector<uint32_t>* out);   // appends the sent submeshes' texture ids   // same, by the texture's bound surface
 void MeshFeedFlushTo(uint8_t* ringRegion);      // writes queued records (TexRingHeader at the start)
 size_t MeshFeedCount();

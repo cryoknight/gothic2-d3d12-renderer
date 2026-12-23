@@ -8,12 +8,13 @@
 //   look <x> <z>             turn the hero towards a point
 //   shot                     snapshot
 //   where                    log the hero's position and heading
+//   load <n>                 load another savegame, as the quick-load key does; the script goes on once it is loaded
 //   quit
 #pragma once
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Quit } kind; float a[3]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 

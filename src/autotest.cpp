@@ -22,7 +22,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -48,6 +48,28 @@ void __fastcall D_Menu(void* self, void* edx, int arg) {
     Log("autotest: loading savegame %d instead of the menu", g_script.slot);
     ((void(__fastcall*)(void*, void*, int))g2::CGameManager_Read_Savegame)(self, nullptr, g_script.slot);
 }
+int g_load = -1;   // the savegame the main loop loads next; the script waits for it
+void __cdecl D_RunFrame() {
+    ((void(__cdecl*)())g2::CGameManager_RunFrameTarget)();
+    if (g_load < 0) return;
+    Log("autotest: loading savegame %d", g_load);
+    ((void(__fastcall*)(void*, void*, int))g2::CGameManager_Read_Savegame)(*(void**)g2::Var_GameManager, nullptr, g_load);
+    Log("autotest: savegame %d loaded", g_load);
+    g_load = -1;
+}
+bool PatchRunFrame() {
+    uint8_t* at = (uint8_t*)g2::CGameManager_RunFrameCall;
+    int32_t rel;
+    memcpy(&rel, at + 1, 4);
+    if (at[0] != 0xE8 || (uintptr_t)(at + 5) + rel != g2::CGameManager_RunFrameTarget) return false;
+    DWORD old;
+    if (!VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    rel = (int32_t)((uintptr_t)&D_RunFrame - (uintptr_t)(at + 5));
+    memcpy(at + 1, &rel, 4);
+    VirtualProtect(at, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 5);
+    return true;
+}
 uint8_t* Hero() { return *(uint8_t**)g2::Var_Player; }
 void Run(const AutoStep& s) {
     uint8_t* hero = Hero();
@@ -72,6 +94,7 @@ void Run(const AutoStep& s) {
             Log("autotest: hero at %.0f %.0f %.0f facing %.2f %.2f", m[3], m[7], m[11], m[2], m[10]);
             break;
         }
+        case AutoStep::Load: g_load = (int)s.a[0]; break;
         case AutoStep::Quit:
             Log("autotest: done");
             TerminateProcess(GetCurrentProcess(), 0);   // no engine shutdown, nothing is saved
@@ -100,12 +123,13 @@ bool AutoTestActive() {
 void AutoTestInstall() {
     if (!AutoTestActive()) return;
     const bool ok = InstallJmpHook(g2::CGameManager_Menu, (void*)&D_Menu, g2::CGameManager_Menu_prologue, sizeof(g2::CGameManager_Menu_prologue), (void**)&g_menu);
+    if (!PatchRunFrame()) Log("autotest: main loop call not found, \"load\" does nothing");
     Log("autotest: %s, %zu steps", ok ? "on" : "menu hook NOT installed", g_script.steps.size());
 }
 void AutoTestOnFrame() {
-    if (!AutoTestActive() || !g_loaded || !Hero()) return;
+    if (!AutoTestActive() || !g_loaded || g_load >= 0 || !Hero()) return;
     const double now = GetTickCount64() / 1000.0;
-    while (now >= g_until && !g_shot && g_step < g_script.steps.size()) {
+    while (now >= g_until && !g_shot && g_load < 0 && g_step < g_script.steps.size()) {
         const AutoStep& s = g_script.steps[g_step++];
         if (s.kind == AutoStep::Wait) { g_until = now + s.a[0]; break; }
         __try { Run(s); }

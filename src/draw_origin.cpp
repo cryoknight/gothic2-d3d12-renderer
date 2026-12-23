@@ -69,12 +69,15 @@ void* ActiveCamera() {
     __try { return *(void* const*)g2::Var_ActiveCam; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 void __fastcall D_BspRender(void* self, void*) {
-    TextureFeedLoadWanted();   // here, where the engine loads its own textures
     // the draw phase holds our camera in the vob too: effects (smoke) read it while drawn; the engine's camera logic
     // runs after this call, from its own matrix
     CameraActivateBegin(ActiveCamera());
     struct End { ~End() { CameraActivateEnd(); } } end;
-    if (g_engineWorld) WorldFrameBspBegin(WorldOnBspRender(self));
+    if (g_engineWorld) {
+        const bool level = WorldOnBspRender(self);   // first: a new level forgets the old one's textures
+        if (level) TextureFeedLoadWanted();          // here, where the engine loads its own
+        WorldFrameBspBegin(level);
+    }
     int n = 0;
     if (g_on && self != g_dumpedTree && NumPolys(self, &n) && n > 1000) {
         g_dumpedTree = self;

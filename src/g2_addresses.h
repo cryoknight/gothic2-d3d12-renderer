@@ -23,8 +23,11 @@ constexpr uintptr_t zCCamera_Activate = 0x0054A700;           // void zCCamera::
 constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190), thiscall, no args
 
 // ---- unattended tests (autotest.cpp)
+constexpr uintptr_t Var_GameManager = 0x008C2958;             // CGameManager*
 constexpr uintptr_t CGameManager_Menu = 0x004292D0;           // void CGameManager::Menu(int) (thiscall): the main or in-game menu
 constexpr uint8_t CGameManager_Menu_prologue[7] = {0x6A, 0xFF, 0x68, 0x35, 0x9A, 0x7E, 0x00};
+constexpr uintptr_t CGameManager_RunFrameCall = 0x00425E35;    // in the main loop, once a frame before the game's update:
+constexpr uintptr_t CGameManager_RunFrameTarget = 0x005053E0;  // "call 5053E0" (void, no arguments)
 constexpr uintptr_t CGameManager_Read_Savegame = 0x0042A040;  // void CGameManager::Read_Savegame(int slot) (thiscall)
 constexpr uintptr_t zCResourceManager_CacheIn = 0x005DD040;   // int CacheIn(zCResource*, float priority) (thiscall); priority >= 0 queues it for the loader thread, < 0 loads it at once
 constexpr uint8_t zCResourceManager_CacheIn_head[13] = {0x64, 0xA1, 0, 0, 0, 0, 0x6A, 0xFF, 0x68, 0x08, 0x7E, 0x80, 0x00};

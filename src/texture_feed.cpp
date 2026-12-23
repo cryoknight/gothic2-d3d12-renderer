@@ -115,15 +115,13 @@ void TextureFeedDirty(void* surface) { if (surface && !g_tracked.empty()) g_dirt
 void TextureFeedFlushTo(uint8_t* region) {
     if (!g_reader || !region) return;
     bool full = false;
-    int asked = 0;
     for (Tracked& t : g_tracked) {
         void* s = nullptr;
         if (!SurfaceOf(t.id, &s) || !s) {
             if (!t.sends) {
                 ++t.waits;
                 t.why = nullptr;
-                if (g_loader && asked < 1 && t.waits > t.askAt) {   // one a frame: it is loaded at once
-                    ++asked;
+                if (g_loader && !g_wanted && t.waits > t.askAt) {   // one at a time, kept until it is loaded
                     t.askAt = t.waits + 600;
                     g_wanted = t.id;
                 }

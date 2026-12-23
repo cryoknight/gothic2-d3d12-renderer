@@ -496,6 +496,18 @@ static void test_vob_instance_drawn_at_world_matrix() {
 }
 
 // A fading object: coverage = its opacity, colour premultiplied, depth written; a nearer solid object hides it.
+static void test_nearly_gone_vob_leaves_depth_alone() {   // else the game's water behind it is cut out
+    PutTexture(0x6003, 0xFF4080FF);
+    PutMesh(0x8106, 60, 0x6003);
+    VobInstance in[1] = {InstanceAt(0x8106, 80, 0xFFFFFFFF)};
+    uint32_t c = 0; float behind = 0, d = 0;
+    in[0].transparency = 0.8f;
+    CHECK(g2r::RenderFrame(VobPacket(60, 0), in));
+    CHECK(g2r::ReadBack(32, 32, &c, &behind));
+    CHECK(g2r::RenderFrame(VobPacket(60, 1), in));
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(fabsf(behind - DepthAt(80)) > 0.001f && d == behind);
+}
 static void test_fading_vob_blends_and_writes_depth() {
     PutTexture(0x6003, 0xFF4080FF);
     PutMesh(0x8106, 60, 0x6003);
@@ -1130,6 +1142,7 @@ int main() {
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
     RUN(test_fading_vob_blends_and_writes_depth);
+    RUN(test_nearly_gone_vob_leaves_depth_alone);
     RUN(test_glass_part_blends_without_depth);
     RUN(test_shiny_part_reflects_the_sky);
     RUN(test_leaf_seen_from_behind_is_lit);

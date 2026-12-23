@@ -37,6 +37,8 @@ static ReentrantOnce g_once;
 static void LoadTextureNow(uintptr_t tex) {
     __try {
         void* man = *(void**)g2::Var_ResourceManager;
+        char type[32];
+        if (!VtableRttiName(*(const void* const*)tex, type, sizeof(type)) || strcmp(type, ".?AVzCTex_D3D@@") != 0) return;   // freed
         if (!man || (*(const uint8_t*)(tex + 0x4C) & 3) != 0) return;   // cache state: 0 = not loaded, not queued
         ((int(__fastcall*)(void*, void*, uintptr_t, float))g2::zCResourceManager_CacheIn)(man, nullptr, tex, -1.0f);
     } __except (EXCEPTION_EXECUTE_HANDLER) { LOG_ONCE("texture feed: loading %08X failed", (uint32_t)tex); }

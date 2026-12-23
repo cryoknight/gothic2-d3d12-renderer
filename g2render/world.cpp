@@ -60,9 +60,9 @@ ClutterKey g_clutterNextKey = {};
 constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
-ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobGlassPso;
+ComPtr<ID3D12PipelineState> g_vobDepthPso, g_vobFadePso, g_vobFaintPso, g_vobGlassPso;
 struct Mesh;
-struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading; float viewZ; };   // cb: its constants' index in the frame's slot
+struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; };   // cb: its constants' index in the frame's slot
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
@@ -326,6 +326,8 @@ bool Setup() {
         q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         q.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFadePso)))) { RLog("vob fade PSO failed"); return false; }
+        q.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;   // mostly gone: what the game draws behind it stays visible
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_vobFaintPso)))) { RLog("vob faint PSO failed"); return false; }
     }
     {   // previews: the vob shaders into the 8-bit atlas only (its SV_Target1 depth output is unbound and dropped)
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
@@ -879,7 +881,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({&m, drawn - 1, fading, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
+            g_seeThrough.push_back({&m, drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
         if (fading) continue;
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
@@ -952,7 +954,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)s.cb * kVobStride);
         cl->IASetVertexBuffers(0, 1, &s.mesh->vbv);
         cl->IASetIndexBuffer(&s.mesh->ibv);
-        if (s.fading) { draw(s, g_vobDepthPso.Get(), false); draw(s, g_vobFadePso.Get(), false); }
+        if (s.fading) { draw(s, g_vobDepthPso.Get(), false); draw(s, (s.faint ? g_vobFaintPso : g_vobFadePso).Get(), false); }
         draw(s, g_vobGlassPso.Get(), true);
     }
     g_seeThrough.clear();
@@ -1267,7 +1269,7 @@ void ShutdownWorld() {
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
-    g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
+    g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobFaintPso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
     g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }

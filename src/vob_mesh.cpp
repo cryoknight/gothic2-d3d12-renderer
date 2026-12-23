@@ -263,6 +263,12 @@ bool MeshFeedCovers(const void* visual, uint32_t texId) {
     return std::find(t.begin(), t.end(), texId) != t.end() && TextureFeedSent(texId);
 }
 
+bool MeshFeedTexturesSent(const void* visual) {
+    auto it = g_meshes.find((uintptr_t)visual);
+    if (it == g_meshes.end()) return false;
+    for (uint32_t t : it->second.tex) if (t && !TextureFeedSent(t)) return false;
+    return true;
+}
 void MeshFeedTextures(const void* visual, std::vector<uint32_t>* out) {
     auto it = g_meshes.find((uintptr_t)visual);
     if (it != g_meshes.end()) out->insert(out->end(), it->second.tex.begin(), it->second.tex.end());

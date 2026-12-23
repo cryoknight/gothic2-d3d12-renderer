@@ -1,4 +1,5 @@
 #include "model_frame.h"
+#include <algorithm>
 #include "vob_mesh.h"
 #include "texture_feed.h"
 #include <windows.h>
@@ -269,7 +270,10 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 for (uint32_t x = 0; x < in.extraMorphCount; ++x) parts.insert(in.extraMorph[x][0]);
                 auto& swaps = g_coveredSwaps[e.model];
                 swaps.clear();
-                for (uint32_t t = 0; t < in.texRemapCount; ++t) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});
+                std::vector<uint32_t> used;   // a head left to the stream keeps its face there
+                for (uint32_t id : parts) MeshFeedTextures((const void*)(uintptr_t)id, &used);
+                for (uint32_t t = 0; t < in.texRemapCount; ++t)
+                    if (std::find(used.begin(), used.end(), in.texRemap[t][0]) != used.end()) swaps.push_back({in.texRemap[t][0], in.texRemap[t][1]});
             }
         }
     return count;

@@ -412,12 +412,12 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     // a new level: withdraw the old world first, so g2render's copy of it can never be composited under this camera
     c->worldSeq = 0;
     MemoryBarrier();
+    TextureFeedReset();   // also when this level cannot be extracted: the old one's textures may be freed
     g_published = TreeKey();
     g_tried = k;
     WorldHeader h;
     const DWORD t0 = GetTickCount();
     if (!WorldExtract(tree, world, cap, &h)) return false;
-    TextureFeedReset();
     MeshFeedReset(h.worldSeq);   // vob meshes are sent again for this world (g2render drops the old ones)
     const WorldMaterial* mats = (const WorldMaterial*)(world + h.matOffset);
     const WorldGroup* groups = (const WorldGroup*)(world + h.groupOffset);
