@@ -20,6 +20,8 @@
 #include "models_rigid_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
+#include "sky_vs.h"
+#include "sky_ps.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -39,6 +41,9 @@ struct Constants {
     uint32_t alphaTest, hasLightmap;
 };
 static_assert(sizeof(Constants) == kConstants * 4, "constants");
+struct SkyConstants {   // see sky.hlsl
+    float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], fogScale, moonDir[3], clouds, fog[3], pad;
+};
 
 struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout: some texel has alpha < 0.5
 
@@ -106,7 +111,8 @@ ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 // Phase 1F: the world and objects render into an HDR scene target; the post pass tonemaps it into g_color.
 constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 ComPtr<ID3D12Resource> g_scene;
-ComPtr<ID3D12RootSignature> g_postRoot;
+ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
+ComPtr<ID3D12PipelineState> g_skyPso;
 ComPtr<ID3D12PipelineState> g_postPso;
 ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene
 uint32_t g_w = 0, g_h = 0;
@@ -355,6 +361,36 @@ bool Setup() {
     pd.InputLayout = {sil, (UINT)(sizeof(sil) / sizeof(sil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_skinPso)))) { RLog("skin PSO failed"); return false; }
 
+    {   // the sky: root constants only (SkyConstants), behind everything solid
+        D3D12_ROOT_PARAMETER sp = {};
+        sp.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        sp.Constants.Num32BitValues = sizeof(SkyConstants) / 4;
+        D3D12_ROOT_SIGNATURE_DESC srs = {1, &sp, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> sb, se;
+        if (FAILED(D3D12SerializeRootSignature(&srs, D3D_ROOT_SIGNATURE_VERSION_1, &sb, &se)) ||
+            FAILED(dev->CreateRootSignature(0, sb->GetBufferPointer(), sb->GetBufferSize(), IID_PPV_ARGS(&g_skyRoot)))) {
+            RLog("sky root signature failed");
+            return false;
+        }
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC q = {};
+        q.pRootSignature = g_skyRoot.Get();
+        q.VS = {g_skyVS, sizeof(g_skyVS)};
+        q.PS = {g_skyPS, sizeof(g_skyPS)};
+        q.BlendState.IndependentBlendEnable = TRUE;
+        q.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;   // the depth target keeps its 1
+        q.SampleMask = UINT_MAX;
+        q.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        q.DepthStencilState.DepthEnable = TRUE;
+        q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        q.NumRenderTargets = 2;
+        q.RTVFormats[0] = kSceneFormat;
+        q.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+        q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        q.SampleDesc.Count = 1;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_skyPso)))) { RLog("sky PSO failed"); return false; }
+    }
     {   // post pass: 4 root constants (look, exposure), t0 = scene
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
@@ -1097,6 +1133,23 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
 }
 
+// Fills every pixel nothing solid was drawn on. The caller sets its root signature and bindings again.
+static void DrawSky(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Constants& c) {
+    SkyConstants k = {};
+    for (int i = 0; i < 3; ++i) {   // view space (x, y, 1) of a pixel, turned back to world space
+        const float *right = &p.view[i * 4], *up = &p.view[i * 4 + 1], *at = &p.view[i * 4 + 2];
+        k.dirX[i] = *right / p.proj[0];
+        k.dirY[i] = *up / p.proj[5];
+        k.dir0[i] = *at - *right * p.proj[8] / p.proj[0] - *up * p.proj[9] / p.proj[5];
+    }
+    k.time = p.sky.time; k.cloudTime = p.sky.cloudTime; k.rain = p.sky.rain; k.fogScale = p.sky.fogScale; k.clouds = p.sky.clouds;
+    memcpy(k.sunDir, p.sky.sunDir, 12); memcpy(k.moonDir, p.sky.moonDir, 12); memcpy(k.fog, c.fogColor, 12);
+    cl->SetGraphicsRootSignature(g_skyRoot.Get());
+    cl->SetPipelineState(g_skyPso.Get());
+    cl->SetGraphicsRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
+    cl->DrawInstanced(3, 1, 0, 0);
+}
+
 // Scene (HDR) -> shared colour target through the tone curve. Leaves g_color COMMON and g_scene RENDER_TARGET.
 static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1186,6 +1239,13 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
+            if (p.sky.on) {
+                DrawSky(cl, p, c);
+                cl->SetGraphicsRootSignature(g_root.Get());   // the see-through objects' bindings again
+                cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
+                cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
+                cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
+            }
             if (instances && p.instanceCount) DrawSeeThrough(cl, c);
         }
         PostTonemap(cl, p);
@@ -1265,7 +1325,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset();
-    g_postPso.Reset(); g_postRoot.Reset(); g_postHeap.Reset();
+    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }

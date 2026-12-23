@@ -161,6 +161,99 @@ static void test_gpu_frame_time_and_memory_measured() {
 }
 
 // Phase 1F: the world renders into an HDR scene target; the post pass tonemaps it into the shared colour target.
+// Phase 1G: the sky, seen in a direction. Uses world 1 from test_triangle_world_renders.
+static SkyState SkyAt(float hour, float rain = 0, float clouds = 0) {   // as ReadSkyState turns sun and moon
+    SkyState s = {};
+    s.on = 1; s.rain = rain; s.clouds = clouds; s.fogScale = 1; s.cloudTime = 100;
+    s.time = fmodf(hour + 12, 24) / 24;
+    const float pi = 3.14159265f, n = s.time <= 0.5f ? s.time : s.time - 1;
+    const float a = fabsf(n) <= 0.3f ? pi * (0.5f + 0.5f * n / 0.3f) : pi * (1 + (s.time - 0.3f) / 0.4f), m = (s.time - 0.3f) * 2.5f * pi;
+    const float sun[3] = {-0.514f, 0.857f * sinf(a), 0.857f * cosf(a)}, moon[3] = {-0.351f, 0.936f * sinf(m), 0.936f * cosf(m)};
+    memcpy(s.sunDir, sun, 12); memcpy(s.moonDir, moon, 12);
+    return s;
+}
+static const uint32_t kDayFog = 0xFF424C70, kNightFog = 0xFF04040A;
+struct Rgb { float r, g, b; float lum() const { return 0.30f * r + 0.59f * g + 0.11f * b; } };
+static Rgb SkySeen(const SkyState& s, uint32_t fog, float x, float y, float z, uint32_t* alpha = nullptr, float* depth = nullptr) {
+    const float len = sqrtf(x * x + y * y + z * z), f[3] = {x / len, y / len, z / len}, h = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    const float r[3] = {h > 1e-3f ? f[2] / h : 1, 0, h > 1e-3f ? -f[0] / h : 0};
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    FramePacket p = Packet(64, 64, 1);
+    for (int k = 0; k < 3; ++k) { p.view[k * 4] = r[k]; p.view[k * 4 + 1] = u[k]; p.view[k * 4 + 2] = f[k]; }
+    p.view[14] = -100;   // the triangle is behind the camera
+    p.fog = {1, fog, 1000, 5000};
+    p.sky = s;
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    if (alpha) *alpha = Ch(c, 3);
+    if (depth) *depth = d;
+    return {Ch(c, 0) / 255.0f, Ch(c, 1) / 255.0f, Ch(c, 2) / 255.0f};
+}
+static void test_sky_fills_pixels_without_geometry() {
+    uint32_t alpha = 0; float depth = 0;
+    SkySeen(SkyAt(12), kDayFog, 0, 0.5f, 1, &alpha, &depth);
+    CHECK(alpha == 255 && depth == 1.0f);
+    SkyState off = SkyAt(12); off.on = 0;
+    SkySeen(off, kDayFog, 0, 0.5f, 1, &alpha, &depth);
+    CHECK(alpha == 0);                               // caves: the game's own background stays
+    FramePacket p = Packet(64, 64, 1);
+    p.sky = SkyAt(12);
+    CHECK(g2r::RenderFrame(p));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(32, 32, &c, &d));
+    CHECK(Ch(c, 0) == 255 && Ch(c, 1) == 0 && d < 1);   // geometry is in front of it
+}
+static void test_sky_colours_follow_the_day() {
+    const Rgb horizon = SkySeen(SkyAt(12), kDayFog, 1, 0.001f, 0.3f), zenith = SkySeen(SkyAt(12), kDayFog, 0.2f, 1, 0.1f);
+    printf("  noon horizon %.2f %.2f %.2f zenith %.2f %.2f %.2f\n", horizon.r, horizon.g, horizon.b, zenith.r, zenith.g, zenith.b);
+    CHECK(fabsf(horizon.r - 0x42 / 255.0f) < 0.02f && fabsf(horizon.g - 0x4C / 255.0f) < 0.02f && fabsf(horizon.b - 0x70 / 255.0f) < 0.02f);
+    CHECK((zenith.b - zenith.r) / zenith.lum() > (horizon.b - horizon.r) / horizon.lum());
+    const Rgb night = SkySeen(SkyAt(0), kNightFog, 0.7f, 0.7f, -0.2f);
+    printf("  midnight %.3f\n", night.lum());
+    CHECK(night.lum() < 0.05f);
+    const Rgb sunSide = SkySeen(SkyAt(19), kDayFog, -0.5f, 0.12f, -0.85f), away = SkySeen(SkyAt(19), kDayFog, 0.5f, 0.12f, 0.85f);
+    printf("  dusk sun side %.2f %.2f %.2f away %.2f %.2f %.2f\n", sunSide.r, sunSide.g, sunSide.b, away.r, away.g, away.b);
+    CHECK(sunSide.r / sunSide.b > 1.3f * away.r / away.b);
+    float last = -1, step = 0; int when = 0;         // no jump in brightness over the day
+    for (int m = 0; m <= 24 * 12; ++m) {
+        const float l = SkySeen(SkyAt(m / 12.0f), kDayFog, 0.6f, 0.8f, 0.2f).lum();
+        if (last >= 0 && fabsf(l - last) > step) { step = fabsf(l - last); when = m; }
+        last = l;
+    }
+    printf("  largest step in 5 minutes %.3f at %d:%02d\n", step, when / 12, when % 12 * 5);
+    for (int m = when - 4; m <= when + 4; ++m) printf("  %d:%02d %.3f", m / 12, m % 12 * 5, SkySeen(SkyAt(m / 12.0f), kDayFog, 0.6f, 0.8f, 0.2f).lum());
+    printf("\n");
+    CHECK(step < 0.03f);
+}
+static void test_sun_and_moon_where_the_state_says() {
+    const SkyState noon = SkyAt(12), night = SkyAt(0);
+    const Rgb sun = SkySeen(noon, kDayFog, noon.sunDir[0], noon.sunDir[1], noon.sunDir[2]);
+    CHECK(sun.r > 0.95f && sun.g > 0.9f);
+    CHECK(SkySeen(noon, kDayFog, -noon.sunDir[0], noon.sunDir[1], noon.sunDir[2]).lum() < 0.6f);
+    CHECK(SkySeen(night, kNightFog, night.moonDir[0], night.moonDir[1], night.moonDir[2]).lum() > 0.35f);
+}
+static float CloudCover(float rain, float at, float* change = nullptr) {
+    int covered = 0, n = 0; float sum = 0;
+    for (int i = 0; i < 16; ++i)
+        for (int k = 0; k < 10; ++k, ++n) {
+            const float a = i * 6.2831853f / 16, y = 0.35f + 0.06f * k, h = sqrtf(1 - y * y);
+            SkyState with = SkyAt(12, rain, 1), without = SkyAt(12, rain, 0);
+            with.cloudTime = without.cloudTime = at;
+            const Rgb c = SkySeen(with, kDayFog, h * cosf(a), y, h * sinf(a)), s = SkySeen(without, kDayFog, h * cosf(a), y, h * sinf(a));
+            if (fabsf(c.r - s.r) + fabsf(c.g - s.g) + fabsf(c.b - s.b) > 0.06f) ++covered;
+            if (change) { with.cloudTime += 1; sum += fabsf(SkySeen(with, kDayFog, h * cosf(a), y, h * sinf(a)).lum() - c.lum()); }
+        }
+    if (change) *change = sum / n;
+    return (float)covered / n;
+}
+static void test_clouds_cover_the_sky_with_the_weather() {
+    float change = 0;
+    const float fair = CloudCover(0, 100, &change), fair2 = CloudCover(0, 5000), rain = CloudCover(1, 100);
+    printf("  cover fair %.2f %.2f rain %.2f, change per second %.4f\n", fair, fair2, rain, change);
+    CHECK(fair > 0.2f && fair < 0.75f && fair2 > 0.2f && fair2 < 0.75f && rain > 0.9f && change < 0.02f);
+    CHECK(SkySeen(SkyAt(12, 1, 1), kDayFog, 0.3f, 0.9f, 0.2f).lum() < 0.45f);   // rain clouds are not bright
+}
 static void test_tonemap_applied_by_post() {
     FramePacket p = Packet(64, 64, 1);   // world 1 from test_triangle_world_renders: full red
     p.look = 1;
@@ -1127,6 +1220,10 @@ int main() {
     RUN(test_triangle_world_renders);
     RUN(test_gpu_frame_time_and_memory_measured);
     RUN(test_tonemap_applied_by_post);
+    RUN(test_sky_fills_pixels_without_geometry);
+    RUN(test_sky_colours_follow_the_day);
+    RUN(test_sun_and_moon_where_the_state_says);
+    RUN(test_clouds_cover_the_sky_with_the_weather);
     RUN(test_vertex_colour_modulates);
     RUN(test_fog_linear);
     RUN(test_generation_reopen);

@@ -45,7 +45,7 @@ struct SkyState {                 // Phase 1G: the outdoor sky, from the game's 
     float sunDir[3];              // world space, towards the sun; below the horizon at night
     float fogScale;
     float moonDir[3];
-    uint32_t pad;
+    float clouds;                 // 0 none, 1 the usual amount
 };
 
 struct FramePacket {

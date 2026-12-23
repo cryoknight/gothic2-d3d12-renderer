@@ -4,5 +4,5 @@
 
 bool SkyControllerIsOutdoor(const void* controller);           // by its class name: caves have another kind
 bool ReadSkyState(const void* controller, SkyState* out);      // false and all zero when unreadable or implausible
-void SkyStateEnable(bool on);                                  // [Sky] Source=engine
+void SkyStateEnable(bool on, float clouds);                    // [Sky] Source=engine, Clouds
 void SkyStateForFrame(SkyState* out);                          // the active controller's; on = 0 when there is no sky to draw

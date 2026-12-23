@@ -114,7 +114,9 @@ static void InitOnce() {
     char skySource[16];
     IniStr("Sky", "Source", "engine", skySource, sizeof(skySource));
     const bool sky = engineWorld && _stricmp(skySource, "engine") == 0;
-    SkyStateEnable(sky);   // Phase 1G
+    char cloudAmount[16];
+    IniStr("Sky", "Clouds", "1.0", cloudAmount, sizeof(cloudAmount));
+    SkyStateEnable(sky, (float)atof(cloudAmount));   // Phase 1G
     Log("sky: %s", sky ? "g2render draws it" : "the game draws it");
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));

@@ -11,6 +11,8 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render
 fxc /nologo /T vs_5_0 /E VSClutter /O3 /Fh clutter_vs.h /Vn g_clutterVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh post_vs.h /Vn g_postVS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh post_ps.h /Vn g_postPS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh sky_vs.h /Vn g_skyVS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh sky_ps.h /Vn g_skyPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh vobs_vs.h /Vn g_vobVS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh vobs_ps.h /Vn g_vobPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSSkin /O3 /Fh models_skin_vs.h /Vn g_skinVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )

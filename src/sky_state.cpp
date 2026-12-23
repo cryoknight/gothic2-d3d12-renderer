@@ -8,6 +8,7 @@
 
 namespace {
 bool g_on = false;
+float g_clouds = 1;
 constexpr size_t kUnderwater = 0x4C, kFogScale = 0x574, kPlanets = 0x5F4, kPlanetSize = 0x40, kRain = 0x69C;   // zCSkyControler_Outdoor
 
 bool Copy(void* to, const void* base, size_t off, size_t n) {
@@ -59,10 +60,12 @@ bool ReadSkyState(const void* controller, SkyState* out) {
     return true;
 }
 
-void SkyStateEnable(bool on) { g_on = on; }
+void SkyStateEnable(bool on, float clouds) { g_on = on; g_clouds = Clamp01(clouds); }
 void SkyStateForFrame(SkyState* out) {
     memset(out, 0, sizeof(*out));
     void* controller = nullptr;
     if (!g_on || !Copy(&controller, (const void*)g2::OBJ_ActiveSkyController, 0, sizeof(controller)) || !SkyControllerIsOutdoor(controller)) return;
-    if (ReadSkyState(controller, out)) out->cloudTime = (float)(GetTickCount64() % 86400000) / 1000.0f;
+    if (!ReadSkyState(controller, out)) return;
+    out->clouds = g_clouds;
+    out->cloudTime = (float)(GetTickCount64() % 86400000) / 1000.0f;
 }
