@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <chrono>
+#include <future>
 #include "world_vs.h"
 #include "clutter_vs.h"
 #include "clutter.h"
@@ -43,14 +45,19 @@ struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout:
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
 uint32_t g_treeCount = 0;
-// Phase 1E grass clutter: instances per frame slot, refilled when the camera has moved or the settings changed
+// Phase 1E grass clutter: gathered when the camera has moved or the settings changed; the ones in view are copied to each frame's slot
 ComPtr<ID3D12PipelineState> g_clutterPso;
 ComPtr<ID3D12Resource> g_clutterBuf, g_clutterCB;
 uint8_t *g_clutterCpu = nullptr, *g_clutterCbCpu = nullptr;
 std::vector<ClutterInstance> g_clutter;
-uint32_t g_clutterStart[5] = {}, g_clutterVersion = 0, g_clutterSlot[kFrames] = {};
 struct ClutterKey { float cam[3], radius, density; uint32_t protos, seq; } g_clutterKey = {};
-constexpr float kClutterStep = 200.0f;        // cm the camera moves before the grass is gathered again
+uint32_t g_clutterStart[5] = {};
+// the next gather, made in the background while the grass gathered before is still drawn
+std::future<uint32_t> g_clutterJob;
+std::vector<ClutterInstance> g_clutterNext;
+uint32_t g_clutterNextStart[5] = {};
+ClutterKey g_clutterNextKey = {};
+constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
@@ -680,6 +687,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
+    if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
                  g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
     if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
@@ -741,32 +749,50 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
     float cam[3];   // the camera's place: -translation * transposed rotation (the view is rigid)
     for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
     const float dx = cam[0] - g_clutterKey.cam[0], dz = cam[2] - g_clutterKey.cam[2];
-    if (g_clutterKey.seq != g_worldSeq || g_clutterKey.protos != protos || g_clutterKey.radius != p.clutterRadius ||
-        g_clutterKey.density != p.clutterDensity || dx * dx + dz * dz > kClutterStep * kClutterStep) {
-        g_clutterKey = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
-        g_clutter.resize(kClutterMax);
-        g_clutter.resize(ClutterGather(cam, p.clutterRadius + kClutterStep, p.clutterDensity, protos, g_clutter.data(), kClutterMax, g_clutterStart));
-        ++g_clutterVersion;
+    const ClutterKey want = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
+    const bool changed = g_clutterKey.seq != want.seq || g_clutterKey.protos != protos || g_clutterKey.radius != want.radius ||
+                         g_clutterKey.density != want.density;
+    const float moved2 = dx * dx + dz * dz;
+    const bool stale = changed || moved2 > kClutterSlack * kClutterSlack;   // a new world, new settings, a teleport: wait for it
+    if (g_clutterJob.valid() && (stale || g_clutterJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        g_clutterNext.resize(g_clutterJob.get());
+        g_clutter.swap(g_clutterNext);
+        memcpy(g_clutterStart, g_clutterNextStart, sizeof(g_clutterStart));
+        g_clutterKey = g_clutterNextKey;
     }
-    static uint64_t frames = 0, sum = 0;   // diagnostics
-    sum += g_clutter.size();
-    if (++frames % 3600 == 0) { RLog("clutter: %llu grass meshes per frame on average", (unsigned long long)(sum / 3600)); sum = 0; }
-    if (g_clutter.empty()) return;
+    if (stale || (moved2 > kClutterStep * kClutterStep && !g_clutterJob.valid())) {
+        auto gather = [](ClutterKey k, std::vector<ClutterInstance>* to, uint32_t* start) {
+            to->resize(kClutterMax);
+            return ClutterGather(k.cam, k.radius, kClutterSlack, k.density, k.protos, to->data(), kClutterMax, start);
+        };
+        if (stale) {
+            g_clutter.resize(gather(want, &g_clutter, g_clutterStart));
+            g_clutterKey = want;
+        } else {
+            g_clutterNextKey = want;
+            g_clutterJob = std::async(std::launch::async, gather, want, &g_clutterNext, g_clutterNextStart);
+        }
+    }
     const uint64_t slot = (uint64_t)g_fi * kClutterMax * sizeof(ClutterInstance);
-    if (g_clutterSlot[g_fi] != g_clutterVersion) {   // this slot's last frame is done (Begin waited for it)
-        memcpy(g_clutterCpu + slot, g_clutter.data(), g_clutter.size() * sizeof(ClutterInstance));
-        g_clutterSlot[g_fi] = g_clutterVersion;
+    uint32_t start[5];
+    const uint32_t seen = ClutterVisible(g_clutter.data(), g_clutterStart, p.view, p.proj, (ClutterInstance*)(g_clutterCpu + slot), start);
+    static uint64_t frames = 0, sum = 0, all = 0;   // diagnostics
+    sum += seen; all += g_clutter.size();
+    if (++frames % 3600 == 0) {
+        RLog("clutter: grass meshes per frame avg %llu in view of %llu gathered", (unsigned long long)(sum / 3600), (unsigned long long)(all / 3600));
+        sum = all = 0;
     }
+    if (!seen) return;
     cl->SetPipelineState(g_clutterPso.Get());
     for (uint32_t k = 0; k < protos; ++k) {
-        const uint32_t n = g_clutterStart[k + 1] - g_clutterStart[k];
+        const uint32_t n = start[k + 1] - start[k];
         if (!n) continue;
         const Mesh& m = *mesh[k];
         const float cb[8] = {cam[0], cam[1], cam[2], p.clutterRadius, m.minY, m.maxY - m.minY, kClutterHeight, 0.1f};   // 10 cm at the tip
         const uint64_t at = ((uint64_t)g_fi * 4 + k) * 256;
         memcpy(g_clutterCbCpu + at, cb, sizeof(cb));
         cl->SetGraphicsRootConstantBufferView(6, g_clutterCB->GetGPUVirtualAddress() + at);
-        cl->SetGraphicsRootShaderResourceView(5, g_clutterBuf->GetGPUVirtualAddress() + slot + (uint64_t)g_clutterStart[k] * sizeof(ClutterInstance));
+        cl->SetGraphicsRootShaderResourceView(5, g_clutterBuf->GetGPUVirtualAddress() + slot + (uint64_t)start[k] * sizeof(ClutterInstance));
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
         for (const MeshSub& sb : m.subs) {

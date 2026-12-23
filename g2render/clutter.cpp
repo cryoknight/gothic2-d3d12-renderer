@@ -65,12 +65,13 @@ void ClutterBuild(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, 
 uint32_t ClutterWorld() { return g_seq; }
 uint32_t ClutterTriangles() { return (uint32_t)g_tris.size(); }
 
-uint32_t ClutterGather(const float cam[3], float radius, float density, uint32_t protoCount, ClutterInstance* out,
+uint32_t ClutterGather(const float cam[3], float radius, float slack, float density, uint32_t protoCount, ClutterInstance* out,
                        uint32_t cap, uint32_t protoStart[5]) {
     for (int k = 0; k < 5; ++k) protoStart[k] = 0;
     if (g_tris.empty() || !(radius > 0) || !(density > 0) || !protoCount || !cap) return 0;
     protoCount = (std::min)(protoCount, 4u);
     ++g_visit;
+    radius += slack;
     uint32_t n = 0;
     const float r2 = radius * radius;
     // nearest cells first, so that a full buffer loses the far grass, not the grass at the player's feet
@@ -84,7 +85,18 @@ uint32_t ClutterGather(const float cam[3], float radius, float density, uint32_t
             const Tri& t = g_tris[ti];
             const uint64_t th = Mix(t.id);
             const uint32_t count = (uint32_t)(t.area * density + Unit(th));
+            // nothing on this triangle is nearer than its bounds: later ranks than that keeps are not looked at
+            float near2 = 0;
+            for (int k = 0; k < 3; k += 2) {
+                const float lo = (std::min)({t.p[0][k], t.p[1][k], t.p[2][k]}), hi = (std::max)({t.p[0][k], t.p[1][k], t.p[2][k]});
+                const float d = cam[k] < lo ? lo - cam[k] : cam[k] > hi ? cam[k] - hi : 0.0f;
+                near2 += d * d;
+            }
+            if (near2 > r2) continue;
+            const float most = ClutterKeep(sqrtf(near2) - slack), jitter = Unit(th >> 24);
             for (uint32_t i = 0; i < count && n < cap; ++i) {
+                const float rank = ((float)i + jitter) / (float)count;
+                if (rank >= most) break;
                 const uint64_t h = Mix(th ^ ((uint64_t)i << 32)), h2 = Mix(h);
                 float a = Unit(h), b = Unit(h >> 24);
                 if (a + b > 1) { a = 1 - a; b = 1 - b; }
@@ -92,7 +104,9 @@ uint32_t ClutterGather(const float cam[3], float radius, float density, uint32_t
                 ClutterInstance o = {};
                 for (int k = 0; k < 3; ++k) o.pos[k] = c * t.p[0][k] + a * t.p[1][k] + b * t.p[2][k];
                 const float dx = o.pos[0] - cam[0], dz = o.pos[2] - cam[2];
-                if (dx * dx + dz * dz > r2) continue;
+                const float d2 = dx * dx + dz * dz;
+                if (d2 > r2 || rank >= ClutterKeep(sqrtf(d2) - slack)) continue;
+                o.rank = rank;
                 for (int s = 0; s < 32; s += 8)
                     o.color |= (uint32_t)(c * ((t.color[0] >> s) & 255) + a * ((t.color[1] >> s) & 255) + b * ((t.color[2] >> s) & 255) + 0.5f) << s;
                 o.yaw = Unit(h2) * 6.2831853f;
@@ -111,6 +125,26 @@ uint32_t ClutterGather(const float cam[3], float radius, float density, uint32_t
     if (protoCount > 1) std::stable_sort(out, out + n, [](const ClutterInstance& a, const ClutterInstance& b) { return a.proto < b.proto; });
     for (uint32_t i = 0; i < n; ++i) ++protoStart[out[i].proto + 1];
     for (int k = 1; k < 5; ++k) protoStart[k] += protoStart[k - 1];
+    return n;
+}
+
+uint32_t ClutterVisible(const ClutterInstance* in, const uint32_t start[5], const float v[16], const float proj[16],
+                        ClutterInstance* out, uint32_t outStart[5]) {
+    const float margin = 200.0f;                  // cm: a widened clump and its sway
+    const float px = proj[0], side = margin * sqrtf(px * px + 1);
+    uint32_t n = 0;
+    outStart[0] = 0;
+    for (int k = 0; k < 4; ++k) {
+        for (uint32_t i = start[k]; i < start[k + 1]; ++i) {
+            const float* p = in[i].pos;
+            const float z = p[0] * v[2] + p[1] * v[6] + p[2] * v[10] + v[14];
+            if (z < -margin) continue;
+            const float x = p[0] * v[0] + p[1] * v[4] + p[2] * v[8] + v[12];
+            if (fabsf(x) * px - z > side) continue;
+            out[n++] = in[i];
+        }
+        outStart[k + 1] = n;
+    }
     return n;
 }
 }  // namespace g2r

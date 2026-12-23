@@ -27,8 +27,8 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Previews]` | `Source` | `stream` (default), `engine` | `engine` has g2render draw the items of the inventory, chest and trade screens into a picture atlas the game then shows (Phase 1E; needs `[World] Source=engine`); items larger than 192 px, or not yet rendered, stay with the game |
 | `[Wind]` | `Amplitude` | `1.0` (0 to 10) | how far g2render's wind bends swaying plants (0 = still); 1 bends the weakest plants about 3 cm and the strongest about 70 cm at the top |
 | `[Clutter]` | `Enable` | `0` (default), `1` | grass scattered by g2render on meadow and forest ground around the player (Phase 1E; visual only) |
-| `[Clutter]` | `Density` | `6` (0 to 50) | grass meshes per square metre |
-| `[Clutter]` | `Radius` | `25` (1 to 200) | how far the grass reaches, in metres; it shrinks to nothing over the last fifth |
+| `[Clutter]` | `Density` | `6` (0 to 50) | grass meshes per square metre close to the player |
+| `[Clutter]` | `Radius` | `120` (1 to 200) | grass distance: how far the grass reaches, in metres; it gets thinner with distance and shrinks to nothing over the last fifth |
 | `[Clutter]` | `Materials` | `GRASS,WIESE,MOOS,WALDBODEN,FOREST` | parts of the ground texture names that grass grows on |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |

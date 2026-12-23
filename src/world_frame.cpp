@@ -14,7 +14,7 @@ static uint32_t g_modelMax = 0;
 #include <math.h>
 #include <string.h>
 
-static float g_clutterDensity = 0.0f, g_clutterRadius = 2500.0f;   // Phase 1E [Clutter]
+static float g_clutterDensity = 0.0f, g_clutterRadius = 12000.0f;   // Phase 1E [Clutter]
 namespace {
 VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
     size_t size = 0;
@@ -237,7 +237,7 @@ static ModelDrawStats g_modelDraws = {};
 static GameDrawStats g_gameDraws = {};
 void WorldFrameSetClutter(float density, float radiusM) {
     g_clutterDensity = density > 0 && density <= 50 ? density : 0.0f;
-    g_clutterRadius = (radiusM >= 1 && radiusM <= 200 ? radiusM : 25.0f) * 100.0f;
+    g_clutterRadius = (radiusM >= 1 && radiusM <= 200 ? radiusM : 120.0f) * 100.0f;
 }
 bool WorldFrameNoteGameDraw(GameDraw kind) {
     if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return false;

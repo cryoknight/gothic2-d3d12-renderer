@@ -876,7 +876,7 @@ static std::vector<g2r::ClutterInstance> Gather(float x, float z, float r, float
     std::vector<g2r::ClutterInstance> o(20000);
     uint32_t s[5];
     const float cam[3] = {x, 0, z};
-    o.resize(g2r::ClutterGather(cam, r, density, protos, o.data(), (uint32_t)o.size(), start ? start : s));
+    o.resize(g2r::ClutterGather(cam, r, 0, density, protos, o.data(), (uint32_t)o.size(), start ? start : s));
     return o;
 }
 static void test_clutter_density() {
@@ -906,6 +906,57 @@ static void test_clutter_points_stable() {
     for (auto& i : b) if (inBoth(i)) pb.push_back({i.pos[0], i.pos[2]});
     std::sort(pa.begin(), pa.end()); std::sort(pb.begin(), pb.end());
     CHECK(pa.size() > 1000 && pa == pb);
+}
+static void test_clutter_reaches_far_and_thins_out() {
+    std::vector<WorldVertex> v; std::vector<uint32_t> idx;         // 300 m x 300 m in 3 m tiles
+    for (int x = 0; x < 100; ++x) for (int z = 0; z < 100; ++z) {
+        const uint32_t b = (uint32_t)v.size();
+        for (int k = 0; k < 4; ++k) {
+            WorldVertex w = {};
+            w.pos[0] = 300.0f * (x + (k == 1 || k == 2)); w.pos[2] = 300.0f * (z + (k >= 2)); w.nrm[1] = 1; w.color = 0xFFFFFFFF;
+            v.push_back(w);
+        }
+        for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(b + k);
+    }
+    WorldGroup g = {0, 0, 0, (uint32_t)idx.size()};
+    WorldMaterial m = {0, WORLD_OPAQUE, 0, 0, 1};
+    g2r::ClutterBuild(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), &g, 1, &m, 1);
+    std::vector<g2r::ClutterInstance> o(g2r::kClutterMax);
+    uint32_t s[5];
+    const float cam[3] = {15000, 0, 15000};
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    const uint32_t n = g2r::ClutterGather(cam, 12000, 800, 6, 1, o.data(), g2r::kClutterMax, s);
+    QueryPerformanceCounter(&t1);
+    int close = 0, mid = 0, far_ = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float d = hypotf(o[i].pos[0] - cam[0], o[i].pos[2] - cam[2]);
+        close += d < 1500; mid += d > 4000 && d < 5000; far_ += d > 9000 && d < 10000;
+    }
+    printf("  %u grass in %.1f ms; within 15 m %d, 40-50 m %d, 90-100 m %d\n", n, (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, close, mid, far_);
+    CHECK(close > 4240 * 0.93 && close < 4240 * 1.07);             // full density near the player
+    CHECK(mid > 1000 && far_ > 300);                               // still grass far away
+    CHECK(n < 80000);
+    // what stands for a camera anywhere within the slack was in the gather
+    const float cam2[3] = {15700, 0, 15000};
+    std::vector<g2r::ClutterInstance> o2(g2r::kClutterMax);
+    const uint32_t n2 = g2r::ClutterGather(cam2, 12000, 0, 6, 1, o2.data(), g2r::kClutterMax, s);
+    std::vector<std::pair<float, float>> a, b;
+    for (uint32_t i = 0; i < n; ++i) a.push_back({o[i].pos[0], o[i].pos[2]});
+    for (uint32_t i = 0; i < n2; ++i) b.push_back({o2[i].pos[0], o2[i].pos[2]});
+    std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+    CHECK(n2 > 10000 && std::includes(a.begin(), a.end(), b.begin(), b.end()));
+}
+static void test_clutter_out_of_view_left_out() {
+    const FramePacket p = Packet(64, 64, 1);                       // looks along +z from the origin
+    g2r::ClutterInstance in[5] = {}, out[5];
+    const float at[5][3] = {{0, 0, 1000}, {0, 0, -1000}, {9000, 0, 500}, {-900, -20, 1000}, {0, 0, 5000}};
+    for (int i = 0; i < 5; ++i) memcpy(in[i].pos, at[i], 12);
+    const uint32_t start[5] = {0, 2, 5, 5, 5};                     // two prototypes
+    uint32_t s[5];
+    CHECK(g2r::ClutterVisible(in, start, p.view, p.proj, out, s) == 3);
+    CHECK(s[0] == 0 && s[1] == 1 && s[2] == 3 && s[4] == 3);
+    CHECK(out[0].pos[2] == 1000 && out[1].pos[0] == -900 && out[2].pos[2] == 5000);
 }
 static void test_clutter_skips_steep_and_other_ground() {
     Ground(0, 0, 2000, true).Build(1);
@@ -1000,6 +1051,8 @@ int main() {
     RUN(test_level_mesh_tree_sways);
     RUN(test_clutter_density);
     RUN(test_clutter_points_stable);
+    RUN(test_clutter_reaches_far_and_thins_out);
+    RUN(test_clutter_out_of_view_left_out);
     RUN(test_clutter_skips_steep_and_other_ground);
     RUN(test_clutter_rebuilt_for_new_world);
     RUN(test_clutter_drawn_on_the_ground);

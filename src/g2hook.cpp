@@ -88,7 +88,7 @@ static void InitOnce() {
     char clutterOn[16], clutterDensity[16], clutterRadius[16], clutterMats[256];   // Phase 1E: grass around the player
     IniStr("Clutter", "Enable", "0", clutterOn, sizeof(clutterOn));
     IniStr("Clutter", "Density", "6", clutterDensity, sizeof(clutterDensity));
-    IniStr("Clutter", "Radius", "25", clutterRadius, sizeof(clutterRadius));
+    IniStr("Clutter", "Radius", "120", clutterRadius, sizeof(clutterRadius));
     IniStr("Clutter", "Materials", "GRASS,WIESE,MOOS,WALDBODEN,FOREST", clutterMats, sizeof(clutterMats));
     const bool clutter = engineWorld && atoi(clutterOn) != 0;
     WorldClutterMaterials(clutter ? clutterMats : "");

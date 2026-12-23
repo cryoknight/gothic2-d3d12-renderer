@@ -23,7 +23,7 @@ cbuffer Clutter : register(b2) {
     float4 grassCam;     // xyz camera (world), w radius (cm)
     float4 grassMesh;    // x: mesh lowest y, y: mesh height, z: target height (cm), w: wind
 };
-struct GrassInstance { float3 pos; float yaw; float scale; uint color; uint proto; uint pad; };
+struct GrassInstance { float3 pos; float yaw; float scale; uint color; uint proto; float rank; };
 StructuredBuffer<GrassInstance> grass : register(t3);
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
@@ -70,12 +70,15 @@ float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine dr
 
 VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
     const GrassInstance g = grass[id];
-    // it shrinks to nothing towards the edge of the radius, so no blade ever pops in
+    // the grass thins out with distance (clutter.h ClutterKeep): each clump grows in by itself, far away; at the edge of
+    // the radius all of it shrinks to nothing. The clumps that remain get wider, so that the meadow still looks covered.
     const float dist = length(g.pos.xz - grassCam.xz);
-    const float fade = saturate((grassCam.w - dist) / (0.2 * grassCam.w));
+    const float keep = pow(2000.0 / max(dist, 1.0), 2);
+    const float fade = saturate((grassCam.w - dist) / (0.2 * grassCam.w)) * saturate((keep - g.rank) / (0.3 * keep));
+    const float wide = min(pow(saturate(keep), -0.3), 1.8);
     const float s = g.scale * fade * grassMesh.z / max(grassMesh.y, 1.0);
     const float c = cos(g.yaw), n = sin(g.yaw);
-    const float3 q = float3(pos.x, pos.y - grassMesh.x, pos.z) * s;
+    const float3 q = float3(pos.x * wide, pos.y - grassMesh.x, pos.z * wide) * s;
     float3 wp = float3(q.x * c + q.z * n, q.y, q.z * c - q.x * n);
     const float phase = dot(g.pos.xz, float2(0.0021, 0.0017)) + g.yaw * 0.15;
     wp += WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, asfloat(alpha.y)) + g.pos;

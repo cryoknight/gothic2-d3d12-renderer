@@ -147,6 +147,10 @@ Settled by me after the builder check (correctable):
 - Wave model, cloud technique, foam/spray parameters, grass density and its draw distance.
 - How each step is split into tasks and acceptance sessions.
 
+### Settings screen (Phase 2), requested by the user
+
+- **Grass Distance** slider (2026-12-22): sets `[Clutter] Radius`, 10 to 200 m, default 120; applies at once.
+
 ## 11. Requested for after the full plan (user, 2026-12-22; not designed yet)
 
 After Phase 3, as options in the settings screen, which the user calls the Enhanced Settings panel:
