@@ -78,6 +78,8 @@ def png(path):
     o = (o if depth == 8 else o[..., ::2]).astype(float)
     return o if ch == 4 else np.dstack([o, np.full((h, w), 255.0)])
 
+CUT = 176                                                # the game draws no leaf texel below this alpha
+
 def levels(a, cut):
     """mip levels; with holes: colour spread under them, and as much of the picture covered in every level"""
     out = []
@@ -94,9 +96,9 @@ def levels(a, cut):
         want = (a[..., 3] >= 128).mean()
     while True:
         q = a.copy()
-        if cut and out:
+        if cut:
             t = np.sort(q[..., 3].ravel())[max(0, int((1 - want) * q[..., 3].size) - 1)]
-            q[..., 3] = np.clip(q[..., 3] * (128 / max(t, 8)), 0, 255)
+            q[..., 3] = np.clip(q[..., 3] * ((CUT + .5) / max(t, 8)), 0, 255)
         out.append(np.clip(q + .5, 0, 255).astype(np.uint8)[..., [2, 1, 0, 3]].tobytes())
         if a.shape[0] == 1 or a.shape[1] == 1: return out
         a = (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4
@@ -107,7 +109,7 @@ def texture_file(name, a, cut):
     b = b''.join(l)
     return packed(TEXTURE, struct.pack('<8I', 0, w, h, len(l), 0, len(b), 0, 0) + name64(name) + b)
 
-TWIG_TINT = np.array([.80, .93, .58])                      # Gothic's warm green; compared in the game with its own firs
+TWIG_TINT = np.array([.82, .84, .50])                      # Gothic's warm green; compared in the game with its own firs
 
 def one(name):
     m = mrm.Mesh(name)
@@ -123,6 +125,11 @@ def outline(name, m, versions):
         h = v[:, 1].max() / p[:, 1].max() - 1
         w = (np.ptp(v[:, 0]) + np.ptp(v[:, 2])) / (np.ptp(p[:, 0]) + np.ptp(p[:, 2])) - 1
         if abs(h) > .06 or not -(.12, .12, .15, .25)[k] < w < .12: bad.append('%s version %d: height %+.0f %%, width %+.0f %%' % (name, k, h * 100, w * 100))
+        low = np.concatenate([a[..., 1].ravel() for t, a in m.parts if 'NEEDLE_03' in t]).min()
+        if v[i[len(i) - versions[k][3][1][2]:], 1].min() < low - 20: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, low - v[i[len(i) - versions[k][3][1][2]:], 1].min()))
+        y = v[np.unique(i[len(i) - versions[k][3][1][2]:]), 1] - low
+        flat = np.histogram(y[y < 80], np.arange(-40, 81, 8))[0]     # a crown cut off at one height
+        if k < 3 and not grove and flat.max() > .3 * flat.sum(): bad.append('%s version %d: flat underside, %d %% of the lowest corners at one height' % (name, k, 100 * flat.max() / flat.sum()))
         if len(i) // 3 > fir.VERSIONS[k][2 if grove else 1]: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))
     return bad
 
@@ -140,7 +147,7 @@ def selftest():
     a = np.zeros((8, 16, 4))
     a[2:5, 3:9] = [10, 200, 30, 255]
     l = levels(a.copy(), True)
-    if len(l) != 4 or l[0][(2 * 16 + 3) * 4:][:4] != bytes([30, 200, 10, 255]) or np.frombuffer(l[1], np.uint8)[3::4].max() < 128: bad.append('texture levels')
+    if len(l) != 4 or l[0][(2 * 16 + 3) * 4:][:4] != bytes([30, 200, 10, 255]) or any(np.frombuffer(x, np.uint8)[3::4].max() < CUT for x in l[:3]): bad.append('texture levels')
     print('\n'.join(['FAIL ' + b for b in bad] or ['SELFTEST PASSED']))
     return bool(bad)
 

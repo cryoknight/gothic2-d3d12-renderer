@@ -102,7 +102,7 @@ bool Fit(const std::vector<V3>& from, const std::vector<V3>& to, Place* out) {
     return true;
 }
 struct Known { int model; uint32_t tri; int order[3]; };
-struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 0; };   // the middles of its triangles, its box, how far it gets from its trunk
+struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1; };   // the middles of its triangles, its box, how far it gets from its trunk
 void Grow(V3* lo, V3* hi, V3 p) {
     lo->x = (std::min)(lo->x, p.x); lo->y = (std::min)(lo->y, p.y); lo->z = (std::min)(lo->z, p.z);
     hi->x = (std::max)(hi->x, p.x); hi->y = (std::max)(hi->y, p.y); hi->z = (std::max)(hi->z, p.z);
@@ -112,6 +112,12 @@ struct Light {
     void Add(uint32_t d) { c[0] += d >> 16 & 255; c[1] += d >> 8 & 255; c[2] += d & 255; ++n; }
     uint32_t Mean() const { return n ? 0xFF000000u | (uint32_t)(c[0] / n) << 16 | (uint32_t)(c[1] / n) << 8 | (uint32_t)(c[2] / n) : 0xFFFFFFFFu; }
 };
+float Most(std::vector<float>& d) {     // what nearly all reach: a stray branch does not count
+    if (d.empty()) return 1;
+    const size_t k = d.size() * 9 / 10;
+    std::nth_element(d.begin(), d.begin() + k, d.end());
+    return (std::max)(d[k], 1.0f);
+}
 void Put(const Place& p, float out[16]) {
     const float m[16] = {p.x.x, p.x.y, p.x.z, 0, p.y.x, p.y.y, p.y.z, 0, p.z.x, p.z.y, p.z.z, 0, p.o.x, p.o.y, p.o.z, 1};
     memcpy(out, m, sizeof(m));
@@ -129,16 +135,21 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
     for (int m = 0; m < (int)models.size(); ++m) {
         const std::vector<float>& o = models[m]->orig;
         Shape& s = shapes[m];
+        std::vector<float> reach;
         s.lo = {1e9f, 1e9f, 1e9f}; s.hi = {-1e9f, -1e9f, -1e9f};
         for (uint32_t t = 0; t < o.size() / 15; ++t) {
             const float* v = &o[(size_t)t * 15];
             const float uv[3][2] = {{v[3], v[4]}, {v[8], v[9]}, {v[13], v[14]}};
-            for (int k = 0; k < 3; ++k) { Grow(&s.lo, &s.hi, At(v + 5 * k)); s.reach = (std::max)(s.reach, hypotf(v[5 * k], v[5 * k + 2])); }
+            for (int k = 0; k < 3; ++k) Grow(&s.lo, &s.hi, At(v + 5 * k));
             s.mid.push_back((At(v) + At(v + 5) + At(v + 10)) * (1 / 3.0f));
             Known n = {m, t};
             uint64_t key;
             if (Key(uv, &key, n.order)) known[key].push_back(n);
+            float far_ = 0;
+            for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(v[5 * k], v[5 * k + 2]));
+            if (far_ > 60) reach.push_back(far_);   // not the trunk
         }
+        s.reach = Most(reach);
     }
     std::vector<V3> mid(tris.size());
     std::vector<V3> fir;                 // the middles of needles and bark
@@ -278,8 +289,13 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
             if (x > lo.x && x < hi.x && z > lo.z && z < hi.z) foot = {x, low, z};
         }
         const float high = hi.y - foot.y;
-        float wide = 0;                  // from the trunk: a box would change with the turn
-        for (uint32_t i : rest) for (int k = 0; k < 3; ++k) wide = (std::max)(wide, hypotf(tris[i].pos[k][0] - foot.x, tris[i].pos[k][2] - foot.z));
+        std::vector<float> reach;        // from the trunk: a box would change with the turn
+        for (uint32_t i : rest) {
+            float far_ = 0;
+            for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(tris[i].pos[k][0] - foot.x, tris[i].pos[k][2] - foot.z));
+            reach.push_back(far_);
+        }
+        const float wide = Most(reach);
         int pick = -1;
         float off = 1e9f, mh = 1, mw = 1;
         for (int m = 0; m < (int)models.size(); ++m) {
@@ -290,7 +306,7 @@ TreeMatch MatchTrees(const std::vector<TreeTri>& tris, const std::vector<const H
             if (d < off) { off = d; pick = m; mh = h; mw = w; }
         }
         if (pick < 0 || high < 50 || wide < 20) continue;
-        const float a = foot.x * 0.013f + foot.z * 0.017f, sx = wide / mw, sy = high / mh;   // each turned its own way
+        const float a = foot.x * 0.013f + foot.z * 0.017f, sy = high / mh, sx = (std::min)((std::max)(wide / mw, 0.7f * sy), 1.4f * sy);   // each turned its own way
         const Shape& s = shapes[pick];
         Place p = {{cosf(a) * sx, 0, -sinf(a) * sx}, {0, sy, 0}, {sinf(a) * sx, 0, cosf(a) * sx}, {}};
         p.o = foot - p.y * s.lo.y;

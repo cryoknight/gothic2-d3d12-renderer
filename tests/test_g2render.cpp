@@ -1143,6 +1143,15 @@ static void test_unmatched_gets_same_size() {   // nobody's texture coordinates:
     CHECK(!t.exact && t.model != 2 && fabsf(hi[1] - lo[1] - 1500) < 75 && fabsf(reach - 262.5f) < 30);
     CHECK(fabsf(lo[1] - 40) < 5 && fabsf(t.world[12] - 900) < 30 && fabsf(t.world[14] - 800) < 30);
 }
+static void test_unmatched_ignores_a_stray_branch() {   // one long branch does not make the whole tree wide
+    const g2r::HdModel a = MadeFir("A", 1000, 500, 1);
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, a, 1, 1, 900, 40, 800, 4, 1, true);
+    for (int k = 0; k < 3; ++k) tris[3].pos[k][0] += 900;
+    const auto m = g2r::MatchTrees(tris, {&a}, g_go);
+    CHECK(m.trees.size() == 1);
+    if (m.trees.size() == 1) { const float* w = m.trees[0].world; const float wide = hypotf(w[0], w[2]); printf("  %.2f times as wide\n", wide); CHECK(wide > 0.85f && wide < 1.2f); }
+}
 static void test_match_leaves_others() {   // broad leaves in the same tree, and the bark they may hang on, stay
     const g2r::HdModel a = MadeFir("A", 1000, 500, 1), oak = MadeFir("O", 900, 700, 9);
     std::vector<g2r::TreeTri> tris;
@@ -3250,6 +3259,7 @@ int main(int argc, char** argv) {
     RUN(test_match_turned_and_scaled);
     RUN(test_match_two_touching);
     RUN(test_unmatched_gets_same_size);
+    RUN(test_unmatched_ignores_a_stray_branch);
     RUN(test_match_leaves_others);
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);

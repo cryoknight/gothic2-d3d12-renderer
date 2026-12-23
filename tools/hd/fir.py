@@ -4,7 +4,7 @@ import numpy as np
 
 UP = np.array([0, 1.0, 0])
 # to (cm), at most so many triangles: one tree, a grove
-VERSIONS = [(1200, 32000, 60000), (3500, 8000, 16000), (9000, 4000, 9000), (1e9, 900, 3600)]
+VERSIONS = [(1200, 32000, 60000), (3500, 8000, 26000), (9000, 4000, 9000), (1e9, 900, 3600)]
 
 def unit(a): return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-9)
 
@@ -38,10 +38,16 @@ class Tree:
         c = self.foot + np.multiply.outer(t, self.lean - self.foot)
         return np.stack([c[..., 0], np.asarray(y, float), c[..., 1]], -1)
     def radius(self, y): return np.interp(y, self.ys, self.rs)
+    def under(self, p):
+        """how low the crown hangs in the direction of p: people walk below, and it is not cut off at one height"""
+        a = self.axis(p[..., 1])
+        t = np.arctan2(p[..., 2] - a[..., 2], p[..., 0] - a[..., 0])
+        return self.crown + min(130, .16 * (self.top - self.crown)) * (.5 + .3 * np.sin(3 * t + self.foot[0]) + .2 * np.sin(7 * t + self.foot[1]))
     def within(self, p):
         """what sticks out of the original's outline is pulled in, all but a little"""
         p = p.copy()
         p[:, 1] = np.where(p[:, 1] > self.top, self.top + (p[:, 1] - self.top) * .15, p[:, 1])
+        p[:, 1] = np.where(p[:, 1] < self.crown, self.crown - 18 * np.tanh((self.crown - p[:, 1]) / 90), p[:, 1])
         a = self.axis(p[:, 1])
         d = p - a
         r, R = np.hypot(d[:, 0], d[:, 2]), self.radius(p[:, 1])
@@ -106,6 +112,8 @@ def spray(o, tree, b, d, side, L, droop, var, flip, k):
     c = b + np.outer(t * L, d) - np.outer(droop * L * t * t, UP)
     fold = 0.16 * w
     v = np.stack([c - side * w / 2 - nrm * fold, c + nrm * fold * .4, c + side * w / 2 - nrm * fold], 1)
+    need = tree.under(c[-1]) - 10 + 70 * (abs(b[0] * .37 + b[2] * .73) % 1)
+    v[..., 1] += (np.maximum(0, need - v[-1, :, 1].min()) * t)[:, None]      # its tip bends up, each to its own height
     uu = np.array([0.004, 0.125, 0.246])
     uv = np.stack(np.broadcast_arrays(((uu[::-1] if flip else uu) + 0.25 * var)[None], (1 - t * 0.965 - 0.005)[:, None]), -1)
     q = [f for i in range(k - 1) for j in range(2) for f in ((i * 3 + j, i * 3 + 3 + j, i * 3 + j + 1), (i * 3 + j + 1, i * 3 + 3 + j, i * 3 + 4 + j))]
@@ -118,10 +126,11 @@ def grow(o, tree, version, big, seed):
     rng = np.random.default_rng(seed)
     fine = version == 0
     H, high = tree.top, tree.top - tree.crown
-    y = np.r_[tree.bottom, [v for v in (-3, 8, 25, 55, 100) if tree.bottom + 5 < v < H * .5 and version < 2], np.linspace(max(170, tree.bottom + 60), H - 25, (12, 8, 4, 3)[version])]
+    y = np.r_[tree.bottom, [v for v in (-60, -25, 5, 25, 55, 100) if tree.bottom + 5 < v < H * .5 and version < 2], np.linspace(max(170, tree.bottom + 60), H - 25, (12, 8, 4, 3)[version])]
     sides = (16, 9, 5, 3)[version]
     a = np.linspace(0, 2 * math.pi, sides + 1)
-    flare = np.exp(-np.maximum(y, 0) / 28)[:, None] * (version < 2)
+    flare = np.exp(-np.maximum(y - 5, 0) / 28 - np.maximum(5 - y, 0) / 150)[:, None]   # roots spread at the ground
+    flare = flare * (version < 2)
     lobes = 1 + flare * (0.55 + 0.5 * np.maximum(0, np.cos(a * 5 + 0.7)) + 0.2 * np.cos(a * 2 + 2))
     tube(o, tree.axis(y), tree.thick * (1 - np.clip(y, 0, H) / H) ** 0.85 + 1.2, sides, 150, max(1, round(tree.thick / 13)), lobes)
     if version < 2 and tree.dead is not None:                # dry branches under the crown
@@ -143,7 +152,7 @@ def grow(o, tree, version, big, seed):
             az = ph + 2 * math.pi * j / k + rng.normal(0, .16)
             y0 = yy + rng.uniform(-8, 8) * step
             L = R * rng.uniform(.8, 1.02) * (1.0 if rng.random() > .12 else .7)
-            L = max(L - 0.42 * min(size_of(L), L), L * .45)     # the twigs at its tip reach the rest
+            L = max(L - (.42, .42, .36, .36)[version] * min(size_of(L), L), L * .45)     # the twigs at its tip reach the rest
             out, s = np.array([math.cos(az), 0, math.sin(az)]), np.linspace(0, 1, 6 if fine else 4)
             rise = 0.02 + 0.8 * f ** 2 + rng.normal(0, .05)
             sag, tip = 0.62 * (1 - f) + 0.08, 0.24 * (1 - f)
@@ -151,8 +160,8 @@ def grow(o, tree, version, big, seed):
             def curve(s): return tree.axis(y0) + np.outer(s * L, out) + np.outer(L * (rise * s - sag * s ** 1.6 + tip * s ** 4), UP) + np.outer(bend * L * s ** 2, side0)
             bend = rng.normal(0, .13)
             c = curve(s)
-            low = max(tree.crown - 90, 60)                    # above the ground, and no lower than the original's crown
-            c[:, 1] = np.where(c[:, 1] < low, low - 35 * np.tanh((low - c[:, 1]) / 60), c[:, 1])
+            low = tree.under(c) + rng.uniform(10, 70)
+            c[:, 1] = np.where(c[:, 1] < low, low - 25 * np.tanh((low - c[:, 1]) / 60), c[:, 1])
             if version < 2: tube(o, c, (0.8 + L * .0068) * (1 - .9 * s), 4 if fine else 3, 60, 1)
             at = lambda t: np.array([np.interp(t, s, c[:, q]) for q in range(3)])
             size = size_of(L)
