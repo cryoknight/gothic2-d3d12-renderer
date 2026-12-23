@@ -25,25 +25,36 @@ the Direct3D layer instead of reading each emitter's particle list - it covers a
 
 ### Task 1: Measure (probe)
 **Files:** `src/d3d7/d3d7.cpp`, `src/probe1e.*`.
-- [ ] Census of XYZRHW draws inside the world render by phase, blend, depth state, texture, with a sample corner (z, rhw, diffuse, specular).
-- [ ] In-game: town by day and night, monastery, forest. Check 1/rhw against the frame's projection.
+- [x] Census of XYZRHW draws inside the world render by phase, blend, depth state, texture, with a sample corner (z, rhw, diffuse, specular).
+- [x] In-game: town by day and night, monastery, forest. Check 1/rhw against the frame's projection.
 
 ### Task 2: Capture
 **Files:** create `src/effect_frame.h/.cpp`; modify `src/d3d7/d3d7.cpp`, `src/world_frame.cpp`, `src/texture_feed.*`, `src/ipc/g2ipc.h`; test `tests/test_rd.cpp`.
 **Interfaces:** `struct EffectVertex { float pos[3]; uint32_t color; float uv[2]; float fog; }`, `struct EffectDraw { uint32_t texId, first, count, blend; }`.
-- [ ] Test: a corner projected with a known camera comes back at its world position (0.1 cm at 50 m).
-- [ ] Test: captured in frame N, in the packet of N+1, dropped from the stream then; not dropped on a missed frame; overflow stays with the game.
-- [ ] Test: draws outside the world render, without depth test, or with an unsent texture are not captured.
+- [x] Test: a corner projected with a known camera comes back at its world position (0.1 cm at 50 m).
+- [x] Test: captured in frame N, in the packet of N+1, dropped from the stream then; not dropped on a missed frame; overflow stays with the game.
+- [x] Test: draws outside the world render, without depth test, or with an unsent texture are not captured.
 
 ### Task 3: Draw
 **Files:** create `g2render/effects.h/.cpp/.hlsl`; modify `g2render/world.cpp`, `build_render.bat`; test `tests/test_g2render.cpp`.
-- [ ] Test: alpha and additive quads give the expected pixel; behind geometry they are hidden; near geometry they fade (soft edge); fog applied.
-- [ ] Implement: one vertex upload buffer per frame slot, one pipeline per blend mode, scene depth read for the soft fade.
+- [x] Test: alpha and additive quads give the expected pixel; behind geometry they are hidden; near geometry they fade (soft edge); fog applied.
+- [x] Implement: one vertex upload buffer per frame slot, one pipeline per blend mode, scene depth read for the soft fade.
 
 ### Task 4: Glow
 **Files:** `g2render/bloom.*`, `post.hlsl`.
-- [ ] Test: a bright additive quad lights pixels around it; a scene without effects is unchanged to the last bit.
-- [ ] Implement: additive effects also into a half-size glow target, blurred by a down/up chain, added before the tone curve. `[Effects] Glow=1.0`.
+- [x] Test: a bright additive quad lights pixels around it; a scene without effects is unchanged to the last bit.
+- [x] Implement: additive effects also into a half-size glow target, blurred by a down/up chain, added before the tone curve. `[Effects] Glow=1.0`.
 
 ### Task 5: Acceptance
-- [ ] Unattended pictures: torches, campfires, chimney smoke, spells, blood, by day and night; compare with the original; docs, review, merge, push.
+- [x] Unattended pictures: torches, campfires, chimney smoke, spells, blood, by day and night; compare with the original; docs, review, merge, push.
+
+## As built (changes to the tasks above)
+- See-through level polygons (waterfalls, spray; 3D, fvf 142) are captured with the effects, drawn a hair nearer (EFFECT_LEVEL).
+- A draw is dropped only if it was caught, the frame is composited and g2render had its texture when that frame's packet was sent.
+- The level pass hides the backs of polygons, as the game does; the game's two-texture passes on solid level polygons (fvf 252) are
+  dropped on composited frames and not reproduced (detail texture and shine).
+- Sunless materials (stained glass) keep their constant light at night.
+- Fog is computed in g2render. Only true billboards fade softly where they meet geometry; ONE/ONE effects do not.
+- Added: `src/dyn_lights.*`, `g2render/lights.*`. Every engine light that is not static (lamps, torches, fires, spells) lights the level
+  and grass per pixel: nearest 512 within 150 m, fading out with distance, sorted into a 64x64 grid of 6 m cells. Objects and
+  characters keep the light the engine gives them. No shadows until Phase 3, which will trace this same list.
