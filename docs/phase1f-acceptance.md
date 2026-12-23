@@ -10,4 +10,8 @@ hits a steep shore, water running downhill where its surface slopes, rings of ra
 
 Known limits: reflections only show what is on the screen; foam can edge the parts of a character just under the surface; what floats
 exactly in the surface (some lily leaves) may show foam. The underwater picture is the game's look (fog, light shafts); the surface seen
-from below is drawn but was not seen in a picture. Not checked: swimming and diving by hand, Jharkendar's and the ship's levels' waters.
+from below is drawn but was not seen in a picture. Not checked: swimming and diving by hand, most of Jharkendar's and the ship level's waters.
+
+After the review (2026-12-23): water shows behind fading objects, no pale outline beside objects, the game's own water is recognised
+by its texture (all animation frames) and anything else it draws late stays. Seen: the harbour, a lake in Jharkendar. Also fixed: black
+sky and sea seen from inside a room (the game draws the room first, with black fog).

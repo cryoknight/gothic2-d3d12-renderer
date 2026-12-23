@@ -1303,7 +1303,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
                                       p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
-            const float windTime = (float)WindClock(), roomFog = p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
+            const float windTime = (float)WindClock(), roomFog = p.darkRooms ? 0 : p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
             memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
             memcpy(lc + sizeof(p.lightLut) + 11 * 4, &roomFog, 4);
