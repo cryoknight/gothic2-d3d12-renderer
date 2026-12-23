@@ -10,8 +10,9 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRays, kRayQuality, kCount };
+enum { kGraphics, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kCount };
 const Setting kTable[kCount] = {
+    {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
     {"Upscale", "Mode", "Upscaling", "Draws a smaller picture and makes a sharp large one of it. Also smooths edges.", C, "auto|dlss|fsr|off", "Automatic|DLSS|FSR|Off", 0, 0, 0, nullptr, "auto"},
     {"Upscale", "Quality", "Upscaling Quality", "How large the scene is drawn. Native only smooths edges; the others are faster.", C, "native|quality|balanced|performance|ultra", "Native|Quality|Balanced|Performance|Ultra Performance", 0, 0, 0, nullptr, "native"},
     {"Upscale", "Model", "DLSS Model", "Which of DLSS's models makes the picture.", C, "0|11|12|13", "Automatic|K|L|M", 0, 0, 0, nullptr, "0"},
@@ -26,10 +27,12 @@ const Setting kTable[kCount] = {
     {"Look", "Tonemap", "Tonemapping", "Filmic keeps detail in bright places.", C, "filmic|off", "Filmic|Off", 0, 0, 0, nullptr, "filmic"},
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
     {"Water", "Source", "Water", "Waves, reflections and foam, or the original water.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
-    {"RayTracing", "Enable", "Ray-Traced Light", "Sun, moon, lamps and fires throw real light and shadow.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"RayTracing", "Quality", "Ray Tracing Quality", "How many rays look for light. Water reflects things off the screen from Medium up.", C, "low|medium|high", "Low|Medium|High", 0, 0, 0, nullptr, "medium"},
 };
+constexpr const char* kNoRays = "This graphics card or its driver has no ray tracing (DXR 1.1).";
 SettingsHost g_host = {};
+bool g_noRays = false;             // g2render has said so
+GraphicsMode g_applied = GraphicsMode::Rtx;
 std::string g_value[kCount], g_saved[kCount], g_text;
 
 std::string Part(const char* list, int n) {
@@ -46,6 +49,11 @@ int ChoiceOf(int i) {   // -1: not one of them
 }
 float Number(int i) { return (float)atof(g_value[i].c_str()); }
 bool Is(int i, const char* v) { return !_stricmp(g_value[i].c_str(), v); }
+// RTX has its own values for these. Not the exposure: that is about the player's screen.
+bool EnhancedOnly(int i) { return i == kGrass || i == kDensity || i == kDistance || i == kWind || i == kClouds || i == kGlow || i == kTonemap || i == kWater; }
+const char* Used(int i) { return EnhancedOnly(i) && SettingsMode() == GraphicsMode::Rtx ? kTable[i].def : g_value[i].c_str(); }
+float UsedNumber(int i) { return (float)atof(Used(i)); }
+bool Uses(int i, const char* v) { return !_stricmp(Used(i), v); }
 std::string Written(const Setting& s, float v) {
     char b[32];
     sprintf_s(b, s.step >= 1 ? "%.0f" : s.step >= 0.1f ? "%.1f" : "%.2f", v);
@@ -53,31 +61,52 @@ std::string Written(const Setting& s, float v) {
 }
 void Apply(int i) {
     switch (i) {
+    case kGraphics: WorldFrameSetVanilla(SettingsMode() == GraphicsMode::Vanilla); break;
     case kMode: case kQuality: case kModel:
         WorldFrameSetUpscale(UpscaleFromNames(g_value[kMode].c_str(), g_value[kQuality].c_str(), (uint32_t)atoi(g_value[kModel].c_str())));
         break;
     case kFrameGen: WorldFrameSetFrameGen(FrameGenFromName(g_value[kFrameGen].c_str())); break;
     case kVSync: rd::SetVSync(atoi(g_value[kVSync].c_str()) != 0); break;
     case kGrass: case kDensity: case kDistance:
-        WorldFrameSetClutter(g_host.world && atoi(g_value[kGrass].c_str()) ? Number(kDensity) : 0.0f, Number(kDistance));
+        WorldFrameSetClutter(g_host.world && Uses(kGrass, "1") ? UsedNumber(kDensity) : 0.0f, UsedNumber(kDistance));
         break;
-    case kWind: VobFrameSetWindScale(Number(kWind)); WorldFrameSetTreeWind(Number(kWind)); break;
-    case kClouds: SkyStateEnable(g_host.sky, Number(kClouds)); break;
-    case kGlow: WorldFrameSetGlow(Number(kGlow)); break;
-    case kTonemap: case kExposure: WorldFrameSetLook(!Is(kTonemap, "off"), Number(kExposure)); break;
-    case kRays: case kRayQuality:
-        WorldFrameSetRays(!g_host.sky || !atoi(g_value[kRays].c_str()) ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : RAYS_MEDIUM);
+    case kWind: VobFrameSetWindScale(UsedNumber(kWind)); WorldFrameSetTreeWind(UsedNumber(kWind)); break;
+    case kClouds: SkyStateEnable(g_host.sky, UsedNumber(kClouds)); break;
+    case kGlow: WorldFrameSetGlow(UsedNumber(kGlow)); break;
+    case kTonemap: case kExposure: WorldFrameSetLook(!Uses(kTonemap, "off"), Number(kExposure)); break;
+    case kRayQuality:
+        WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : RAYS_MEDIUM);
         break;
-    case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); break;
+    case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;
     }
+}
+void ApplyAll() {
+    g_applied = SettingsMode();
+    for (int i = 0; i < kCount; ++i) Apply(i);
 }
 }  // namespace
 
+GraphicsMode SettingsMode() {
+    if (Is(kGraphics, "vanilla")) return GraphicsMode::Vanilla;
+    return Is(kGraphics, "enhanced") || g_noRays || !g_host.sky ? GraphicsMode::Enhanced : GraphicsMode::Rtx;
+}
+void SettingsFrame() {
+    const uint32_t have = WorldFrameUpscalers(nullptr);
+    if (have & 32) g_noRays = !(have & 16);          // else not known yet, or g2render went away: as it was
+    if (SettingsMode() != g_applied) ApplyAll();
+}
+
 void SettingsLoad(const SettingsHost& host) {
     g_host = host;
+    g_noRays = false;
     for (int i = 0; i < kCount; ++i) {
         char v[32];
-        IniStr(kTable[i].section, kTable[i].key, kTable[i].def, v, sizeof(v));
+        IniStr(kTable[i].section, kTable[i].key, i == kGraphics ? "" : kTable[i].def, v, sizeof(v));
+        if (i == kGraphics && !v[0]) {               // before the modes there was a switch for the light
+            char rays[8];
+            IniStr("RayTracing", "Enable", "1", rays, sizeof(rays));
+            strcpy_s(v, atoi(rays) ? kTable[i].def : "enhanced");
+        }
         g_value[i] = v;
         if (kTable[i].kind == C && ChoiceOf(i) < 0) g_value[i] = kTable[i].def;
         if (kTable[i].kind == S) {
@@ -87,8 +116,8 @@ void SettingsLoad(const SettingsHost& host) {
         }
         g_saved[i] = g_value[i];
     }
-    for (int i = 0; i < kCount; ++i) Apply(i);
-    Log("settings: upscaling %s, %s; frame generation %s; grass %s, %s m; water %s", SettingValue(kMode), SettingValue(kQuality),
+    ApplyAll();
+    Log("settings: %s; upscaling %s, %s; frame generation %s; grass %s, %s m; water %s", SettingValue(kGraphics), SettingValue(kMode), SettingValue(kQuality),
         SettingValue(kFrameGen), SettingValue(kGrass), SettingValue(kDistance), SettingValue(kWater));
 }
 int SettingCount() { return kCount; }
@@ -99,6 +128,7 @@ int SettingFind(const char* section, const char* key) {
     return -1;
 }
 const char* SettingValue(int i) { return g_value[i].c_str(); }
+const char* SettingInUse(int i) { return Used(i); }
 const char* SettingText(int i) {
     const Setting& s = kTable[i];
     if (s.kind == C) g_text = Part(s.names, ChoiceOf(i));
@@ -113,7 +143,7 @@ float SettingPosition(int i) {
 void SettingSet(int i, const char* value) {
     g_value[i] = value;
     if (kTable[i].kind == C && ChoiceOf(i) < 0) g_value[i] = kTable[i].def;
-    Apply(i);
+    if (i == kGraphics) ApplyAll(); else Apply(i);
 }
 void SettingStep(int i, int steps) {
     const Setting& s = kTable[i];
@@ -134,6 +164,10 @@ void SettingSetPosition(int i, float at) {
 const char* SettingBlocked(int i) {
     if (i == kVSync) return nullptr;
     if (!g_host.world) return "The new renderer (g2render.exe) is not running.";
+    if (i == kGraphics) return nullptr;
+    const GraphicsMode look = SettingsMode();
+    if (look == GraphicsMode::Vanilla) return "Not in Vanilla, the original picture.";
+    if (look == GraphicsMode::Rtx && EnhancedOnly(i)) return "RTX has its own value for this. Yours comes back in Enhanced.";
     const char* note = "";
     const uint32_t have = WorldFrameUpscalers(&note);
     const uint32_t mode = UpscaleFromNames(g_value[kMode].c_str(), "native", 0) & 255;
@@ -144,10 +178,10 @@ const char* SettingBlocked(int i) {
     case kDensity: case kDistance: return Is(kGrass, "0") ? "Grass is off." : nullptr;
     case kRayQuality:
         if (!g_host.sky) break;
-        return Is(kRays, "0") ? "Ray-traced light is off." : have & 16 ? nullptr : "This graphics card or its driver has no ray tracing (DXR 1.1).";
+        return g_noRays ? kNoRays : look == GraphicsMode::Rtx ? nullptr : "Only in RTX.";
     }
     switch (i) {
-    case kClouds: case kGlow: case kWater: case kRays: case kRayQuality: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
+    case kClouds: case kGlow: case kWater: case kRayQuality: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
     }
     return nullptr;
 }
@@ -156,12 +190,16 @@ const char* SettingNote(int i) {
     const char* note = "";
     const uint32_t have = WorldFrameUpscalers(&note);
     static char text[160];
+    if (i == kGraphics && Is(i, "rtx") && SettingsMode() != GraphicsMode::Rtx) {
+        sprintf_s(text, "%s This is Enhanced.", g_noRays ? kNoRays : "RTX needs the new sky ([Sky] Source=engine).");
+        return text;
+    }
+    if (SettingsMode() == GraphicsMode::Vanilla) return nullptr;
     if (i == kMode) {
         if (Is(i, "dlss") && !(have & 1)) return "DLSS is not available on this PC.";
         if (Is(i, "fsr") && !(have & 2)) return "FSR is not available on this PC.";
         if (Is(i, "auto") && !(have & 3)) return "Neither DLSS nor FSR is available on this PC.";
     }
-    if (i == kRays && !Is(i, "0") && !(have & 16)) return "This graphics card or its driver has no ray tracing (DXR 1.1).";
     if (i == kFrameGen) {
         if (Is(i, "dlss") && !(have & 4)) { sprintf_s(text, "Not available: %s.", note[0] ? note : "DLSS is missing"); return text; }
         if (Is(i, "fsr") && !(have & 8)) return "Not available: FSR's files are not installed.";

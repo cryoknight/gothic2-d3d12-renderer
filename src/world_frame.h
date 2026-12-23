@@ -93,6 +93,8 @@ uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model)
 void WorldFrameSetRenderScale(float scale);   // Phase 2: FramePacket::renderScale
 void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
+void WorldFrameSetVanilla(bool on);  // Phase 4A: the game draws every frame
+bool WorldFrameVanilla();
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 
 // zCCamera -> connected vob's trafo -> D3D view matrix (row vectors). False if unreadable (diagnostics, tests).

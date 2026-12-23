@@ -14,10 +14,11 @@ Installed files: `system\ddraw.dll`, `system\ddraw_gog.dll`, `system\gothic_d3d1
 (overwritten each launch). Save-game backups: `backups\saves-*.zip` (one per install).
 
 ## Settings (`system\gothic_d3d12.ini`)
-Until the in-game F10 menu exists (Phase 2), these are set by editing the ini with the game closed.
+Most of these are on the settings screen (F10) as well; the others are set by editing the ini with the game closed.
 
 | Section | Key | Values | Meaning |
 |---|---|---|---|
+| `[Graphics]` | `Mode` | `rtx` (default), `enhanced`, `vanilla` | the look (Phase 4A). `vanilla`: the game draws its original picture, through our Direct3D 12 layer. `enhanced`: g2render's modern water, sky, grass, wind and effects with the original baked light, all adjustable. `rtx`: ray-traced light from sun, moon, lamps and fires instead of the baked light; grass, wind, clouds, glow, tonemapping and water then have their default values. Without DXR 1.1 (GeForce RTX, Radeon RX 6000 or newer) or without `[Sky] Source=engine`, `rtx` is `enhanced` |
 | `[Renderer]` | `Mode` | `d3d12` (new installs), `gog` | `d3d12` renders through our Direct3D 12 renderer (2.6 fix exe only; otherwise `gog` is used) |
 | `[Renderer]` | `VSync` | `1` (default), `0` | wait for vertical blank when presenting (d3d12 mode) |
 | `[World]` | `Source` | `engine` (default), `stream` | `engine`: the static world is drawn by `g2render.exe` (64-bit, installed next to `ddraw.dll`) from the engine's own mesh, falling back to the game's draws for any frame it cannot deliver in time; `stream`: the game's draws only (as Phase 1A) |
@@ -35,7 +36,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Effects]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw particles, fire, smoke, spells, decals and see-through level polygons, with soft edges (Phase 1H; needs `[Sky] Source=engine`); `stream` leaves them to the game |
 | `[Effects]` | `Glow` | `1.0` (0 to 3) | light around bright effects; 0 = none |
 | `[Water]` | `Source` | `engine` (default), `stream` | `engine`: `g2render.exe` draws the water (waves, foam, reflections, shore spray); `stream`: the game draws it. Needs `[Sky] Source=engine` |
-| `[RayTracing]` | `Enable` | `1` (default), `0` | ray-traced light (Phase 3): sun, moon, lamps and fires light the level, objects and characters with real shadows and bounced light instead of the baked light. Needs a card with DXR 1.1 (GeForce RTX, Radeon RX 6000 or newer) and `[Sky] Source=engine`; without them the baked light stays |
+| `[RayTracing]` | `Enable` | `1` (default), `0` | from before the graphics modes: `0` means `[Graphics] Mode=enhanced` as long as that key is not in the file |
 | `[RayTracing]` | `Quality` | `medium` (default), `low`, `high` | how many rays look for light: `low` asks fewer lamps per pixel, updates bounced light half as often and leaves reflections in water to what is on the screen; `high` asks more lamps and updates the bounced light near you every frame |
 | `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
 | `[Upscale]` | `Quality` | `native` (default), `quality`, `balanced`, `performance`, `ultra` | size the scene is drawn at: full, 1/1.5, 1/1.7, 1/2, 1/3 of the screen's width; `native` only smooths edges |
@@ -61,7 +62,7 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ### Settings screen
-Press F10 in the game for the Enhanced Settings: upscaling, frame generation, grass and its distance, wind, clouds, glow, water and
+Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, wind, clouds, glow, water and
 more. Arrow keys or the mouse change them, at once and visible in the scene beside the panel; Esc or F10 closes it and
 `system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
 

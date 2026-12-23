@@ -3539,7 +3539,7 @@ static void test_every_setting_is_in_the_readme() {
     }
 }
 static void test_settings_read_and_step() {
-    IniFile ini("[Clutter]\r\nRadius=150\r\n[Upscale]\r\nMode=nonsense\r\nQuality=balanced\r\n");
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Clutter]\r\nRadius=150\r\n[Upscale]\r\nMode=nonsense\r\nQuality=balanced\r\n");
     SettingsLoad({true, true});
     const int dist = SettingFind("Clutter", "Radius"), mode = SettingFind("Upscale", "Mode"), q = SettingFind("Upscale", "Quality");
     CHECK(!strcmp(SettingText(dist), "150 m"));
@@ -3557,27 +3557,118 @@ static void test_settings_read_and_step() {
     SettingSet(SettingFind("Clutter", "Enable"), "0");
     CHECK(SettingBlocked(dist) != nullptr);
 }
-static void test_ray_tracing_setting() {
-    IniFile ini("[RayTracing]\r\nEnable=0\r\n");
+// Phase 4A: the graphics mode. A g2render that has said what the card can do:
+static ControlBlock g_modeBlock;
+static uint8_t g_modePacket[sizeof(FramePacket)];
+static bool ModeAlive() { return true; }
+static ControlBlock* ModeControl() { return &g_modeBlock; }
+static FramePacket* ModePacket() { return (FramePacket*)g_modePacket; }
+static void ModeSend() {}
+static bool ModeWait(DWORD) { return false; }
+static const WorldLinkOps kModeOps = {ModeAlive, ModeControl, ModePacket, ModeSend, ModeWait};
+struct ModeLink {
+    explicit ModeLink(uint32_t abilities) { g_modeBlock = {}; g_modeBlock.upscalers = abilities; WorldFrameInstall(&kModeOps, 20); }
+    ~ModeLink() { WorldFrameSetVanilla(false); WorldFrameInstall(nullptr, 0); }
+};
+constexpr uint32_t kKnown = 32, kCanTrace = 16;
+static int Row(const char* section, const char* key) { const int i = SettingFind(section, key); CHECK(i >= 0); return i < 0 ? 0 : i; }
+
+static void test_graphics_mode_row() {
+    IniFile ini("[Upscale]\r\nMode=dlss\r\n");
+    ModeLink link(kKnown | kCanTrace);
     SettingsLoad({true, true});
-    const int i = SettingFind("RayTracing", "Enable");
-    CHECK(i >= 0);
-    if (i < 0) return;
-    CHECK(!strcmp(SettingText(i), "Off") && !SettingNote(i));
-    SettingStep(i, 1);
-    CHECK(SettingNote(i) && strstr(SettingNote(i), "ray tracing"));    // no g2render here that could
+    const int m = Row("Graphics", "Mode");
+    CHECK(m == 0 && !strcmp(SettingText(m), "RTX") && !SettingNote(m) && !SettingBlocked(m));
+    CHECK(SettingsMode() == GraphicsMode::Rtx && WorldFrameRayQuality() == RAYS_MEDIUM && !WorldFrameVanilla());
+    SettingStep(m, 1);
+    CHECK(!strcmp(SettingText(m), "Vanilla") && SettingsMode() == GraphicsMode::Vanilla && WorldFrameVanilla());
+    SettingStep(m, 1);
+    CHECK(!strcmp(SettingText(m), "Enhanced") && SettingsMode() == GraphicsMode::Enhanced && !WorldFrameVanilla() && WorldFrameRayQuality() == RAYS_OFF);
+    CHECK(SettingsSave() && FileText(TestIni()).find("[Graphics]\r\nMode=enhanced\r\n") != std::string::npos);
+    CHECK(SettingFind("RayTracing", "Enable") < 0);
+}
+static void test_old_ray_tracing_key_means_enhanced() {
+    ModeLink link(kKnown | kCanTrace);
+    {
+        IniFile ini("[RayTracing]\r\nEnable=0\r\n");
+        SettingsLoad({true, true});
+        CHECK(SettingsMode() == GraphicsMode::Enhanced);
+        CHECK(!SettingsSave());                      // the file is the player's
+        SettingSet(Row("Graphics", "Mode"), "rtx");
+        SettingsSave();
+        SettingsLoad({true, true});
+        CHECK(SettingsMode() == GraphicsMode::Rtx);  // the new key wins
+    }
+    IniFile ini("[Graphics]\r\nMode=pretty\r\n");
+    SettingsLoad({true, true});
+    CHECK(SettingsMode() == GraphicsMode::Rtx);
+}
+static void test_rtx_uses_the_defaults_and_keeps_the_values() {
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Clutter]\r\nEnable=0\r\n[Wind]\r\nAmplitude=3\r\n[Look]\r\nExposure=1.5\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    SettingsLoad({true, true});
+    const int m = Row("Graphics", "Mode"), wind = Row("Wind", "Amplitude");
+    CHECK(!SettingBlocked(wind) && !strcmp(SettingInUse(wind), "3"));
+    SettingSet(m, "rtx");
+    static const char* const kEnhanced[][2] = {{"Clutter", "Enable"}, {"Clutter", "Density"}, {"Clutter", "Radius"}, {"Wind", "Amplitude"},
+        {"Sky", "Clouds"}, {"Effects", "Glow"}, {"Look", "Tonemap"}, {"Water", "Source"}};
+    for (const auto& k : kEnhanced) {
+        const int i = Row(k[0], k[1]);
+        CHECK(SettingBlocked(i) && strstr(SettingBlocked(i), "RTX"));
+        CHECK(!strcmp(SettingInUse(i), SettingAt(i).def));
+    }
+    CHECK(!strcmp(SettingValue(wind), "3"));         // shown, and there again in Enhanced
+    const int exposure = Row("Look", "Exposure");
+    CHECK(!SettingBlocked(exposure) && !strcmp(SettingInUse(exposure), "1.5"));
+    SettingSet(m, "enhanced");
+    CHECK(!strcmp(SettingInUse(wind), "3") && !strcmp(SettingInUse(Row("Clutter", "Enable")), "0"));
+}
+static void test_vanilla_greys_all_but_vsync() {
+    IniFile ini("[Graphics]\r\nMode=vanilla\r\n");
+    ModeLink link(0);                                // g2render has no device before its first frame
+    SettingsLoad({true, true});
+    for (int i = 0; i < SettingCount(); ++i) {
+        const bool free = i == Row("Graphics", "Mode") || i == Row("Renderer", "VSync");
+        CHECK(free ? !SettingBlocked(i) : SettingBlocked(i) && strstr(SettingBlocked(i), "Vanilla"));
+        CHECK(!SettingNote(i));
+    }
+}
+static void test_rtx_without_ray_tracing_is_enhanced() {
+    IniFile ini("[Wind]\r\nAmplitude=3\r\n");
+    ModeLink link(kKnown | 2);
+    SettingsLoad({true, true});
+    SettingsFrame();
+    const int m = Row("Graphics", "Mode"), wind = Row("Wind", "Amplitude"), q = Row("RayTracing", "Quality");
+    CHECK(SettingsMode() == GraphicsMode::Enhanced && !strcmp(SettingValue(m), "rtx"));
+    CHECK(SettingNote(m) && strstr(SettingNote(m), "ray tracing"));
+    CHECK(!SettingBlocked(wind) && !strcmp(SettingInUse(wind), "3"));
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "ray tracing"));
+    g_modeBlock.upscalers = 0;                       // g2render went away: nothing flips
+    SettingsFrame();
+    CHECK(SettingsMode() == GraphicsMode::Enhanced);
+    SettingsLoad({true, false});                     // the game's own sky
+    CHECK(SettingsMode() == GraphicsMode::Enhanced && SettingNote(m) && strstr(SettingNote(m), "sky"));
+}
+static void test_abilities_not_known_yet() {
+    IniFile ini("");
+    ModeLink link(0);
+    SettingsLoad({true, true});
+    SettingsFrame();
+    const int m = Row("Graphics", "Mode");
+    CHECK(SettingsMode() == GraphicsMode::Rtx && !SettingNote(m));
+    g_modeBlock.upscalers = kKnown;
+    SettingsFrame();
+    CHECK(SettingsMode() == GraphicsMode::Enhanced && WorldFrameRayQuality() == RAYS_OFF && SettingNote(m));
 }
 static void test_ray_tracing_quality_row() {
-    IniFile ini("[RayTracing]\r\nEnable=0\r\nQuality=high\r\n");
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[RayTracing]\r\nQuality=high\r\n");
+    ModeLink link(kKnown | kCanTrace);
     SettingsLoad({true, true});
-    const int on = SettingFind("RayTracing", "Enable"), q = SettingFind("RayTracing", "Quality");
-    CHECK(q >= 0);
-    if (q < 0) return;
+    const int q = Row("RayTracing", "Quality");
     CHECK(!strcmp(SettingText(q), "High") && WorldFrameRayQuality() == RAYS_OFF);
-    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "off"));      // nothing to choose
-    SettingStep(on, 1);
-    CHECK(WorldFrameRayQuality() == RAYS_HIGH);
-    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "ray tracing"));   // on, but no card for it
+    CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "RTX"));
+    SettingSet(Row("Graphics", "Mode"), "rtx");
+    CHECK(WorldFrameRayQuality() == RAYS_HIGH && !SettingBlocked(q));
     SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
@@ -3594,7 +3685,7 @@ static void test_changed_setting_is_written_and_nothing_else() {
     CHECK(t.find("[Wind]") == std::string::npos);    // untouched ones are not written
 }
 static void test_screen_keys_and_mouse() {
-    IniFile ini("[Clutter]\r\nRadius=120\r\n");
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Clutter]\r\nRadius=120\r\n");
     SettingsLoad({true, true});
     SettingsScreenKey(0xD0, 0x80);
     CHECK(SettingsScreenRow() == 0);                 // closed: keys do nothing
@@ -3726,8 +3817,13 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
-    RUN(test_ray_tracing_setting);
     RUN(test_ray_tracing_quality_row);
+    RUN(test_graphics_mode_row);
+    RUN(test_old_ray_tracing_key_means_enhanced);
+    RUN(test_rtx_uses_the_defaults_and_keeps_the_values);
+    RUN(test_vanilla_greys_all_but_vsync);
+    RUN(test_rtx_without_ray_tracing_is_enhanced);
+    RUN(test_abilities_not_known_yet);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
     RUN(test_wild_numbers_in_the_ini_are_limited);
