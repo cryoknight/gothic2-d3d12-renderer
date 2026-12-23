@@ -13,6 +13,7 @@
 #include "ipc/g2ipc.h"
 #include "../g2render/device.h"
 #include "../g2render/world.h"
+#include "../g2render/motion.h"
 #include "../g2render/models.h"
 #include <initializer_list>
 #include <utility>
@@ -1234,6 +1235,148 @@ static void test_wind_zero_strength_still() {
     CHECK(Len3(o) > 0.0f && o[1] <= 0.0f);                    // bends sideways and drops a little
 }
 
+// ---- Phase 2 Task 2: motion
+static void PixelOf(const FramePacket& p, const float w[3], float out[2]) {
+    float vp[16], c[4];
+    g2r::ViewProj(p, vp);
+    for (int i = 0; i < 4; ++i) c[i] = w[0] * vp[i] + w[1] * vp[4 + i] + w[2] * vp[8 + i] + vp[12 + i];
+    out[0] = (c[0] / c[3] * 0.5f + 0.5f) * p.viewport[2]; out[1] = (0.5f - c[1] / c[3] * 0.5f) * p.viewport[3];
+}
+static void Yaw(FramePacket& p, float a) {
+    p.view[0] = p.view[10] = cosf(a); p.view[2] = sinf(a); p.view[8] = -sinf(a);
+}
+struct Motion { float x, y, reactive; };
+static Motion MotionAt(uint32_t x, uint32_t y) {
+    float m[2] = {99, 99}, r = 9;
+    CHECK(g2r::ReadBackMotion(x, y, m, &r));
+    printf("  motion at %u,%u: %.3f %.3f reactive %.2f\n", x, y, m[0], m[1], r);
+    return {m[0], m[1], r};
+}
+static FramePacket Next(FramePacket p) { static uint32_t seq = 5000; p.frameSeq = ++seq; return p; }
+static void MotionScene(uint32_t seq) {   // the wall at 90, targets of 64 x 64, no older frame
+    g2r::WantMotion(true);
+    static uint32_t gen = 200;
+    static std::vector<Targets> keep;
+    keep.push_back(MakeTargets(++gen, 64, 64));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, 64, 64));
+    auto w = MakeWorld(seq, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+}
+static void test_history_cut() {
+    FramePacket a = Packet(64, 64, 9), b = a;
+    a.frameSeq = 100; b.frameSeq = 101;
+    b.view[12] = -60;
+    CHECK(!g2r::HistoryCut(a, b));                      // a run
+    b.view[12] = -501; CHECK(g2r::HistoryCut(a, b));    // a jump
+    b.view[12] = 0; Yaw(b, 0.6f); CHECK(!g2r::HistoryCut(a, b));
+    Yaw(b, 0.9f); CHECK(g2r::HistoryCut(a, b));         // 52 degrees
+    Yaw(b, 0); b.worldSeq = 10; CHECK(g2r::HistoryCut(a, b));
+    b.worldSeq = 9; b.frameSeq = 104; CHECK(!g2r::HistoryCut(a, b));   // a hitch
+    b.frameSeq = 140; CHECK(g2r::HistoryCut(a, b));
+}
+static void test_halton_covers_the_pixel() {
+    float lo[2] = {1, 1}, hi[2] = {-1, -1}, sum[2] = {};
+    for (uint32_t i = 0; i < 32; ++i) {
+        float h[2];
+        g2r::Halton(i, h);
+        for (int k = 0; k < 2; ++k) { lo[k] = (std::min)(lo[k], h[k]); hi[k] = (std::max)(hi[k], h[k]); sum[k] += h[k]; }
+    }
+    for (int k = 0; k < 2; ++k) CHECK(lo[k] >= -0.5f && lo[k] < -0.4f && hi[k] <= 0.5f && hi[k] > 0.4f && fabsf(sum[k]) < 2);
+}
+static void test_still_camera_gives_zero_motion() {   // and jitter is not in it
+    MotionScene(300);
+    for (int i = 0; i < 3; ++i) {
+        g2r::SetJitter(i * 0.3f - 0.2f, 0.4f - i * 0.3f);
+        CHECK(g2r::RenderFrame(Next(Packet(64, 64, 300))));
+        const Motion wall = MotionAt(32, 32);
+        CHECK(fabsf(wall.x) < 0.01f && fabsf(wall.y) < 0.01f && wall.reactive == 0);
+    }
+    const Motion empty = MotionAt(1, 1);
+    CHECK(fabsf(empty.x) < 0.01f && fabsf(empty.y) < 0.01f);
+    g2r::SetJitter(0, 0);
+}
+static void test_camera_motion() {
+    MotionScene(301);
+    FramePacket a = Packet(64, 64, 301), b = a;
+    Yaw(a, 0.15f);
+    a.view[12] = 8; a.view[13] = -3;
+    for (int sky = 0; sky < 2; ++sky) {
+        CHECK(g2r::RenderFrame(Next(a)) && g2r::RenderFrame(Next(b)));
+        const uint32_t x = sky ? 60 : 32, y = sky ? 3 : 32;
+        const Motion m = MotionAt(x, y);
+        const float z = sky ? 1e6f : 90, at[3] = {((x + 0.5f) / 32 - 1) / b.proj[0] * z, (1 - (y + 0.5f) / 32) / b.proj[5] * z, z};
+        float was[2];
+        PixelOf(a, at, was);
+        printf("  expected %.3f %.3f\n", was[0] - x - 0.5f, was[1] - y - 0.5f);
+        CHECK(fabsf(m.x - (was[0] - x - 0.5f)) < 0.1f && fabsf(m.y - (was[1] - y - 0.5f)) < 0.1f && fabsf(m.x) > 1.5f);
+    }
+}
+static void test_moved_object_has_its_own_motion() {
+    MotionScene(302);
+    PutMesh(0x8201, 302, 0);
+    FramePacket p = VobPacket(302, 1);
+    VobInstance in = InstanceAt(0x8201, 80, 0xFFFFFFFF);
+    in.key = 77;
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);          // new: it did not move
+    in.world[12] = 5;
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    const float want = -5.0f / 80 * p.proj[0] * 32;
+    CHECK(fabsf(MotionAt(32, 32).x - want) < 0.02f);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);          // it stopped
+}
+static void test_skinned_motion_uses_last_bones() {
+    MotionScene(303);
+    PutSkinQuad(0x9201, 303, 0, {{0, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9201; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1; s.inst()[0].modelId = 5;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(303, 0);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(Next(p), nullptr, s.b.data()));
+    CHECK(fabsf(MotionAt(32, 32).x) < 0.01f);
+    NodeAt(s.nodes(), 3, 0, 0);                         // a bone moves by 3, the character by 2
+    s.inst()[0].world[12] = 2;
+    CHECK(g2r::RenderFrame(Next(p), nullptr, s.b.data()));
+    CHECK(fabsf(MotionAt(32, 32).x + 5.0f / 80 * p.proj[0] * 32) < 0.02f);
+}
+static void test_swaying_leaf_motion() {
+    MotionScene(304);
+    PutMesh(0x8202, 304, 0);
+    FramePacket p = VobPacket(304, 1);
+    VobInstance in = InstanceAt(0x8202, 80, 0xFFFFFFFF);
+    in.key = 78; in.wind = 0.1f;
+    g2r::SetClock(20.0);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    g2r::SetClock(20.4);
+    CHECK(g2r::RenderFrame(Next(p), &in));
+    const float top[3] = {0, 50, 0}, at[3] = {0, 0, 80};
+    float was[3], now[3];
+    g2r::WindOffset(top, -50, 50, 0.1f, at, 20.0f, was);
+    g2r::WindOffset(top, -50, 50, 0.1f, at, 20.4f, now);
+    const float want = (was[0] - now[0]) * 0.5f / 80 * p.proj[0] * 32;   // the middle of a quad bent at its top
+    printf("  expected about %.3f\n", want);
+    CHECK(fabsf(want) > 0.2f && fabsf(MotionAt(32, 32).x - want) < 0.15f * fabsf(want));
+    g2r::SetClock(-1);
+}
+static void test_water_moves_as_its_surface() {
+    Targets t = MakeTargets(199, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 199, 128, 128));
+    auto w = MakeSea(305, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    float x[2];
+    for (int water = 0; water < 2; ++water) {
+        FramePacket a = SeaPacket(305), b = a;
+        a.water = b.water = water;
+        a.view[12] += 20;                               // the camera moved sideways
+        CHECK(g2r::RenderFrame(Next(a)) && g2r::RenderFrame(Next(b)));
+        x[water] = MotionAt(64, 46).x;
+    }
+    CHECK(x[0] > 0.2f && x[1] > x[0] * 1.2f);           // the surface is nearer than its bed
+}
+
 static void test_model_constants_carry_node_count() {
     // final review 4: the shader clamps node indices to the model's own nodes (root SRV reads are not bounds-checked)
     ModelInstance m = {};
@@ -1713,6 +1856,11 @@ static void test_bright_effects_glow() {
     EffectScene covered = flame;
     covered.Quad(0, 0, 10, 5, 0xFF101010, 5, 6);   // smoke in front of the flame takes its glow
     CHECK(Ch(EffectPixel(p, covered, 80, 64), 0) <= Ch(base, 0) + 2);
+    float m[2], here = 0, beside = 0;                // Phase 2: an upscaler must not trust the older frames there
+    EffectPixel(p, flame);
+    CHECK(g2r::ReadBackMotion(64, 64, m, &here) && g2r::ReadBackMotion(90, 64, m, &beside));
+    printf("  reactive: flame %.2f, beside %.2f\n", here, beside);
+    CHECK(here > 0.5f && beside == 0);
 }
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1743,6 +1891,14 @@ int main(int argc, char** argv) {
     RUN(test_water_shows_behind_a_fading_object);
     RUN(test_no_outline_on_water_beside_an_object);
     RUN(test_half_scale_fills_the_output);
+    RUN(test_history_cut);
+    RUN(test_halton_covers_the_pixel);
+    RUN(test_still_camera_gives_zero_motion);
+    RUN(test_camera_motion);
+    RUN(test_moved_object_has_its_own_motion);
+    RUN(test_skinned_motion_uses_last_bones);
+    RUN(test_swaying_leaf_motion);
+    RUN(test_water_moves_as_its_surface);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);

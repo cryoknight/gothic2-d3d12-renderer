@@ -16,6 +16,7 @@ cbuffer Light : register(b1) {
     uint4 alpha;         // x: alpha-test reference 0..255 (texels below it are cut), 0 = 128; y: time (s, float bits); z: trees in the table; w: how much of the fog's light rooms get (float bits)
 };
 #include "wind.hlsli"
+#include "motion.hlsli"
 #include "lights.hlsli"
 // Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
 StructuredBuffer<float4> trees : register(t2);
@@ -47,6 +48,7 @@ struct VOut {
     float viewZ : TEXCOORD2;
     float3 wpos : TEXCOORD3;
     float3 nrm : NORMAL;
+    float4 prevClip : PREVCLIP;   // Phase 2: where it was a frame ago
 };
 
 // D3D7 texture stage op on (arg1, arg2): MODULATE (0 = default, 4), 2X (5), 4X (6), SELECTARG1 (2), SELECTARG2 (3)
@@ -63,6 +65,7 @@ float3 StageOp(uint op, float3 arg1, float3 arg2) {
 struct POut {
     float4 color : SV_Target0;
     float depth : SV_Target1;
+    float2 motion : SV_Target2;
 };
 
 float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine draws this static light level with now
@@ -90,8 +93,9 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     const float3 q = float3(pos.x * wide, pos.y - grassMesh.x, pos.z * wide) * s;
     float3 wp = float3(q.x * c + q.z * n, q.y, q.z * c - q.x * n);
     const float phase = dot(g.pos.xz, float2(0.0021, 0.0017)) + g.yaw * 0.15;
-    wp += WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, asfloat(alpha.y)) + g.pos;
     VOut o;
+    o.prevClip = mul(float4(wp + WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, prevTime) + g.pos, 1), prevViewProj);
+    wp += WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, asfloat(alpha.y)) + g.pos;
     o.pos = mul(float4(wp, 1), viewProj);
     o.uv = uv;
     o.lmuv = 0;
@@ -107,12 +111,14 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
 
 VOut VSMain(VIn i) {
     VOut o;
-    float4 p = float4(i.pos, 1);
+    float4 p = float4(i.pos, 1), q = p;
     if (i.tree != 0 && i.tree < alpha.z) {
         const float4 t = trees[i.tree];
         p.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, asfloat(alpha.y));
+        q.xyz += WindBend(i.pos.y, t.x, t.y, t.z, t.w, prevTime);
     }
     o.pos = mul(p, viewProj);
+    o.prevClip = mul(q, prevViewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
     o.light = i.col.a == 0 ? i.col.rgb : StaticLight(i.col.rgb, hasLightmap);   // alpha 0: a constant light
@@ -143,5 +149,6 @@ POut PSMain(VOut i) {
     POut o;
     o.color = float4(c, 1);
     o.depth = i.pos.z;
+    o.motion = PixelMotion(i.pos.xy, i.prevClip);
     return o;
 }

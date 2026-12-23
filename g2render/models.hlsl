@@ -22,10 +22,13 @@ cbuffer Instance : register(b1) {
     uint4 model;                // x first node, y first morph position, z morph positions this frame (0: use the mesh's), w node count
     float4 shape;               // x fatness, y scale
     float4 camera;              // world position, for reflections
+    row_major float4x4 prevWorld;   // Phase 2: a frame ago
+    uint4 prevModel;            // x first node, y first morph position, z morph positions (as model, of that frame)
 };
 StructuredBuffer<float4> nodes : register(t2);
 StructuredBuffer<float3> morphPos : register(t3);
 #include "classic.hlsli"
+#include "motion.hlsli"
 #define FATNESS_SCALE 1.0   // g2r::kFatnessScale
 
 struct VOut {
@@ -36,15 +39,18 @@ struct VOut {
     float3 toEye : TEXCOORD3;
     float3 nrm : TEXCOORD4;
     float3 back : COLOR1;       // the light on the other side, for leaf cards
+    float4 prevClip : PREVCLIP; // Phase 2
 };
 
-float3 NodeXform(uint n, float3 p, float w) {
-    const uint b = (model.x + min(n, model.w - 1)) * 3;   // root SRV: never read past this model's nodes
+float3 NodeOf(uint first, uint n, float3 p, float w) {
+    const uint b = (first + min(n, model.w - 1)) * 3;   // root SRV: never read past this model's nodes
     const float4 q = float4(p, w);
     return float3(dot(nodes[b], q), dot(nodes[b + 1], q), dot(nodes[b + 2], q));
 }
 
-VOut Finish(float3 mp, float3 mn, float2 uv) {
+float3 NodeXform(uint n, float3 p, float w) { return NodeOf(model.x, n, p, w); }
+
+VOut Finish(float3 mp, float3 mn, float2 uv, float3 was) {
     VOut o;
     const float s = shape.y > 0 ? shape.y : 1;
     const float4 wp = mul(float4(mp * s, 1), world);
@@ -54,6 +60,7 @@ VOut Finish(float3 mp, float3 mn, float2 uv) {
     o.light = ClassicLight(wp.xyz, n);
     o.back = (alphaTest & 1) ? ClassicLight(wp.xyz, -n) : o.light;
     o.pos = mul(wp, viewProj);
+    o.prevClip = mul(mul(float4(was * s, 1), prevWorld), prevViewProj);
     o.uv = uv;
     o.viewZ = dot(wp, viewZ);
     o.toEye = camera.xyz - wp.xyz;
@@ -76,7 +83,9 @@ VOut VSSkin(SkinIn i) {
     const float len = length(n);
     n = len > 1e-6 ? n / len : float3(0, 0, 0);
     p += n * shape.x * FATNESS_SCALE;
-    return Finish(p, n, i.uv);
+    const float3 was = i.w.x * NodeOf(prevModel.x, i.b.x, i.l0, 1) + i.w.y * NodeOf(prevModel.x, i.b.y, i.l1, 1) +
+                       i.w.z * NodeOf(prevModel.x, i.b.z, i.l2, 1) + i.w.w * NodeOf(prevModel.x, i.b.w, i.l3, 1) + n * shape.x * FATNESS_SCALE;
+    return Finish(p, n, i.uv, was);
 }
 
 struct RigidIn {
@@ -87,5 +96,6 @@ struct RigidIn {
 };
 VOut VSRigid(RigidIn i) {
     const float3 p = model.z > i.vid ? morphPos[model.y + i.vid] : i.pos;
-    return Finish(NodeXform(drawNode, p, 1), NodeXform(drawNode, i.nrm, 0), i.uv);
+    const float3 q = prevModel.z > i.vid ? morphPos[prevModel.y + i.vid] : p;
+    return Finish(NodeXform(drawNode, p, 1), NodeXform(drawNode, i.nrm, 0), i.uv, NodeOf(prevModel.x, drawNode, q, 1));
 }

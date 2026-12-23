@@ -3129,6 +3129,7 @@ static void test_one_instance_per_vob_per_frame() {
     VobInstance slot[4];
     CHECK(VobFrameCommit(slot, 4) == 1);
     CHECK(slot[0].meshId == (uint32_t)(uintptr_t)sm.m.proto && slot[0].ambient == 0x00303030);
+    CHECK(slot[0].key == (uint32_t)(uintptr_t)&vob);              // Phase 2: the same object next frame
     CHECK(VobFrameCommit(slot, 4) == 0);                     // committed once; nothing noted since
     VobDraw held = DrawOf(&vob, sm.m.proto, obj, view);      // the mesh rendered for a vob whose visual is a model
     const uint32_t model = 0x12345678;

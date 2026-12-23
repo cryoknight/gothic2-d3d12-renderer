@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include "device.h"
 #include "log.h"
+#include "motion.h"
 #include "water.h"
 #include "water_vs.h"
 #include "water_hs.h"
@@ -314,8 +315,9 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     q.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;   // a wave hides the one behind it
     q.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
-    q.NumRenderTargets = 1;
+    q.NumRenderTargets = 2;   // both blended alike
     q.RTVFormats[0] = format;
+    q.RTVFormats[1] = kReactiveFormat;
     q.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     q.SampleDesc.Count = 1;
     if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_pso)))) return false;
@@ -426,7 +428,8 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     const uint32_t n = ShoreBursts(g_shore, f.cam, f.time, bursts, kMaxBursts);
     memcpy(g_frameCpu + at + kConstantBytes, bursts, n * sizeof(SprayBurst));
 
-    cl->OMSetRenderTargets(1, &f.scene, FALSE, &f.dsv);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {f.scene, f.reactive};
+    cl->OMSetRenderTargets(2, rtv, FALSE, &f.dsv);
     ID3D12DescriptorHeap* heaps[] = {f.heap};
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());

@@ -41,6 +41,11 @@ bool HasPreviewAtlas();   // Local\g2r_<pid>_g<gen>_preview was opened with the 
 bool ReadBackPreview(uint32_t x, uint32_t y, uint32_t* rgba);   // tests: one atlas pixel
 // Tests: one pixel of the colour target (R8G8B8A8, byte 0 = R) and the depth target. False outside the targets.
 bool ReadBack(uint32_t x, uint32_t y, uint32_t* rgba, float* depth);
+// Tests (render-size pixels): the motion since the frame before and how little the older frames count.
+bool ReadBackMotion(uint32_t x, uint32_t y, float motion[2], float* reactive);
+void WantMotion(bool on);             // the motion picture is only made when somebody reads it
+void SetJitter(float x, float y);     // of the next frames, in render pixels
+void SetClock(double seconds);        // of wind and waves; negative: the real one
 void ShutdownWorld();
 // Stall diagnosis: graphics-card time of each RenderFrame command list (timestamps, so waiting for ddraw.dll's
 // fence is not counted), read back when its frame slot is reused.

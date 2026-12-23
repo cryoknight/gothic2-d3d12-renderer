@@ -1,0 +1,12 @@
+// Phase 2: motion of solid objects (motion.h MotionConstants): render pixels, the frame before's place minus this one's.
+cbuffer Motion : register(b3) {
+    row_major float4x4 prevViewProj;   // of the frame before, without jitter
+    float4 motionViewport;             // x, y, w, h
+    float2 motionJitter;               // of this frame: pixels, right and down
+    float prevTime;                    // the wind's clock then
+    float motionUnused;
+};
+float2 PixelMotion(float2 at, float4 prevClip) {
+    if (prevClip.w < 0.001) return 0;
+    return motionViewport.xy + (prevClip.xy / prevClip.w * float2(0.5, -0.5) + 0.5) * motionViewport.zw - (at - motionJitter);
+}

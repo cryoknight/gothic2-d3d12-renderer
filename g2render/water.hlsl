@@ -228,7 +228,7 @@ float3 LampGlints(float3 wp, float3 n, float3 v, float rough) {
     return sum;
 }
 
-float4 PSMain(VOut i) : SV_Target {
+float4 Surface(VOut i) {
     const float2 suv = (i.pos.xy - screen.xy) / screen.zw;
     const float z = i.pos.w, dist = distance(i.wp, cam);
     const float3 v = (cam - i.wp) / max(dist, 1e-3);
@@ -349,6 +349,14 @@ float4 PSMain(VOut i) : SV_Target {
 
 // ---- spray: bursts where the swell meets the shore (water.cpp chooses them)
 cbuffer SprayView : register(b1) { float3 right; float pad0; float3 upv; float pad1; float3 sprayLight; float pad2; };
+struct POut { float4 color : SV_Target0; float4 reactive : SV_Target1; };
+POut PSMain(VOut i) {   // Phase 2: glitter and foam do not move as the surface does
+    POut o;
+    o.color = Surface(i);
+    o.reactive = float4(0.25, 0, 0, 1);
+    return o;
+}
+
 struct Burst { float3 pos; float age; float2 dir; float power; float seed; };
 StructuredBuffer<Burst> bursts : register(t5);
 struct SOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float alpha : ALPHA; float z : TEXCOORD1; float2 at : TEXCOORD2; };
@@ -372,10 +380,13 @@ SOut VSSpray(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.at = r0 < 0.6 ? 0 : float2(r1, r2) * 40 + q * size / 7;   // mist is torn, drops are round
     return o;
 }
-float4 PSSpray(SOut i) : SV_Target {
+POut PSSpray(SOut i) {
     const float r = dot(i.uv, i.uv);
     const float torn = i.at.x == 0 ? 1 : saturate(Noise(i.at) * 1.5 + Noise(i.at * 2.7) * 0.9 - 0.75);
     const float a = i.alpha * torn * saturate(1 - r) * saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - i.z) / 12);
     if (a < 0.004) discard;
-    return float4(Fogged(sprayLight, i.z), a);
+    POut o;
+    o.color = float4(Fogged(sprayLight, i.z), a);
+    o.reactive = float4(0.9, 0, 0, a);
+    return o;
 }

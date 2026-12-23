@@ -20,7 +20,7 @@ struct WaterFrame {
     ID3D12DescriptorHeap* heap;                // shader-visible: textures, and four views in a row at "views":
     D3D12_GPU_DESCRIPTOR_HANDLE views;         // the noise (WaterSetup), the sky's map, the picture's copy (WaterTargets), the depth
     ID3D12Resource* sceneRes;                  // the picture, RENDER_TARGET before and after
-    D3D12_CPU_DESCRIPTOR_HANDLE scene, dsv;
+    D3D12_CPU_DESCRIPTOR_HANDLE scene, reactive, dsv;
     bool (*texture)(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv);
     const float *viewProj, *viewZ, *fogColor, *cam;   // [16], [4], [4], [3]
     D3D12_GPU_VIRTUAL_ADDRESS lightCB, pointLights;

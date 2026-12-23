@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 18u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 19u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -225,7 +225,8 @@ struct VobInstance {
     float world[16];              // object -> world, row-major, row vector * matrix
     VobLight lights[kG2MaxVobLights];
     float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
-    uint32_t pad[3];
+    uint32_t key;                 // Phase 2: which object of the game this is, to find where it was a frame ago (0: it never moves)
+    uint32_t pad[2];
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:

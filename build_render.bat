@@ -11,6 +11,8 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh world_ps.h /Vn g_worldPS "%ROOT%g2render
 fxc /nologo /T vs_5_0 /E VSClutter /O3 /Fh clutter_vs.h /Vn g_clutterVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh post_vs.h /Vn g_postVS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh post_ps.h /Vn g_postPS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh motion_vs.h /Vn g_motionVS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh motion_ps.h /Vn g_motionPS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh sky_vs.h /Vn g_skyVS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh sky_ps.h /Vn g_skyPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMap /O3 /Fh rain_map_vs.h /Vn g_rainMapVS "%ROOT%g2render\rain.hlsl" >nul || ( popd & exit /b 1 )
@@ -33,7 +35,7 @@ fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh water_ps.h /Vn g_waterPS "%ROOT%g2render
 fxc /nologo /T vs_5_0 /E VSSpray /O3 /Fh spray_vs.h /Vn g_sprayVS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSSpray /O3 /Fh spray_ps.h /Vn g_sprayPS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMap /O3 /Fh sky_map_ps.h /Vn g_skyMapPS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\log.cpp"
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib d3d12.lib dxgi.lib dxguid.lib
 cl /nologo /MP /O2 /Zi /MT /EHsc /std:c++17 /W3 /wd4996 /wd4100 /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%src" /I"%ROOT%build\r64" /I"%ROOT%g2render" ^
    "%ROOT%g2render\main.cpp" %SRC% /Fe:..\g2render.exe /link /MACHINE:X64 /INCREMENTAL:NO %LIBS%

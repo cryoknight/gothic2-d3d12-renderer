@@ -206,6 +206,7 @@ void VobFrameEndFrame() {
             in.meshId = (uint32_t)(uintptr_t)d.visual;
             in.ambient = d.ambient;
             in.wind = n.wind;
+            in.key = (uint32_t)(uintptr_t)d.vob;
             in.transparency = d.transparency > 0 ? (d.transparency < 1 ? d.transparency : 1.0f) : 0.0f;
             if (n.objToWorld) memcpy(in.world, d.world, sizeof(in.world));
             else Mul(d.world, inv, in.world);   // object -> camera -> world
