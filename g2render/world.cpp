@@ -24,6 +24,7 @@
 #include "rain.h"
 #include "effects.h"
 #include "motion.h"
+#include "upscale.h"
 #include "lights.h"
 #include "water.h"
 #include "sky_map_ps.h"
@@ -170,6 +171,8 @@ struct History {
 float g_jitter[2] = {};
 double g_now = 0, g_testClock = -1;                      // the wind's clock, one value a frame
 bool g_motion = false;                                   // somebody reads the motion picture
+ComPtr<ID3D12Resource> g_upscaled;                       // DLSS's or FSR's picture, output size, HDR; PIXEL_SHADER_RESOURCE between frames
+uint32_t g_jitterFrame = 0;
 
 double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
     if (g_testClock >= 0) return g_testClock;
@@ -708,11 +711,16 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     MotionTargets(g_solidMotion.Get(), g_sceneZ.Get(), g_dsv.Get());
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, post);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
+    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([3])
+    Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, SrvCpu(kSrvSlots - 1));
     D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     nv.Texture2D.MipLevels = 1;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView);
-    if (!EffectsTargets(w, h, glowView)) RLog("glow target failed - no particles");
+    D3D12_CPU_DESCRIPTOR_HANDLE glowView2 = glowView;
+    glowView2.ptr += 3 * g_srvInc;
+    Device()->CreateShaderResourceView(nullptr, &nv, glowView2);
+    if (!EffectsTargets(w, h, glowView, glowView2)) RLog("glow target failed - no particles");
     if (!WaterTargets(w, h, SrvCpu(kSrvSlots - 2))) RLog("water target failed - no water");
     g_rw = w; g_rh = h;
     RLog("scene drawn at %ux%u", w, h);
@@ -1244,7 +1252,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());
-    cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt);
+    cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
     cl->SetPipelineState(g_previewPso.Get());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
@@ -1330,7 +1338,39 @@ static bool EffectTexture(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv) {
 }
 
 // Scene (HDR) and its depth -> the shared targets, through the tone curve, scaled up to their size. Leaves those COMMON, the scene's RENDER_TARGET.
-static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, float glow) {
+// The picture for the upscalers: made when first wanted, for the present output size.
+static bool UpscaledTarget() {
+    if (g_upscaled) {
+        const D3D12_RESOURCE_DESC d = g_upscaled->GetDesc();
+        if (d.Width == g_w && d.Height == g_h) return true;
+        WaitIdle();
+    }
+    const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, g_w, g_h, 1, 1, kSceneFormat, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                                                 IID_PPV_ARGS(g_upscaled.ReleaseAndGetAddressOf())))) { RLog("no memory for the upscaled picture"); return false; }
+    auto h = g_postHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += 3 * g_srvInc;
+    Device()->CreateShaderResourceView(g_upscaled.Get(), nullptr, h);
+    return true;
+}
+static bool Upscale(ID3D12GraphicsCommandList* cl, const FramePacket& p, UpscaleMode mode, bool reset, float dtMs) {
+    const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, cs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    struct { ID3D12Resource* r; D3D12_RESOURCE_STATES from, to; } b[5] = {{g_scene.Get(), rt, cs}, {g_reactive.Get(), rt, cs}, {g_motionRT.Get(), ps, cs},
+        {g_dsv.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, cs}, {g_upscaled.Get(), ps, D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+    for (auto& x : b) Barrier(x.r, x.from, x.to);
+    UpscaleInputs in = {g_scene.Get(), g_dsv.Get(), g_motionRT.Get(), g_reactive.Get(), g_upscaled.Get(), g_rw, g_rh, g_w, g_h, {g_jitter[0], g_jitter[1]}};
+    in.dtMs = dtMs;
+    in.nearZ = p.proj[10] > 1 ? -p.proj[14] / p.proj[10] : 1;
+    in.farZ = p.proj[10] > 1 ? -p.proj[14] / (p.proj[10] - 1) : 100000;
+    in.fovY = 2 * atanf(1 / (p.proj[5] > 0.01f ? p.proj[5] : 1));
+    in.reset = reset;
+    const bool done = UpscaleRecord(cl, mode, p.upscale >> 8 & 255, p.upscale >> 16 & 255, in);
+    for (auto& x : b) Barrier(x.r, x.to, x.from);
+    return done;
+}
+
+static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, float glow, bool upscaled) {
     Barrier(g_scene.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Barrier(g_color.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1352,7 +1392,9 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     memcpy(&k[2], &glow, 4);
     memcpy(&k[4], outSize, 8);
     cl->SetGraphicsRoot32BitConstants(0, 6, k, 0);
-    cl->SetGraphicsRootDescriptorTable(1, g_postHeap->GetGPUDescriptorHandleForHeapStart());
+    auto table = g_postHeap->GetGPUDescriptorHandleForHeapStart();
+    if (upscaled) table.ptr += 3 * g_srvInc;
+    cl->SetGraphicsRootDescriptorTable(1, table);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
     Barrier(g_color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -1365,7 +1407,19 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                  const uint8_t* effectSlot) {
     if (!Setup()) return false;
     g_now = WindClock();
-    const bool targets = g_color && g_depthRT && SizeTargets(Scaled(g_w, p.renderScale), Scaled(g_h, p.renderScale));   // may wait: before Begin
+    // may wait for the graphics card: before Begin
+    const uint32_t quality = p.upscale >> 8 & 255, preset = p.upscale >> 16 & 255;
+    UpscaleMode mode = (UpscaleMode)(p.upscale & 255);
+    if (!(UpscaleAvailable() & (uint32_t)mode) || (uint32_t)mode > 2 || !g_color || !UpscaledTarget()) mode = UpscaleMode::Off;   // then the plain picture
+    const float scale = mode == UpscaleMode::Off ? p.renderScale : 1 / UpscaleRatio(quality);
+    const bool targets = g_color && g_depthRT && SizeTargets(Scaled(g_w, scale), Scaled(g_h, scale));
+    if (targets && UpscaleNeedsIdle(mode, quality, preset, g_rw, g_rh, g_w, g_h)) { WaitIdle(); UpscaleRelease(); }
+    if (mode != UpscaleMode::Off) {   // the pattern is longer the more output pixels a drawn one stands for
+        const float ratio = UpscaleRatio(quality);
+        Halton(++g_jitterFrame % (uint32_t)ceilf(8 * ratio * ratio), g_jitter);
+    } else if (g_jitterFrame) { g_jitter[0] = g_jitter[1] = 0; g_jitterFrame = 0; }
+    const bool wantMotion = g_motion || mode != UpscaleMode::Off;
+    bool upscaled = false;
     ID3D12GraphicsCommandList* cl = Begin();
     GpuTimerBegin(cl);
     if (targets) {
@@ -1410,6 +1464,8 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             mc.viewport[0] = vp.TopLeftX; mc.viewport[1] = vp.TopLeftY; mc.viewport[2] = vp.Width; mc.viewport[3] = vp.Height;
             memcpy(mc.jitter, g_jitter, sizeof(mc.jitter));
             mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
+            mc.cutoutBias = log2f((float)g_rw / g_w);
+            mc.mipBias = mc.cutoutBias - (mode == UpscaleMode::Off ? 0 : 0.5f);
             const float jitterNdc[2] = {2 * g_jitter[0] / vp.Width, -2 * g_jitter[1] / vp.Height};
             for (int r = 0; r < 4; ++r) for (int k = 0; k < 2; ++k) c.viewProj[r * 4 + k] += jitterNdc[k] * c.viewProj[r * 4 + 3];
             for (int r = 0; r < 4; ++r) c.viewZ[r] = p.view[r * 4 + 2];
@@ -1421,6 +1477,9 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             uint8_t* lc = g_lightCpu + (size_t)g_fi * kLightCB;   // this frame's slot (its allocator was waited for)
             memcpy(lc, p.lightLut, sizeof(p.lightLut));
             memcpy(lc + kMotionAt, &mc, sizeof(mc));
+            MotionConstants plain = mc;
+            plain.mipBias = plain.cutoutBias = 0;
+            memcpy(lc + kMotionAt + 256, &plain, sizeof(plain));   // the previews are not scaled up
             const D3D12_GPU_VIRTUAL_ADDRESS motionCB = g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt;
             cl->SetGraphicsRootConstantBufferView(8, motionCB);
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
@@ -1491,11 +1550,15 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             cl->OMSetRenderTargets(2, rainRtv, FALSE, &dsv);
             RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
             float back[16];
-            if (g_motion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
+            if (wantMotion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, dw = D3D12_RESOURCE_STATE_DEPTH_WRITE;
                 Barrier(g_solidMotion.Get(), rt, sr); Barrier(g_sceneZ.Get(), rt, sr); Barrier(g_dsv.Get(), dw, sr); Barrier(g_motionRT.Get(), sr, rt);
                 MotionFill(cl, Rtv(8), g_rw, g_rh, back, mc.viewport, g_jitter, p.proj[10]);
                 Barrier(g_solidMotion.Get(), sr, rt); Barrier(g_sceneZ.Get(), sr, rt); Barrier(g_dsv.Get(), sr, dw); Barrier(g_motionRT.Get(), rt, sr);
+            }
+            if (mode != UpscaleMode::Off) {
+                const double dt = g_hist.valid ? (g_now - g_hist.time) * 1000 : 0;
+                upscaled = Upscale(cl, p, mode, !g_hist.valid, (float)(dt > 0.1 && dt < 200 ? dt : 16.7));
             }
             g_histNext.valid = true;
             g_histNext.packet = p;
@@ -1503,7 +1566,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             g_histNext.slot = g_fi;
         }
         std::swap(g_hist, g_histNext);
-        PostTonemap(cl, p, glow);
+        PostTonemap(cl, p, glow, upscaled);
         if (previews && p.previewCount && g_worldSeq && p.worldSeq == g_worldSeq) RenderPreviews(cl, p, previews, p.previewCount);
     }
     GpuTimerEnd(cl);
@@ -1616,7 +1679,7 @@ void ShutdownWorld() {
     g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
-    MotionReset(); g_hist = {}; g_histNext = {};
+    UpscaleShutdown(); g_upscaled.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
     g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();

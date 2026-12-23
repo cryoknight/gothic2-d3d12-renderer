@@ -163,7 +163,7 @@ bool EffectsSetup(DXGI_FORMAT scene) {
            SUCCEEDED(dev->CreateDescriptorHeap(&sh, IID_PPV_ARGS(&g_srv)));
 }
 
-bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView) {
+bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView, D3D12_CPU_DESCRIPTOR_HANDLE glowView2) {
     g_glow.Reset();
     if (!g_srv || w < 1u << kMips || h < 1u << kMips) return false;
     ID3D12Device* dev = Device();
@@ -182,7 +182,7 @@ bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView
         sv.Texture2D.MostDetailedMip = m;
         sv.Texture2D.MipLevels = 1;
         dev->CreateShaderResourceView(g_glow.Get(), &sv, srv);
-        if (m == 1) dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView);
+        if (m == 1) { dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView); dev->CreateShaderResourceView(g_glow.Get(), &sv, glowView2); }
         srv.ptr += dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
     return true;

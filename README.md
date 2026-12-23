@@ -35,6 +35,9 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Effects]` | `Source` | `engine` (default), `stream` | `engine` has g2render draw particles, fire, smoke, spells, decals and see-through level polygons, with soft edges (Phase 1H; needs `[Sky] Source=engine`); `stream` leaves them to the game |
 | `[Effects]` | `Glow` | `1.0` (0 to 4) | light around bright effects; 0 = none |
 | `[Water]` | `Source` | `engine` (default), `stream` | `engine`: `g2render.exe` draws the water (waves, foam, reflections, shore spray); `stream`: the game draws it. Needs `[Sky] Source=engine` |
+| `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
+| `[Upscale]` | `Quality` | `native` (default), `quality`, `balanced`, `performance`, `ultra` | size the scene is drawn at: full, 1/1.5, 1/1.7, 1/2, 1/3 of the screen's width; `native` only smooths edges |
+| `[Upscale]` | `Model` | `0` (default), `11` to `13` | DLSS model: 0 = DLSS chooses, 11 = K, 12 = L, 13 = M (DLSS 4.5) |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
 | `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
 | `[World]` | `BlobMB` | `256` (default), 128..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
@@ -53,6 +56,11 @@ Until the in-game F10 menu exists (Phase 2), these are set by editing the ini wi
 | `[Look]` | `Tonemap` | `filmic` (default), `off` | Phase 1F: g2render renders in HDR and tonemaps its image with a filmic curve (unchanged below 85% brightness, highlights roll off); `off` clamps instead |
 | `[Look]` | `Exposure` | `1.0` (default) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
+
+### Upscaling
+DLSS and FSR are not part of this repository. To build with them, put these files in `third_party` (without them the renderer builds and runs, only without upscaling):
+- `third_party/dlss`: from the NVIDIA DLSS SDK 310 or newer: `include/`, `lib/nvsdk_ngx_s.lib`, `bin/nvngx_dlss.dll`, `bin/nvngx_dlssg.dll`
+- `third_party/ffx`: from the AMD FidelityFX SDK 2: the `api`, `framegeneration` and `upscale` headers, `bin/amd_fidelityfx_loader_dx12.dll`, `bin/amd_fidelityfx_upscaler_dx12.dll`, `bin/amd_fidelityfx_framegeneration_dx12.dll`
 
 ### Gothic's own settings that matter (`system\Gothic.ini`)
 - `[INTERNAL] extendedMenu=1`: the video menu lists every resolution. With `0`, Gothic hides modes above

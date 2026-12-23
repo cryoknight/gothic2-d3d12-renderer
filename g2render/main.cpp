@@ -13,6 +13,7 @@
 #include "ipc/g2ipc.h"
 #include "device.h"
 #include "world.h"
+#include "upscale.h"
 #include "log.h"
 
 static void Refuse(ControlBlock* c, const char* fmt, ...) {
@@ -86,6 +87,15 @@ int wmain(int argc, wchar_t** argv) {
         if (!failed && gen && !device) {
             const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
             device = g2r::InitDevice(luid);
+            if (device) {
+                wchar_t dir[MAX_PATH];
+                GetModuleFileNameW(nullptr, dir, MAX_PATH);
+                if (wchar_t* slash = wcsrchr(dir, L'\\')) *slash = 0;
+                g2r::UpscaleInit(dir);
+                strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
+                MemoryBarrier();
+                c->upscalers = g2r::UpscaleAvailable();
+            }
             if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
         }
         uint32_t drawnWorld = 0;

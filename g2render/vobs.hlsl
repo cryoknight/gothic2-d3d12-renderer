@@ -72,7 +72,7 @@ VOut VSMain(VIn i) {
 }
 
 POut PSMain(VOut i) {
-    const float4 t = tex.Sample(texSampler, i.uv);
+    const float4 t = tex.SampleBias(texSampler, i.uv, alphaTest & 1 ? cutoutBias : mipBias);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 light = dot(i.nrm, i.toEye) < 0 ? i.back : i.light;
     float3 c = t.rgb * light;

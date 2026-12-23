@@ -13,7 +13,7 @@ struct EffectsFrame {
     uint32_t slot;                            // the frame's upload slot (0..2)
 };
 bool EffectsSetup(DXGI_FORMAT scene);
-bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView);   // glowView gets the finished glow's view
+bool EffectsTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE glowView, D3D12_CPU_DESCRIPTOR_HANDLE glowView2);   // both get the finished glow's view
 // Draws the packet's effects and blurs their glow. True: there is light to add (glowView, readable by pixel shaders).
 bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint8_t* effectSlot, const EffectsFrame& f);
 void EffectsReset();

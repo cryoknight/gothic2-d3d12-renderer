@@ -4,7 +4,9 @@ cbuffer Motion : register(b3) {
     float4 motionViewport;             // x, y, w, h
     float2 motionJitter;               // of this frame: pixels, right and down
     float prevTime;                    // the wind's clock then
-    float motionUnused;
+    float mipBias;                     // of textures, when the picture is scaled up
+    float cutoutBias;                  // of those with holes: as at full size, sharper ones flicker, blurred ones lose thin bars
+    float3 motionUnused;
 };
 float2 PixelMotion(float2 at, float4 prevClip) {
     if (prevClip.w < 0.001) return 0;

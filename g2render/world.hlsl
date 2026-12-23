@@ -129,7 +129,7 @@ VOut VSMain(VIn i) {
 }
 
 POut PSMain(VOut i) {
-    float4 t = tex.Sample(texSampler, i.uv);
+    float4 t = tex.SampleBias(texSampler, i.uv, alphaTest ? cutoutBias : mipBias);
     if (alphaTest != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)

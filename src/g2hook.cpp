@@ -130,6 +130,11 @@ static void InitOnce() {
     const bool water = sky && _stricmp(waterSource, "engine") == 0;   // it mirrors g2render's sky
     WorldFrameSetWater(water);    // Phase 1F
     Log("water: %s", water ? "g2render draws it" : "the game draws it");
+    char upscaler[16], upscaleQuality[16];
+    IniStr("Upscale", "Mode", "auto", upscaler, sizeof(upscaler));
+    IniStr("Upscale", "Quality", "native", upscaleQuality, sizeof(upscaleQuality));
+    WorldFrameSetUpscale(UpscaleFromNames(upscaler, upscaleQuality, (uint32_t)IniInt("Upscale", "Model", 0)));   // Phase 2
+    Log("upscaling: %s, %s", upscaler, upscaleQuality);
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;

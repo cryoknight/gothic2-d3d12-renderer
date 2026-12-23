@@ -409,6 +409,7 @@ static WorldDrawInfo WorldDraw(uint32_t fvf = 0x142, bool blend = false) {
     d.viewport[2] = W; d.viewport[3] = H; d.viewport[5] = 1;
     return d;
 }
+static const int kPatient = 1000;   // ms: for tests of what is drawn, on a graphics card that may be busy with something else
 static void ResetFake(uint32_t worldSeq, uint32_t report) {
     memset(&g_fc, 0, sizeof(g_fc));
     memset(g_fp, 0, sizeof(g_fp));
@@ -454,6 +455,30 @@ static void test_unpublished_tree_does_not_composite() {
 }
 
 // Phase 1F: the packet carries the [Look] settings (filmic tone curve on by default, exposure 1).
+static void test_upscaler_named_in_the_ini() {
+    CHECK(UpscaleFromNames("off", "quality", 0) == 0);
+    CHECK(UpscaleFromNames("dlss", "native", 0) == G2Upscale(1, 0, 0));
+    CHECK(UpscaleFromNames("FSR", "Balanced", 0) == G2Upscale(2, 2, 0));
+    CHECK(UpscaleFromNames("dlss", "performance", 13) == G2Upscale(1, 3, 13));
+    CHECK(UpscaleFromNames("auto", "ultra", 0) == G2Upscale(3, 4, 0));
+    CHECK(UpscaleFromNames("nonsense", "nonsense", 0) == G2Upscale(3, 0, 0));   // the defaults
+}
+static uint32_t SentUpscale(uint32_t wanted, uint32_t available) {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
+    WorldFrameSetUpscale(wanted);
+    g_fc.upscalers = available;
+    CHECK(PlainFrame());
+    WorldFrameSetUpscale(0);
+    return g_fp[g_fc.frameSeq % 3].upscale;
+}
+static void test_automatic_upscaler_is_the_best_there_is() {
+    CHECK(SentUpscale(G2Upscale(3, 1, 13), 3) == G2Upscale(1, 1, 13));
+    CHECK(SentUpscale(G2Upscale(3, 1, 13), 2) == G2Upscale(2, 1, 13));
+    CHECK(SentUpscale(G2Upscale(3, 0, 0), 0) == 0);
+    CHECK(SentUpscale(G2Upscale(3, 2, 0), 0) == 0);                   // neither: the plain picture at full size
+    CHECK(SentUpscale(G2Upscale(2, 2, 0), 3) == G2Upscale(2, 2, 0));  // named: that one
+}
 static void test_packet_carries_look() {
     ResetFake(7, 7);
     Clear(0xFF000000);
@@ -483,7 +508,7 @@ static uint8_t* FModelSlot(uint32_t seq) {
 static const WorldLinkOps kFakeModelOps = {FAlive, FControl, FNext, FSend, FWaitAck, nullptr, FModelSlot};
 static void test_packet_carries_models() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -515,7 +540,7 @@ static void test_packet_carries_models() {
 
 static void test_extra_morph_positions_reach_the_instance() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -549,7 +574,7 @@ static void test_extra_morph_positions_reach_the_instance() {
 }
 static void test_morph_positions_reach_the_instance() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t model;
@@ -581,7 +606,7 @@ static void test_morph_positions_reach_the_instance() {
 
 static void test_morph_budget_overflow_leaves_head_to_stream() {
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     static uint8_t big, small;
@@ -612,6 +637,7 @@ static void test_morph_budget_overflow_leaves_head_to_stream() {
 
 static void test_world_frame_composites_and_drops() {
     ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
     Clear(0xFF000000);
     WorldFrameBspBegin();
     CHECK(WorldFrameOnDraw(WorldDraw()));                 // first world draw: packet, ack, composite; dropped
@@ -853,7 +879,7 @@ struct VobScene {
 static uint8_t g_coverModel;
 static void CoverOneModel(VobScene& sc, bool engineSource) {
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(engineSource);
     ModelMeshSet set = {};
@@ -939,7 +965,7 @@ static void test_head_left_to_stream_keeps_its_swapped_face() {   // else the ch
     TextureFeedTrack((uintptr_t)face);
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     ModelMeshSet set = {};
@@ -966,7 +992,7 @@ static void test_model_swapped_texture_dropped() {   // a body drawn with the NP
     TextureFeedTrack((uintptr_t)tex2);
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeModelOps, 20);
+    WorldFrameInstall(&kFakeModelOps, kPatient);
     ModelFrameReset();
     ModelFrameEnable(true);
     ModelMeshSet set = {};
@@ -1023,7 +1049,7 @@ static const FramePacket& PreviewFrame() { WorldFrameBspBegin(); WorldFrameOnDra
 static void EndPreviewFrame() { WorldFrameOnPresent(); VobFrameEndFrame(); PreviewFrameEndFrame(); }
 static void StartPreviews(VobScene& sc, bool on) {
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakePreviewOps, 20);
+    WorldFrameInstall(&kFakePreviewOps, kPatient);
     PreviewFrameReset();
     PreviewFrameEnable(on);
 }
@@ -1161,7 +1187,7 @@ static void test_previews_stream_switch() {
 static void test_static_vob_draws_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: g2render has no instance yet
     EndVobFrame();
@@ -1177,7 +1203,7 @@ static void test_static_vob_draws_dropped_when_composited() {
 static void test_fading_vob_sent_with_transparency() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     for (int f = 0; f < 2; ++f) {
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
@@ -1197,7 +1223,7 @@ static void test_fading_vob_sent_with_transparency() {
 static void test_shine_pass_dropped_with_its_object() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     VobFrame(sc, {sc.vob});
@@ -1216,7 +1242,7 @@ static void test_glass_part_is_not_a_fade() {
     MeshFeedFlushTo(sc.ring.data());
     TextureFeedFlushTo(sc.texRing.data());
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     for (int f = 0; f < 2; ++f) {
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
@@ -1236,7 +1262,7 @@ static void test_glass_part_is_not_a_fade() {
 static void test_only_covered_submesh_draws_dropped() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     VobFrame(sc, {sc.vob});
@@ -1288,7 +1314,7 @@ static void test_clutter_uses_the_worlds_grass_meshes() {
 static void test_vob_draws_kept_on_fallback_frame() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.vob});
     EndVobFrame();
     g_ackNow = false;                                             // g2render misses this frame
@@ -1310,7 +1336,7 @@ static void LateVobFrame(VobScene& sc) {
 static void test_late_pass_vob_dropped_when_composited() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     LateVobFrame(sc);
     CHECK(!WorldFrameDropVobDraw(sc.vob, sc.proto, &sc.surfA));   // first frame: no instance yet
     WorldFrameOnPresent(); VobFrameEndFrame();
@@ -1328,7 +1354,7 @@ static void test_late_pass_vob_dropped_when_composited() {
 static void test_game_draw_census_counts_composited_frames_only() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     WorldFrameGameDrawStats(true);
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
@@ -1351,7 +1377,7 @@ static void test_game_draw_census_counts_composited_frames_only() {
 static void test_model_draws_never_dropped() {
     VobScene sc;
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeVobOps, 20);
+    WorldFrameInstall(&kFakeVobOps, kPatient);
     VobFrame(sc, {sc.npc});                                       // the mesh rendered for a vob that does not own it
     EndVobFrame();
     const FramePacket& p = VobFrame(sc, {sc.npc});
@@ -1492,7 +1518,7 @@ static bool EffectShown(uint32_t* sent) {   // one frame with one untextured eff
 }
 static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room is drawn first, its fog black; then what is outside
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     WorldDrawInfo open = WorldDraw(), room = WorldDraw(0x242);
     open.fog = {1, 0x0042538B, 2462, 8205};
     room.fog = {1, 0, 2462, 8205};
@@ -1508,7 +1534,7 @@ static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room 
 }
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     WorldFrameBspBegin();
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // nothing of g2render's on screen yet: they do not start a frame
     CHECK(WorldFrameOnDraw(WorldDraw()));
@@ -1548,7 +1574,7 @@ static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
     SkyStateSetSource(&OpenSky);
-    WorldFrameInstall(&kFakeEffectOps, 20);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
     EffectFrameReset(); EffectFrameEnable(true);
     uint32_t sent = 9;
     EffectShown(&sent); CHECK(sent == 0);
@@ -1639,6 +1665,8 @@ int main() {
     RUN(test_composite_keeps_sky_where_no_world);
     RUN(test_unpublished_tree_does_not_composite);
     RUN(test_world_frame_composites_and_drops);
+    RUN(test_upscaler_named_in_the_ini);
+    RUN(test_automatic_upscaler_is_the_best_there_is);
     RUN(test_packet_carries_look);
     RUN(test_packet_carries_models);
     RUN(test_morph_positions_reach_the_instance);

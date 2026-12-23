@@ -9,16 +9,21 @@
 //   shot                     snapshot
 //   where                    log the hero's position and heading
 //   load <n>                 load another savegame, as the quick-load key does; the script goes on once it is loaded
+//   scale <s>                g2render draws at this part of the output size
+//   upscale <mode> <quality> <model>   G2Upscale's numbers
+//   key <DirectInput code>   hold this key down (inside the game only), 0: let go
 //   quit
 #pragma once
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, Key, Quit } kind; float a[3]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 
 bool AutoTestActive();          // G2_AUTOTEST is set and its script was read
 void AutoTestInstall();         // the hook that loads the save instead of showing the menu
 void AutoTestOnFrame();         // Present: runs the script
+int AutoTestHeldKey();          // 0: none
+bool AutoTestKeyEvent(int* key, bool* down);   // true once per press and release
 bool AutoTestTakeShot();        // true once per "shot"

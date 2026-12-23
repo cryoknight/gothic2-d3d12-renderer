@@ -22,6 +22,9 @@ python -I "%ROOT%tools\backup.py" once "%GAME%ddraw.dll" "%GAME%ddraw.dll.gog-ba
 copy /y "%GAME%ddraw.dll.gog-backup" "%GAME%ddraw_gog.dll" >nul || exit /b 1
 copy /y "%ROOT%build\ddraw.dll" "%GAME%ddraw.dll" >nul || exit /b 1
 copy /y "%ROOT%build\g2render.exe" "%GAME%g2render.exe" >nul || exit /b 1
+for %%f in (nvngx_dlss nvngx_dlssg amd_fidelityfx_loader_dx12 amd_fidelityfx_upscaler_dx12 amd_fidelityfx_framegeneration_dx12) do (
+  if exist "%ROOT%build\%%f.dll" copy /y "%ROOT%build\%%f.dll" "%GAME%%%f.dll" >nul
+)
 if not exist "%GAME%gothic_d3d12.ini" (
   > "%GAME%gothic_d3d12.ini" echo [Debug]
   >> "%GAME%gothic_d3d12.ini" echo EngineProbe=1

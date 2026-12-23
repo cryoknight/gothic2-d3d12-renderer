@@ -14,6 +14,7 @@
 #include "../g2render/device.h"
 #include "../g2render/world.h"
 #include "../g2render/motion.h"
+#include "../g2render/upscale.h"
 #include "../g2render/models.h"
 #include <initializer_list>
 #include <utility>
@@ -1377,6 +1378,100 @@ static void test_water_moves_as_its_surface() {
     CHECK(x[0] > 0.2f && x[1] > x[0] * 1.2f);           // the surface is nearer than its bed
 }
 
+// ---- Phase 2 Task 3: DLSS and FSR
+static void test_upscale_ratio() {
+    const float want[5] = {1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+    for (uint32_t q = 0; q < 5; ++q) CHECK(g2r::UpscaleRatio(q) == want[q]);
+    CHECK(g2r::UpscaleRatio(99) == 1.0f);
+}
+static const UINT kUp = 240;
+// How far the picture is from the wall triangle's exact edges: the mean error in 0..255 over four rows.
+static float EdgeError(FramePacket p, uint32_t seq, bool moving) {
+    MotionScene(seq);
+    static uint32_t gen = 300;
+    static std::vector<Targets> keep;
+    keep.push_back(MakeTargets(++gen, kUp, kUp));
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), gen, kUp, kUp));
+    p.worldSeq = seq;
+    for (int i = 0; i < 40; ++i) {
+        Yaw(p, moving ? (39 - i) * 0.0034f : 0);         // 0.4 pixels a frame
+        CHECK(g2r::RenderFrame(Next(p)));
+    }
+    float sum = 0; int n = 0, wrongDepth = 0, clear = 0;
+    uint32_t in = 0, out = 0; float d;
+    CHECK(g2r::ReadBack(kUp / 2, kUp / 2, &in, &d) && g2r::ReadBack(2, 2, &out, &d));
+    for (UINT y = 66; y < 172; y += 7)
+        for (UINT x = 20; x < kUp - 20; x += 1) {
+            int inside = 0;                             // of 16 x 16 points of the pixel
+            for (int s = 0; s < 256; ++s) {
+                const float px = (x + (s % 16 + 0.5f) / 16) / (kUp / 2.0f) - 1, py = 1 - (y + (s / 16 + 0.5f) / 16) / (kUp / 2.0f);
+                const float wx = px / p.proj[0], wy = py / p.proj[5];   // at depth 1: (-.5,-.5) (0,.5) (.5,-.5)
+                inside += wy > -0.5f && wy < 0.5f + 2 * wx && wy < 0.5f - 2 * wx;
+            }
+            uint32_t c;
+            if (!inside || inside == 256) {   // the depth the game's own draws are tested against: the wall where the wall is
+                CHECK(g2r::ReadBack(x, y, &c, &d));
+                wrongDepth += (d < 0.9999f) != (inside != 0); ++clear;
+                continue;
+            }
+            CHECK(g2r::ReadBack(x, y, &c, &d));
+            const float want = Ch(out, 2) + (Ch(in, 2) - (float)Ch(out, 2)) * inside / 256;
+            sum += fabsf(Ch(c, 2) - want); ++n;
+        }
+    printf("  %s: edge error %.1f over %d pixels, drawn at %u\n", moving ? "moving" : "still", sum / n, n, g2r::RenderWidth());
+    printf("  depth wrong at %d of %d pixels\n", wrongDepth, clear);
+    CHECK(wrongDepth * 50 < clear);                     // only beside the edges
+    return sum / n;
+}
+static void UpscalerSharpens(uint32_t mode, uint32_t seq) {
+    if (!(g2r::UpscaleAvailable() & mode)) { printf("  SKIPPED: not available here\n"); return; }
+    FramePacket p = Packet(kUp, kUp, seq);
+    p.renderScale = 1 / 1.5f;
+    const float soft = EdgeError(p, seq, false);
+    p.upscale = G2Upscale(mode, 1, 0);
+    const float sharp = EdgeError(p, seq, false);
+    CHECK(g2r::RenderWidth() == kUp * 2 / 3);
+    CHECK(sharp < soft * 0.7f);
+    const float moved = EdgeError(p, seq, true);        // a turn (DLSS lets go of a flat shape that slides over an endless void)
+    CHECK(moved < soft * 0.8f);
+}
+static void test_dlss_sharpens_a_still_edge() { UpscalerSharpens(1, 320); }
+static void test_fsr_sharpens_a_still_edge() { UpscalerSharpens(2, 321); }
+static void test_thin_bars_stay_at_a_lower_size() {   // the lantern in the town
+    MotionScene(323);
+    std::vector<uint32_t> px(32 * 32 + 16 * 16, 0x00FFFFFFu);
+    std::fill(px.begin(), px.begin() + 32 * 32, 0xFFFFFFFFu);   // there at full size, gone in the smaller copy
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(ring.data(), ring.size());
+    const uint32_t bytes = (uint32_t)px.size() * 4;
+    TexRecord r = {0x6204, 32, 32, 2, G2TEX_BGRA8, bytes};
+    memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
+    memcpy(ring.data() + sizeof(TexRingHeader) + sizeof(r), px.data(), bytes);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(bytes);
+    g2r::ConsumeTextures(ring.data());
+    PutMesh(0x8204, 323, 0x6204, WORLD_ALPHA_TEST);
+    VobInstance in = InstanceAt(0x8204, 80, 0xFFFFFFFF);
+    FramePacket p = VobPacket(323, 1);
+    for (float scale : {1.0f, 0.5f}) {
+        p.renderScale = scale;
+        uint32_t c; float d;
+        CHECK(g2r::RenderFrame(Next(p), &in) && g2r::ReadBack(33, 33, &c, &d));
+        printf("  at %.1f: depth %.4f, the quad's %.4f\n", scale, d, DepthAt(80));
+        CHECK(fabsf(d - DepthAt(80)) < 1e-4f);
+    }
+}
+static void test_missing_library_falls_back() {
+    g2r::UpscaleShutdown();
+    g2r::UpscaleInit(L"C:\\no such folder");
+    CHECK(g2r::UpscaleAvailable() == 0);
+    MotionScene(322);
+    FramePacket p = Packet(64, 64, 322);
+    uint32_t a = 1, b = 2; float d;
+    CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(20, 40, &a, &d));
+    p.upscale = G2Upscale(1, 3, 0);
+    CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(20, 40, &b, &d));
+    CHECK(a == b && g2r::RenderWidth() == 64);          // the plain picture at full size
+}
 static void test_model_constants_carry_node_count() {
     // final review 4: the shader clamps node indices to the model's own nodes (root SRV reads are not bounds-checked)
     ModelInstance m = {};
@@ -1899,6 +1994,17 @@ int main(int argc, char** argv) {
     RUN(test_skinned_motion_uses_last_bones);
     RUN(test_swaying_leaf_motion);
     RUN(test_water_moves_as_its_surface);
+    RUN(test_upscale_ratio);
+    RUN(test_thin_bars_stay_at_a_lower_size);
+    {
+        wchar_t dir[MAX_PATH];
+        GetModuleFileNameW(nullptr, dir, MAX_PATH);
+        *wcsrchr(dir, L'\\') = 0;
+        g2r::UpscaleInit(dir);
+    }
+    RUN(test_dlss_sharpens_a_still_edge);
+    RUN(test_fsr_sharpens_a_still_edge);
+    RUN(test_missing_library_falls_back);
     RUN(test_light_grid_finds_each_light);
     RUN(test_lamp_lights_the_level_around_it);
     RUN(test_light_lut_maps_vertex_intensity);

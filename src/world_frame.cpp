@@ -38,6 +38,7 @@ uint8_t* LinkEffectSlot(uint32_t frameSeq) {
     uint8_t* blob = LinkBlob(&size);
     return blob ? blob + G2EffectSlotOffset(size, frameSeq) : nullptr;
 }
+uint32_t g_upscale = 0;            // G2Upscale(): off
 float g_renderScale = 0;           // 0: the full size
 float g_glow = 1.0f;                // [Effects] Glow
 bool g_water = false;
@@ -134,6 +135,12 @@ WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
 bool g_haveDraw = false;
 bool g_drawSeen = false;         // g_lastDraw is this frame's
 
+uint32_t UpscaleHere(uint32_t wanted, uint32_t available) {   // "auto": DLSS, else FSR, else the plain picture
+    if ((wanted & 255) != 3) return wanted;
+    const uint32_t mode = available & 1 ? 1 : available & 2 ? 2 : 0;
+    return mode ? (wanted & ~255u) | mode : 0;
+}
+
 bool StartFrame(const WorldDrawInfo& d) {
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
@@ -216,6 +223,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
     p->glow = g_glow;
     p->renderScale = g_renderScale;
+    p->upscale = UpscaleHere(g_upscale, c->upscalers);
     p->water = g_water ? 1 : 0;
     if (es) {   // the light of lamps, fires and spells, as it is now
         float cam[3];
@@ -446,6 +454,15 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 void WorldFrameSetWater(bool on) { g_water = on; }
+void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
+uint32_t UpscaleFromNames(const char* mode, const char* quality, uint32_t model) {
+    static const char* const kModes[] = {"off", "dlss", "fsr"};
+    static const char* const kQualities[] = {"native", "quality", "balanced", "performance", "ultra"};
+    uint32_t m = 3, q = 0;
+    for (uint32_t i = 0; i < 3; ++i) if (_stricmp(mode, kModes[i]) == 0) m = i;
+    for (uint32_t i = 0; i < 5; ++i) if (_stricmp(quality, kQualities[i]) == 0) q = i;
+    return m ? G2Upscale(m, q, model) : 0;
+}
 void WorldFrameSetRenderScale(float scale) { g_renderScale = scale > 0 && scale < 1 ? scale : 0; }
 void WorldFrameSetGlow(float strength) { g_glow = strength >= 0 && strength <= 4 ? strength : 1.0f; }
 uint32_t WorldFrameComposites() { return g_composites; }

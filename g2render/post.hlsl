@@ -25,6 +25,8 @@ Out PSMain(float4 pos : SV_Position) {
     else o = saturate(x);
     Out r;
     r.colour = float4(o, s.a);
-    r.depth = sceneZ.Load(at);
+    float2 drawn;                         // the depth keeps the drawn size when an upscaler has made the picture larger
+    sceneZ.GetDimensions(drawn.x, drawn.y);
+    r.depth = sceneZ.Load(int3(uv * drawn, 0));
     return r;
 }
