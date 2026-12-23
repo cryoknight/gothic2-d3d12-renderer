@@ -21,6 +21,7 @@
 #include "clutter.h"
 #include "hd_pack.h"
 #include "hd_textures.h"
+#include "shape.h"
 #include "hd_draw.h"
 #include "tree_match.h"
 #include "world_ps.h"
@@ -30,6 +31,9 @@
 #include "vobs_g_ps.h"
 #include "models_g_ps.h"
 #include "vobs_vs.h"
+#include "shape_ds.h"
+#include "shape_given_hs.h"
+#include "shape_soft_hs.h"
 #include "vobs_ps.h"
 #include "vobs_r_vs.h"
 #include "vobs_r_ps.h"
@@ -107,6 +111,8 @@ struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float vie
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso;
+ComPtr<ID3D12PipelineState> g_roundPso[2][5];             // Phase 4D: [G-buffer] object, node mesh, head, skin, item in the inventory
+float g_roundShare = 0;
 ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
 uint8_t* g_previewCpu = nullptr;
 // per vob draw: the Instance cbuffer of vobs.hlsl (256-aligned slots, kG2MaxInstances per frame, kFrames frames)
@@ -179,6 +185,12 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     uint32_t vtxCount = 0, idxCount = 0;
     bool asked = false;
     struct HdGpu* hd = nullptr;
+    // Phase 4D: its bent edges, once they are worked out: 72 bytes a triangle (objects) or 4 (what moves its points)
+    ComPtr<ID3D12Resource> round;
+    float roundMost = 0, roundSize = 0;                  // the farthest a point moves
+    double roundSince = 0;
+    uint32_t roundJob = 0;
+    std::vector<bool> roundFlat;                         // per sub: it was left as it is, and its neighbours fit that
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
 // Phase 4B: the pack's models in the graphics card's memory; the rays meet the simple Mesh.
@@ -361,7 +373,7 @@ bool Setup() {
     }
     first[0] = first[1] = ranges[0];                 // t0 the texture, t5 the relief in the slot after it (detail.hlsli)
     first[1].BaseShaderRegister = 5; first[1].OffsetInDescriptorsFromTableStart = 1;
-    D3D12_ROOT_PARAMETER params[9 + kRtDrawParams] = {};
+    D3D12_ROOT_PARAMETER params[10 + kRtDrawParams] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -388,6 +400,9 @@ bool Setup() {
     params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b3: Phase 2, motion.hlsli
     params[8].Descriptor.ShaderRegister = 3;
+    params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t8: Phase 4D, shape.hlsl
+    params[9].Descriptor.ShaderRegister = 8;
+    params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_HULL;
     D3D12_STATIC_SAMPLER_DESC samp[3] = {};
     samp[2] = RtDrawSampler();
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
@@ -397,7 +412,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {9, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {10, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -449,6 +464,15 @@ bool Setup() {
         g.BlendState.RenderTarget[3].RenderTargetWriteMask = g.BlendState.RenderTarget[4].RenderTargetWriteMask = g.BlendState.RenderTarget[5].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         if (FAILED(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())))) RLog("G-buffer PSO failed");
     };
+    auto round = [&](int what, bool given, const D3D12_SHADER_BYTECODE& gps) {   // as pd, its triangles bent; without them things stay as they are
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC was = pd;
+        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+        if (given) pd.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)}; else pd.HS = {g_shapeSoftHS, sizeof(g_shapeSoftHS)};
+        pd.DS = {g_shapeDS, sizeof(g_shapeDS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_roundPso[0][what])))) RLog("rounded shapes: PSO %d failed", what);
+        gvariant(pd.VS, gps, &g_roundPso[1][what]);
+        pd = was;
+    };
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
     gvariant({g_worldGVS, sizeof(g_worldGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_psoG);
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -469,6 +493,7 @@ bool Setup() {
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_vobPso)))) { RLog("vob PSO failed"); return false; }
     gvariant(pd.VS, {g_vobGPS, sizeof(g_vobGPS)}, &g_vobPsoG);
+    round(0, true, {g_vobGPS, sizeof(g_vobGPS)});
     {   // Phase 1E: fading objects (their depth first, then their nearest surface blended) and see-through parts
         D3D12_GRAPHICS_PIPELINE_STATE_DESC q = pd;
         q.BlendState.IndependentBlendEnable = TRUE;
@@ -506,10 +531,17 @@ bool Setup() {
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         q.RTVFormats[1] = q.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
+        q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+        q.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)};
+        q.DS = {g_shapeDS, sizeof(g_shapeDS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_roundPso[0][4])))) RLog("rounded shapes: preview PSO failed");
+        g_roundPso[1][4] = g_roundPso[0][4];
     }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
     gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_rigidPsoG);
+    round(1, true, {g_modelGPS, sizeof(g_modelGPS)});
+    round(2, false, {g_modelGPS, sizeof(g_modelGPS)});
     D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
         {"LOCAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"LOCAL", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -527,6 +559,7 @@ bool Setup() {
     pd.InputLayout = {sil, (UINT)(sizeof(sil) / sizeof(sil[0]))};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_skinPso)))) { RLog("skin PSO failed"); return false; }
     gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_skinPsoG);
+    round(3, false, {g_modelGPS, sizeof(g_modelGPS)});
 
     {   // the sky: root constants only (SkyConstants), behind everything solid
         D3D12_ROOT_PARAMETER sp = {};
@@ -1247,6 +1280,94 @@ HdGpu* HdOf(Mesh& m) {
     }
     return m.hd = &it->second;
 }
+// Phase 4D: bent edges are worked out on a thread of their own, a batch at a time.
+struct RoundJob {
+    uint32_t meshId, job, kind;
+    std::vector<uint8_t> v; std::vector<uint32_t> ix; std::vector<bool> flat;
+    std::vector<MeshSub> subs; std::vector<bool> subFlat;
+    std::vector<uint8_t> out; float most = 0;
+};
+std::vector<RoundJob> g_roundWaiting;
+std::future<std::vector<RoundJob>> g_roundWork;
+uint32_t g_roundJobs = 0, g_roundNext = 0;   // the frame to look through the waiting ones again
+void RoundFind(RoundJob& j) {
+    const uint32_t ni = (uint32_t)j.ix.size();
+    auto keep = [&](const void* p, size_t n) { j.out.assign((const uint8_t*)p, (const uint8_t*)p + n); };
+    if (j.kind == MESH_STATIC) {
+        const MeshVertex* v = (const MeshVertex*)j.v.data();
+        std::vector<ShapeTri> s = RoundShape(v, (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
+        if (!s.empty()) { ToFrame(s, v, j.ix.data(), &j.most); keep(s.data(), s.size() * sizeof(ShapeTri)); }
+    } else {
+        const std::vector<uint32_t> s = j.kind == MESH_SKINNED
+            ? SoftEdges((const SkinVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(SkinVertex)), j.ix.data(), ni, j.flat)
+            : SoftEdges((const MeshVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
+        j.most = 3;                                      // about what a body's outline moves
+        if (!s.empty()) keep(s.data(), s.size() * 4);
+    }
+    j.v = {}; j.ix = {}; j.flat = {};
+}
+// Which parts have holes shows only in their textures: a mesh waits for all of them.
+bool RoundReady(const RoundJob& j) {
+    for (const MeshSub& sb : j.subs) if (sb.alphaMode == WORLD_OPAQUE && sb.texId && !HasTexture(sb.texId)) return false;
+    return true;
+}
+void RoundFrame(bool on, float dt) {
+    g_roundShare = on ? (std::min)(1.0f, g_roundShare + dt * 2) : (std::max)(0.0f, g_roundShare - dt * 2);
+    if (g_roundWork.valid() && g_roundWork.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        for (RoundJob& j : g_roundWork.get()) {
+            auto it = g_meshes.find(j.meshId);
+            if (j.out.empty() || it == g_meshes.end() || it->second.roundJob != j.job) continue;   // another mesh by now
+            Mesh& m = it->second;
+            m.round = Buffer(D3D12_HEAP_TYPE_UPLOAD, j.out.size(), D3D12_RESOURCE_STATE_GENERIC_READ);
+            uint8_t* p = nullptr;
+            if (!m.round || FAILED(m.round->Map(0, nullptr, (void**)&p))) { m.round.Reset(); continue; }
+            memcpy(p, j.out.data(), j.out.size());
+            m.round->Unmap(0, nullptr);
+            m.roundMost = j.most; m.roundSince = g_now; m.roundFlat = std::move(j.subFlat);
+        }
+    }
+    if (on && !g_roundWork.valid() && !g_roundWaiting.empty() && (int32_t)(g_frameNo - g_roundNext) >= 0) {
+        std::vector<RoundJob> now;
+        size_t kept = 0;
+        for (size_t i = 0; i < g_roundWaiting.size(); ++i) {
+            RoundJob& j = g_roundWaiting[i];
+            const auto it = g_meshes.find(j.meshId);
+            if (it == g_meshes.end() || it->second.roundJob != j.job) continue;   // gone or replaced
+            if (now.size() < 64 && RoundReady(j)) {
+                j.flat.assign(j.ix.size() / 3, false);
+                for (const MeshSub& sb : j.subs) {
+                    const bool flat = sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId) || sb.firstIndex % 3;
+                    j.subFlat.push_back(flat);
+                    if (flat) for (uint32_t t = sb.firstIndex / 3; t < (sb.firstIndex + sb.indexCount + 2) / 3 && t < j.flat.size(); ++t) j.flat[t] = true;
+                }
+                now.push_back(std::move(j));
+            } else {
+                if (kept != i) g_roundWaiting[kept] = std::move(j);
+                ++kept;
+            }
+        }
+        g_roundWaiting.resize(kept);
+        if (now.empty()) g_roundNext = g_frameNo + 8;       // all of them wait for textures
+        else
+        g_roundWork = std::async(std::launch::async, [jobs = std::move(now)]() mutable { for (RoundJob& j : jobs) RoundFind(j); return std::move(jobs); });
+    }
+}
+// How much of its bends a mesh shows, 0..31; 0 when they would not be seen from there. viewZ: its middle's, scale: of its size.
+uint32_t RoundOf(const Mesh& m, float viewZ, float scale) {
+    if (!m.round || g_roundShare <= 0) return 0;
+    const float z = (std::max)(viewZ - m.roundSize * scale, 1.0f);
+    if (m.roundMost * scale * (float)g_rh / z < 0.4f) return 0;
+    return (uint32_t)((std::min)(g_roundShare, (float)((std::min)(1.0, (std::max)(0.0, (g_now - m.roundSince) * 2)))) * 31 + 0.5f);
+}
+void DrawMeshSub(ID3D12GraphicsCommandList* cl, const Mesh& m, const MeshSub& sb, uint32_t round, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
+    ID3D12PipelineState* const pso = round ? g_roundPso[g_gbuffer][what].Get() : plain;
+    if (pso != *bound) { cl->SetPipelineState(pso); cl->IASetPrimitiveTopology(round ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); *bound = pso; }
+    if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : 4));
+    cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+}
+// As it was when the shape was worked out, whatever its texture has become: its neighbours are bent or straight to fit.
+bool RoundSub(const Mesh& m, const MeshSub& sb, int what) { const size_t i = &sb - m.subs.data(); return i < m.roundFlat.size() && !m.roundFlat[i] && g_roundPso[g_gbuffer][what]; }
+
 struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
 // What stands for a mesh in this frame. dist: to the camera, in the model's own size.
 HdParts HdChoose(Mesh& m, bool on, float dist) {
@@ -1268,7 +1389,8 @@ uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
-    cl->SetPipelineState((g_gbuffer ? g_vobPsoG : g_vobPso).Get());
+    ID3D12PipelineState *const plain = (g_gbuffer ? g_vobPsoG : g_vobPso).Get(), *bound = plain;
+    cl->SetPipelineState(plain);
     uint8_t* cpu = g_vobCpu + (size_t)g_fi * kVobStride * kG2MaxInstances;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_vobCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxInstances;
     const uint32_t n = p.instanceCount < kG2MaxInstances ? p.instanceCount : kG2MaxInstances;
@@ -1322,23 +1444,27 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         if (fading || glass)
             g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]});
         if (fading) continue;
+        const float depth = in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3];
         for (int k = 0; k < parts.n; ++k) {
+        const uint32_t round = RoundOf(*parts.mesh[k], depth, size);
         cl->IASetVertexBuffers(0, 1, &parts.mesh[k]->vbv);
         cl->IASetIndexBuffer(&parts.mesh[k]->ibv);
         for (const MeshSub& sb : parts.mesh[k]->subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;
             c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
             c.hasLightmap = 0;
-            const HdTexDraw td = DrawTex(sb.texId, fabsf(in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3]));
+            const HdTexDraw td = DrawTex(sb.texId, fabsf(depth));
             const UINT slot = td.slot;
-            c.alphaTest |= td.bits;
+            const uint32_t bend = RoundSub(*parts.mesh[k], sb, 0) ? round : 0;
+            c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+            DrawMeshSub(cl, *parts.mesh[k], sb, bend, plain, 0, &bound);
         }
         }
     }
+    if (bound != plain) cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
     static uint32_t peak = 0;
     sum += swaying; ++frames;
@@ -1409,10 +1535,11 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
     g_seeThrough.clear();
 }
 
-void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi) {
+void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     cl->IASetIndexBuffer(&m.ibv);
     const float away = fabsf(mi.world[12] * c.viewZ[0] + mi.world[13] * c.viewZ[1] + mi.world[14] * c.viewZ[2] + c.viewZ[3]);
+    const uint32_t round = RoundOf(m, away - (m.kind == MESH_STATIC ? 100 : 0), mi.scale > 0 ? mi.scale : 1);
     for (const MeshSub& sb : m.subs) {
         if (sb.alphaMode == WORLD_BLEND) continue;   // glass of a held item: the stream draws it
         const uint32_t texId = ModelTexture(mi, sb.texId);
@@ -1420,11 +1547,12 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         c.hasLightmap = node;   // models.hlsl: drawNode
         const HdTexDraw td = DrawTex(texId, away);
         const UINT slot = td.slot;
-        c.alphaTest |= td.bits;
+        const uint32_t bend = RoundSub(m, sb, what) ? round : 0;
+        c.alphaTest |= td.bits | bend << 3;
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
         if (texId && !slot) NoteMissing(texId, "model mesh");
         cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-        cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+        DrawMeshSub(cl, m, sb, bend, plain, what, bound);
     }
 }
 struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
@@ -1459,6 +1587,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
     const bool slotKept = g_hist.slot != g_fi;   // else this frame's data has just replaced it
     uint8_t* cpu = g_modelCpu + (size_t)g_fi * kVobStride * kModelSlots;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_modelCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kModelSlots;
+    ID3D12PipelineState *const skin = (g_gbuffer ? g_skinPsoG : g_skinPso).Get(), *const rigid = (g_gbuffer ? g_rigidPsoG : g_rigidPso).Get(), *bound = nullptr;
     for (uint32_t i = 0; i < n; ++i) {
         const ModelInstance& m = in[i];
         if (m.firstNode + m.nodeCount > nodeEnd || !m.nodeCount) continue;
@@ -1503,17 +1632,15 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             auto it = g_meshes.find(id);
             return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
         };
-        cl->SetPipelineState((g_gbuffer ? g_skinPsoG : g_skinPso).Get());
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
-            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m);
-        cl->SetPipelineState((g_gbuffer ? g_rigidPsoG : g_rigidPso).Get());
+            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
-                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m);
+                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m, rigid, 1, &bound);
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
-                DrawModelMesh(cl, *mesh, c, m.morphNode, m);
+                DrawModelMesh(cl, *mesh, c, m.morphNode, m, rigid, 2, &bound);
             }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
             const uint32_t* xm = m.extraMorph[x];
@@ -1526,9 +1653,10 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
-            DrawModelMesh(cl, *mesh, c, xm[1], m);
+            DrawModelMesh(cl, *mesh, c, xm[1], m, rigid, 2, &bound);
         }
     }
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
 // Phase 3: this frame's scene for the rays; after CopyModels.
@@ -1610,7 +1738,8 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
     cl->SetDescriptorHeaps(1, heaps);
     cl->SetGraphicsRootSignature(g_root.Get());
     cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
-    cl->SetPipelineState(g_previewPso.Get());
+    ID3D12PipelineState* bound = g_previewPso.Get();
+    cl->SetPipelineState(bound);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_previewCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxPreviews;
@@ -1638,16 +1767,18 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         memcpy(c.viewProj, in.proj, sizeof(c.viewProj));   // camera space is the "world" here: view = identity
         cl->IASetVertexBuffers(0, 1, &m.vbv);
         cl->IASetIndexBuffer(&m.ibv);
+        const uint32_t round = RoundOf(m, in.objToView[14], sqrtf(in.objToView[0] * in.objToView[0] + in.objToView[1] * in.objToView[1] + in.objToView[2] * in.objToView[2]));
         for (const MeshSub& sb : m.subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
             c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
             const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT slot = td.slot;
-            c.alphaTest |= td.bits;
+            const uint32_t bend = RoundSub(m, sb, 4) ? round : 0;
+            c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-            cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
+            DrawMeshSub(cl, m, sb, bend, g_previewPso.Get(), 4, &bound);
         }
     }
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -1795,6 +1926,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     hdClock = g_now;
     ++g_frameNo;
     HdFrame(p.highDetail != 0);
+    RoundFrame(p.highDetail != 0, (float)(std::max)(0.0, hdStep));
     ID3D12GraphicsCommandList* cl = Begin();
     HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 4) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
     GpuTimerBegin(cl);
@@ -2205,6 +2337,9 @@ void ShutdownWorld() {
     if (g_vobCB) { g_vobCB->Unmap(0, nullptr); g_vobCpu = nullptr; g_vobCB.Reset(); }
     g_vobDepthPso.Reset(); g_vobFadePso.Reset(); g_vobFaintPso.Reset(); g_vobGlassPso.Reset(); g_seeThrough.clear();
     g_rayRoot.Reset(); for (auto& q : g_vobRayPso) q.Reset();
+    if (g_roundWork.valid()) g_roundWork.get();
+    g_roundWaiting.clear();
+    for (auto& g : g_roundPso) for (auto& q : g) q.Reset();
     g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
@@ -2439,8 +2574,22 @@ void ConsumeMeshes(uint8_t* region) {
                     m.maxY = mv[k].pos[1] > m.maxY ? mv[k].pos[1] : m.maxY;
                 }
             }
+            {
+                RoundJob j = {r.meshId, ++g_roundJobs, r.kind};
+                j.v.assign(pay, pay + vb);
+                j.ix.assign((const uint32_t*)(pay + vb), (const uint32_t*)(pay + vb) + r.idxCount);
+                j.subs.assign(m.subs.begin(), m.subs.end());
+                m.roundJob = j.job;
+                for (uint32_t k = 0; k < r.vtxCount && r.kind != MESH_SKINNED; ++k) {
+                    const float* q = ((const MeshVertex*)pay)[k].pos;
+                    m.roundSize = (std::max)(m.roundSize, sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]));
+                }
+                if (r.kind != MESH_STATIC) m.roundSize = 100;
+                g_roundWaiting.push_back(std::move(j));
+                g_roundNext = g_frameNo;
+            }
             auto it = g_meshes.find(r.meshId);
-            if (it != g_meshes.end()) { RtForgetMesh(r.meshId, it->second.buf.Get()); old.push_back(it->second.buf); replaced = true; }
+            if (it != g_meshes.end()) { if (it->second.round) old.push_back(it->second.round); RtForgetMesh(r.meshId, it->second.buf.Get()); old.push_back(it->second.buf); replaced = true; }
             g_meshes[r.meshId] = std::move(m);
             ++added;
         } else RLog("mesh %08X: buffer creation failed", r.meshId);

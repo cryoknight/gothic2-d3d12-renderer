@@ -28,6 +28,7 @@ cbuffer RtLight : register(b0, RT_SPACE) {
 ByteAddressBuffer lightGrid : register(t2, RT_SPACE);   // lights.h
 Texture2D<float> gDepth : register(t0, space3);
 Texture2D<float4> gNormal : register(t1, space3);
+Texture2D<float4> gBump : register(t7, space3);   // gbuffer.hlsli
 Texture2D<float4> gAlbedo : register(t2, space3);
 Texture2D<float4> gLight : register(t3, space3);
 RWTexture2D<float4> outLight : register(u0, space1);
@@ -52,6 +53,7 @@ Surface Load(uint2 px) {
     const float4 n = gNormal[px];
     s.n = normalize(n.xyz * 2 - 1);
     s.bent = n.a > 0.8 ? 100 : n.a > 0.5 ? 30 : n.a > 0.2 ? 10 : 0;
+    if (((uint)(gBump[px].a * 3 + 0.5) & 1) != 0) s.bent = n.a > 0.8 ? 12 : n.a > 0.5 ? 5 : n.a > 0.2 ? 2 : 0;
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
     s.kind = f & 3; s.room = (f & 4) != 0; s.shine = (f >> 3) / 31.0;
     return s;
@@ -80,7 +82,7 @@ float Takes(float3 n, uint kind, float3 l) {
 float3 Leave(Surface s, float3 l) {
     const float b = 1.0 + 0.0015 * s.z;
     if (s.kind == KIND_LEAF) return s.pos + l * (max(12, s.bent) + b);
-    return s.pos + s.n * (s.kind == KIND_CHARACTER ? 1.5 + b : s.bent + b) + l * 0.5 * b;
+    return s.pos + s.n * ((s.kind == KIND_CHARACTER ? max(1.5, s.bent) : s.bent) + b) + l * 0.5 * b;
 }
 bool Blocked(float3 from, float3 dir, float dist, uint mask) {
     if (dist <= 0) return false;
