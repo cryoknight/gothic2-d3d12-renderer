@@ -7,9 +7,9 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 9u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 10u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
-                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E)
+                           // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E)
 
 #pragma pack(push, 8)
 
@@ -59,7 +59,9 @@ struct FramePacket {
     float exposure;               // [Look] Exposure, multiplies the HDR scene before the tone curve (0 = 1.0)
     uint32_t modelCount;          // Phase 1D: model instances in slot frameSeq % kG2FramePackets of the model region
     uint32_t previewCount;        // Phase 1E: PreviewInstances in slot frameSeq % kG2FramePackets of the preview region
-    uint32_t pad1[2];
+    float clutterDensity;         // Phase 1E: grass per square metre around the camera (0: none)
+    float clutterRadius;          // cm
+    uint32_t clutterMesh[4];      // its meshes (MESH_STATIC ids, 0 = unused)
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -114,6 +116,7 @@ struct WorldMaterial {
     uint32_t alphaMode;           // WorldAlphaMode
     uint32_t flags;               // zCMaterial flags as stored
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
+    uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap
@@ -299,6 +302,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 192 + 2048 + 16 + 16 + 16 + 16 + 16, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

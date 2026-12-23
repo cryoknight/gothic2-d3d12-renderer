@@ -61,6 +61,8 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d);   // true: drop this draw (the en
 void WorldFrameOnPresent();  // after rd::Present: rd no longer reads the world targets
 // Phase 1F [Look]: filmic tone curve on/off and exposure, sent with every packet (defaults: on, 1.0).
 void WorldFrameSetLook(bool filmic, float exposure);
+// Phase 1E [Clutter]: grass per m2 and its radius in metres (density 0: off, the default).
+void WorldFrameSetClutter(float density, float radiusM);
 uint32_t WorldFrameComposites();
 // Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
 // fading trees, ferns and bushes there): such static-mesh draws are world vobs too.

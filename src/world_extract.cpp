@@ -25,6 +25,13 @@ constexpr uint32_t TexFlag_HasAlpha = 0x1;
 uint32_t g_seq = 0;
 bool g_trees = false;
 float g_treeScale = 1.0f;
+std::vector<std::string> g_clutter;   // upper case
+
+std::string Upper(const char* s) {
+    std::string u;
+    for (; s && *s; ++s) u += (char)toupper((unsigned char)*s);
+    return u;
+}
 struct TreeKey {
     const void* tree = nullptr;
     uintptr_t list = 0;
@@ -71,6 +78,8 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     if (out->m.texId) ReadZString((const uint8_t*)(uintptr_t)out->m.texId + Obj_Name, texName, sizeof(texName));
     out->part = TreePartOf(texName);
     if (out->part == TREEPART_NONE) out->part = TreePartOf(name);
+    out->m.clutter = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) &&
+                     (IsClutterGround(texName) || IsClutterGround(name)) ? 1 : 0;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
@@ -414,4 +423,21 @@ bool WorldOnBspRender(void* tree) {
 }
 
 void WorldTreesEnable(bool on, float scale) { g_trees = on; g_treeScale = scale >= 0 && scale <= 10 ? scale : 1.0f; }
+void WorldClutterMaterials(const char* list) {
+    g_clutter.clear();
+    std::string part;
+    for (const char* p = list ? list : ""; ; ++p) {
+        if (*p && *p != ',') { if (*p != ' ' || !part.empty()) part += *p; continue; }
+        while (!part.empty() && part.back() == ' ') part.pop_back();
+        if (!part.empty()) g_clutter.push_back(Upper(part.c_str()));
+        part.clear();
+        if (!*p) break;
+    }
+}
+bool IsClutterGround(const char* name) {
+    const std::string u = Upper(name);
+    for (const char* no : {"DECAL", "SPITZEN", "TRANS"}) if (u.find(no) != std::string::npos) return false;
+    for (const std::string& c : g_clutter) if (u.find(c) != std::string::npos) return true;
+    return false;
+}
 void WorldForget() { g_tried = TreeKey(); g_published = TreeKey(); }

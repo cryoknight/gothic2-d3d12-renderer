@@ -1,3 +1,4 @@
+#include <algorithm>
 // Tests for g2render's world renderer (x64): renders into shared targets this test creates by name, reads pixels back.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -15,6 +16,7 @@
 #include <utility>
 #include "../g2render/tonemap.h"
 #include "../g2render/wind.h"
+#include "../g2render/clutter.h"
 
 using Microsoft::WRL::ComPtr;
 static int g_failed = 0;
@@ -77,7 +79,7 @@ static std::vector<uint8_t> MakeWorld(uint32_t seq, float z, uint32_t color, uin
     for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, p[i], 12); v[i].nrm[2] = -1; v[i].color = color; }
     uint32_t* ix = (uint32_t*)(b.data() + h.idxOffset);
     ix[0] = 0; ix[1] = 1; ix[2] = 2;
-    WorldMaterial m = {texId, WORLD_OPAQUE, 0, 0xFFFFFFFF};
+    WorldMaterial m = {texId, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
     memcpy(b.data() + h.matOffset, &m, sizeof(m));
     WorldGroup g = {0, 0, 0, 3};
     memcpy(b.data() + h.groupOffset, &g, sizeof(g));
@@ -852,6 +854,111 @@ static void test_preview_renders_into_its_cell() {
     CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
 }
 
+// ---- Phase 1E Task 7: grass clutter
+struct Ground {   // a quad of side cm at (x, y, 0), flat or standing
+    WorldVertex v[4] = {};
+    uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+    WorldGroup g = {0, 0, 0, 6};
+    WorldMaterial m = {0, WORLD_OPAQUE, 0, 0, 1};
+    Ground(float x, float y, float side, bool wall = false) {
+        const float q[4][2] = {{0, 0}, {side, 0}, {side, side}, {0, side}};
+        for (int i = 0; i < 4; ++i) {
+            v[i].pos[0] = x + q[i][0];
+            v[i].pos[1] = y + (wall ? q[i][1] : 0);
+            v[i].pos[2] = wall ? 0 : q[i][1];
+            v[i].nrm[wall ? 2 : 1] = 1;
+            v[i].color = i < 2 ? 0xFF000000 : 0xFFFFFFFF;   // darker towards z = 0
+        }
+    }
+    void Build(uint32_t seq) { g2r::ClutterBuild(v, 4, idx, 6, &g, 1, &m, seq); }
+};
+static std::vector<g2r::ClutterInstance> Gather(float x, float z, float r, float density, uint32_t protos = 1, uint32_t* start = nullptr) {
+    std::vector<g2r::ClutterInstance> o(20000);
+    uint32_t s[5];
+    const float cam[3] = {x, 0, z};
+    o.resize(g2r::ClutterGather(cam, r, density, protos, o.data(), (uint32_t)o.size(), start ? start : s));
+    return o;
+}
+static void test_clutter_density() {
+    Ground(0, 0, 2000).Build(1);                       // 20 m x 20 m
+    auto o = Gather(1000, 1000, 5000, 6);
+    printf("  %zu grass (want 2400)\n", o.size());
+    CHECK(o.size() >= 2280 && o.size() <= 2520);
+    bool in = true, lit = true;
+    for (auto& i : o) {
+        in = in && i.pos[0] >= 0 && i.pos[0] <= 2000 && i.pos[2] >= 0 && i.pos[2] <= 2000 && i.pos[1] == 0 && i.scale >= 0.8f && i.scale <= 1.2f;
+        lit = lit && Near((int)(i.color & 255), (int)(i.pos[2] / 2000 * 255), 2);
+    }
+    CHECK(in && lit);
+    CHECK(Gather(1000, 1000, 5000, 0).empty() && Gather(90000, 1000, 5000, 6).empty());
+    uint32_t start[5];
+    o = Gather(1000, 1000, 5000, 6, 3, start);
+    bool sorted = true;
+    for (uint32_t k = 0; k < 3; ++k) for (uint32_t i = start[k]; i < start[k + 1]; ++i) sorted = sorted && o[i].proto == k;
+    CHECK(sorted && start[3] == o.size() && start[1] > 600 && start[2] - start[1] > 600);
+}
+static void test_clutter_points_stable() {
+    Ground(0, 0, 5000).Build(1);
+    auto a = Gather(2000, 2500, 1000, 6), b = Gather(2100, 2500, 1000, 6);
+    auto inBoth = [](const g2r::ClutterInstance& i) { return hypotf(i.pos[0] - 2000, i.pos[2] - 2500) < 999 && hypotf(i.pos[0] - 2100, i.pos[2] - 2500) < 999; };
+    std::vector<std::pair<float, float>> pa, pb;
+    for (auto& i : a) if (inBoth(i)) pa.push_back({i.pos[0], i.pos[2]});
+    for (auto& i : b) if (inBoth(i)) pb.push_back({i.pos[0], i.pos[2]});
+    std::sort(pa.begin(), pa.end()); std::sort(pb.begin(), pb.end());
+    CHECK(pa.size() > 1000 && pa == pb);
+}
+static void test_clutter_skips_steep_and_other_ground() {
+    Ground(0, 0, 2000, true).Build(1);
+    CHECK(Gather(1000, 0, 5000, 6).empty());
+    Ground s(0, 0, 2000);
+    s.m.clutter = 0;
+    s.Build(1);
+    CHECK(Gather(1000, 1000, 5000, 6).empty());
+    s.m.clutter = 1; s.g.lmTexId = 5;                  // lightmapped: indoors
+    s.Build(1);
+    CHECK(Gather(1000, 1000, 5000, 6).empty());
+    s.g.lmTexId = 0; s.idx[4] = 77;                    // a bad index: that triangle is left out
+    s.Build(1);
+    CHECK(g2r::ClutterTriangles() == 1);
+}
+static void test_clutter_rebuilt_for_new_world() {
+    Ground(0, 0, 2000).Build(1);
+    CHECK(!Gather(1000, 1000, 5000, 6).empty());
+    Ground(100000, 0, 2000).Build(2);
+    CHECK(g2r::ClutterWorld() == 2 && Gather(1000, 1000, 5000, 6).empty() && !Gather(101000, 1000, 5000, 6).empty());
+}
+static int GreenPixels() {
+    int n = 0;
+    for (int y = 2; y < 64; y += 4) for (int x = 2; x < 64; x += 4) {
+        uint32_t c = 0; float d = 0;
+        if (g2r::ReadBack(x, y, &c, &d) && Ch(c, 1) > 100 && Ch(c, 0) < 50) ++n;
+    }
+    return n;
+}
+static void test_clutter_drawn_on_the_ground() {
+    auto w = MakeWorld(910, 10, 0xFFFFFFFF, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+    const float q[3][3] = {{-300, -20, -100}, {300, -20, -100}, {0, -20, 400}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[1] = 1; v[i].nrm[2] = 0; v[i].color = 0xFFFFFFFF; }
+    ((WorldMaterial*)(w.data() + h.matOffset))->clutter = 1;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x9101, 0xFF00FF00);                    // green grass on a white ground 20 below the camera
+    PutMesh(0x9201, 910, 0x9101);
+    FramePacket p = Packet(64, 64, 910);
+    IdentityLut(p);
+    CHECK(g2r::RenderFrame(p));
+    CHECK(GreenPixels() == 0);                         // off: density 0
+    p.clutterDensity = 40; p.clutterRadius = 300; p.clutterMesh[1] = 0x9201;
+    CHECK(g2r::RenderFrame(p));
+    const int on = GreenPixels();
+    printf("  grass covers %d of 256 samples\n", on);
+    CHECK(on > 10);
+    p.clutterMesh[1] = 0x9999;                         // the mesh has not arrived: no grass, no crash
+    CHECK(g2r::RenderFrame(p));
+    CHECK(GreenPixels() == 0);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -891,6 +998,11 @@ int main() {
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);
     RUN(test_level_mesh_tree_sways);
+    RUN(test_clutter_density);
+    RUN(test_clutter_points_stable);
+    RUN(test_clutter_skips_steep_and_other_ground);
+    RUN(test_clutter_rebuilt_for_new_world);
+    RUN(test_clutter_drawn_on_the_ground);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
     g2r::ShutdownWorld();

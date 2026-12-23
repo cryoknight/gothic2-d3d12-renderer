@@ -85,6 +85,15 @@ static void InitOnce() {
     VobFrameSetWindScale((float)atof(windAmp));
     WorldTreesEnable(engineWorld && _stricmp(vegSource, "engine") == 0, (float)atof(windAmp));   // the level mesh's own trees
     Log("vegetation: %s", _stricmp(vegSource, "engine") == 0 ? "g2render draws swaying plants" : "the stream draws swaying plants");
+    char clutterOn[16], clutterDensity[16], clutterRadius[16], clutterMats[256];   // Phase 1E: grass around the player
+    IniStr("Clutter", "Enable", "0", clutterOn, sizeof(clutterOn));
+    IniStr("Clutter", "Density", "6", clutterDensity, sizeof(clutterDensity));
+    IniStr("Clutter", "Radius", "25", clutterRadius, sizeof(clutterRadius));
+    IniStr("Clutter", "Materials", "GRASS,WIESE,MOOS,WALDBODEN,FOREST", clutterMats, sizeof(clutterMats));
+    const bool clutter = engineWorld && atoi(clutterOn) != 0;
+    WorldClutterMaterials(clutter ? clutterMats : "");
+    WorldFrameSetClutter(clutter ? (float)atof(clutterDensity) : 0.0f, (float)atof(clutterRadius));
+    Log("clutter: %s", clutter ? "g2render scatters grass" : "off");
     char previewSource[16];
     IniStr("Previews", "Source", "stream", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;

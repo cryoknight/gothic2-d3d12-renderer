@@ -18,6 +18,13 @@ cbuffer Light : register(b1) {
 #include "wind.hlsli"
 // Phase 1E: the trees built into the level mesh (WorldTree): minY, maxY, wind, phase; entry 0 stays still
 StructuredBuffer<float4> trees : register(t2);
+// Phase 1E grass clutter (clutter.h): instanced prototype meshes, lit by the ground's own static light
+cbuffer Clutter : register(b2) {
+    float4 grassCam;     // xyz camera (world), w radius (cm)
+    float4 grassMesh;    // x: mesh lowest y, y: mesh height, z: target height (cm), w: wind
+};
+struct GrassInstance { float3 pos; float yaw; float scale; uint color; uint proto; uint pad; };
+StructuredBuffer<GrassInstance> grass : register(t3);
 Texture2D tex : register(t0);
 Texture2D lightmap : register(t1);
 SamplerState texSampler : register(s0);
@@ -55,6 +62,32 @@ struct POut {
     float depth : SV_Target1;
 };
 
+float3 StaticLight(float3 col, uint lightmapped) {   // the colour the engine draws this static light level with now
+    const uint k = (lightmapped != 0 ? 256 : 0) + (uint)round(max(col.r, max(col.g, col.b)) * 255.0);
+    const uint e = lut[k >> 2][k & 3];
+    return (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : col;
+}
+
+VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
+    const GrassInstance g = grass[id];
+    // it shrinks to nothing towards the edge of the radius, so no blade ever pops in
+    const float dist = length(g.pos.xz - grassCam.xz);
+    const float fade = saturate((grassCam.w - dist) / (0.2 * grassCam.w));
+    const float s = g.scale * fade * grassMesh.z / max(grassMesh.y, 1.0);
+    const float c = cos(g.yaw), n = sin(g.yaw);
+    const float3 q = float3(pos.x, pos.y - grassMesh.x, pos.z) * s;
+    float3 wp = float3(q.x * c + q.z * n, q.y, q.z * c - q.x * n);
+    const float phase = dot(g.pos.xz, float2(0.0021, 0.0017)) + g.yaw * 0.15;
+    wp += WindBend(pos.y, grassMesh.x, grassMesh.x + grassMesh.y, grassMesh.w * fade, phase, asfloat(alpha.y)) + g.pos;
+    VOut o;
+    o.pos = mul(float4(wp, 1), viewProj);
+    o.uv = uv;
+    o.lmuv = 0;
+    o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0);
+    o.viewZ = dot(float4(wp, 1), viewZ);
+    return o;
+}
+
 VOut VSMain(VIn i) {
     VOut o;
     float4 p = float4(i.pos, 1);
@@ -65,10 +98,7 @@ VOut VSMain(VIn i) {
     o.pos = mul(p, viewProj);
     o.uv = i.uv;
     o.lmuv = i.lmuv;
-    uint level = (uint)round(max(i.col.r, max(i.col.g, i.col.b)) * 255.0);
-    uint k = (hasLightmap != 0 ? 256 : 0) + level;
-    uint e = lut[k >> 2][k & 3];
-    o.light = (e >> 24) != 0 ? float3((e >> 16) & 255, (e >> 8) & 255, e & 255) / 255.0 : i.col.rgb;
+    o.light = StaticLight(i.col.rgb, hasLightmap);
     o.viewZ = dot(p, viewZ);
     return o;
 }

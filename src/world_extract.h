@@ -22,6 +22,10 @@ bool WorldOnBspRender(void* bspTree);
 void WorldForget();
 // Phase 1E: find the level mesh's trees and let g2render sway them ([Vegetation] Source=engine, [Wind] Amplitude).
 void WorldTreesEnable(bool on, float scale);
+// Phase 1E: comma-separated parts of ground texture or material names that grass grows on ("" = none). Decals, grass
+// blades and transition strips (DECAL, SPITZEN, TRANS) never match.
+void WorldClutterMaterials(const char* list);
+bool IsClutterGround(const char* name);
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };

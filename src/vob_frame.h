@@ -39,3 +39,5 @@ bool ReadVobWind(const void* vob, uint32_t* mode, float* strength);
 // Phase 1E: a wind strength (engine units, as windAniModeStrength) for a vegetation visual the level gave no wind, by
 // its name (trees and firs more than bushes, ferns and plants); 0 for anything else, stumps, trunks and logs included.
 float DefaultVegetationWind(const char* visualName);
+// Phase 1E grass clutter: the first 4 visuals named *GRASS* that g2render was sent in this world, as mesh ids (0: none).
+void VobFrameClutterMeshes(uint32_t out[4]);

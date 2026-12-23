@@ -1092,6 +1092,29 @@ static void test_default_wind_for_unmarked_vegetation() {
     CHECK(DefaultVegetationWind("") == 0 && DefaultVegetationWind(nullptr) == 0);
 }
 
+// Phase 1E grass clutter: the level's own grass meshes are its prototypes, per world
+static void test_clutter_uses_the_worlds_grass_meshes() {
+    VobScene sc;
+    uint32_t id[4] = {9, 9, 9, 9};
+    VobFrameNote(sc.Draw(sc.vob));                                // a rock
+    VobFrameClutterMeshes(id);
+    CHECK(!id[0] && !id[1] && !id[2] && !id[3]);
+    VobScene g;
+    char name[] = "nw_nature_grassgroup_01.3ds";
+    VobScene::put(g.proto, 0x18, name); VobScene::put32(g.proto, 0x1C, (uint32_t)strlen(name));   // zCObject::objectName
+    MeshFeedReset(12);
+    MeshFeedRequest(g.proto);
+    MeshFeedFlushTo(g.ring.data());
+    TextureFeedFlushTo(g.texRing.data());
+    VobFrameNote(g.Draw(g.vob));
+    VobFrameNote(g.Draw(g.other));                                // the same mesh once
+    VobFrameClutterMeshes(id);
+    CHECK(id[0] == (uint32_t)(uintptr_t)g.proto && !id[1]);
+    MeshFeedReset(13);                                            // another level: its meshes are not sent yet
+    VobFrameClutterMeshes(id);
+    CHECK(!id[0]);
+}
+
 static void test_vob_draws_kept_on_fallback_frame() {
     VobScene sc;
     ResetFake(11, 11);
@@ -1224,6 +1247,7 @@ int main() {
     RUN(test_vob_draws_kept_on_fallback_frame);
     RUN(test_default_wind_for_unmarked_vegetation);
     RUN(test_late_pass_vob_dropped_when_composited);
+    RUN(test_clutter_uses_the_worlds_grass_meshes);
     RUN(test_game_draw_census_counts_composited_frames_only);
     RUN(test_model_draws_never_dropped);
     RUN(test_in_world_bsp_only_inside_published_pass);

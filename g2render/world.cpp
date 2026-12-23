@@ -9,6 +9,8 @@
 #include <unordered_set>
 #include <vector>
 #include "world_vs.h"
+#include "clutter_vs.h"
+#include "clutter.h"
 #include "world_ps.h"
 #include "vobs_vs.h"
 #include "vobs_ps.h"
@@ -41,6 +43,14 @@ struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout; };   // cutout:
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
 uint32_t g_treeCount = 0;
+// Phase 1E grass clutter: instances per frame slot, refilled when the camera has moved or the settings changed
+ComPtr<ID3D12PipelineState> g_clutterPso;
+ComPtr<ID3D12Resource> g_clutterBuf, g_clutterCB;
+uint8_t *g_clutterCpu = nullptr, *g_clutterCbCpu = nullptr;
+std::vector<ClutterInstance> g_clutter;
+uint32_t g_clutterStart[5] = {}, g_clutterVersion = 0, g_clutterSlot[kFrames] = {};
+struct ClutterKey { float cam[3], radius, density; uint32_t protos, seq; } g_clutterKey = {};
+constexpr float kClutterStep = 200.0f;        // cm the camera moves before the grass is gathered again
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
@@ -208,7 +218,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {
         ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[i].NumDescriptors = 1; ranges[i].BaseShaderRegister = i;
     }
-    D3D12_ROOT_PARAMETER params[6] = {};
+    D3D12_ROOT_PARAMETER params[7] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -226,6 +236,9 @@ bool Setup() {
         params[4 + i].Descriptor.ShaderRegister = 2 + i;
         params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     }
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter)
+    params[6].Descriptor.ShaderRegister = 2;
+    params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     D3D12_STATIC_SAMPLER_DESC samp[2] = {};
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -234,7 +247,7 @@ bool Setup() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[1].AddressU = samp[1].AddressV = samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[1].ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC rs = {6, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    D3D12_ROOT_SIGNATURE_DESC rs = {7, params, 2, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> blob, err;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
         FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_root)))) {
@@ -276,6 +289,9 @@ bool Setup() {
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
+    pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
+    pd.VS = {g_clutterVS, sizeof(g_clutterVS)};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_clutterPso)))) { RLog("clutter PSO failed"); return false; }
     pd.VS = {g_vobVS, sizeof(g_vobVS)};
     pd.PS = {g_vobPS, sizeof(g_vobPS)};
     pd.InputLayout = {vil, (UINT)(sizeof(vil) / sizeof(vil[0]))};
@@ -351,6 +367,10 @@ bool Setup() {
     g_cl->Close();
     g_lightCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kLightCB * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
+    g_clutterBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)sizeof(ClutterInstance) * kClutterMax * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    g_clutterCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256ull * 4 * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!g_clutterBuf || !g_clutterCB || FAILED(g_clutterBuf->Map(0, nullptr, (void**)&g_clutterCpu)) ||
+        FAILED(g_clutterCB->Map(0, nullptr, (void**)&g_clutterCbCpu))) { RLog("clutter buffers failed"); return false; }
     g_vobCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxInstances * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_vobCB || FAILED(g_vobCB->Map(0, nullptr, (void**)&g_vobCpu))) { RLog("vob constant buffer failed"); return false; }
     g_previewCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)kVobStride * kG2MaxPreviews * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -660,6 +680,9 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     g_mats.swap(mats);
     g_groups.swap(groups);
     g_worldSeq = h.worldSeq;
+    ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
+                 g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
     RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
 }
@@ -703,6 +726,59 @@ void ConsumeTextures(uint8_t* region) {
         if (++singles % 1000 == 0) RLog("textures: %u single re-sends so far (%zu total)", singles, g_tex.size());
     } else if (added) RLog("textures: %u added (%zu KB), %zu total", added, done >> 10, g_tex.size());
     lastTotal = g_tex.size();
+}
+
+// Phase 1E: grass around the camera, after the world (whose constants and light table it uses).
+void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c) {
+    if (!(p.clutterDensity > 0) || !(p.clutterRadius > 0) || ClutterWorld() != g_worldSeq || !ClutterTriangles()) return;
+    const Mesh* mesh[4];
+    uint32_t protos = 0;
+    for (uint32_t id : p.clutterMesh) {
+        auto it = id ? g_meshes.find(id) : g_meshes.end();
+        if (it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == MESH_STATIC) mesh[protos++] = &it->second;
+    }
+    if (!protos) return;
+    float cam[3];   // the camera's place: -translation * transposed rotation (the view is rigid)
+    for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
+    const float dx = cam[0] - g_clutterKey.cam[0], dz = cam[2] - g_clutterKey.cam[2];
+    if (g_clutterKey.seq != g_worldSeq || g_clutterKey.protos != protos || g_clutterKey.radius != p.clutterRadius ||
+        g_clutterKey.density != p.clutterDensity || dx * dx + dz * dz > kClutterStep * kClutterStep) {
+        g_clutterKey = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
+        g_clutter.resize(kClutterMax);
+        g_clutter.resize(ClutterGather(cam, p.clutterRadius + kClutterStep, p.clutterDensity, protos, g_clutter.data(), kClutterMax, g_clutterStart));
+        ++g_clutterVersion;
+    }
+    static uint64_t frames = 0, sum = 0;   // diagnostics
+    sum += g_clutter.size();
+    if (++frames % 3600 == 0) { RLog("clutter: %llu grass meshes per frame on average", (unsigned long long)(sum / 3600)); sum = 0; }
+    if (g_clutter.empty()) return;
+    const uint64_t slot = (uint64_t)g_fi * kClutterMax * sizeof(ClutterInstance);
+    if (g_clutterSlot[g_fi] != g_clutterVersion) {   // this slot's last frame is done (Begin waited for it)
+        memcpy(g_clutterCpu + slot, g_clutter.data(), g_clutter.size() * sizeof(ClutterInstance));
+        g_clutterSlot[g_fi] = g_clutterVersion;
+    }
+    cl->SetPipelineState(g_clutterPso.Get());
+    for (uint32_t k = 0; k < protos; ++k) {
+        const uint32_t n = g_clutterStart[k + 1] - g_clutterStart[k];
+        if (!n) continue;
+        const Mesh& m = *mesh[k];
+        const float cb[8] = {cam[0], cam[1], cam[2], p.clutterRadius, m.minY, m.maxY - m.minY, kClutterHeight, 0.1f};   // 10 cm at the tip
+        const uint64_t at = ((uint64_t)g_fi * 4 + k) * 256;
+        memcpy(g_clutterCbCpu + at, cb, sizeof(cb));
+        cl->SetGraphicsRootConstantBufferView(6, g_clutterCB->GetGPUVirtualAddress() + at);
+        cl->SetGraphicsRootShaderResourceView(5, g_clutterBuf->GetGPUVirtualAddress() + slot + (uint64_t)g_clutterStart[k] * sizeof(ClutterInstance));
+        cl->IASetVertexBuffers(0, 1, &m.vbv);
+        cl->IASetIndexBuffer(&m.ibv);
+        for (const MeshSub& sb : m.subs) {
+            const UINT tex = SlotOf(sb.texId);
+            if (sb.texId && !tex) continue;            // its texture has not arrived: no white grass
+            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            c.hasLightmap = 0;
+            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(tex));
+            cl->DrawIndexedInstanced(sb.indexCount, n, sb.firstIndex, 0, 0);
+        }
+    }
 }
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
@@ -1005,6 +1081,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 cl->DrawIndexedInstanced(g.indexCount, 1, g.firstIndex, 0, 0);
             }
+            DrawClutter(cl, p, c);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (modelSlot && p.modelCount) DrawModels(cl, p, modelSlot, c);
         }

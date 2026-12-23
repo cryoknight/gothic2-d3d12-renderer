@@ -1698,6 +1698,24 @@ static void test_level_mesh_trees_extracted() {
     for (uint32_t i = 0; i < h.vtxCount; ++i) CHECK(Verts(blob, h)[i].tree == 0);
 }
 
+static void test_clutter_material_flag_from_names() {
+    FakeMat grass("NW_GROUND_GRASS_01", 1, 0), wall("NW_CITY_WALL", 1, 0), decal("NW_NATURE_GRASS_DECAL_01", 1, 0),
+            path("NW_NATURE_TRANS_KIES_WALDBODEN_01", 1, 0), blades("NW_GRASS_BLADES", 1, 1 /* has alpha */);
+    FakeMesh mesh;
+    mesh.Add(grass, 4); mesh.Add(wall, 4); mesh.Add(decal, 4); mesh.Add(path, 4); mesh.Add(blades, 4);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    WorldClutterMaterials(" grass, WALDBODEN ,");
+    CHECK(IsClutterGround("NW_NATURE_WALDBODEN_03.TGA") && !IsClutterGround("NW_NATURE_STEIN_03") && !IsClutterGround(nullptr));
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.matCount == 5);
+    const uint32_t want[5] = {1, 0, 0, 0, 0};
+    for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
+    WorldClutterMaterials("");
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(Mats(blob, h)[0].clutter == 0);
+}
+
 static void test_blended_and_portal_polys_skipped() {
     // session DM-3: GHOSTOCCLUDER polygons are invisible occluders the game never draws (blue walls at night)
     FakeMat a("A", 1, 0), water("NW_WATER", 2, 0), portal("P:HUT_", 2, 0), ghost("GHOSTOCCLUDER", 1, 0);
@@ -3186,6 +3204,7 @@ int main() {
     RUN(test_tree_part_by_name);
     RUN(test_trees_grouped_from_level_mesh);
     RUN(test_level_mesh_trees_extracted);
+    RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_only_water_materials_extracted);

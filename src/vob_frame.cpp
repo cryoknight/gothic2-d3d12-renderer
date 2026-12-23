@@ -137,6 +137,21 @@ static float DefaultWindFor(const void* visual) {
     return g_defaultWind[visual] = DefaultVegetationWind(name);
 }
 
+// Grass visuals seen in the current world: the clutter's meshes.
+static struct { uint32_t seq = 0, n = 0, id[4] = {}; std::unordered_set<const void*> seen; } g_grass;
+static void NoteGrass(const void* visual) {
+    if (g_grass.seq != MeshFeedWorldSeq()) { g_grass.seq = MeshFeedWorldSeq(); g_grass.n = 0; g_grass.seen.clear(); memset(g_grass.id, 0, sizeof(g_grass.id)); }
+    if (g_grass.n >= 4 || !g_grass.seen.insert(visual).second) return;
+    char name[96] = {};
+    ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name));
+    for (char* p = name; *p; ++p) *p = (char)toupper((unsigned char)*p);
+    if (strstr(name, "GRASS")) g_grass.id[g_grass.n++] = (uint32_t)(uintptr_t)visual;
+}
+void VobFrameClutterMeshes(uint32_t out[4]) {
+    const bool now = g_grass.seq == MeshFeedWorldSeq();
+    for (int i = 0; i < 4; ++i) out[i] = now ? g_grass.id[i] : 0;
+}
+
 void VobFrameNote(const VobDraw& d) {
     if (!g_enabled) return;
     const Key k = {d.vob, d.visual};
@@ -161,6 +176,7 @@ void VobFrameNote(const VobDraw& d) {
         if (s > 0) n.wind = sqrtf(s) * g_windScale;
     }
     if (!MeshFeedRequest(d.visual)) return;   // not in g2render yet (or unreadable): the stream keeps drawing it
+    NoteGrass(d.visual);
     if (LightDumpActive()) {   // snapshot: what g2render draws, by name, with the sway it gets
         char name[96] = {}, row[256];
         ReadZString((const uint8_t*)d.visual + 0x10, name, sizeof(name));

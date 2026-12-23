@@ -14,6 +14,7 @@ static uint32_t g_modelMax = 0;
 #include <math.h>
 #include <string.h>
 
+static float g_clutterDensity = 0.0f, g_clutterRadius = 2500.0f;   // Phase 1E [Clutter]
 namespace {
 VobInstance* LinkInstanceSlot(uint32_t frameSeq) {
     size_t size = 0;
@@ -155,6 +156,10 @@ bool StartFrame(const WorldDrawInfo& d) {
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
     p->instanceCount = vobs == UINT32_MAX ? 0 : vobs;
+    p->clutterDensity = g_clutterDensity;
+    p->clutterRadius = g_clutterRadius;
+    if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);
+    else memset(p->clutterMesh, 0, sizeof(p->clutterMesh));
     // Phase 1D: models with the pose of this frame (read again from the engine at commit)
     uint8_t* ms = g_ops->modelSlot ? g_ops->modelSlot(seq) : nullptr;
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
@@ -230,6 +235,10 @@ bool WorldFrameDropVobDraw(const void* vob, const void* visual, const void* surf
 
 static ModelDrawStats g_modelDraws = {};
 static GameDrawStats g_gameDraws = {};
+void WorldFrameSetClutter(float density, float radiusM) {
+    g_clutterDensity = density > 0 && density <= 50 ? density : 0.0f;
+    g_clutterRadius = (radiusM >= 1 && radiusM <= 200 ? radiusM : 25.0f) * 100.0f;
+}
 bool WorldFrameNoteGameDraw(GameDraw kind) {
     if (kind >= GameDraw::Count || !WorldFrameEnabled() || !g_bspIsWorld) return false;
     if (g_frame != Frame::Composited && !(g_afterWorldBsp && g_lastComposited)) return false;
