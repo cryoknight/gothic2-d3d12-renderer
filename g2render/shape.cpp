@@ -18,7 +18,7 @@ V3 Unit(V3 a) { const float l = Len(a); return l > 1e-12f ? a * (1 / l) : V3{0, 
 V3 At(const float* p) { return {p[0], p[1], p[2]}; }
 
 constexpr float kSoft = 0.80f, kSoftIfShaded = 0.42f;   // cos 37: always round; cos 65: round when it is also shaded round
-constexpr float kRim = 0.42f, kMost = 0.25f;            // how sharply a rim may turn; how far a point may move, of the edge
+constexpr float kRim = 0.42f, kMost = 0.25f, kThick = 0.3f;            // how sharply a rim may turn; how far a point may move, of the edge
 
 // Points at the same place are one; what is different there (texture, shading) does not matter to the shape.
 template <size_t N> std::vector<uint32_t> Weld(uint32_t n, const float* first, size_t stride) {
@@ -109,6 +109,11 @@ std::vector<ShapeTri> RoundShape(const MeshVertex* v, uint32_t nv, const uint32_
         if (flatTri(e.f[0]) || flatTri(e.f[1]) || e.n > 2) continue;
         const V3 along = place[e.b] - place[e.a];
         const float len = Len(along);
+        float most = len * kMost;                           // long thin things bulge by a part of their thickness only
+        for (int s = 0; s < 2 && s < e.n; ++s) {
+            const uint32_t* t = ix + e.f[s] * 3;
+            most = (std::min)(most, Len(Cross(At(v[t[1]].pos) - At(v[t[0]].pos), At(v[t[2]].pos) - At(v[t[0]].pos))) / (std::max)(len, 1e-6f) * kThick);
+        }
         V3 move[2];
         for (int k = 0; k < 2; ++k) {
             const uint32_t here = k ? e.b : e.a;
@@ -123,7 +128,7 @@ std::vector<ShapeTri> RoundShape(const MeshVertex* v, uint32_t nv, const uint32_
                 if (o.n == e.n && Dot(back, on) > kRim) d = Unit(back + on) * (len / 3) - to * (1.0f / 3);
             }
             const float l = Len(d);
-            move[k] = l > len * kMost ? d * (len * kMost / l) : d;
+            move[k] = l > most ? d * (most / l) : d;
         }
         for (int s = 0; s < 2 && s < e.n; ++s) {            // the second triangle runs along it the other way
             const bool same = id[ix[e.f[s] * 3 + e.e[s]]] == e.a;

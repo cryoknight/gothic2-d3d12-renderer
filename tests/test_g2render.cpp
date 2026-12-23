@@ -3469,6 +3469,21 @@ static void test_round_shape_of_a_barrel() {
     const std::vector<bool> flat(b.i.size() / 3, true);
     CHECK(g2r::RoundShape(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), flat).empty());
 }
+static void test_a_string_does_not_swell() {   // four sides, 1 cm thick, 60 long, pointed ends, shaded round
+    RoundM m;
+    const float ring[4][2] = {{0.5f, 0}, {0, 0.5f}, {-0.5f, 0}, {0, -0.5f}};
+    for (int k = 0; k < 4; ++k) {
+        const float *a = ring[k], *b = ring[(k + 1) % 4];
+        const float p[6][3] = {{a[0], 0, a[1]}, {b[0], 0, b[1]}, {b[0], 60, b[1]}, {a[0], 60, a[1]}, {0, -0.3f, 0}, {0, 60.3f, 0}};
+        RoundTri(m, p[0], p[2], p[1]); RoundTri(m, p[0], p[3], p[2]); RoundTri(m, p[4], p[0], p[1]); RoundTri(m, p[5], p[2], p[3]);
+    }
+    for (MeshVertex& v : m.v) { const float y = v.pos[1] < 30 ? -0.7f : 0.7f, x = v.pos[0], z = v.pos[2], l = sqrtf(x * x + y * y + z * z); v.nrm[0] = x / l; v.nrm[1] = y / l; v.nrm[2] = z / l; }
+    float most = 0;
+    for (const auto& t : g2r::RoundShape(m.v.data(), (uint32_t)m.v.size(), m.i.data(), (uint32_t)m.i.size(), {}))
+        for (const float* c : t.c) most = (std::max)(most, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+    printf("  moves by %.2f cm at most\n", most);
+    CHECK(most > 0 && most < 0.25f);
+}
 static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, bool skinned) {
     const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
     std::vector<uint8_t> pay;
@@ -3654,6 +3669,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_fading_object_stays_detailed);
     RUN(test_hd_rays_meet_original);
     RUN(test_round_shape_of_a_barrel);
+    RUN(test_a_string_does_not_swell);
     RUN(test_round_things_drawn_round);
     RUN(test_box_stays_and_a_new_mesh_has_no_old_curves);
     RUN(test_big_texture_comes_and_goes);
