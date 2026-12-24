@@ -3652,6 +3652,21 @@ static void test_particle_fades_into_the_wall_behind_it() {
     printf("  20 cm away %d, 5 cm %d, 0.5 cm %d, a mark %d\n", g[0], g[1], g[2], g[3]);
     CHECK(g[0] > 185 && Near(g[1], g[0] / 2, 8) && g[2] < 20 && g[3] > 185);
 }
+static void test_haze_fades_into_the_waters_surface() {   // the light shafts under water ended in steps where they met it
+    Targets t = MakeTargets(97, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 97, 128, 128));
+    auto w = MakeSea(97, WATER_LAKE, 0, 0xFF000000);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(97);
+    const float up = (1 - 2 * 46.5f / 128) / p.proj[5], z = 300 / (0.5f - 0.8660254f * up);   // where the pixel's ray meets the water
+    const float at[3] = {0, 300 + z * (0.8660254f * up - 0.5f), z * (0.5f * up + 0.8660254f)};
+    int g[3];
+    const float before[2] = {2, 400}; 
+    { EffectScene none; g[2] = Ch(EffectPixel(p, none, 64, 46), 0); }
+    for (int i = 0; i < 2; ++i) { EffectScene e; e.Quad(at[0], at[1], at[2] - before[i], 200, 0xFFFF4040, 5, 6, 0, 100); g[i] = Ch(EffectPixel(p, e, 64, 46), 0); }
+    printf("  water %d, haze 2 cm before it %d, 4 m before it %d\n", g[2], g[0], g[1]);
+    CHECK(g[1] > g[2] + 60 && g[0] < g[2] + 15);
+}
 static void test_level_polygon_wins_the_tie_with_the_wall_it_lies_on() {   // waterfalls: a see-through layer on a solid one
     const FramePacket p = EffectPacket(96);
     EffectScene none, tie, behind;
@@ -4133,6 +4148,7 @@ int main(int argc, char** argv) {
     RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
+    RUN(test_haze_fades_into_the_waters_surface);
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);

@@ -61,7 +61,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr UINT kFrames = 3;
-constexpr UINT kSrvSlots = 16384;     // slot 0: white; the last five: an item of the inventory, noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
+constexpr UINT kSrvSlots = 16384;     // slot 0: white; the last six: the depth with the water, an item of the inventory, noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
 constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
@@ -845,7 +845,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     if (it != g_tex.end()) slot = it->second.slot;
     else {
         if (!g_freeSlots.empty()) { slot = g_freeSlots.back(); g_freeSlots.pop_back(); }
-        else if (g_nextSlot >= kSrvSlots - 5) { RLog("texture slots exhausted"); return false; }
+        else if (g_nextSlot >= kSrvSlots - 6) { RLog("texture slots exhausted"); return false; }
         else slot = g_nextSlot++;
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
@@ -916,6 +916,7 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     depthView.ptr += g_srvInc;
     Device()->CreateShaderResourceView(g_waterZ.Get(), nullptr, depthView);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, SrvCpu(kSrvSlots - 1));
+    Device()->CreateShaderResourceView(g_waterZ.Get(), nullptr, SrvCpu(kSrvSlots - 6));
     D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     nv.Texture2D.MipLevels = 1;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView);
@@ -2003,7 +2004,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     HdFrame(p.highDetail != 0);
     RoundFrame(p.highDetail != 0, (float)(std::max)(0.0, hdStep));
     ID3D12GraphicsCommandList* cl = Begin();
-    HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 5) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
+    HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 6) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
     GpuTimerBegin(cl);
     if (targets) {
         float cam[3];
@@ -2172,7 +2173,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 1), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi, g_gbuffer};
+                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - (g_waterDrawn ? 6 : 1)), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi, g_gbuffer};
                 if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 2.0f;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
