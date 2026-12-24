@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import fern, fir, item, leafy, mrm, rock, wood
+import fern, fir, item, leafy, logs, mrm, rock, stall, wood
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -34,8 +34,10 @@ def able(kind, n):
 ITEMS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITRU_', 'ITSC_', 'ITWR_', 'FAKESCROLL')) and able(item.kind, n[:-4])]   # runes, scrolls, books
 WOOD = [n for n in ('NW_HARBOUR_BARREL_01', 'NW_HARBOUR_BARRELGROUP_01', 'NW_HARBOUR_BARRELGROUP_02', 'OC_BARREL_V1', 'OC_BARRELS_REIHE', 'OC_BARRELS_STRUBBELIG', 'NW_HARBOUR_CRATE_01',
                     'NW_HARBOUR_CRATEPILE_01', 'AW_CRATE_01', 'AW_CRATEPILE_01') if able(wood.kind, n)]
-PLAIN = set(ROCKS + ITEMS + WOOD)                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD
+LOGS = [logs.MODEL] if able(logs.kind, logs.MODEL) else []
+STALLS = [n for n in stall.STALLS if able(stall.kind, n) is not None]
+PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS)                                  # in the game's own pictures, nothing on them that moves
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -46,7 +48,7 @@ RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return ([mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -175,6 +177,11 @@ def picture(name, folder):
     if name == 'HD_BUSH_TWIGS': t[:, 1024:, :3] *= .5            # leafy.build: for the inside
     return t
 
+def one_or_none(name):
+    """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
+    try: return one(name)
+    except Exception as e: return name, None, repr(e), 0
+
 def one(name):
     m = mrm.Mesh(name)
     if name in LEAFY: versions, trees = leafy.build(m, *LEAFY[name][3:])
@@ -183,6 +190,8 @@ def one(name):
     elif name in ROCKS: versions, trees = rock.build(m)
     elif name in ITEMS: versions, trees = item.build(m)
     elif name in WOOD: versions, trees = wood.build(m)
+    elif name in STALLS: versions, trees = stall.build(m)
+    elif name in LOGS: versions, trees = logs.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
@@ -345,6 +354,77 @@ def woods(name, m, versions):
                 if abs(here - q[0, 3:] - y @ (q[1:, 3:] - q[0, 3:])).max(1).min() > .05: say('another part of the picture at %s' % x.round()); break
     return bad
 
+def on_top(name, m, versions, most, where):
+    """the game's model unchanged, and what comes on top of it. most: per part and version the triangles more, their area in m2 and centre; where: say, version, part, corners -> looks at them"""
+    bad = []
+    was = [np.concatenate([a, n], 2) for (_, a), n in zip(m.parts, m.normals)]
+    way = np.sign(sum((np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * a[..., 5:].sum(1)).sum() for a in was))
+    for j, (_, v, i, s) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, j, x))
+        if [x[0] for x in s] != [rock.GAME + q for q in range(len(m.parts))]: say('parts %s' % s); continue
+        for q, (_, first, count) in enumerate(s):
+            a = v[i[first:first + count]].reshape(-1, 3, 8)
+            if len(a) < len(was[q]) or abs(a[:len(was[q])][..., [0, 1, 2, 6, 7, 3, 4, 5]] - was[q]).max() > 1e-3: say("part %d is not the game's" % q); continue
+            a, want = a[len(was[q]):], most[q][j]
+            if len(a) != want[0]: say('%d triangles more in part %d, not %d' % (len(a), q, want[0])); continue
+            if not len(a): continue
+            f, n = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * way, a[..., 3:6]
+            if abs(np.linalg.norm(n, axis=2) - 1).max() > 1e-3: say('normals')
+            big = np.linalg.norm(f, axis=1)
+            if big[(f * n.sum(1)).sum(1) < 0].sum() > .001 * big.sum(): say('normals against the triangles')
+            c = (a[..., :3].mean(1) * big[:, None]).sum(0) / big.sum()
+            if abs(big.sum() / 2e4 - want[1]) > .005 * want[1] or abs(c - want[2:]).max() > .04: say('part %d: %.3f m2 around %s, not %s' % (q, big.sum() / 2e4, c.round(2), want[1:]))
+            where(say, j, q, a)
+    return bad
+
+HIGHEST = {'FOOD': 16.1, 'JUNK': 9.8, 'ALCH': 13, 'WEAP': 7.7}       # cm above the board
+# what comes on top of the game's model, per part and version: triangles, m2, centre; to be measured again when a generator changes
+MEASURES = {
+    'NW_CITY_MARKETSTALL_FOOD_01': (((0,), (0,), (0,), (0,)),
+        ((16080, 7.955, -1.46, -24.52, -3.03), (6074, 7.776, -1.52, -24.51, -2.84), (2322, 7.315, -1.59, -24.49, -2.43), (0,))),
+    'NW_CITY_MARKETSTALL_JUNKSHOP_01': (((0,), (0,), (0,), (0,)),
+        ((25501, 4.885, 10.17, -27.93, -6.87), (9006, 4.997, 7.91, -28.15, -7.04), (2980, 5.251, 3.03, -28.59, -7.24), (0,))),
+    'NW_CITY_MARKETSTALL_ALCHEMY_01': (((0,), (0,), (0,), (0,)),
+        ((25184, 5.676, -21.29, -29.21, -12.21), (8658, 5.700, -19.65, -29.36, -12.10), (2804, 5.789, -17.26, -29.34, -10.85), (0,))),
+    'NW_CITY_MARKETSTALL_WEAPONS_01': (((0,), (0,), (0,), (0,)),
+        ((5181, 2.248, 7.40, -34.04, -22.47), (2290, 2.276, 7.70, -34.18, -22.44), (1049, 2.322, 8.06, -34.62, -22.60), (0,))),
+    'OC_FIREWOOD_V3': (((8280, 6.194, 7.77, 64.60, 1.87), (1656, 5.788, 7.69, 64.60, 1.88), (966, 5.280, 7.70, 64.67, 1.88), (0,)),
+        ((5520, 3.196, 5.56, 68.27, 1.45), (3312, 3.749, 6.08, 67.78, 1.53), (1932, 3.660, 6.10, 67.80, 1.53), (0,))),
+}
+def stalls(name, m, versions):
+    """the goods: where the picture shows them, on the board and as high as they are"""
+    k, top = stall.kind(m), HIGHEST[name.split('_')[3][:4]]
+    F, _ = stall.frame(m.parts[k][1])
+    up = leafy.unit(m.normals[k].reshape(-1, 3).sum(0))
+    u = m.parts[k][1][..., 3:].reshape(-1, 2)
+    def where(say, j, q, a):
+        if (a[..., 3:6] @ up < 0).any(): say('something looks down')
+        h = (a[..., :3] - F[2]) @ up
+        if not -.6 < h.min() < -.2 or abs(h.max() - top) > .5: say('%.1f to %.1f cm above the board' % (h.min(), h.max()))
+        off = np.linalg.norm(a[..., :3] - h[..., None] * up - (a[..., 6:] * 512) @ F[:2] - F[2], axis=2)
+        if off.max() > 6: say('up to %.1f cm beside its picture' % off.max())
+        if (a[..., 6:] < u.min(0) - .006).any() or (a[..., 6:] > u.max(0) + .006).any(): say('outside the picture')
+    return on_top(name, m, versions, MEASURES[name], where)
+
+def stacks(name, m, versions):
+    """the logs: 1 to 6 cm in front of the stack's two sides, the picture where it was"""
+    k, b = logs.kind(m)
+    g, out = logs.sides(m, k)
+    a0 = m.parts[k][1]
+    def where(say, j, q, a):
+        c = a[..., :3].mean(1)
+        for x in g:
+            way = leafy.unit(out[x].sum(0))
+            mine = a[(c - a0[..., :3].reshape(-1, 3).mean(0)) @ way > 0].reshape(-1, 8)
+            on = logs.on(a0[x], mine[:, 6:].astype(float)) if q == k else None
+            d = (mine[:, :3] - a0[x][..., :3].reshape(-1, 3).mean(0)) @ way
+            if d.min() < -12 or d.max() > 15: say('%.1f to %.1f cm before the stack' % (d.min(), d.max()))
+            if on is None: continue
+            d = mine[:, :3] - on; h = d @ way
+            if np.isnan(h).any() or h.min() < .5 or h.max() > 6.5 or h.max() < 4: say('%.1f to %.1f cm out' % (h.min(), h.max()))
+            elif np.linalg.norm(d - h[:, None] * way, axis=1).max() > 1.5: say('beside its picture')
+    return on_top(name, m, versions, MEASURES[name], where)
+
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
@@ -352,6 +432,8 @@ def outline(name, m, versions):
     if name in ROCKS: return rocks(name, m, versions)
     if name in ITEMS: return items(name, m, versions)
     if name in WOOD: return woods(name, m, versions)
+    if name in STALLS: return stalls(name, m, versions)
+    if name in LOGS: return stacks(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
         for k, (_, v, i, s) in enumerate(versions):
@@ -443,8 +525,9 @@ def stamp(out):
 def up_to_date(out):
     try:
         with open(os.path.join(out, 'made-from.txt')) as f:
-            if f.read() != stamp(out): return False
-        for p in [('meshes', n + '.g2hd') for n in MODELS] + [('textures', n + '.g2t') for n in TEXTURES]:
+            was, *failed = f.read().split('\n')
+        if was != stamp(out): return False
+        for p in [('meshes', n + '.g2hd') for n in MODELS if n not in failed] + [('textures', n + '.g2t') for n in TEXTURES]:
             with open(os.path.join(out, *p), 'rb') as f: b = f.read()
             if len(b) < 16 or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
         return True
@@ -471,11 +554,18 @@ def main():
         t = picture(n, a.textures)
         write(os.path.join(a.out, 'textures', n + '.g2t'), texture_file(n, t, n in CUTOUT))
         print(n)
+    failed = []
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one, MODELS):
+        for name, m, versions, trees in ex.map(one_or_none, MODELS):
+            if m is None:
+                print('%s stays as it is: %s' % (name, versions))
+                failed.append(name)
+                if os.path.exists(os.path.join(old, name + '.g2hd')): os.remove(os.path.join(old, name + '.g2hd'))
+                continue
             write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees, textures_of(name)))
             print(name)
-    with open(mark, 'w') as f: f.write(stamp(a.out))
+    if len(failed) == len(MODELS): return 1
+    with open(mark, 'w') as f: f.write('\n'.join([stamp(a.out)] + failed))
     return 0
 
 if __name__ == '__main__': sys.exit(int(main()))

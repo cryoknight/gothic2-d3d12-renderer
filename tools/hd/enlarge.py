@@ -94,6 +94,11 @@ def relief(rgb, steep):
     r = np.sqrt((s ** 2).sum(-1).mean())
     return np.clip(s * (steep / max(r, 1e-3)), -1.6, 1.6) if r > 1e-4 else s * 0
 
+def moved(al, x, steep):
+    """x comes to lie at the cut; what is clear stays clear, what is solid stays solid"""
+    c = CUT + .5
+    return np.clip(np.where(al < x, np.minimum(c + (al - x) * steep, al * c / max(x, 1)), c + (al - x) * max(steep, (255 - c) / max(255 - x, 1))), 0, 255)
+
 def chain(a, cut):
     out, a = [], a.astype(float)
     if cut: want = (a[..., 3] >= CUT).mean()
@@ -102,7 +107,7 @@ def chain(a, cut):
         if cut and out:
             q = a.copy()
             t = np.sort(q[..., 3].ravel())[min(q[..., 3].size - 1, max(0, int(round((1 - want) * q[..., 3].size))))]
-            q[..., 3] = np.clip(q[..., 3] * ((CUT + .5) / max(t, 8)), 0, 255)
+            q[..., 3] = moved(q[..., 3], max(t, 8), 1)
         out.append(np.clip(q + .5, 0, 255).astype(np.uint8))
         if a.shape[0] == 1 and a.shape[1] == 1: return out
         a = half(a)
@@ -116,7 +121,12 @@ def slopes_chain(s):
         s = half(s)
 
 def holes(t): return (t[..., 3] < 128).mean() > .002
-def cut_out(t): return holes(t) and ((t[..., 3] < 40) | (t[..., 3] > 215)).mean() > .75
+def cut_out(t): return holes(t) and ((t[..., 3] < 40) | (t[..., 3] > 215)).mean() > .75 and (t[..., 3] >= CUT).mean() > .005   # hardly anything solid in it: a hidden surface, a cobweb, dust
+def alpha(t, al):
+    """the enlarged alpha, with the same share left as in the game's: it cuts at CUT"""
+    if not cut_out(t): return np.minimum(al, t[..., 3].max())
+    x = np.sort(al.ravel())[min(al.size - 1, int((t[..., 3] < CUT).mean() * al.size))]
+    return moved(al, x, 1.6)
 
 def prepare(name, folder):
     t = mrm.texture(name).astype(float)
@@ -134,17 +144,16 @@ def finish(name, folder, k):
     c = true_colour(b, filled(t), k)
     al = np.full(c.shape[:2] + (1,), 255.0)
     if t[..., 3].min() < 250:
-        al = true_colour(big(name + '#A')[..., :1], t[..., 3:], k)
-        if cut_out(t):                                      # the same share is left: the game cuts at CUT
-            x = np.sort(al.ravel())[min(al.size - 1, int((t[..., 3] < CUT).mean() * al.size))]
-            al = np.clip((al - x) * 1.6 + CUT + .5, 0, 255)
+        al = alpha(t, true_colour(big(name + '#A')[..., :1], t[..., 3:], k))
     dds(os.path.join(folder, 'c', name + '.dds'), chain(np.concatenate([c, al], -1), cut_out(t)))
     if not holes(t):
         steep = next(s for p, s in STEEP if re.search(p, name))
         dds(os.path.join(folder, 'r', name + '#R.dds'), slopes_chain(relief(down(c, 2), steep)))
     return (b.mean() + 1) / (filled(t).mean() + 1)
 
-def done_mark(name): return hashlib.sha1(MAKE.encode() + mrm.read(name + '-C.TEX')).digest()[:8]
+def done_mark(name):
+    b = mrm.read(name + '-C.TEX')
+    return hashlib.sha1(MAKE.encode() + b'e' * (b[8:12] != b'\x0a\0\0\0') + b).digest()[:8]     # those with an alpha of their own were made again once
 def is_done(name, out):
     """its own mark stands in the unused words of the record"""
     try:
@@ -218,8 +227,25 @@ def selftest():
         if not ok: bad.append(what)
     sizes = files()
     names = ['NW_CITY_STONEWALL_01', 'NW_NATURE_GRASS_01', 'HUM_HEAD_V1_C0', 'NW_NATURE_TREE_NEEDLE_03']
+    for most in (0, 60, 200):                               # nothing in it is solid, or a few texels: a hidden surface, thin dust, a cobweb
+        t = np.full((32, 32, 4), 255.0)
+        t[..., 3] = np.minimum(np.arange(32), most)
+        t[5, 5, 3] = most
+        q = chain(np.concatenate([t[..., :3], alpha(t, t[..., 3:])], -1), cut_out(t))
+        check(max(v[..., 3].max() for v in q) <= most + 1 and abs(q[0][..., 3].mean() - t[..., 3].mean()) < 1, 'something solid where the game has nothing (%d, %s)' % (most, [int(v[..., 3].max()) for v in q]))
     check(all(n in sizes for n in names) and not any(n.startswith(('MENU', 'FONT', 'SKY')) for n in sizes), 'which textures')
     y, x = np.mgrid[:128, :128] - 63.5
+    t = np.full((64, 64, 4), 255.0)
+    r = np.hypot(*(np.mgrid[:64, :64] - 31.5))[..., None]
+    t[..., 3] = np.where(r[..., 0] < 20, 255, 0)
+    for steep in (.5, 1.5, 6):                                 # the enlarger made its edge too light by this much
+        q = alpha(t, np.clip(255 - r * steep, 0, 255))
+        v = chain(np.concatenate([t[..., :3], q], -1), True)
+        check(q[32, 32, 0] > 250 and min(x[..., 3].max() for x in v[:4]) > 225 and abs((q >= CUT).mean() - (t[..., 3] >= CUT).mean()) < .02, 'what is solid gets thin (%.1f)' % steep)
+    t = np.full((128, 128, 4), 255.0)
+    t[..., 3] = np.clip(260 - np.hypot(x, y) * 12, 0, 255)     # a blot
+    q = alpha(t, blur(t[..., 3:], 4) * .5)                     # the enlarger dims such things
+    check(cut_out(t) and q[0, 0, 0] < 1 and abs((q >= CUT).mean() - (t[..., 3] >= CUT).mean()) < .01, 'a veil around a blot: %.0f' % q[0, 0, 0])
     s = relief(np.repeat(np.clip(200 - np.hypot(x, y)[..., None] * 3, 40, 200), 3, 2), .3)
     n = slopes_chain(s)[0].astype(int)
     check(n[64, 84, 0] > 140 and n[64, 44, 0] < 116 and n[84, 64, 1] > 140 and n[44, 64, 1] < 116, 'a dome does not point outwards')
