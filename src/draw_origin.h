@@ -31,3 +31,4 @@ void DrawOriginOnFrame();                        // hotkey, and a dump every 300
 // Diagonal running ([Movement] Diagonal): reads the strafe/forward/back bindings from Gothic.ini and turns the
 // filter on. Runs each hero-world render from WorldRenderCameraBegin.
 void DiagonalRunEnable(bool on);
+void WindowsHandEnable();                // the player opens and closes windows with the action key

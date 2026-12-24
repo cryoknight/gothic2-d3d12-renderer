@@ -8,6 +8,7 @@
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
+#include <deque>
 #include <vector>
 #include <string>
 #include <map>
@@ -23,6 +24,7 @@
 #include "hd_textures.h"
 #include "shape.h"
 #include "hd_draw.h"
+#include "openings.h"
 #include "tree_match.h"
 #include "world_ps.h"
 #include "world_g_vs.h"
@@ -188,6 +190,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
     std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
     uint32_t vtxCount = 0, idxCount = 0;
+    uint32_t poseAsked = 0;          // a window: positions of the pack asked for, a bit each
     bool asked = false;
     struct HdGpu* hd = nullptr;
     // Phase 4D: its bent edges, once they are worked out: 72 bytes a triangle (objects) or 4 (what moves its points)
@@ -206,6 +209,7 @@ struct HdGpu {
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
     uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
     float reach = 0;                  // from its trunk, for the view test
+    std::vector<std::vector<MeshVertex>> corners;   // of a window (shade.py): it moves from one position's to the next's
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
 std::map<std::string, HdGpu> g_hd;
@@ -275,6 +279,69 @@ double WindClock() {   // seconds since g2render started, wrapped at kWindPeriod
 }
 std::vector<WorldMaterial> g_mats;
 std::vector<WorldGroup> g_groups;
+// Windows: the same groups with openings cut into the walls (openings.h), in the same buffers behind the level's own indices. Empty: no windows.
+std::vector<WorldGroup> g_cutGroups, g_rayGroups;        // for the picture, each window opens its own side of the wall; for the rays both
+std::vector<Opening> g_openings;
+bool IsPainted(uint32_t meshId) { return (meshId & ~63u) == (kG2PaintedMesh & ~63u); }
+const char* WindowModel(uint32_t kind) {
+    switch (kind) {
+    case WINDOW_STONE_OUT: return "NW_CITY_WINDOW_STONE_OUT_01";
+    case WINDOW_WOOD_OUT: return "NW_CITY_WINDOW_WOOD_OUT_01";
+    case WINDOW_IN_1: return "NW_CITY_WINDOW_WOOD_IN_01";
+    case WINDOW_IN_2: return "NW_CITY_WINDOW_WOOD_IN_02";
+    case WINDOW_PAINTED_RICH: return "NW_CITY_WINDOW_PAINTED_RICH";
+    case WINDOW_PAINTED_RICH | WINDOW_ROOM: return "NW_CITY_WINDOW_PAINTED_RICH_ROOM";
+    case WINDOW_PAINTED_SHUT: return "NW_CITY_WINDOW_PAINTED_SHUT";
+    case WINDOW_PAINTED_SHUT | WINDOW_ROOM: return "NW_CITY_WINDOW_PAINTED_SHUT_ROOM";
+    }
+    return "";
+}
+bool g_cutNow = false;                                  // what the rays and the picture have at present
+uint32_t g_ownIndices = 0;                              // the level's as it was sent
+constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
+size_t PaneOf(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") ? ~(size_t)0 : 1; }   // the part that is glass: the second of all four window models
+const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
+const std::vector<WorldGroup>& RaysNow() { return g_cutNow && !g_rayGroups.empty() ? g_rayGroups : g_groups; }
+const std::vector<WorldGroup>& LevelNow() { return g_cutNow ? CutGroups() : g_groups; }
+// The windows of a level's blob as openings, with the walls behind them measured
+std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHeader& h) {
+    std::vector<Opening> r;
+    std::vector<uint32_t> kinds;
+    const uint64_t at = G2WindowsOffset(h);
+    WorldWindowTable t;
+    if (at > cap || cap - at < sizeof(t)) return r;
+    memcpy(&t, region + at, sizeof(t));
+    if (t.magic != G2WINDOWS_MAGIC || t.count > kG2MaxWindows || (cap - at - sizeof(t)) / sizeof(WorldWindow) < t.count) return r;
+    for (uint32_t i = 0; i < t.count; ++i) {
+        WorldWindow w;
+        memcpy(&w, region + at + sizeof(t) + i * sizeof(w), sizeof(w));
+        bool ok = true;
+        for (float f : w.world) ok = ok && fabsf(f) < 1e7f;
+        if (!ok || !HdHas(WindowModel(w.kind))) continue;   // without its model in the pack the wall stays closed
+        Opening o = {};
+        memcpy(o.x, w.world, 12); memcpy(o.y, w.world + 3, 12); memcpy(o.z, w.world + 6, 12);
+        const bool painted = (w.kind & 15) >= WINDOW_PAINTED_RICH;
+        float size[2] = {1, 1};
+        if (painted) for (int a = 0; a < 2; ++a) {
+            float* d = a ? o.y : o.x;
+            size[a] = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (!(size[a] > 1e-3f)) { ok = false; break; }
+            for (int k = 0; k < 3; ++k) d[k] /= size[a];
+        }
+        if (!ok) continue;
+        const float up = w.kind == WINDOW_IN_1 || w.kind == WINDOW_IN_2 ? 1.5f : 0;   // the middle of its panes
+        for (int k = 0; k < 3; ++k) o.at[k] = w.world[9 + k] + up * o.y[k];
+        o.halfW = painted ? G2PaintedHalf(w.kind, 0) * size[0] : 50; o.halfH = painted ? G2PaintedHalf(w.kind, 1) * size[1] : 50;
+        r.push_back(o);
+        kinds.push_back(painted ? w.kind : 0);
+    }
+    if (!r.empty()) MeasureOpenings((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, r.data(), (uint32_t)r.size());
+    for (size_t i = 0; i < r.size(); ++i) if (kinds[i]) {   // its wall is where it is painted; one with a room of its own opens nothing else
+        r[i].front = 0;
+        if (kinds[i] & WINDOW_ROOM || r[i].depth < 0) r[i].depth = 0;
+    }
+    return r;
+}
 std::vector<std::vector<std::array<float, 3>>> g_groupAt;   // Phase 4C: per group the middles of the 10 m cubes it is in
 std::vector<float> g_groupAway;                               // from the camera, a few brought up to date each frame
 uint32_t g_frameNo = 0;
@@ -1067,7 +1134,7 @@ void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, 
     FirsStop();
     if (!HdFiles() && g_hd.empty()) return;                  // no pack
     if (!std::any_of(g_mats.begin(), g_mats.end(), [](const WorldMaterial& m) { return m.treePart == WORLD_NEEDLES || m.treePart == WORLD_CROWN || m.treePart == WORLD_CROWN_SUNNY; })) return;
-    for (const WorldGroup& g : g_groups) {
+    for (const WorldGroup& g : CutGroups()) {
         const uint32_t part = g_mats[g.matIndex].treePart;
         if (part == WORLD_NO_TREE) continue;
         for (uint32_t i = g.firstIndex; i + 3 <= g.firstIndex + g.indexCount; i += 3) {
@@ -1090,6 +1157,58 @@ void FirsNewLevel(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, 
     if (!g_firs.tris.empty()) g_firs.idx.assign(idx, idx + idxCount);
 }
 
+// What stands for the painted windows (tools/hd/paint.py, Mesh): the pane as it is on the wall, and the small room; the pack has the rest.
+void PaintedMeshes(const uint8_t* region, size_t cap, const WorldHeader& h) {
+    const uint64_t where = G2WindowsOffset(h);
+    WorldWindowTable t;
+    if (where > cap || cap - where < sizeof(t)) return;
+    memcpy(&t, region + where, sizeof(t));
+    if (t.magic != G2WINDOWS_MAGIC) return;
+    for (uint32_t kind : {(uint32_t)WINDOW_PAINTED_RICH, (uint32_t)WINDOW_PAINTED_SHUT}) for (uint32_t room : {0u, (uint32_t)WINDOW_ROOM}) {
+        const uint32_t tex = t.picture[kind - WINDOW_PAINTED_RICH];
+        if (!tex) continue;
+        std::vector<MeshVertex> v;
+        auto quad = [&](std::array<std::array<float, 3>, 4> p, std::array<float, 3> n, std::array<float, 4> uv) {   // uv: left, top, right, bottom in 512ths; p: from below left, around
+            for (int k : {0, 1, 2, 0, 2, 3}) {
+                MeshVertex x = {};
+                memcpy(x.pos, p[k].data(), 12); memcpy(x.nrm, n.data(), 12);
+                x.uv[0] = uv[k == 1 || k == 2 ? 2 : 0] / 512; x.uv[1] = uv[k >= 2 ? 1 : 3] / 512;
+                v.push_back(x);
+            }
+        };
+        const float a = G2PaintedHalf(kind, 0), b = G2PaintedHalf(kind, 1), w = a + 8, y = b + 8, z = 7, e = 87;
+        const bool rich = kind == WINDOW_PAINTED_RICH;
+        const std::array<float, 4> plaster = rich ? std::array<float, 4>{28, 100, 78, 300} : std::array<float, 4>{424, 100, 484, 300}, beam = {6, 40, 22, 480};
+        if (room) {
+            quad({{{-w, -y, e}, {w, -y, e}, {w, y, e}, {-w, y, e}}}, {0, 0, -1}, plaster);
+            quad({{{-w, -y, z}, {-w, -y, e}, {-w, y, e}, {-w, y, z}}}, {1, 0, 0}, plaster);
+            quad({{{w, -y, z}, {w, -y, e}, {w, y, e}, {w, y, z}}}, {-1, 0, 0}, plaster);
+            quad({{{-w, y, z}, {w, y, z}, {w, y, e}, {-w, y, e}}}, {0, -1, 0}, beam);
+            quad({{{-w, -y, z}, {w, -y, z}, {w, -y, e}, {-w, -y, e}}}, {0, 1, 0}, beam);
+            for (const std::array<float, 4>& r : {std::array<float, 4>{-w, -y, -a, y}, std::array<float, 4>{a, -y, w, y}, std::array<float, 4>{-a, b, a, y}, std::array<float, 4>{-a, -y, a, -b}})
+                quad({{{r[0], r[1], z}, {r[2], r[1], z}, {r[2], r[3], z}, {r[0], r[3], z}}}, {0, 0, 1}, plaster);
+        } else quad({{{a, -b, 6}, {a + 0.5f, -b, 6}, {a + 0.5f, b, 6}, {a, b, 6}}}, {0, 0, -1}, plaster);
+        const uint32_t walls = (uint32_t)v.size();
+        quad({{{-a, -b, -0.2f}, {a, -b, -0.2f}, {a, b, -0.2f}, {-a, b, -0.2f}}}, {0, 0, -1}, rich ? std::array<float, 4>{185, 112, 320, 305} : std::array<float, 4>{120, 94, 383, 322});
+        const uint32_t n = (uint32_t)v.size();
+        Mesh m = {};
+        m.worldSeq = h.worldSeq; m.kind = MESH_STATIC;
+        m.name = WindowModel(kind | room);
+        m.vtxCount = m.idxCount = n;
+        m.minY = -y; m.maxY = y;
+        const uint64_t vb = n * sizeof(MeshVertex);
+        m.buf = Buffer(D3D12_HEAP_TYPE_UPLOAD, vb + n * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
+        uint8_t* to = nullptr;
+        if (!m.buf || FAILED(m.buf->Map(0, nullptr, (void**)&to))) continue;
+        memcpy(to, v.data(), (size_t)vb);
+        for (uint32_t i = 0; i < n; ++i) memcpy(to + vb + i * 4, &i, 4);
+        m.buf->Unmap(0, nullptr);
+        m.vbv = {m.buf->GetGPUVirtualAddress(), (UINT)vb, sizeof(MeshVertex)};
+        m.ibv = {m.buf->GetGPUVirtualAddress() + vb, n * 4, DXGI_FORMAT_R32_UINT};
+        m.subs = {{tex, WORLD_OPAQUE, 0, walls, 1.0f, 0.0f}, {tex, WORLD_OPAQUE, walls, n - walls, 1.0f, 0.0f}};
+        g_meshes[kG2PaintedMesh + 2 * (kind | room)] = std::move(m);
+    }
+}
 bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!Setup() || cap < sizeof(WorldHeader)) return false;
     WorldHeader h;
@@ -1112,7 +1231,22 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
             RLog("world %u: bad group - not loaded", h.worldSeq);
             return false;
         }
-    const uint64_t vbBytes = (uint64_t)h.vtxCount * sizeof(WorldVertex), ibBytes = (uint64_t)h.idxCount * 4;
+    const double t0 = (double)GetTickCount64();
+    std::vector<Opening> openings = OpeningsOf(region, cap, h);
+    CutLevel cut, rays;
+    if (!openings.empty()) {
+        PairOpenings(openings.data(), (uint32_t)openings.size());
+        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true);
+        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays);
+        for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
+        for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
+        for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
+        cut.vtx.insert(cut.vtx.end(), rays.vtx.begin(), rays.vtx.end());
+        cut.idx.insert(cut.idx.end(), rays.idx.begin(), rays.idx.end());
+        RLog("world %u: %zu windows, %u wall triangles cut, %u openings lined, %.0f ms", h.worldSeq, openings.size(), cut.cut, cut.lined, (double)GetTickCount64() - t0);
+    }
+    const uint64_t ownVb = (uint64_t)h.vtxCount * sizeof(WorldVertex), ownIb = (uint64_t)h.idxCount * 4;
+    const uint64_t vbBytes = ownVb + cut.vtx.size() * sizeof(WorldVertex), ibBytes = ownIb + cut.idx.size() * 4;
     auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, vbBytes + ibBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
     auto vb = Buffer(D3D12_HEAP_TYPE_DEFAULT, vbBytes, D3D12_RESOURCE_STATE_COPY_DEST);
     auto ib = Buffer(D3D12_HEAP_TYPE_DEFAULT, ibBytes, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1121,8 +1255,10 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!up || !vb || !ib || !tb) { RLog("world %u: buffer creation failed (%llu MB)", h.worldSeq, (unsigned long long)((vbBytes + ibBytes) >> 20)); return false; }
     uint8_t* p = nullptr;
     up->Map(0, nullptr, (void**)&p);
-    memcpy(p, region + h.vtxOffset, (size_t)vbBytes);
-    memcpy(p + vbBytes, region + h.idxOffset, (size_t)ibBytes);
+    memcpy(p, region + h.vtxOffset, (size_t)ownVb);
+    if (!cut.vtx.empty()) memcpy(p + ownVb, cut.vtx.data(), cut.vtx.size() * sizeof(WorldVertex));
+    memcpy(p + vbBytes, region + h.idxOffset, (size_t)ownIb);
+    if (!cut.idx.empty()) memcpy(p + vbBytes + ownIb, cut.idx.data(), cut.idx.size() * 4);
     up->Unmap(0, nullptr);
     tb->Map(0, nullptr, (void**)&p);
     memset(p, 0, (size_t)treeCount * sizeof(WorldTree));
@@ -1147,6 +1283,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     for (auto& g : groups) if (g.lmTexId) used.insert(g.lmTexId);
     if (h.waterBodyCount && h.waterBodyOffset <= cap && h.waterBodyCount <= (cap - h.waterBodyOffset) / sizeof(WaterBody))
         for (uint32_t i = 0; i < h.waterBodyCount; ++i) used.insert(((const WaterBody*)(region + h.waterBodyOffset))[i].texId);
+    PaintedMeshes(region, cap, h);
     size_t evicted = 0;
     for (auto it = g_tex.begin(); it != g_tex.end();) {
         if (used.count(it->first)) { ++it; continue; }
@@ -1164,9 +1301,18 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     g_ibv = {ib->GetGPUVirtualAddress(), (UINT)ibBytes, DXGI_FORMAT_R32_UINT};
     g_mats.swap(mats);
     g_groups.swap(groups);
+    g_cutGroups.swap(cut.groups);
+    g_rayGroups.swap(rays.groups);
+    g_openings.swap(openings);
+    g_ownIndices = h.idxCount;
     g_worldSeq = h.worldSeq;
     GroupsNewLevel((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset));
-    FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
+    if (g_cutGroups.empty()) FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
+    else {                                              // trees are not cut: their corners are the level's own
+        std::vector<uint32_t> all((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount);
+        all.insert(all.end(), cut.idx.begin(), cut.idx.end());
+        FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, all.data(), (uint32_t)all.size());
+    }
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
@@ -1320,6 +1466,7 @@ HdGpu* HdOf(Mesh& m) {
             MeshSub& to = h.lods[l].subs[k];
             const MeshSub& from = m.subs[part - 1];
             to.texId = from.texId; to.alphaMode = from.alphaMode; to.opacity = from.opacity; to.shine = from.shine;
+            if (part - 1 == PaneOf(m.name) && !g_cutGroups.empty()) { to.alphaMode = WORLD_BLEND; to.opacity = kGlass; to.shine = (std::max)(to.shine, 0.35f); }
         }
     return m.hd = &h;
 }
@@ -1413,18 +1560,73 @@ bool RoundSub(const Mesh& m, const MeshSub& sb, int what) { const size_t i = &sb
 
 struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
 // What stands for a mesh in this frame. dist: to the camera, in the model's own size.
-HdParts HdChoose(Mesh& m, bool on, float dist) {
+// A window on its way between two of its nine positions: all are of the same triangles, NAME and NAME#1 .. #8.
+constexpr int kPoses = 8;
+constexpr uint64_t kPoseBytes = 6ull << 20;              // a frame's moving windows
+ComPtr<ID3D12Resource> g_poseBuf;
+uint8_t* g_poseCpu = nullptr;
+uint64_t g_poseUsed = 0;
+std::deque<Mesh> g_posed;                                // this frame's
+bool IsWindow(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") == 0; }
+HdGpu* PoseOf(Mesh& m, int k) {
+    if (!k) return m.hd;
+    const std::string name = m.name + "#" + std::to_string(k);
+    auto it = g_hd.find(name);
+    if (it != g_hd.end()) return it->second.lods.size() == m.hd->lods.size() ? &it->second : nullptr;
+    if (!(m.poseAsked >> k & 1)) { m.poseAsked |= 1u << k; HdWant(name.c_str()); }
+    return nullptr;
+}
+const Mesh* PosedLod(Mesh& m, size_t lod, float closed) {
+    const float at = closed * kPoses;
+    const int k = (std::min)((int)at, kPoses);
+    const float t = at - k;
+    const Mesh& open = m.hd->lods[lod];
+    if (!m.poseAsked) for (int i = kPoses; i > 0; --i) PoseOf(m, i);   // all of them at the first movement
+    HdGpu *a = PoseOf(m, k), *b = t > 0.01f ? PoseOf(m, k + 1) : a;
+    for (int d = 1; !a && d <= kPoses; ++d) {                         // not there: the nearest that is
+        if (k + d <= kPoses) a = PoseOf(m, k + d);
+        if (!a && k - d >= 0) a = PoseOf(m, k - d);
+        b = a;
+    }
+    if (!a) return &open;
+    if (!b) b = a;
+    const uint64_t bytes = open.vbv.SizeInBytes;
+    if ((a == m.hd && b == a) || a->lods[lod].vbv.SizeInBytes != bytes) return &open;
+    g_posed.push_back(open);                             // its parts and indices, other corners
+    Mesh& r = g_posed.back();
+    r.vbv = a->lods[lod].vbv;
+    if (a == b || lod >= a->corners.size() || lod >= b->corners.size() || a->corners[lod].size() * sizeof(MeshVertex) != bytes || b->corners[lod].size() != a->corners[lod].size()) return &r;
+    if (!g_poseBuf) {
+        g_poseBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, kPoseBytes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (!g_poseBuf || FAILED(g_poseBuf->Map(0, nullptr, (void**)&g_poseCpu))) { g_poseBuf.Reset(); return &r; }
+    }
+    if (g_poseUsed + bytes > kPoseBytes) return &r;      // many at once: the nearest position will do
+    const uint64_t to = kPoseBytes * g_fi + g_poseUsed;
+    g_poseUsed += (bytes + 15) / 16 * 16;
+    static std::vector<MeshVertex> mid;                  // built in ordinary memory: the upload heap is slow to read
+    mid = a->corners[lod];
+    const std::vector<MeshVertex>& next = b->corners[lod];
+    for (size_t i = 0; i < mid.size(); ++i) for (int c = 0; c < 3; ++c) {
+        mid[i].pos[c] += (next[i].pos[c] - mid[i].pos[c]) * t;
+        mid[i].nrm[c] += (next[i].nrm[c] - mid[i].nrm[c]) * t;
+    }
+    memcpy(g_poseCpu + to, mid.data(), (size_t)bytes);
+    r.vbv.BufferLocation = g_poseBuf->GetGPUVirtualAddress() + to;
+    return &r;
+}
+HdParts HdChoose(Mesh& m, bool on, float dist, float closed = 0) {
     HdParts r;
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
     if (!h || h->share <= 0) { r.Add(&m, 0); return r; }
     const HdPick k = HdPickLod(h->until, dist);
+    auto lod = [&](int i) { return closed > 0 && IsWindow(m.name) ? PosedLod(m, (size_t)i, closed) : &h->lods[i]; };
     if (h->share < 1) {                   // coming or going: the simple one has the rest
-        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | h->bits);
+        r.Add(lod(k.other >= 0 && k.in < 0.5f ? k.other : k.lod), HdDither(h->share, false) | h->bits);
         r.Add(&m, HdDither(h->share, true));
-    } else if (k.other < 0) r.Add(&h->lods[k.lod], h->bits);
+    } else if (k.other < 0) r.Add(lod(k.lod), h->bits);
     else {
-        r.Add(&h->lods[k.lod], HdDither(k.in, false) | h->bits);
-        r.Add(&h->lods[k.other], HdDither(k.in, true) | h->bits);
+        r.Add(lod(k.lod), HdDither(k.in, false) | h->bits);
+        r.Add(lod(k.other), HdDither(k.in, true) | h->bits);
     }
     return r;
 }
@@ -1442,6 +1644,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     CameraOf(p, cam);
     uint32_t drawn = 0, swaying = 0;
     g_seeThrough.clear();
+    g_posed.clear(); g_poseUsed = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         if (in.flags & VOB_RAYS_ONLY) continue;
@@ -1450,7 +1653,8 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const Mesh& m = it->second;
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
-        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1));
+        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
+        if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -1484,7 +1688,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         ++drawn;
         const bool fading = in.transparency > 0;
         bool glass = false;
-        for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
+        for (int k = 0; k < parts.n; ++k) for (const MeshSub& sb : parts.mesh[k]->subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
             g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & (kHdDetailed | 0xF8)});
         if (fading) continue;
@@ -1722,24 +1926,26 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     if (!RtSetup(g_srvHeap.Get(), kSrvSlots) || !RtBegin(cl, g_fi, p)) return false;
     if (RtWantsLevel()) {
         RtMesh m = {g_vb.Get(), g_ib.Get(), 0, 0, sizeof(WorldVertex), g_vbv.SizeInBytes / (uint32_t)sizeof(WorldVertex)};
-        for (const WorldGroup& g : g_groups)
+        for (const WorldGroup& g : RaysNow())
             if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) m.parts.push_back(RayPart(g_mats[g.matIndex].texId, g_mats[g.matIndex].alphaMode, g.firstIndex, g.indexCount));
         RtLevel(m);
     }
-    auto object = [&](uint32_t id) {   // known to the ray scene, or made known
+    auto object = [&](uint32_t id, bool shut = false) {   // known to the ray scene, or made known; shut: a window through which nothing falls, as id + 1
         auto it = g_meshes.find(id);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) return false;
-        if (RtWantsMesh(id)) {
+        if (RtWantsMesh(id + shut)) {
             const Mesh& s = it->second;
             RtMesh m = {s.buf.Get(), s.buf.Get(), 0, s.vbv.SizeInBytes, sizeof(MeshVertex), s.vbv.SizeInBytes / (uint32_t)sizeof(MeshVertex)};
-            for (const MeshSub& sb : s.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount) m.parts.push_back(RayPart(sb.texId, sb.alphaMode, sb.firstIndex, sb.indexCount));
-            RtObjectMesh(id, m);
+            for (const MeshSub& sb : s.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount && !(g_cutNow && !shut && (size_t)(&sb - s.subs.data()) == PaneOf(s.name))) m.parts.push_back(RayPart(sb.texId, sb.alphaMode, sb.firstIndex, sb.indexCount));
+            RtObjectMesh(id + shut, m);
         }
         return true;
     };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
-        if (in.transparency <= 0.5f && object(in.meshId)) RtObject(in.meshId, in.world, RT_OBJECT);
+        if (IsPainted(in.meshId) && !g_cutNow) continue;
+        const bool shut = G2VobClosed(in.flags) > 0.6f;
+        if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }
     const float* nodes = modelSlot ? (const float*)(modelSlot + (size_t)kG2MaxModels * sizeof(ModelInstance)) : nullptr;
     for (const ModelInstance& m : g_models.in) {
@@ -2002,6 +2208,11 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     hdClock = g_now;
     ++g_frameNo;
     HdFrame(p.highDetail != 0);
+    if (const bool want = !g_cutGroups.empty() && (p.highDetail != 0 || g_firs.share > 0); want != g_cutNow) {   // the detailed firs are drawn from the cut level's indices
+        WaitIdle();
+        g_cutNow = want;
+        RtNewLevel();
+    }
     RoundFrame(p.highDetail != 0, (float)(std::max)(0.0, hdStep));
     ID3D12GraphicsCommandList* cl = Begin();
     HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 6) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
@@ -2009,7 +2220,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     if (targets) {
         float cam[3];
         CameraOf(p, cam);
-        if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ibv.SizeInBytes / 4, g_worldSeq, WaterVertices(), WaterIndices(), WaterIndices().SizeInBytes / 4});
+        if (g_worldSeq && p.worldSeq == g_worldSeq && g_vb) RainMap(cl, p, cam, {g_vbv, g_ibv, g_ownIndices, g_worldSeq, WaterVertices(), WaterIndices(), WaterIndices().SizeInBytes / 4});
         const float clear[4] = {((p.clearColor >> 16) & 255) / 255.0f, ((p.clearColor >> 8) & 255) / 255.0f, (p.clearColor & 255) / 255.0f,
                                 (p.clearColor >> 24) / 255.0f};
         const float one[4] = {1, 1, 1, 1};
@@ -2102,7 +2313,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             const bool firs = g_firs.ib && g_firs.share > 0;
             if (firs) cl->IASetIndexBuffer(&g_firs.ibv);
             for (size_t gi = 0; gi < g_groups.size(); ++gi) {
-                const WorldGroup& g = g_groups[gi];
+                const WorldGroup& g = LevelNow()[gi];
                 const WorldMaterial& m = g_mats[g.matIndex];
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
@@ -2404,7 +2615,7 @@ void ShutdownWorld() {
     g_tsHeap.Reset(); g_tsRead.Reset();
     for (bool& b : g_tsPending) b = false;
     g_tex.clear();
-    g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_worldSeq = 0;
+    g_vb.Reset(); g_ib.Reset(); g_mats.clear(); g_groups.clear(); g_cutGroups.clear(); g_rayGroups.clear(); g_openings.clear(); g_cutNow = false; g_worldSeq = 0;
     g_meshes.clear();
     WaterReset();
     RtLightReset();
@@ -2425,6 +2636,8 @@ void ShutdownWorld() {
     g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_averagePso.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
+    if (g_poseBuf) { g_poseBuf->Unmap(0, nullptr); g_poseCpu = nullptr; g_poseBuf.Reset(); }
+    g_posed.clear(); g_poseUsed = 0;
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
     g_skinPso.Reset(); g_rigidPso.Reset();
@@ -2468,6 +2681,7 @@ bool HdUpload(HdModel& m) {
     WaitIdle();
     RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
     if (std::all_of(g.game.begin(), g.game.end(), [](const std::vector<uint32_t>& l) { return std::all_of(l.begin(), l.end(), [](uint32_t part) { return part != 0; }); })) g.bits = HdInside(m.inside);
+    if (IsWindow(m.name)) for (HdLod& l : m.lods) g.corners.push_back(std::move(l.v));
     m.lods.clear();
     g.info = std::move(m);
     const std::string name = g.info.name;
@@ -2488,7 +2702,7 @@ void FirsReady() {                        // the worker is done: a second index 
         RLog("high detail:   %s: %zu found, %zu by the size, %zu of %zu triangles", k == WORLD_NEEDLES ? "firs" : k == WORLD_CROWN ? "dark crowns" : "light crowns", kind[k][0], kind[k][1], kind[k][2], kind[k][3]);
     std::vector<uint32_t> to = f.idx;
     f.kept.clear();
-    for (const WorldGroup& g : g_groups) {
+    for (const WorldGroup& g : CutGroups()) {
         uint32_t w = g.firstIndex;
         for (int pass = 0; pass < 2; ++pass) {
             for (uint32_t i = g.firstIndex; i + 3 <= g.firstIndex + g.indexCount; i += 3)
@@ -2582,6 +2796,7 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         at += kv.second.size();
     }
 }
+uint32_t OpeningsNow() { return g_cutNow ? (uint32_t)g_openings.size() : 0; }
 bool HdNext();
 void HdFrame(bool on) {
     const double dt = g_now - g_hdNext.clock;

@@ -71,6 +71,14 @@ float SkyClock() {   // from the first call on, so that a float stays exact; the
 }
 static void (*g_source)(SkyState*) = nullptr;
 void SkyStateSetSource(void (*source)(SkyState*)) { g_source = source; }
+bool SkyTimeOfDay(float* time) {
+    if (g_source) { SkyState s = {}; g_source(&s); *time = s.time; return true; }
+    void* controller = nullptr;
+    float t = -1;
+    if (!Copy(&controller, (const void*)g2::OBJ_ActiveSkyController, 0, sizeof(controller)) || !controller || !SkyControllerIsOutdoor(controller) || !Copy(&t, controller, g2::Sky_MasterTime, 4) || !(t >= 0 && t <= 1)) return false;
+    *time = t;
+    return true;
+}
 void SkyStateForFrame(SkyState* out) {
     memset(out, 0, sizeof(*out));
     if (g_source) { g_source(out); return; }

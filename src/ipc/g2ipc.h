@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 25u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 26u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -136,6 +136,21 @@ struct WaterBody {                // one connected surface of one material
     float boundsMin[3], boundsMax[3];
 };
 
+// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
+struct WorldTree { float minY, maxY, wind, phase; };
+// The level's window models, stuck onto closed walls (docs/2026-12-24-windows-design.md): WorldWindowTable, then `count` WorldWindows,
+// behind the WorldTree table at G2WindowsOffset. Always written: what an earlier level left there must not be read.
+#define G2WINDOWS_MAGIC 0x4E495747u   // bytes "GWIN"
+constexpr uint32_t kG2MaxWindows = 1024;
+enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4,        // these two have curtains
+                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16 };   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
+constexpr uint32_t kG2PaintedMesh = 0x57494E01u;         // VobInstance::meshId of a painted window: this + 2 * its kind
+constexpr float G2PaintedHalf(uint32_t kind, int axis) { return (kind & 15) == WINDOW_PAINTED_RICH ? (axis ? 49.0f : 27.0f) : 45.0f; }   // cm: half its pane in the model
+struct WorldWindowTable { uint32_t magic, count, picture[2]; };   // picture: the wall's texture of WINDOW_PAINTED_RICH and _SHUT, 0: none
+struct WorldWindow { uint32_t kind, id; float world[12]; uint32_t light, pad; };   // light: the wall's lightStat (painted ones)
+                                     // id: zCVob*; world: its x, y, z directions and place, three numbers each. z points into the wall
+constexpr uint64_t G2WindowsOffset(const WorldHeader& h) { return (h.treeOffset + (uint64_t)h.treeCount * sizeof(WorldTree) + 15) / 16 * 16; }
+
 struct WorldVertex {
     float pos[3];                 // world space (engine units, cm)
     float nrm[3];
@@ -145,8 +160,6 @@ struct WorldVertex {
     uint32_t tree;                // index in the WorldTree table, 0 = does not move
 };
 
-// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
-struct WorldTree { float minY, maxY, wind, phase; };
 
 enum WorldTreePart : uint32_t { WORLD_NO_TREE = 0, WORLD_NEEDLES = 1, WORLD_BARK = 2, WORLD_LEAVES = 3,
                                 WORLD_CROWN = 4, WORLD_CROWN_SUNNY = 5 };   // 4E: of the big broad-leaved trees, dark and light
@@ -243,6 +256,9 @@ struct VobLight {
 };
 static const uint32_t kG2MaxVobLights = 8;
 enum VobFlags : uint32_t { VOB_RAYS_ONLY = 1 };   // out of view: casts shadows, is not drawn (Phase 3)
+// Bits 8-15 of the flags: how far a window's shutters or curtains are closed
+constexpr uint32_t G2VobPose(float closed) { return (uint32_t)(closed * 255 + 0.5f) << 8; }
+constexpr float G2VobClosed(uint32_t flags) { return (flags >> 8 & 255) / 255.0f; }
 struct VobInstance {
     uint32_t meshId;
     uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)

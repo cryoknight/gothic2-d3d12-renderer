@@ -16,6 +16,8 @@
 #include "engine_probe.h"
 #include "dyn_lights.h"
 #include "ray_vobs.h"
+#include "window_state.h"
+#include "painted_windows.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -3425,6 +3427,99 @@ static void PutVisual(FakeVobBuf& vob, const void* visual) {
     const uint32_t v = (uint32_t)(uintptr_t)visual, shown = 1;
     memcpy(vob.b + kVobVisualOffset, &v, 4); memcpy(vob.b + g2::Vob_Flags, &shown, 4);
 }
+static void test_windows_are_listed() {
+    SentMesh sm;
+    static const char kName[] = "NW_CITY_WINDOW_WOOD_IN_02.3DS";
+    const uint32_t s = (uint32_t)(uintptr_t)kName, len = sizeof(kName) - 1;
+    FakeVobBuf window, hidden, chair;
+    FakeProgMesh other;
+    memcpy(sm.m.proto + 0x10 + 8, &s, 4); memcpy(sm.m.proto + 0x10 + 12, &len, 4);
+    PutVobTrafo(window, 100, 20, 50); PutVobTrafo(hidden, 1, 2, 3); PutVobTrafo(chair, 0, 0, 0);
+    PutVisual(window, sm.m.proto); PutVisual(hidden, sm.m.proto); PutVisual(chair, other.proto);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    for (FakeVobBuf* v : {&window, &hidden, &chair}) RayVobAdded(kW1, v->b);
+    WorldWindow w[4] = {};
+    CHECK(RayVobWindows(w, 4) == 1);
+    CHECK(w[0].kind == WINDOW_IN_2 && w[0].id == (uint32_t)(uintptr_t)window.b && w[0].world[9] == 100 && w[0].world[10] == 20 && w[0].world[11] == 50 && w[0].world[0] == 1 && w[0].world[4] == 1 && w[0].world[8] == 1);
+    CHECK(RayVobWindows(w, 0) == 0);
+    RayVobWorldGone(kW1);
+    CHECK(RayVobWindows(w, 4) == 0);
+}
+static WorldWindow WindowAt(uint32_t id, float x, float z, float into) {   // into: +1: the wall lies towards +z
+    WorldWindow w = {WINDOW_IN_2, id, {into, 0, 0, 0, 1, 0, 0, 0, into, x, 100, z}};
+    return w;
+}
+static void test_windows_open_and_close() {
+    const WorldWindow w[2] = {WindowAt(11, 0, 0, 1), WindowAt(12, 5000, 0, 1)};
+    const float noon = 0, night = 0.5f, evening = 7 / 24.0f, nine = 9 / 24.0f;
+    WindowsSet(w, 2);
+    WindowsStep(night, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 1 && WindowClosed(12) == 1 && WindowClosed(99) == 0);   // at once: nobody saw it open
+    WindowsStep(noon, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 0);                                       // the player slept
+    WindowsStep(evening, 0.016, nullptr);
+    int first[2] = {-1, -1}, n = 0;
+    bool between = false;
+    for (float h = evening; h < nine; h += 0.0002f, ++n) {              // time goes by: they close, one before the other
+        WindowsStep(h, 0.016, nullptr);
+        for (int k = 0; k < 2; ++k) { const float c = WindowClosed(11 + k); if (c > 0 && first[k] < 0) first[k] = n; between = between || (c > 0.3f && c < 0.7f); }
+    }
+    printf("  closing after %d and %d steps\n", first[0], first[1]);
+    CHECK(WindowClosed(11) == 1 && WindowClosed(12) == 1);
+    CHECK(between && first[0] > 0 && first[1] > 0 && first[0] != first[1]);
+    // by hand: from the room, looking at it; not from behind the wall, not looking away, not from afar
+    WindowsStep(noon, 0.016, nullptr);
+    auto press = [&](float x, float z, float az) { WindowHand a = {{x, 90, z}, {0, 0, az}, true}; WindowsStep(noon, 0.016, &a); a.pressed = false; for (int i = 0; i < 120; ++i) WindowsStep(noon, 0.016, &a); return WindowClosed(11); };
+    CHECK(press(0, 150, -1) == 0);
+    CHECK(press(0, -150, -1) == 0);
+    CHECK(press(0, -400, 1) == 0);
+    CHECK(press(30, -150, 1) == 1 && WindowClosed(12) == 0);
+    CHECK(press(30, -150, 1) == 0);
+    CHECK(press(30, -150, 1) == 1);
+    WindowsStep(night, 0.016, nullptr); WindowsStep(noon, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 0);                                       // the next morning counts again
+    press(30, -150, 1);
+    VobInstance in[2] = {};
+    in[0].key = 912; in[1].key = 911; in[1].flags = VOB_RAYS_ONLY;      // another savegame: the same windows are other objects now
+    in[0].world[12] = 5000.4f; in[0].world[13] = 100; in[1].world[12] = -0.6f; in[1].world[13] = 100.3f; in[1].world[14] = 0.2f;
+    WindowsDress(in, 2);
+    CHECK(in[0].flags == 0 && in[1].flags == (VOB_RAYS_ONLY | 255u << 8) && G2VobClosed(in[1].flags) == 1);
+    in[0].world[12] = 30;                                               // something else beside it
+    WindowsDress(in, 1);
+    CHECK(in[0].flags == 0);
+    WindowsSet(nullptr, 0);
+}
+static void test_painted_windows_are_found() {   // a wall of 2 x 1 pictures, 240 cm each, facing -z; half a picture more; and a wall behind the first
+    CHECK(PaintedKindOf("nw_city_rich_window_01.tga") == WINDOW_PAINTED_RICH && PaintedKindOf("NW_CITY_WINDOW_03") == WINDOW_PAINTED_SHUT);
+    CHECK(!PaintedKindOf("NW_CITY_WINDOW_031.TGA") && !PaintedKindOf("NW_CITY_RICH_WALL_01.TGA") && !PaintedKindOf(""));
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    auto quad = [&](float x0, float x1, float z, float u0, float u1) {
+        const uint32_t at = (uint32_t)v.size();
+        for (int k = 0; k < 4; ++k) {
+            WorldVertex w = {};
+            const bool right = k == 2 || k == 3, up = k == 1 || k == 2;
+            w.pos[0] = right ? x1 : x0; w.pos[1] = up ? 240.0f : 0; w.pos[2] = z; w.nrm[2] = -1; w.uv[0] = right ? u1 : u0; w.uv[1] = up ? 0.0f : 1; w.color = 0xFF505050;
+            v.push_back(w);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(at + i);
+    };
+    quad(0, 480, 0, 0, 2);
+    quad(480, 600, 0, 0, 0.5f);
+    quad(0, 240, 50, 0, 1);
+    const PaintedGroup g[2] = {{WINDOW_PAINTED_RICH, 0, 12}, {0, 12, 6}};
+    WorldWindow w[8] = {};
+    const uint32_t n = PaintedFind(v.data(), idx.data(), g, 2, w, 8);
+    CHECK(n == 2);
+    const WorldWindow &a = w[0].world[9] < w[1].world[9] ? w[0] : w[1], &b = w[0].world[9] < w[1].world[9] ? w[1] : w[0];
+    printf("  at %.1f %.1f, %.2f x %.2f of the model, kinds %u and %u\n", a.world[9], a.world[10], a.world[0], a.world[4], a.kind, b.kind);
+    CHECK(a.kind == WINDOW_PAINTED_RICH && b.kind == (WINDOW_PAINTED_RICH | WINDOW_ROOM));
+    CHECK(fabsf(a.world[9] - 252.5f / 512 * 240) < 0.1f && fabsf(a.world[10] - (1 - 208.5f / 512) * 240) < 0.1f && fabsf(b.world[9] - a.world[9] - 240) < 0.1f);
+    CHECK(fabsf(a.world[0] * 27 - 135 / 1024.0f * 240) < 0.1f && fabsf(a.world[4] * 49 - 193 / 1024.0f * 240) < 0.1f && fabsf(a.world[8] - 1) < 1e-3f);
+    CHECK((a.id & 1) && a.id != b.id && a.light == 0x50);
+    for (WorldVertex& x : v) x.uv[1] = 1 - x.uv[1];                       // upside down: a painter's mistake, not a window
+    CHECK(PaintedFind(v.data(), idx.data(), g, 2, w, 8) == 0);
+}
 static void test_out_of_view_objects_cast_shadows() {
     SentMesh sm;
     float view[16], obj[16];
@@ -4178,6 +4273,9 @@ int main() {
     RUN(test_models_kept_known_off_screen);
     RUN(test_model_pose_read_at_commit);
     RUN(test_models_behind_the_camera_keep_their_shadow);
+    RUN(test_windows_are_listed);
+    RUN(test_windows_open_and_close);
+    RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
     RUN(test_flame_fades_with_distance);

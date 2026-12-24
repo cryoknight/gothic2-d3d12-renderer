@@ -279,3 +279,9 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - The coil of rope has about 20,000 triangles up close and the game's own shape far away.
 - Secrets, crystals, spikes and wrecks keep the game's shape. This is the exception to "leave no model unchanged".
 - Trees are as full as the game's, measured (`cover.py`), even where a looser crown would be more natural.
+
+## Windows
+- The action key opens and closes shutters and curtains (no new key): only when the game has nothing in focus.
+- A window opened or closed by hand goes back to the clock at the next morning or evening, and is not saved.
+- Each window opens its own side of the wall only; characters and arrows still meet the closed wall.
+- Stained glass stays stained; windows cut off by a wall's edge stay painted.

@@ -61,6 +61,12 @@ constexpr uintptr_t Vob_WorldPosZ = 0x68;
 constexpr uintptr_t Vob_Type = 0xB0;
 constexpr uintptr_t Vob_HomeWorld = 0xB8;
 constexpr uintptr_t Vob_Flags = 0x104;
+// ---- oCNpc (measured: hit points and fight mode in a running game)
+constexpr uintptr_t Npc_HitPoints = 0x1B8;     // int, now; the most: 0x1BC
+constexpr uintptr_t Npc_FightMode = 0x250;     // int: 0 nothing drawn; 4 two-handed sword
+constexpr uintptr_t Npc_FocusVob = 0x9AC;
+constexpr uintptr_t oCInformationManager_Get = 0x0065F790;   // cdecl, no arguments
+constexpr uintptr_t Info_IsDone = 0x2C;        // int: no conversation
 // ---- zCVobLight
 constexpr uintptr_t Light_Color = 0x140;   // zCOLOR, bytes B,G,R,A
 constexpr uintptr_t Light_Range = 0x144;   // float

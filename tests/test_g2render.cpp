@@ -28,6 +28,7 @@
 #include "../g2render/hd_pack.h"
 #include "../g2render/hd_textures.h"
 #include "../g2render/hd_draw.h"
+#include "../g2render/openings.h"
 #include "../g2render/tree_match.h"
 
 using Microsoft::WRL::ComPtr;
@@ -186,7 +187,7 @@ static std::wstring HdFolder() {
     wchar_t t[MAX_PATH];
     GetTempPathW(MAX_PATH, t);
     static int n = 0;
-    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(++n);
+    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(++n);   // process numbers come again, and old folders stay
     CreateDirectoryW(d.c_str(), nullptr); CreateDirectoryW((d + L"\\meshes").c_str(), nullptr); CreateDirectoryW((d + L"\\textures").c_str(), nullptr);
     return d;
 }
@@ -273,8 +274,57 @@ static void test_hd_what_is_seen_comes_first() {   // the trees, which the level
     std::vector<g2r::HdTexture> t;
     for (; TakeSoon(&m, &t, 300); ++n) { if (m.name == "YEW") { yew = n; CHECK(!g2r::HdTreesBusy()); } if (m.name == "ZED") zed = n; }
     printf("  %d models: the tree was number %d, the one asked for %d\n", n, yew, zed);
-    CHECK(n == 42 && yew >= 0 && yew <= 3 && zed >= 0 && zed <= 3);
+    CHECK(n == 42 && yew >= 0 && yew <= 1 && zed >= 0 && zed < 30);   // some may be read before it is asked for; by the alphabet it would be the last
     g2r::HdClose();
+}
+static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    auto quad = [&](std::array<std::array<float, 3>, 4> p, float nz, uint32_t color) {
+        const uint32_t at = (uint32_t)v.size();
+        for (auto& c : p) { WorldVertex w = {}; memcpy(w.pos, c.data(), 12); w.nrm[2] = nz; w.uv[0] = c[0] / 100; w.uv[1] = c[1] / 50; w.color = color; v.push_back(w); }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(at + i);
+    };
+    quad({{{-200, -150, 0}, {-200, 150, 0}, {200, 150, 0}, {200, -150, 0}}}, -1, 0xFF808080);
+    quad({{{-200, -150, 46}, {200, -150, 46}, {200, 150, 46}, {-200, 150, 46}}}, 1, 0xFF404040);
+    quad({{{-200, 0, -100}, {200, 0, -100}, {200, 0, 100}, {-200, 0, 100}}}, 0, 0xFFFFFFFF);
+    const WorldGroup g[2] = {{0, 0, 0, 12}, {1, 0, 12, 6}};
+    g2r::Opening o[2] = {{{20, 10, -3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 50, 40}, {{5000, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 50, 40}};
+    g2r::MeasureOpenings(v.data(), idx.data(), (uint32_t)idx.size(), o, 2);
+    printf("  the wall: from %.1f to %.1f; nothing there: %.1f\n", o[0].front, o[0].depth, o[1].depth);
+    CHECK(fabsf(o[0].front - 3) < 0.1f && fabsf(o[0].depth - 49) < 0.1f && o[1].depth < 0);
+    g2r::CutLevel c;
+    g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 2, &c);
+    std::vector<WorldVertex> all = v;
+    all.insert(all.end(), c.vtx.begin(), c.vtx.end());
+    double wall[2] = {}, lining = 0;
+    bool open = true, facing = true, picture = true;
+    CHECK(c.groups.size() == 2 && c.groups[1].matIndex == 1 && c.groups[1].indexCount == 6 && c.groups[0].indexCount + 6 == c.idx.size() && c.lined == 1 && c.cut == 4);
+    for (uint32_t i = 0; i + 2 < c.groups[0].indexCount; i += 3) {
+        const WorldVertex &a = all[c.idx[i]], &b = all[c.idx[i + 1]], &d = all[c.idx[i + 2]];
+        const double nz = (b.pos[0] - a.pos[0]) * (double)(d.pos[1] - a.pos[1]) - (d.pos[0] - a.pos[0]) * (double)(b.pos[1] - a.pos[1]);
+        if (fabsf(a.nrm[2]) > 0.5f) {
+            wall[a.pos[2] > 20] += fabs(nz) / 2;
+            facing = facing && (nz > 0) == (a.nrm[2] > 0);      // nothing was turned round
+            for (const WorldVertex* x : {&a, &b, &d}) picture = picture && fabsf(x->uv[0] - x->pos[0] / 100) < 1e-3f && fabsf(x->uv[1] - x->pos[1] / 50) < 1e-3f;
+            const float m[2] = {(a.pos[0] + b.pos[0] + d.pos[0]) / 3, (a.pos[1] + b.pos[1] + d.pos[1]) / 3};
+            open = open && !(m[0] > -30 && m[0] < 70 && m[1] > -30 && m[1] < 50);
+        } else {
+            float e[3], f[3];
+            for (int k = 0; k < 3; ++k) { e[k] = b.pos[k] - a.pos[k]; f[k] = d.pos[k] - a.pos[k]; }
+            const double x = e[1] * f[2] - e[2] * f[1], y = e[2] * f[0] - e[0] * f[2], z = e[0] * f[1] - e[1] * f[0];
+            lining += sqrt(x * x + y * y + z * z) / 2;
+        }
+    }
+    printf("  wall left %.0f and %.0f, lining %.0f\n", wall[0], wall[1], lining);
+    CHECK(fabs(wall[0] - 112000) < 10 && fabs(wall[1] - 112000) < 10 && open && facing && picture);
+    CHECK(fabs(lining - 2 * 46 * 2 * (100 + 80)) < 10);         // both sides of it
+    CHECK(c.idx.size() >= 6 && c.idx[c.idx.size() - 6] == 8);   // the floor as it was
+    // only what is seen from the window's side: here that is the second layer
+    g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 1, &c, true);
+    CHECK(c.cut == 2 && c.lined == 1 && c.idx.size() > 6 && c.idx[0] == 0 && c.idx[1] == 1 && c.idx[2] == 2 && c.idx[5] == 3 && c.idx[6] >= v.size());
+    g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o + 1, 1, &c);
+    CHECK(c.vtx.empty() && c.idx == idx && c.cut == 0);
 }
 static void test_hd_no_folder() {
     g2r::HdOpen(L"C:\\nowhere\\at all");
@@ -1692,6 +1742,69 @@ static void test_level_change_while_matching() {
     s.Load(6230);
     for (int i = 0; i < 20; ++i) s.Draw(true);
     CHECK(s.Settle(true));               // the models are in memory already
+}
+static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind a pane: with detail the wall is open there and the pane is glass
+    g2r::HdLod l = HdQuad(1e9f, 45);
+    l.subs[0].texId = 0x10000; l.subs[0].indexCount = 3;
+    l.subs.push_back({0x10001, WORLD_OPAQUE, 3, 3, 1.0f, 0.0f});
+    HdScene s("NW_CITY_WINDOW_WOOD_OUT_01", {l});
+    auto w = MakeWorld(6101, 90, 0xFF0000FF, 0);
+    WorldHeader h;
+    memcpy(&h, w.data(), sizeof(h));
+    h.treeOffset = (w.size() + 15) & ~(size_t)15; h.treeCount = 0;
+    memcpy(w.data(), &h, sizeof(h));
+    const size_t at = (size_t)G2WindowsOffset(h);
+    w.resize(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
+    const WorldWindowTable t = {G2WINDOWS_MAGIC, 1, {}};
+    const WorldWindow win = {WINDOW_WOOD_OUT, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 80}};
+    memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::OpeningsNow() == 0);
+    s.in.meshId = 0;
+    FramePacket p = VobPacket(6101, 0);
+    uint32_t c[2] = {}; float d[2] = {};
+    for (int on = 0; on < 2; ++on) {
+        p.highDetail = on;
+        for (int i = 0; i < 3; ++i) CHECK(g2r::RenderFrame(p, &s.in));
+        g2r::ReadBack(32, 32, &c[on], &d[on]);
+    }
+    printf("  the wall %08X at %.4f, opened %08X at %.4f\n", c[0], d[0], c[1], d[1]);
+    CHECK(c[0] != c[1] && d[1] > d[0]);                         // nothing behind the opening
+    CHECK(g2r::OpeningsNow() == 1);
+}
+static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in
+    for (int torn = 0; torn < 2; ++torn) {
+        const std::wstring d = HdFolder();
+        g2r::HdLod l = HdQuad(1e9f, 45);
+        l.subs[0].texId = 0x10000;
+        Put(d + (torn ? L"\\meshes\\NW_CITY_WINDOW_PAINTED_SHUT_ROOM.g2hd" : L"\\meshes\\STONE.g2hd"), HdFile("STONE", 60, 60, {l}, nullptr), torn ? 90 : 0);
+        g2r::HdOpen(d.c_str());
+        CHECK(g2r::HdHas("NW_CITY_WINDOW_PAINTED_SHUT_ROOM") == (torn == 1));
+        auto w = MakeWorld(6200 + torn, 90, 0xFF0000FF, 0);
+        WorldHeader h;
+        memcpy(&h, w.data(), sizeof(h));
+        h.treeOffset = (w.size() + 15) & ~(size_t)15; h.treeCount = 0;
+        memcpy(w.data(), &h, sizeof(h));
+        const size_t at = (size_t)G2WindowsOffset(h);
+        w.resize(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
+        const WorldWindowTable t = {G2WINDOWS_MAGIC, 1, {0, 77}};
+        const WorldWindow win = {WINDOW_PAINTED_SHUT | WINDOW_ROOM, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 90}};
+        memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        VobInstance in = InstanceAt(kG2PaintedMesh + 2 * win.kind, 90, 0xFFFFFFFF);
+        FramePacket p = VobPacket(6200 + torn, 1);
+        float z[2] = {};
+        for (int on = 0; on < 2; ++on) {
+            p.highDetail = on;
+            for (int i = 0; i < 40; ++i) { CHECK(g2r::RenderFrame(p, &in)); if (on) Sleep(5); }
+            uint32_t c = 0;
+            g2r::ReadBack(32, 32, &c, &z[on]);
+        }
+        printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
+        CHECK(g2r::OpeningsNow() == (uint32_t)torn);
+        CHECK(z[0] < 1 && fabsf(z[1] - z[0]) < 2e-4f);           // no hole
+        g2r::HdClose();
+    }
 }
 static void test_hd_object_drawn_and_back() {
     g_hdTargets = MakeTargets(610, 64, 64);
@@ -4024,6 +4137,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
     RUN(test_hd_what_is_seen_comes_first);
+    RUN(test_openings_are_cut);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
@@ -4117,6 +4231,8 @@ int main(int argc, char** argv) {
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
+    RUN(test_window_shows_what_is_behind);
+    RUN(test_painted_window_without_its_model);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);
