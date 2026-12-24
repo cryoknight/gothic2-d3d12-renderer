@@ -556,11 +556,15 @@ def outline(name, m, versions):
         if len(i) // 3 > fir.VERSIONS[k][2 if grove else 1]: bad.append('%s version %d: %d triangles' % (name, k, len(i) // 3))
     return bad
 
+def checked(name):
+    r = one(name)
+    return (*r, outline(*r[:3]))
+
 def selftest():
     bad = []
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one, MODELS):
-            bad += outline(name, m, versions)
+        for name, m, versions, trees, complaints in ex.map(checked, MODELS):
+            bad += complaints
             n, ov, oi, t, tex, orig, back, kind, carried = read_mesh_file(mesh_file(m, versions, trees, textures_of(name)))
             same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == 4
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
