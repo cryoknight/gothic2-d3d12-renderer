@@ -20,6 +20,13 @@ BUSHES = {'NW_NATURE_' + n: v for n, v in dict(
     LONG_BUSH_360P=(B, 180, 112, .8, .62, .6), SMALLTREE_103P=(S, 70, 120, 1.0, .34, .75), SMALLTREE_79P=(S, 60, 120, 1.0, .30, .75), BUSH_25P=(S, 34, 95, .9, .2, .6), BUSH_01=(D, 50, 60, .5, .2, .6)).items()}
 BUSHES['OW_LOB_BUSH_V4'] = (D, 40, 50, .5, .16, .6)
 BUSHES['OW_NATURE_BIG_TREE_02_380P'] = (['HD_MAPLE_BARK', 'HD_BROWN_TWIGS'], 260, 150, 1.6, 1., 1.)
+# trees whose crowns were a few flat sheets: bark, twigs, height in cm; the rest follows from the height
+CROWNS = {**{'ADDON_VALLEYPLANT_TREE_' + n: ('HD_MAPLE_BARK', 'HD_PINE_TWIGS', h) for n, h in (('01_L_357P', 1806), ('01_XL_357P', 2715), ('02_L_191P', 1169), ('02_XL_191P', 2423), ('03_L_344P', 1517), ('03_XL_344P', 2573), ('04_XL_304P', 1854))},
+          'ADDON_PLANTS_TREE_01_353P': ('HD_JUNGLE_BARK', 'HD_MAPLE_TWIGS', 3449), 'ADDON_PLANTS_TREE_03_279P': ('HD_JUNGLE_BARK', 'HD_MAPLE_TWIGS', 6228), 'ADDON_CANYONPLANT_TREE_01_1010P': ('HD_CANYON_BARK', 'HD_CANYON_TWIGS', 1613),
+          'ADDON_CANYONPLANT_BUSHES_05_168P': ('HD_CANYON_BARK', 'HD_CANYON_TWIGS', 700), 'ADDON_CANYONPLANT_BUSHES_04_240P': ('HD_CANYON_BARK', 'HD_CANYON_TWIGS', 700),
+          **{'OW_LOB_TREE' + n: ('HD_LOB_BARK_%d' % b, 'HD_LOB_TWIGS_%d' % t, h) for n, b, t, h in (('_V2', 3, 2, 2233), ('_V3', 3, 1, 3152), ('_V4', 5, 2, 2992), ('_V5', 5, 1, 3305), ('_V6', 5, 3, 3875), ('_V8', 4, 2, 2214),
+             ('_V9', 3, 1, 1444), ('_V10', 3, 3, 1812), ('GROUP_V1', 3, 1, 1474), ('GROUP_V2', 3, 1, 1266), ('GROUP_V3', 3, 2, 1697))}}
+BUSHES.update({n: ([b, t], 160 if h > 1000 else 90, min(max(.062 * h, 50), 360), 1.6 * h / 2500, .55 if h < 2000 else .8, min(max(h / 2500, .6), 1)) for n, (b, t, h) in CROWNS.items() if n + '.MRM' in mrm.catalog()})
 F = ['HD_ROOT_BARK', 'HD_FERN_FRONDS']
 FERNS = ['NW_NATURE_' + n for n in ('FARN_102P', 'FARN_SMALL_102P', 'FARN_BIG_01', 'FARNTEPPICH_306P', 'FARNTEPPICH_612P')]
 ROCKS = (['NW_NATURE_STONE_' + n for n in ('BIGFLAT_01', 'BIGFLAT_02', 'BIGHIGH_01', 'BIGHIGH_02', 'MANYSTONES_01', 'CULT_ALTAR_01', 'CULT_PART_01', 'CULT_PART_02', 'CULT_PART_03',
@@ -47,7 +54,7 @@ CLOTHS = [n for n in cloth.MODELS if able(cloth.kind, n)]
 WORN = [n for n in worn.MODELS if able(lambda m: m.parts, n)]                      # what they gain was looked at when the list was made: seconds each
 GRASSES = [n for n in grass.MODELS if able(grass.kind, n)]
 ROOTS = {n: [k] for n, k in roots.MODELS.items() if able(roots.kind, n)}
-PLANTS = [n for n in plants.MODELS if able(plants.kind, n)]
+PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS
 def textures_of(name): return plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
@@ -55,14 +62,16 @@ TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
 TINT = {'HD_MAPLE_TWIGS': ('TREE_04', 1.2, 1), 'HD_MAPLE_SUNNY_TWIGS': ('TREE_01', 1.2, 1), 'HD_BUSH_TWIGS': ('LEAVE_03', .87, 1.35),
         'HD_SMALLTREE_TWIGS': ('BRANCH_02', .95, 1.2), 'HD_FERN_FRONDS': ('FARN_01', 1.05, 1.1),
-        'HD_DARK_TWIGS': ('BRANCH_07', 1.2, 1.2), 'HD_BROWN_TWIGS': ('OW_NATURE_BIGTREE_01', 1.15, 1.25)}
-def game_name(n): return n if n.startswith('OW_') else 'NW_NATURE_' + n
-BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02', 'HD_OLD_ROOT_BARK': 'BARK_02'}                 # these keep the game's look
-RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS'}
+        'HD_DARK_TWIGS': ('BRANCH_07', 1.2, 1.2), 'HD_PINE_TWIGS': ('NW_SEQ_NATURE_PINE_03', 1.35, 1.2), 'HD_CANYON_TWIGS': ('NW_SEQ_NATURE_CANYONBUSH_02', 1.1, 1.1),
+        'HD_LOB_TWIGS_1': ('MOWOTREETOP01', 1.15, 1.2), 'HD_LOB_TWIGS_2': ('MOWOTREETOP02', 1.15, 1.2), 'HD_LOB_TWIGS_3': ('MOWOTREETOP03', 1.15, 1.2), 'HD_BROWN_TWIGS': ('OW_NATURE_BIGTREE_01', 1.15, 1.25)}
+def game_name(n): return n if n.startswith(('OW_', 'NW_', 'MOWO')) else 'NW_NATURE_' + n
+BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02', 'HD_OLD_ROOT_BARK': 'BARK_02', 'HD_JUNGLE_BARK': 'NW_SEQ_NATURE_TREEBARK_01', 'HD_CANYON_BARK': 'NW_SEQ_NATURE_CANYONTREEBARK_01',
+         'HD_LOB_BARK_3': 'MOWOBARK03', 'HD_LOB_BARK_4': 'MOWOBARK04', 'HD_LOB_BARK_5': 'MOWOBARK05'}                 # these keep the game's look
+RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS', 'HD_PINE_TWIGS': 'HD_FIR_TWIGS', 'HD_CANYON_TWIGS': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_1': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_2': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_3': 'HD_BUSH_TWIGS'}
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, 'HD_SPIKES')]      # blades are cut out by their shape
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + ['NW_NATURE_' + BARKS[t] for t in textures_of(name) if t in BARKS] if name in PLANTS or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P') else [roots.TEX, *('NW_NATURE_' + BARKS[t] for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + [game_name(BARKS[t]) for t in textures_of(name) if t in BARKS] if name in PLANTS or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P', *CROWNS) else [roots.TEX, *(game_name(BARKS[t]) for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = [game_name(n) for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -182,9 +191,9 @@ def picture(name, folder):
     if name == 'HD_SPIKES': return grass.picture(plants.LIKE[name])
     if name == 'HD_WHEAT': return plants.wheat_picture()
     if name == 'HD_OLD_ROOT_BARK':                       # as bright as the painted roots
-        a, b = mrm.texture(roots.TEX).astype(float), mrm.texture('NW_NATURE_' + BARKS[name]).astype(float); light = (b[..., :3] / 255).mean(2) ** 2.2
+        a, b = mrm.texture(roots.TEX).astype(float), mrm.texture(game_name(BARKS[name])).astype(float); light = (b[..., :3] / 255).mean(2) ** 2.2
         b[..., :3] = np.clip(((a[a[..., 3] > 200][:, :3] / 255) ** 2.2).mean(0) * (light / light.mean())[..., None], 0, 1) ** (1 / 2.2) * 255; return b      # the bark's own colour turns orange by a fire
-    if name in BARKS: return mrm.texture('NW_NATURE_' + BARKS[name]).astype(float)
+    if name in BARKS: return mrm.texture(game_name(BARKS[name])).astype(float)
     t = png(os.path.join(folder, RENDERED.get(name, name) + '.png')).astype(float)
     if name in TINT:
         for k in range(4): t[:, k * 512:k * 512 + 3, 3] = t[:, k * 512 + 509:k * 512 + 512, 3] = 0   # nothing of the next one
@@ -876,7 +885,7 @@ def selftest():
         for f in (smaller, moved, inside_out):
             if not fences(n, m, but(f)): bad.append('%s: %s is not noticed' % (n, f.__name__))
     models, textures, gone = without(lambda f: f == 'NW_NATURE_TREE_01-C.TEX' or f == FIRS[0] + '.MRM')
-    if FIRS[0] not in gone or any(n in models for n in LEAFY) or any(n not in models for n in [FIRS[1], *BUSHES, *FERNS]) or 'HD_MAPLE_TWIGS' in textures or 'HD_BUSH_TWIGS' not in textures: bad.append('missing game files: %s' % gone)
+    if FIRS[0] not in gone or any(n in models for n in LEAFY) or any(n not in models for n in [FIRS[1], *BUSHES, *FERNS]) or 'HD_MAPLE_SUNNY_TWIGS' in textures or 'HD_BUSH_TWIGS' not in textures: bad.append('missing game files: %s' % gone)
     a = np.zeros((8, 16, 4))
     a[2:5, 3:9] = [10, 200, 30, 255]
     l = levels(a.copy(), True)
