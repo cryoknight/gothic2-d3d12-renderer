@@ -184,26 +184,60 @@ def loose(tri):
     e = e[n == 1]
     return np.linalg.norm(p[e[:, 0]] - p[e[:, 1]], axis=1).sum() / 100
 
+def above(points, tris):
+    """how far each point is above the highest of the triangles over or under it, within 30 cm; nan: none there"""
+    a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+    det = (b[:, 2] - c[:, 2]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 2] - c[:, 2])
+    ok = abs(det) > 1e-3
+    a, b, c, det = a[ok], b[ok], c[ok], det[ok]
+    out = np.full(len(points), np.nan)
+    for k, p in enumerate(points):
+        u = ((b[:, 2] - c[:, 2]) * (p[0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (p[2] - c[:, 2])) / det
+        w = ((c[:, 2] - a[:, 2]) * (p[0] - c[:, 0]) + (a[:, 0] - c[:, 0]) * (p[2] - c[:, 2])) / det
+        y = (u * a[:, 1] + w * b[:, 1] + (1 - u - w) * c[:, 1])[(u >= 0) & (w >= 0) & (u + w <= 1)]
+        y = p[1] - y[abs(p[1] - y) < 30]
+        if len(y): out[k] = y[abs(y).argmin()]
+    return out
+
 def rocks(name, m, versions):
-    """the game's shape and nothing under it: every point on it or a little outside, closed where it was, all parts there"""
+    """the game's shape, each part of it, rough outwards on its sides and hardly higher where someone can stand"""
     bad = []
     solid = np.concatenate([a[..., :3] for t, a in m.parts])
+    out_ = np.concatenate(m.normals).sum(1)
+    way = np.sign((np.cross(solid[:, 1] - solid[:, 0], solid[:, 2] - solid[:, 0]) * out_).sum())
     for k, (_, v, i, s) in enumerate(versions):
         p, tri = v[:, :3], i.reshape(-1, 3)
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        for c in range(3):
-            lo, hi = solid[..., c].min() - p[:, c].min(), p[:, c].max() - solid[..., c].max()
-            if min(lo, hi) < -1.5 or max(lo, hi) > 23 or c == 1 and hi > rock.STAND + 9: say('%d and %d cm outside along %s' % (lo, hi, 'xyz'[c]))
-        if sorted(x[0] - rock.GAME for x in s) != [j for j, (t, a) in enumerate(m.parts) if len(a)]: say('parts %s' % s)
+        if sorted(x[0] - rock.GAME for x in s) != [j for j, (t, a) in enumerate(m.parts) if len(a)]: say('parts %s' % s); continue
+        for part, first, n in s:
+            was, now = m.parts[part - rock.GAME][1].reshape(-1, 5), v[i[first:first + n]]
+            lo, hi = was[:, :3].min(0) - now[:, :3].min(0), now[:, :3].max(0) - was[:, :3].max(0)
+            if min(lo.min(), hi.min()) < -2.5 or max(lo.max(), hi.max()) > 23 or hi[1] > 9: say('part %d: %s and %s cm outside' % (part - rock.GAME, lo.round(), hi.round()))
+            if abs(was[:, 3:].min(0) - now[:, 6:].min(0)).max() > .01 or abs(was[:, 3:].max(0) - now[:, 6:].max(0)).max() > .01: say('part %d: the texture lies elsewhere' % (part - rock.GAME))
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
         if len(tri) > max(rock.VERSIONS[k][1], len(solid)) * 1.2: say('%d triangles' % len(tri))
         was, now = loose(solid), loose(p[tri])
         if now > was * 1.35 + 1: say('%.1f m of open edges, the original has %.1f' % (now, was))
         a = p[tri]
-        f = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0])
-        turned = ((f * v[tri, 3:6].mean(1)).sum(1) < 0).mean()
-        g = np.concatenate([x for _, x in m.parts])[..., :3]
-        if not (turned < .02 or turned > .98): say('%d %% of the triangles face the other way' % (100 * turned))
+        f = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0]) * way
+        big = np.linalg.norm(f, axis=1)
+        turned = big[(f * v[tri, 3:6].mean(1)).sum(1) < 0].sum() / big.sum()
+        if turned > .02: say('%.1f %% faces the other way' % (100 * turned))
+        hard = np.concatenate([a[..., :3] for t, a in m.parts if not rock.grows(t)])
+        mine = np.concatenate([np.full(n // 3, not rock.grows(m.parts[x - rock.GAME][0])) for x, _, n in s])
+        g = np.cross(hard[:, 1] - hard[:, 0], hard[:, 2] - hard[:, 0]) * way
+        up = hard[g[:, 1] > .7 * np.linalg.norm(g, axis=1) + 1e-6]        # the game's own faces people stand on
+        at = np.random.default_rng(1).dirichlet((1, 1, 1), (max(1, 240 // max(1, len(up))), len(up)))
+        high = -above((at[..., None] * up[None]).sum(2).reshape(-1, 3), a[mine & (f[:, 1] > .3 * big)])
+        high = high[~np.isnan(high)]
+        if len(high) > 20 and (np.percentile(high, 95) > 2.5 or np.percentile(high, 5) < -1.5): say('%.1f to %.1f cm higher where someone can stand' % tuple(np.percentile(high, [5, 95])))
+        if k == 0:                                           # rough: no longer in the planes of the game's triangles
+            side = np.flatnonzero(abs(f[:, 1]) < .3 * big)
+            c = a[side[:: max(1, len(side) // 200)]].mean(1)
+            fn = np.cross(solid[:, 1] - solid[:, 0], solid[:, 2] - solid[:, 0])
+            fn /= np.linalg.norm(fn, axis=1)[:, None] + 1e-9
+            off = abs(((c[:, None] - solid[None, :, 0]) * fn).sum(-1)).min(1)
+            if len(c) > 20 and off.mean() < .15: say('smooth: %.2f cm' % off.mean())
     return bad
 
 def outline(name, m, versions):

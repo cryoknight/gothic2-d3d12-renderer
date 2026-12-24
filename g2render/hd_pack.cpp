@@ -135,7 +135,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         for (MeshSub& b : l.subs) {
             const uint32_t part = b.texId >= kHdGamePart && b.texId < kHdGamePart + 64 ? b.texId - kHdGamePart + 1 : 0;
             l.game.push_back(part);
-            if (part) b.texId = 0;
+            if (part) { b.texId = 0; ok = ok && !m.trees; }   // the level's trees have no model of the game to take it from
             ok = ok && b.texId <= tex && b.firstIndex <= n && b.indexCount <= n - b.firstIndex;
             if (ok && b.texId) b.texId = HdTexId(m.tex[b.texId - 1].c_str());
         }

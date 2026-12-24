@@ -154,7 +154,7 @@ static std::vector<uint8_t> Packed(uint32_t magic, const std::vector<uint8_t>& p
 static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t origIdx, const std::vector<g2r::HdLod>& lods, const char* tex, const std::vector<float>& orig = {}, uint32_t foliage = WORLD_NEEDLES) {
     std::vector<uint8_t> p;
     AddName(p, name);
-    Add(p, origVtx); Add(p, origIdx); Add(p, 1u); Add(p, foliage); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15 * 4 / 5); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
+    Add(p, origVtx); Add(p, origIdx); Add(p, lods[0].subs[0].texId >= 0x10000 ? 0u : 1u); Add(p, foliage); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15 * 4 / 5); Add(p, orig.empty() ? 1u : (uint32_t)orig.size() / 15); Add(p, (uint32_t)lods.size()); Add(p, tex ? 1u : 0u);
     if (tex) AddName(p, tex);
     for (int i = 0; orig.empty() && i < 15; ++i) Add(p, (float)i);
     for (float f : orig) Add(p, f);
@@ -2279,6 +2279,29 @@ static void test_wall_shadows_the_lamp() {
     printf("  picture: %08X in the light, %08X in the shadow\n", lit, unlit);
     CHECK(Ch(lit, 0) > Ch(unlit, 0) + 20);
 }
+static void test_hd_stone_keeps_the_shadow_of_a_small_thing() {   // lying on it, 5 cm high
+    if (!g2r::RtAvailable()) return;
+    g2r::HdLod l = HdQuad(1e9f, 50);
+    l.subs[0].texId = 0x10000;
+    HdScene s("STONE", {l});
+    for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+    s.Draw(true, 1); s.Draw(true);
+    PutMesh(0x8102, 6100, 0);
+    VobInstance in[2] = {s.in, InstanceAt(0x8102, 75, 0)};
+    in[1].world[0] = in[1].world[5] = 0.16f;               // 16 cm wide; its shadow lies 10 cm to the right
+    WorldLight lamp = {{-160, 0, 0}, 900, {1, 1, 1}, 7};
+    float r[2];
+    for (int on = 0; on < 2; ++on) {
+        s.Draw(on, 1); s.Draw(on, 1);                      // the clock stands still in between
+        FramePacket p = VobPacket(6100, 2);
+        p.highDetail = on;
+        const auto a = LightAt(p, in, &lamp, 1, {{37, 32}, {37, 12}});
+        printf("  detail %d: in the shadow %.3f, beside it %.3f\n", on, a[0].r, a[1].r);
+        CHECK(a[1].r > 0.02f);
+        r[on] = a[0].r / a[1].r;
+    }
+    CHECK(r[0] < 0.1f && r[1] < 0.1f);
+}
 // A level of rectangles, each shown on the side of u x v
 struct Pane { float at[3], u[3], v[3]; uint32_t tex; };
 static std::vector<uint8_t> PaneWorld(uint32_t seq, const std::vector<Pane>& panes) {
@@ -3886,6 +3909,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
+    RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);

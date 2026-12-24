@@ -4,7 +4,8 @@ import re
 import numpy as np
 from leafy import unit
 
-STAND = 5.0                                                  # cm at most where someone can stand
+STAND = 1.0                                                  # cm at most where someone can stand or a thing can lie
+SHOWN = 5.0                                                  # so rough it is shaded there
 VERSIONS = [(1500, 14000, 1), (3500, 4500, 2), (8000, 1400, 4), (1e9, 420, 8)]    # to (cm, times the size), triangles, coarseness
 GAME = 0x10000                                               # g2render/hd_pack.h: the game's part k
 
@@ -97,27 +98,38 @@ def welded(parts):
     good = (tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])
     return p, a[good, :, 3:5], tris[good], of[good]
 
+def pieces(tris, n):
+    """which connected piece each point belongs to"""
+    at = np.arange(n)
+    while True:
+        low = at.copy()
+        m = at[tris].min(1)
+        for k in range(3): np.minimum.at(low, tris[:, k], m)
+        low = low[low]
+        if (low == at).all(): return np.unique(at, return_inverse=True)[1]
+        at = low
+
+def grows(t): return bool(re.search('LEAVE|PILZ|GRASS|MOOS', t))     # on the stone or wood, not part of it
+
 def build(mesh):
     """as fir.build, with the part numbers of the game"""
-    leaves = [bool(re.search('LEAVE|PILZ|GRASS|MOOS', t)) for t, _ in mesh.parts]
+    leaves = [grows(t) for t, _ in mesh.parts]
     wood = any('BARK' in t for t, _ in mesh.parts)
     solid = [k for k, l in enumerate(leaves) if not l]
     p0, uv0, t0, of0 = welded([mesh.parts[k][1] for k in solid])
-    # which corner order points out: the game's normals are not in the file, the closed shape tells
     size = np.sort(np.ptp(p0, axis=0))
     f = np.cross(p0[t0[:, 1]] - p0[t0[:, 0]], p0[t0[:, 2]] - p0[t0[:, 0]])
     area = np.linalg.norm(f, axis=1).sum() / 2
-    c = p0[t0].mean(1)
-    sign = 1 if (f * (c - (np.average(c, axis=0, weights=np.linalg.norm(f, axis=1) + 1e-9) - [0, .2 * size[0], 0]))).sum() >= 0 else -1
+    g = np.concatenate([np.cross(x[:, 1, :3] - x[:, 0, :3], x[:, 2, :3] - x[:, 0, :3]) for _, x in mesh.parts])
+    sign = 1 if (g * np.concatenate(mesh.normals).sum(1)).sum() >= 0 else -1      # which corner order points out
     seed = sum(map(ord, mesh.name))
-    big = min(size[1], 1500)
-    deep = min(.05 * big, 22) if not wood else min(.022 * big, 3.5)
-    out = []
     axis = np.array([0, 1., 0])
-    if wood:                                                 # along the trunk: the direction the bark lies in
+    if wood and 'STAMM' in mesh.name:                        # a log: the bark lies along it
         q = p0[np.unique(t0)] - p0.mean(0)
-        val, vec = np.linalg.eigh(q.T @ q)
-        axis = vec[:, 2] if 'STAMM' in mesh.name else axis
+        axis = np.linalg.eigh(q.T @ q)[1][:, 2]
+    which0 = pieces(t0, len(p0))
+    big = np.array([min(np.sort(np.ptp(p0[which0 == k], axis=0))[1], 1500) for k in range(which0.max() + 1)])
+    out = []
     for v, (until, most, coarse) in enumerate(VERSIONS):
         longest = max(np.sqrt(area / most * 2.31) * 1.3, (4 if wood else 7) * coarse)
         while True:
@@ -126,18 +138,35 @@ def build(mesh):
             if len(t) <= most or longest > 4 * size[2]: break
             longest *= 1.12
         n = normals(p, t) * sign
+        wide = np.zeros(len(p))
+        now = pieces(t, len(p))                              # points of the simple shape come first
+        for k in range(which0.max() + 1): wide[now == now[np.argmax(which0 == k)]] = big[k]
+        deep = np.minimum(.022 * wide, 3.5) if wood else np.minimum(.05 * wide, 22)
         if wood:
             h = bark(p, p0.mean(0), axis, seed)
         else:
-            s = min(max(big * .33, 40), 170)
-            h = .5 * chips(p, s, seed) + .3 * chips(p + 3 * noise(p, 20, seed)[:, None], s * .42, seed + 20) + .2 * noise(p, s * .3, seed + 40)
+            h = np.zeros(len(p))
+            for b in np.unique(wide):
+                k, s = wide == b, min(max(b * .33, 12), 170)
+                x = p[k]
+                h[k] = .5 * chips(x, s, seed) + .3 * chips(x + s * .1 * noise(x, s * .3, seed)[:, None], s * .42, seed + 20) + .2 * noise(x, s * .3, seed + 40)
         h = np.clip(h, 0, 1)
-        flat = np.clip((n[:, 1] - .45) / .35, 0, 1)          # someone can stand there
-        d = h * (deep * (1 - flat) + min(deep, STAND) * flat)
+        fn = unit(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]) + 1e-12) * sign
+        up = np.full(len(p), -1.)
+        for k in range(3): np.maximum.at(up, t[:, k], fn[:, 1])
+        flat = np.clip((up - .35) / .25, 0, 1)               # whole from 53 degrees on
         e, times = np.unique(np.sort(np.stack([t, np.roll(t, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)
-        d[e[times == 1]] = 0                                 # an open rim is in the ground or against something
+        rim = np.unique(e[times == 1])                       # in the ground or against something: stays
+        d, shown = (h * (deep * (1 - flat) + np.minimum(deep, x) * flat) for x in (STAND, SHOWN))
+        d[rim] = shown[rim] = 0
+        for _ in range(12):                                  # a triangle turned over at a sharp edge: less of it there
+            q = p + n * d[:, None]
+            r = np.cross(q[t[:, 1]] - q[t[:, 0]], q[t[:, 2]] - q[t[:, 0]]) * sign
+            over = (r * fn).sum(1) <= 0
+            if not over.any(): break
+            d[np.unique(t[over])] *= .5
         q = p + n * d[:, None]
-        nn = normals(q, t) * sign
+        nn = normals(p + n * np.maximum(d, np.where(flat > 0, shown, 0))[:, None], t) * sign
         vs, ix, subs, base, first = [], [], [], 0, 0
         def put(k, pos, nrm, uv, tri):
             nonlocal base, first
@@ -148,9 +177,11 @@ def build(mesh):
         for j, k in enumerate(solid):
             sel = a[:, 0, 2].round() == j
             if sel.any(): put(k, q, nn, a[sel][..., :2], t[sel])
-        for k in (k for k, l in enumerate(leaves) if l):     # what grows on it moves out with it
+        for k in (k for k, l in enumerate(leaves) if l):     # what grows on it moves out as far as the most around it
             lp, luv, lt, _ = welded([mesh.parts[k][1]])
-            near = np.argmin(((lp[:, None] - p[None]) ** 2).sum(-1), 1) if len(lp) * len(p) < 4e7 else np.array([np.argmin(((x - p) ** 2).sum(-1)) for x in lp])
-            put(k, lp + n[near] * (d[near] + .5)[:, None], n[near], luv, lt)
+            away = np.stack([((x - p) ** 2).sum(-1) for x in lp])
+            near = away.argmin(1)
+            most_d = np.array([d[(r < 40 ** 2) | (r == r.min())].max() for r in away])
+            put(k, lp + n[near] * (most_d + .5)[:, None], n[near], luv, lt)
         out.append((until * max(1, size[2] / 600) if v < 3 else until, np.concatenate(vs).astype('<f4'), np.concatenate(ix).astype('<u4'), subs))
     return out, 0

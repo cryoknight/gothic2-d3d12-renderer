@@ -227,5 +227,5 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Details and what was not checked: `phase4e2-acceptance.md`.
 
 ## Phase 4E, group 3 (rocks, stumps, logs)
-- The game's shape, roughened outwards only (5 cm where one can stand, 22 cm elsewhere), in the game's own texture. Rock that is part of the level stays.
+- The game's shape, roughened outwards only (1 cm where one can stand, up to 22 cm on steep sides), in the game's own texture. Rock that is part of the level stays.
 - Details and what was not checked: `phase4e3-acceptance.md`.

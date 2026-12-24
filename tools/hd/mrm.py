@@ -44,7 +44,7 @@ class Mesh:
         q += 16
         pos = np.frombuffer(b, '<f4', pc * 3, base + pv).reshape(-1, 3)
         tex = [t.decode()[:-4] for t in re.findall(rb'[A-Z0-9_]{3,}\.TGA', b[q:])]
-        self.name, self.parts, self.vertices, self.indices = name, [], 0, 0
+        self.name, self.parts, self.normals, self.vertices, self.indices = name, [], [], 0, 0
         for k in range(count):
             s = struct.unpack_from('<20I', b, q)
             q += 80
@@ -55,6 +55,7 @@ class Mesh:
             t_ = tex[k] if k < len(tex) else ''
             if t_ + '-C.TEX' not in catalog() and t_[1:] + '-C.TEX' in catalog(): t_ = t_[1:]   # the byte before the name was a letter too
             self.parts.append((t_, np.concatenate([pos[i[t]], uv[t]], 2)))
+            self.normals.append(w[:, :12].copy().view('<f4')[t])  # as parts, x y z
             self.vertices += s[3]
             self.indices += s[1] * 3
 
