@@ -271,3 +271,9 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - A leaf whose two sides have different pictures shows the brighter one from both sides.
 - Wheat, tufts and ivy have pictures of our own in the colours of the game's; curved plants keep the game's.
 - The bushes and crowns are fuller than the flat originals, with the same outline.
+
+## Phase 4E11: everything else that does not move
+- One rule for most of the 484 models; square things (fireplaces, tablets, chests) change little - their sharper pictures already do most.
+- The honey pot keeps the game's shape: bent, its layers of cloth show through each other.
+- The bare bushes are branches instead of a flat black picture, and lighter in colour.
+- The coil of rope has about 20,000 triangles up close and the game's own shape far away.

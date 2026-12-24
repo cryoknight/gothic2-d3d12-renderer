@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, stall, weapon, wood, worn, odds
+import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -793,7 +793,7 @@ def grown(name, m, versions):
 
 def refined(name, m, versions):
     """the rest: the same thing at every distance, without gaps, in the same places of the pictures"""
-    bad = []; g = worn.whole(m); o = g[..., :3].reshape(-1, 3); size = np.ptp(o, axis=0).max(); own = name in odds.OWN and odds.OWN[name][0] in (odds.twigs, odds.carpet, odds.straw)
+    bad = []; g = worn.whole(m); o = g[..., :3].reshape(-1, 3); size = np.ptp(o, axis=0).max(); own = name in rope.BUILD or name in odds.OWN and odds.OWN[name][0] in (odds.twigs, odds.carpet, odds.straw)
     def cross(t): return np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
     def side(t): f = cross(t); a = np.linalg.norm(f, axis=1); return a[(f * t[..., 3:6].sum(1)).sum(1) > 0].sum() / max(a.sum(), 1e-9)
     rim, way, whole = worn.loose(g), side(g), np.linalg.norm(cross(g), axis=1).sum()
@@ -922,6 +922,9 @@ def plant_faults():
         m = mrm.Mesh(n); V = odds.build(m)[0]; bad += refined(n, m, V)
         for f in every + (dark, inside_out, thinned, apart):
             if not refined(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+    if rope.COIL in ODDS:
+        m = mrm.Mesh(rope.COIL); V = rope.build(m)[0]; n = [rope.uneven(*x) for _, *x in V]
+        if max(n[:3]) > .018 or n[-1] < .024: bad.append('a coil of rope that is not round: %s' % n)
     if 'NW_MONASTERY_ALTAR_01' in ODDS:                      # a ribbon that lies on a lid must not sink in
         m = mrm.Mesh('NW_MONASTERY_ALTAR_01'); k = [t for t, _ in m.parts].index('NW_SHIP_FLAG_01') if 'NW_SHIP_FLAG_01' in [t for t, _ in m.parts] else None
         if k is not None:

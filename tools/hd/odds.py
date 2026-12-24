@@ -144,5 +144,7 @@ LEFT = {'ITFO_HONEY'}      # its cloth is several layers with holes in one place
 def kind(m):
     """whether there is anything to refine: few enough triangles, more than a flat sheet"""
     return m.name in OWN or m.name not in LEFT and bool(m.parts) and 12 <= sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all(t + '-C.TEX' in mrm.catalog() and np.isfinite(a).all() for t, a in m.parts)
-def build(m): return OWN.get(m.name, (auto, []))[0](m), 0
+def build(m):
+    import rope                                             # which needs this one
+    return rope.build(m) if m.name in rope.BUILD else (OWN.get(m.name, (auto, []))[0](m), 0)
 def textures(n): return OWN[n][1] if n in OWN else []
