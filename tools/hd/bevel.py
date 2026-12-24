@@ -6,7 +6,7 @@ from soft import unit
 LARGE, SMALL, BLUNT, NONE = 14., 1.6, .6, .96                 # cm, radius for blunt and for sharp edges; cosines: blunt from here on, no edge from here on
 SHARE = .3                                                    # of a side, at most this much on each edge
 
-def edges(p, out):
+def edges(p, out, share=SHARE):
     """edges between two sides that stick out: list of (from, to, normal, normal, radius, strip); p: n x 3 x 3, out: n x 3 outwards"""
     n = len(p); w = np.unique(np.floor(p.reshape(-1, 3) * 50 + .5).astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1, 3); E = {}
     for t in range(n):
@@ -25,7 +25,7 @@ def edges(p, out):
         if turn > NONE or turn < -.8: continue
         if (p[s].mean(0) - a) @ out[t] > -1e-3 or (p[t].mean(0) - a) @ out[s] > -1e-3: continue        # a corner to the inside
         d = unit(b - a); wide = min(np.linalg.norm((q := p[of == of[x]].reshape(-1, 3) - a) - (q @ d)[:, None] * d, axis=1).max() for x in (t, s))
-        h = np.tan(np.arccos(np.clip(turn, -1, 1)) / 2); r = min(LARGE if turn > BLUNT else SMALL, SHARE * wide / h)
+        h = np.tan(np.arccos(np.clip(turn, -1, 1)) / 2); r = min(LARGE if turn > BLUNT else SMALL, share * wide / h)
         if r * h > .02: R.append((a, b, out[t], out[s], r, r * h, turn > BLUNT))
     return R
 
@@ -88,16 +88,16 @@ def pieces(p):
         if (of == old).all(): break
     g = of[w[:, 0]]; return [np.flatnonzero(g == x) for x in np.unique(g)]
 
-def bevelled(tri, k):
+def bevelled(tri, k, share=SHARE):
     """tri: triangles x 3 x (place, normal, whatever is linear) -> (the same with rounded edges, what `laid` needs)"""
     tri = np.asarray(tri, float); done, how = [], []
-    for on in pieces(tri[..., :3]) if k else []: x, E = one(tri[on], k); done.append(x); how.append((tri[on][..., :3], E))
+    for on in pieces(tri[..., :3]) if k else []: x, E = one(tri[on], k, share); done.append(x); how.append((tri[on][..., :3], E))
     return (np.concatenate(done), (how, k)) if done else (tri, None)
 
-def one(tri, k):
+def one(tri, k, share=SHARE):
     """of one connected piece, for no edge may pull at what only touches it"""
     f = unit(np.cross(tri[:, 1, :3] - tri[:, 0, :3], tri[:, 2, :3] - tri[:, 0, :3])); f *= np.where((f * tri[..., 3:6].sum(1)).sum(1) < 0, -1, 1)[:, None]
-    E = edges(tri[..., :3], f)
+    E = edges(tri[..., :3], f, share)
     if not E: return tri, E
     # the game's shading stays where it only smooths a slight bend
     x = tri.copy(); x[..., 3:6] = np.where((x[..., 3:6] * f[:, None]).sum(-1, keepdims=True) > .95, x[..., 3:6], f[:, None]); x = divided(x, E, k)
