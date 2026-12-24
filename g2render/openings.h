@@ -1,0 +1,23 @@
+// Windows: the level's walls behind its window models are closed. Here their triangles are cut, so that the picture and the
+// light's rays both go through (docs/2026-12-24-windows-design.md). Plain geometry, no graphics card.
+#pragma once
+#include <stdint.h>
+#include <vector>
+#include "ipc/g2ipc.h"
+
+namespace g2r {
+struct Opening {
+    float at[3], x[3], y[3], z[3];       // its middle; unit directions: across, up, into the wall
+    float halfW, halfH;                  // cm
+    float front, depth;                  // from the first to the last layer of wall along z, set by MeasureOpenings; depth < 0: no wall
+};
+struct CutLevel {
+    std::vector<WorldVertex> vtx;        // behind the level's own: numbers from its vtxCount on
+    std::vector<uint32_t> idx;           // all of them anew
+    std::vector<WorldGroup> groups;      // the level's, with their places in idx
+    uint32_t cut = 0, lined = 0;         // triangles cut, openings lined
+};
+constexpr float kThickestWall = 150;
+void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Opening* o, uint32_t n);
+void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out);
+}  // namespace g2r
