@@ -768,6 +768,22 @@ static void test_water_covers_deep_ground_and_leaves_the_shore() {
     printf("  bed %08X, under deep water %08X, shallow %08X, dry %08X\n", off, deep, near1, dry);
     CHECK(Ch(off, 0) > 230 && Ch(deep, 0) < 170 && Ch(dry, 0) > 230 && Ch(dry, 3) == 255 && shown < 1);
 }
+static void test_the_game_gets_the_waters_depth() {   // what the game still draws under the surface must not show on top of it
+    Targets t = MakeTargets(94, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 94, 128, 128));
+    auto w = MakeSea(94, WATER_LAKE, 0, 0xFF808080);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(94);
+    uint32_t c; float bed = 0, water = 0, dry = 0, dryWith = 1;
+    p.water = 0;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &c, &bed) && g2r::ReadBack(64, 75, &c, &dry));
+    p.water = 1;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &c, &water) && g2r::ReadBack(64, 75, &c, &dryWith));
+    const float y = (1 - 2 * 46.5f / 128) / p.proj[5];                 // the pixel's ray, 30 degrees down
+    const float z = 300 / (0.5f - 0.8660254f * y);                     // where it meets the water, 300 below
+    printf("  depth: bed %.6f, with water %.6f (expected %.6f), dry %.6f %.6f\n", bed, water, p.proj[10] + p.proj[14] / z, dry, dryWith);
+    CHECK(water < bed && fabsf(water - (p.proj[10] + p.proj[14] / z)) < 1e-4f && fabsf(dry - dryWith) < 1e-6f);
+}
 static void test_water_seen_from_above_hides_its_underside() {   // the level has both, in one plane, the underside dark
     auto w = MakeSea(100, WATER_LAKE, 0, 0xFFFFFFFF);
     WorldHeader h; memcpy(&h, w.data(), sizeof(h));
@@ -3969,6 +3985,7 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_hides_its_back);
     RUN(test_water_covers_deep_ground_and_leaves_the_shore);
     RUN(test_water_seen_from_above_hides_its_underside);
+    RUN(test_the_game_gets_the_waters_depth);
     RUN(test_water_has_no_broken_pixels_in_any_light);
     RUN(test_shore_points_and_occasional_bursts);
     RUN(test_water_shows_behind_a_fading_object);

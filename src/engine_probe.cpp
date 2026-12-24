@@ -296,6 +296,7 @@ void ProbeOnVobRemoved(void* world, void* vob) {
     DynLightRemoved(world, vob);
     RayVobRemoved(world, vob);
     if (const void* visual = VisualOf(vob)) ModelFrameForget(visual);
+    ModelFrameForget(vob);   // one that is itself a morph mesh
 }
 void ProbeOnDispose(void* world) {
     if (!OnMainThread()) return;

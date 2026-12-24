@@ -159,7 +159,9 @@ uint32_t* g_pointCpu = nullptr;
 ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 // Phase 1F: the world and objects render into an HDR scene target; the post pass tonemaps it into g_color.
 constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour
+ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour (without the water, which reads it)
+ComPtr<ID3D12Resource> g_waterZ;            // the depth right after the water; PIXEL_SHADER_RESOURCE between frames
+bool g_waterDrawn = false;                  // ... of this frame: else what the game draws under water would show on top of it
 ComPtr<ID3D12Resource> g_solidMotion, g_reactive, g_motionRT;   // Phase 2 (motion.h): Rtv 6, 7, 8; the last PIXEL_SHADER_RESOURCE between frames
 uint32_t g_rw = 0, g_rh = 0;                // their size: the output's times FramePacket::renderScale
 constexpr DXGI_FORMAT kAlbedoFormat = DXGI_FORMAT_R8G8B8A8_UNORM, kNormalFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -169,7 +171,7 @@ ComPtr<ID3D12PipelineState> g_skyMapPso;
 ComPtr<ID3D12RootSignature> g_postRoot, g_skyRoot;
 ComPtr<ID3D12PipelineState> g_skyPso;
 ComPtr<ID3D12PipelineState> g_postPso;
-ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene, [1] glow, [2] depth, [3] scene as drawn; [4] to [7] the same with the upscaled picture first
+ComPtr<ID3D12DescriptorHeap> g_postHeap;   // shader-visible: [0] scene, [1] glow, [2] depth, [3] scene as drawn, [4] depth with the water; [5] to [9] the same with the upscaled picture first
 uint32_t g_w = 0, g_h = 0;
 ComPtr<ID3D12Fence> g_shared;
 
@@ -612,7 +614,7 @@ bool Setup() {
     if (!MotionSetup()) { RLog("motion setup failed"); return false; }
     if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
     if (!EffectsSetup(kSceneFormat)) RLog("effects setup failed - no particles");
-    {   // post pass: root constants, t0 = scene, t1 = glow, t2 = depth; colour and depth at the output size
+    {   // post pass: root constants, t0 = scene, t1 = glow, t2 = depth, t4 = with the water; colour and depth at the output size
         D3D12_DESCRIPTOR_RANGE r = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0};
         D3D12_ROOT_PARAMETER pp[2] = {};
         pp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -621,7 +623,7 @@ bool Setup() {
         pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         pp[1].DescriptorTable = {1, &r};
         pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        r.NumDescriptors = 4;   // the scene, the glow, the depth, the scene as drawn
+        r.NumDescriptors = 5;   // the scene, the glow, the depth, the scene as drawn, the depth with the water
         D3D12_STATIC_SAMPLER_DESC gs = {};
         gs.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         gs.AddressU = gs.AddressV = gs.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -653,7 +655,7 @@ bool Setup() {
         q.NumRenderTargets = 1;
         q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_averagePso)))) { RLog("average PSO failed"); return false; }
-        D3D12_DESCRIPTOR_HEAP_DESC ph = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        D3D12_DESCRIPTOR_HEAP_DESC ph = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots + kRtSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -864,7 +866,7 @@ bool RaysReady() { return RtAvailable() && (!g_rw || g_gAlbedo); }
 static bool SizeTargets(uint32_t w, uint32_t h) {
     if (g_scene && w == g_rw && h == g_rh) return true;
     WaitIdle();
-    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
+    g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_waterZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     g_rw = g_rh = 0;
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC d = {};
@@ -879,9 +881,10 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
                                                            &cv, IID_PPV_ARGS(out->ReleaseAndGetAddressOf())));
     };
     if (!create(DXGI_FORMAT_D32_FLOAT, true, 1, &g_dsv) || !create(DXGI_FORMAT_R32_FLOAT, false, 1, &g_sceneZ) || !create(kSceneFormat, false, 0, &g_scene) ||
-        !create(kMotionFormat, false, kNoMotion, &g_solidMotion) || !create(kReactiveFormat, false, 0, &g_reactive) || !create(kMotionFormat, false, 0, &g_motionRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)) {
+        !create(kMotionFormat, false, kNoMotion, &g_solidMotion) || !create(kReactiveFormat, false, 0, &g_reactive) || !create(kMotionFormat, false, 0, &g_motionRT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) ||
+        !create(DXGI_FORMAT_R32_FLOAT, false, 1, &g_waterZ, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)) {
         RLog("scene targets %ux%u failed", w, h);
-        g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
+        g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_waterZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset();
         return false;
     }
     D3D12_CPU_DESCRIPTOR_HANDLE post = g_postHeap->GetCPUDescriptorHandleForHeapStart(), glowView = post, depthView = post;
@@ -904,16 +907,20 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
     depthView.ptr += g_srvInc;
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
-    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([4])
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_waterZ.Get(), nullptr, depthView);
+    depthView.ptr += 3 * g_srvInc;   // the same behind the upscaled picture ([5])
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, depthView);
     depthView.ptr += g_srvInc;
     Device()->CreateShaderResourceView(g_scene.Get(), nullptr, depthView);
+    depthView.ptr += g_srvInc;
+    Device()->CreateShaderResourceView(g_waterZ.Get(), nullptr, depthView);
     Device()->CreateShaderResourceView(g_sceneZ.Get(), nullptr, SrvCpu(kSrvSlots - 1));
     D3D12_SHADER_RESOURCE_VIEW_DESC nv = {kSceneFormat, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     nv.Texture2D.MipLevels = 1;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView);
     D3D12_CPU_DESCRIPTOR_HANDLE glowView2 = glowView;
-    glowView2.ptr += 4 * g_srvInc;
+    glowView2.ptr += 5 * g_srvInc;
     Device()->CreateShaderResourceView(nullptr, &nv, glowView2);
     if (!EffectsTargets(w, h, glowView, glowView2)) RLog("glow target failed - no particles");
     if (!WaterTargets(w, h, SrvCpu(kSrvSlots - 2))) RLog("water target failed - no water");
@@ -931,7 +938,7 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
     g_final.Reset(); g_between.Reset(); g_cut = true;
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_waterZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -1913,7 +1920,7 @@ static bool UpscaledTarget() {
     if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                                  IID_PPV_ARGS(g_upscaled.ReleaseAndGetAddressOf())))) { RLog("no memory for the upscaled picture"); return false; }
     auto h = g_postHeap->GetCPUDescriptorHandleForHeapStart();
-    h.ptr += 4 * g_srvInc;
+    h.ptr += 5 * g_srvInc;
     Device()->CreateShaderResourceView(g_upscaled.Get(), nullptr, h);
     return true;
 }
@@ -1953,10 +1960,12 @@ static void PostTonemap(ID3D12GraphicsCommandList* cl, const FramePacket& p, flo
     const float outSize[2] = {(float)g_w, (float)g_h};
     memcpy(&k[1], &exposure, 4);
     memcpy(&k[2], &glow, 4);
+    k[3] = g_waterDrawn;
+    g_waterDrawn = false;
     memcpy(&k[4], outSize, 8);
     cl->SetGraphicsRoot32BitConstants(0, 6, k, 0);
     auto table = g_postHeap->GetGPUDescriptorHandleForHeapStart();
-    if (upscaled) table.ptr += 4 * g_srvInc;
+    if (upscaled) table.ptr += 5 * g_srvInc;
     cl->SetGraphicsRootDescriptorTable(1, table);
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
@@ -2143,6 +2152,12 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
                 WaterDraw(cl, p, wf);
+                Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                cl->CopyResource(g_waterZ.Get(), g_dsv.Get());
+                Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                g_waterDrawn = true;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
@@ -2395,7 +2410,7 @@ void ShutdownWorld() {
     RtReset();
     FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_waterZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
     g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_pointLights) { g_pointLights->Unmap(0, nullptr); g_pointCpu = nullptr; g_pointLights.Reset(); }

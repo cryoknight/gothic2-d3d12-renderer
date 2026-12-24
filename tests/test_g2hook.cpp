@@ -2875,6 +2875,38 @@ static void test_morph_positions_only_when_layout_matches_sent_mesh() {
     CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));
 }
 
+// 4E9: an object that is itself a morph mesh (a fish, a flag, a water plant): one still node that carries it
+static void test_free_morph_object_recorded_as_a_model() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeHead fish, other;
+    alignas(4) uint8_t vob[0x200] = {};
+    const float trafo[16] = {0, 0, 1, 500, 0, 1, 0, -900, -1, 0, 0, 70, 0, 0, 0, 1};   // turned; column vectors, as the engine
+    memcpy(vob + 0x3C, trafo, 64);
+    FakePolyWorld::put<void*>(vob, 0xC8, fish.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    CHECK(!FreeMorphSet(vob, fish.obj, 5, &set));                    // its mesh is not sent yet
+    MeshFeedFlushTo(region.data());
+    CHECK(FreeMorphSet(vob, fish.obj, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)fish.mesh.proto && set.morphNode == 0 && set.morphMesh == fish.obj && set.skinCount == 0 && set.rigidCount == 0);
+    CHECK(!FreeMorphSet(vob, fish.obj, 6, &set));                    // another level
+    CHECK(!FreeMorphSet(vob, other.obj, 5, &set));                   // a character's head: its object shows something else
+    CHECK(!FreeMorphSet(nullptr, fish.obj, 5, &set));
+    float world[16];
+    std::vector<float> nodes;
+    CHECK(FreeMorphPose(vob, world, &nodes) && nodes.size() == 12);
+    CHECK(world[12] == 500 && world[13] == -900 && world[14] == 70 && world[8] == 1 && world[2] == -1);
+    const float still[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(nodes.size() == 12 && memcmp(nodes.data(), still, sizeof(still)) == 0);
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 4); FakePolyWorld::put<float>(vob, 0xCC, 0.5f);   // fading: the game draws it
+    CHECK(!FreeMorphSet(vob, fish.obj, 5, &set) && !FreeMorphPose(vob, world, &nodes));
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 0);
+    FakePolyWorld::put<void*>(vob, 0xC8, vob);                       // the object shows something else now
+    CHECK(!FreeMorphPose(vob, world, &nodes));
+    CHECK(!FreeMorphPose((const void*)16, world, &nodes));           // gone
+}
+
 static uint32_t g_swapFrom = 0, g_swapTo = 0;
 static uint32_t SwapOne(uint32_t t) { return t == g_swapFrom ? g_swapTo : t; }
 static void test_head_texture_variant_swapped() {
@@ -4135,6 +4167,7 @@ int main() {
     RUN(test_ensure_finds_the_head);
     RUN(test_ensure_collects_extra_morphs);
     RUN(test_morph_positions_only_when_layout_matches_sent_mesh);
+    RUN(test_free_morph_object_recorded_as_a_model);
     RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);
