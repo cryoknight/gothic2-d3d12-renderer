@@ -2,7 +2,7 @@
 The game's own surface stays; everything here lies on it. Places are pixels of the picture, heights cm."""
 import re, zlib
 import numpy as np
-import board, mrm, rock
+import board, mrm, rock, soft
 
 UNTIL = (700, 1600, 3500, 1e9)
 MOST = (12000, 8000, 5000)                                    # triangles added; a whole library: LIBRARY
@@ -142,6 +142,11 @@ def tri(F, a, b, c):
     return np.concatenate([p[:, :3], np.repeat(board.unit(f[None]), 3, 0), p[:, 3:]], 1)
 
 def kind(m): return any(t in FITTINGS for t, _ in m.parts)
+def ground(game, v):
+    """the game's own triangles of each part, rounded where they are round"""
+    x = soft.rounded(np.concatenate([np.concatenate([t, np.full(t.shape[:2] + (1,), k)], 2) for k, t in enumerate(game)]), (4, 2, 1, 1)[v])
+    return [x[x[:, 0, 8].round() == k][..., :8] for k in range(len(game))]
+
 def build(m):
     """as rock.build"""
     versions = []; game = [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
@@ -150,7 +155,7 @@ def build(m):
     for v, until in enumerate(UNTIL):
         level = v if not large else 2 if v < 2 else 3
         out = []; rng = np.random.default_rng(zlib.crc32(m.name.encode()))
-        for (name, _), t in zip(m.parts, game):
+        for (name, _), t, own in zip(m.parts, game, ground(game, v)):
             made = []
             if level < 3 and name in FITTINGS:
                 size = np.array(mrm.texture(name).shape[1::-1], float)
@@ -165,7 +170,7 @@ def build(m):
                                 r = np.random.default_rng(rng.integers(1 << 30))
                                 if inside(test, uv).all(): F.O = O + i * U + j * V; keep = len(F.out); add(F, q, level, r); F.out[keep:] = [x + np.array([0] * 6 + [i, j]) for x in F.out[keep:]]
                     made += F.out
-            out.append(np.concatenate([t] + ([np.stack(made) if way >= 0 else np.stack(made)[:, ::-1]] if made else [])))
+            out.append(np.concatenate([own] + ([np.stack(made) if way >= 0 else np.stack(made)[:, ::-1]] if made else [])))
         vs, ix, subs, base, first = [], [], [], 0, 0
         for k, x in enumerate(out):
             u, back = np.unique(x.reshape(-1, 8).astype('<f4'), axis=0, return_inverse=True)

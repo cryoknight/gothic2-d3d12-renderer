@@ -591,14 +591,15 @@ def fittings(name, m, versions):
     rng = np.random.default_rng(1)
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        more = len(i) // 3 - len(all_)
+        more = len(i) // 3 - sum(map(len, fit.ground([x.astype(float) for x in was], k)))
         if more > (0 if k == 3 else max(fit.MOST[k], fit.LIBRARY if np.ptp(all_[..., :3], axis=(0, 1)).max() > 600 else 0)): say('%d triangles added' % more)
         if k and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
-        for (part, first, n), old in zip(subs, was):
+        for (part, first, n), old, own in zip(subs, was, fit.ground([x.astype(float) for x in was], k)):
             t = v[i[first:first + n]].reshape(-1, 3, 8)
-            if not (t[:len(old)] == old).all(): say("the game's own surface has changed"); continue
-            t = t[len(old):].astype(float)
+            if len(t) < len(own) or abs(t[:len(own)] - own).max() > 1e-3: say("the game's own surface has changed"); continue
+            if len(own) != len(old) and nearest(own.mean(1)[:, :3], old[..., :3].astype(float), old[..., 6:].astype(float))[0].max() > 5: say('rounded too much')
+            t = t[len(own):].astype(float)
             if not len(t): continue
             f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way
             if ((f * t[..., 3:6].sum(1)).sum(1) < 0).any(): say('triangles the wrong way round')
@@ -645,7 +646,7 @@ def fences(name, m, versions):
             d = np.percentile(d, 90 if worn else 60) if len(d) else 0
             if d > .12: say('picture moved by %.2f' % d)
             far, _ = nearest(spread(old, 500)[:, :3], t[..., :3], t[..., 6:])
-            if far.max() > 7: say('a place of the game\'s is %.1f cm away' % far.max())
+            if far.max() > (7 if worn else 9): say('a place of the game\'s is %.1f cm away' % far.max())
     return bad
 
 def outline(name, m, versions):

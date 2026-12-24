@@ -248,3 +248,9 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - All weapons are rebuilt from their parts; group 4's choice to leave them is withdrawn. Their outer size stays within 1.6 cm of the game's, so sheaths, hands and effects still fit. Cost if wrong: a weapon looks a little rounder than intended.
 - The glow overlays of the skull sword stay as the game has them. Cost if wrong: none seen; they are effects.
 - Details and what was not checked: `phase4e7-acceptance.md`.
+
+## 4E group 8: wood, first part
+- Ruling: boards are cut only along painted seams that run the length of a piece; pieces with painted iron stay whole - cost: the common town table changes little.
+- Ruling: furniture keeps the game's surface and gets doors, handles, straps and books on it, at most .5 cm on what looks up - cost: panels are raised, never sunk in.
+- Ruling: twisted walkways stay the game's - cost: mine bridges only get new posts.
+- Ruling: broadcasts of the game skip windows that do not answer within 200 ms - cost: a program that is slow misses a message only Gothic's launcher parts use.

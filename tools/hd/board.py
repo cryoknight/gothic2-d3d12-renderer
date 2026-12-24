@@ -1,7 +1,7 @@
 """Things made of boards and beams: every box, straight or bent, becomes boards with gaps and worn edges; fences also get cracks and splintered ends."""
 import re, zlib
 import numpy as np
-import mrm, rock
+import mrm, rock, soft
 from leafy import unit
 
 UNTIL = (600, 1500, 3500, 1e9)                               # cm, times the size
@@ -21,8 +21,9 @@ OC_LOB_TABLE_HEAVY_LONG OC_MOB_DESK OC_MOB_SHELVES_BIG OC_MOB_SHELVES_MEDIUM OC_
 OC_STABLE_PLANKS OC_TABLE_V1 OC_TABLE_V1_DESTROYED OC_TABLE_V2 OC_TABLE_V2_DESTROYED OC_TABLE_V3 OC_WEAPON_SHELF_EMPTY_V1 OC_WEAPON_SHELF_EMPTY_V2
 OC_WEAPON_SHELF_NEW_V1 OC_WEAPON_SHELF_NEW_V2 OC_WEAPON_SHELF_OLD_V1 OC_WEAPON_SHELF_OLD_V2 OM_ORETABLE OW_LOB_WOODPLANKS_V1 OW_LOB_WOODPLANKS_V2
 OW_LOB_WOODPLANKS_V3 OW_LOB_WOODPLANKS_V4 OW_LOB_WOODPLANKS_V5'''.split()
-# also with parts that are no boards: those stay the game's (none of them round: the renderer rounds only what is not replaced)
+# also with parts that are no boards: those stay the game's, rounded where they are round
 MIXED = '''
+NC_LOB_NICE NC_LOB_NICE2 PC_LOB_SLEEPER2 PC_LOB_SLEEPER4 OC_BIGLIGHTER_01 OW_O_BIGBRIDGE OC_FIREWOOD_V2 OW_TROLLPALISSADE PC_LOB_TABLE1
 DT_SHELF_V1 NW_MISC_POOR_HUT_01 OC_SHELF_V2 OW_PALISSADE OW_PLANKHUTII DT_BED_V1 DT_CRATE_V1 DT_CRATE_V2 MIN_LOB_BRIDGESTAND_02 MIN_LOB_COVER_4X7M
 MIN_LOB_STANDINGWORKPLANK_5X7M MIN_LOB_WORKPLANK_4X6M MIN_LOB_WORKPLANK_5X7M OC_CHIMNEY_V2 OC_LOB_TABLE_EBA OC_MOB_SHELVES_SMALL OW_LOOKOUT
 OW_TUNNELCOVER'''.split()
@@ -330,7 +331,8 @@ def build(m):
                 if made:
                     for k,x in made: out[k].append(x if way>=0 else x[:,::-1])
                 else:                                             # its other pieces stay the game's
-                    for k in np.unique(of[on]): out[k].append(al[on&(of==k)][...,[0,1,2,5,6,7,3,4]])
+                    x=soft.rounded(np.concatenate([al[on][...,[0,1,2,5,6,7,3,4]],np.repeat(of[on],3).reshape(-1,3,1)],2),(4,2,1,1)[v])
+                    for k in np.unique(of[on]): out[k].append(x[x[:,0,8].round()==k][...,:8])
             if worn or v>1 or sum(len(x) for q in out for x in q)<=most(v,al[...,:3].reshape(-1,3))*LARGE.get(m.name,1) or fine>200: break
             fine*=1.4
         vs,ix,subs,base,first=[],[],[],0,0
