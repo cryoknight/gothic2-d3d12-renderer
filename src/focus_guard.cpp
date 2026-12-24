@@ -52,6 +52,22 @@ HWND WINAPI G_GetForegroundWindow() {
 
 HWND ForegroundForGame(HWND real, HWND game, bool fromEventLoop) { return fromEventLoop && game ? game : real; }
 
+static SendMsg_t g_send = nullptr;
+static LRESULT WINAPI G_SendMessageA(HWND h, UINT msg, WPARAM w, LPARAM l) { return SendWithoutHanging(h, msg, w, l, g_send, SendMessageTimeoutA); }
+
+LRESULT SendWithoutHanging(HWND h, UINT msg, WPARAM w, LPARAM l, SendMsg_t send, SendMsgTimed_t timed) {
+    if (h != HWND_BROADCAST) return send(h, msg, w, l);
+    DWORD_PTR answer = 0;
+    timed(h, msg, w, l, SMTO_ABORTIFHUNG, 200, &answer);
+    return (LRESULT)answer;
+}
+
+bool InstallBroadcastGuard(HMODULE exe) {
+    void* o = nullptr;
+    g_send = SendMessageA;   // set before the patch: it may be called at once
+    return PatchImport(exe, "user32.dll", "SendMessageA", (void*)&G_SendMessageA, &o);
+}
+
 bool WantFocusGuard(bool knownExe, int iniValue) { return knownExe && iniValue != 0; }
 
 bool ShouldPauseInBackground(bool enabled, bool gameWasInFront, bool gameInFront) {

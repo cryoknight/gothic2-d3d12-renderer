@@ -782,7 +782,17 @@ static void test_world_frame_composites_and_drops() {
     Clear(0xFF000000);
     WorldFrameBspBegin();
     const ULONGLONG t0 = GetTickCount64();
-    const bool first = WorldFrameOnDraw(WorldDraw());     // first world draw: packet, ack, composite; dropped
+    bool first = WorldFrameOnDraw(WorldDraw());           // first world draw: packet, ack, composite; dropped
+    if (!first && rd::WorldFenceCompleted() == UINT64_MAX) {   // the g2render of an earlier test took the fence along just now
+        printf("  fence lost: once more\n");
+        WorldFrameBspEnd();
+        WorldFrameOnPresent();
+        ResetFake(7, 7);
+        WorldFrameInstall(&kFakeOps, kPatient);
+        Clear(0xFF000000);
+        WorldFrameBspBegin();
+        first = WorldFrameOnDraw(WorldDraw());
+    }
     if (!first) printf("  refused after %llu ms: %d packets, %d waits, signal %llu, fence at %llu\n", GetTickCount64() - t0, g_sent, g_waits, (unsigned long long)g_fp[1].fenceSignal, (unsigned long long)rd::WorldFenceCompleted());
     CHECK(first);
     CHECK(g_sent == 1);
@@ -862,6 +872,20 @@ static void test_vanilla_with_a_packet_under_way() {
 
 // An ack whose fence signal never comes must not hang rd: the frame draws the stream's world, no new packet goes
 // out until the signal arrives (fence values never go backwards), and rd's frames keep completing.
+// The fence shared with g2render dies with it, and Windows says so late: also after new targets were made (seen as a rare
+// failure of test_world_frame_composites_and_drops). One frame is the game's then, not all that follow.
+static void test_lost_fence_is_made_anew() {
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, kPatient);
+    CHECK(PlainFrame());
+    const uint32_t gen = g_fc.gen;
+    rd::DebugSignalWorldFence(UINT64_MAX);
+    PlainFrame();
+    CHECK(PlainFrame());
+    CHECK(g_fc.gen > gen);
+    CHECK(PlainFrame());
+}
+
 static void test_missing_fence_signal_does_not_hang() {
     ResetFake(7, 7);
     g_signalNow = false;
@@ -1882,6 +1906,7 @@ int main() {
     RUN(test_morph_budget_overflow_leaves_head_to_stream);
     RUN(test_force_stream_frame_for_paired_snapshot);
     RUN(test_vanilla_leaves_every_frame_to_the_game);
+    RUN(test_lost_fence_is_made_anew);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_deadline_miss_uses_stream);

@@ -156,7 +156,10 @@ FWD(DllGetClassObject, 12)
 FWD(ReleaseDDThreadLock, 13)
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(h);
+        InstallBroadcastGuard(GetModuleHandleW(nullptr));   // only changes the exe's import table
+    }
     if (reason == DLL_PROCESS_DETACH) {
         if (IniInt("Debug", "TraceD3D7", 0)) TraceDump("exit");
         LogProcessDetach(reserved);

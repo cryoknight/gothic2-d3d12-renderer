@@ -164,6 +164,12 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_frameGenSent = false;
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
+    if (rd::WorldFenceCompleted() == UINT64_MAX) {   // lost with a g2render that ended, which Windows may say late: all anew
+        Log("world: the fence shared with g2render is lost - new targets");
+        g_outstanding = false;
+        g_pendingSignal = g_released = 0;
+        g_tw = g_th = 0;
+    }
     const bool answered = g_outstanding || g_pendingSignal;   // so far: a packet is under way
     if (g_outstanding) {
         if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) { StillBusy(); return false; }   // with an old packet
