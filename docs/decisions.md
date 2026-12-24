@@ -263,3 +263,6 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - `tools/hd/worn.py`: 201 models that are shaped well enough get worn edges only; round pieces are bent as g2render does, open sheets stay. A model may move by 4 % of its size at most - cost: flat stones and signs change little.
 - Not worn: hidden doors and secret walls (edges would give them away), crystals and the troll tooth (they lose their points), the blank rune, spike traps, ship hulls, editor marks, and the magic door (its game file holds invalid numbers). They keep the game's shape until they get a treatment of their own.
 - A model whose game file holds invalid numbers is never put into the pack.
+- What the game still draws itself in shallow water (a fading character, something whose texture is not sent yet) is cut off at the surface, although the water is see-through there - before, it showed on top of it without the water's colour.
+- A new g2render has 120 s until it has drawn the level once, then 20 s per frame; one that hangs before it reports counts as silent as well. Of several failures in a row the first log is kept, and the reason goes into gothic_d3d12.log.
+- A picture that cannot be read (a mod's) costs only the models that use it; before, the whole build stopped.

@@ -890,7 +890,7 @@ static void test_lost_fence_is_made_anew() {
 static LinkHealth g_health = LinkHealth::Fine;
 static int g_relaunched = 0;
 static bool g_relaunchOk = true;
-static bool FAliveNow() { return g_health == LinkHealth::Fine; }
+static bool FAliveNow() { return g_health == LinkHealth::Fine && g_fc.rendererState == 1; }
 static LinkHealth FHealth() { return g_health; }
 static bool FRelaunch() {
     ++g_relaunched;
@@ -903,7 +903,7 @@ static bool FRelaunch() {
 static const WorldLinkOps kFakeMortalOps = {FAliveNow, FControl, FNext, FSend, FWaitAck, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, FHealth, FRelaunch};
 static void MortalFake() {
     ResetFake(7, 7);
-    g_health = LinkHealth::Fine; g_relaunched = 0; g_relaunchOk = true;
+    g_health = LinkHealth::Fine; g_relaunched = 0; g_relaunchOk = true; g_fc.rendererState = 1;
     WorldFrameInstall(&kFakeMortalOps, kPatient);
 }
 static void test_ended_g2render_is_replaced_at_once() {
@@ -948,6 +948,39 @@ static void test_silent_g2render_is_replaced() {
     CHECK(g_relaunched == 2);
     g_signalNow = true;
     WorldFrameSetPatience(20000);
+}
+static void test_g2render_gets_longer_for_its_first_frame() {   // device, DLSS and the level: a slow PC may need more than the usual patience
+    MortalFake();
+    WorldFrameSetPatience(50, 400);
+    g_ackNow = false;
+    CHECK(!PlainFrame());
+    for (int i = 0; i < 5; ++i) { Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched == 0);
+    for (int i = 0; i < 20; ++i) { Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched == 1);
+    MortalFake();
+    g_fc.rendererState = 0;                               // stuck before it ever said it runs: silent too
+    WorldFrameSetPatience(50, 200);
+    for (int i = 0; i < 12; ++i) { g_ackNow = false; Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched >= 1);
+    g_ackNow = true;
+    WorldFrameSetPatience(20000);
+}
+static void test_new_g2render_that_does_not_start() {
+    MortalFake();
+    CHECK(PlainFrame());
+    WorldFrameSetReviveClock(1);
+    g_health = LinkHealth::Ended;
+    g_relaunchOk = false;
+    CHECK(!PlainFrame() && g_relaunched == 1);
+    Sleep(10);
+    CHECK(!PlainFrame());
+    Sleep(10);
+    g_relaunchOk = true;
+    PlainFrame();
+    CHECK(g_relaunched >= 2);
+    CHECK(PlainFrame());                                  // the try that worked
+    WorldFrameSetReviveClock(500);
 }
 static void test_g2render_that_keeps_ending_is_left_alone() {
     MortalFake();
@@ -1996,6 +2029,8 @@ int main() {
     RUN(test_ended_g2render_is_replaced_at_once);
     RUN(test_ended_with_a_packet_under_way);
     RUN(test_silent_g2render_is_replaced);
+    RUN(test_g2render_gets_longer_for_its_first_frame);
+    RUN(test_new_g2render_that_does_not_start);
     RUN(test_g2render_that_keeps_ending_is_left_alone);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);

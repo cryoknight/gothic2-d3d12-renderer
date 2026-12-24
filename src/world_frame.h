@@ -45,7 +45,7 @@ struct WorldDrawInfo {
 // ops null: the real link. deadlineMs <= 0 turns the driver off.
 void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
 bool WorldFrameEnabled();
-void WorldFrameSetPatience(double ms);      // how long g2render may leave a frame unanswered before it is replaced (20 s)
+void WorldFrameSetPatience(double ms, double start = 120000);   // how long g2render may leave a frame unanswered before it is replaced (20 s); until it has drawn the level once (120 s)
 void WorldFrameSetReviveClock(double ms);   // one that ends soon after its start: the next waits this long, twice, four times... (500)
 // Phase 1C: a static-mesh vob draw (fvf 0x112, not blended) whose pixels g2render drew this frame - the stream
 // must not draw it again. True only in a composited frame of the published world, for a (vob, visual) committed with

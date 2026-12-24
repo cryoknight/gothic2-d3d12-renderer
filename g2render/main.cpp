@@ -75,6 +75,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!g2r::DeviceLost()) return;
         RLog("frame %u: the graphics card dropped our device (%08lX) - ending, so that the game starts a new g2render", seq,
              (unsigned long)g2r::Device()->GetDeviceRemovedReason());
+        sprintf_s(c->message, "the graphics card dropped our device (%08lX)", (unsigned long)g2r::Device()->GetDeviceRemovedReason());
         _exit(6);
     };
     for (;;) {
@@ -124,6 +125,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (!device || !g2r::OpenFence(pid)) {   // right after a crash of the graphics driver another try can work
                 RLog("no D3D12 device or shared fence - ending");
+                strcpy_s(c->message, device ? "no shared fence" : "no D3D12 device");
                 _exit(6);
             }
         }

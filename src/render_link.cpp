@@ -17,6 +17,7 @@ bool Fail(const char* what) {
 }
 
 wchar_t g_dir[MAX_PATH];   // where g2render.exe is
+ULONGLONG g_relaunchedAt = 0;
 DWORD Launch() {           // into the job; its process id, 0 when it did not start
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
     swprintf(exe, MAX_PATH, L"%sg2render.exe", g_dir);
@@ -161,6 +162,8 @@ LinkHealth LinkState() {
 
 bool LinkRelaunch() {
     if (!g_view || !g_job) return false;
+    ControlBlock* c = (ControlBlock*)g_view;
+    c->rendererState = 0;                    // gone, also while Windows still takes it down: no more frames for it
     if (g_proc) {
         TerminateProcess(g_proc, 1);
         if (WaitForSingleObject(g_proc, 2000) != WAIT_OBJECT_0) {   // it may still write into the section
@@ -172,11 +175,15 @@ bool LinkRelaunch() {
     wchar_t log[MAX_PATH], kept[MAX_PATH];   // a new one starts its log anew: the old one says what happened
     swprintf(log, MAX_PATH, L"%sg2render.log", g_dir);
     swprintf(kept, MAX_PATH, L"%sg2render-before.log", g_dir);
-    MoveFileExW(log, kept, MOVEFILE_REPLACE_EXISTING);
-    ControlBlock* c = (ControlBlock*)g_view;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_relaunchedAt || now - g_relaunchedAt > 60000) MoveFileExW(log, kept, MOVEFILE_REPLACE_EXISTING);   // of several in a row the first
+    g_relaunchedAt = now;
+    c->message[sizeof(c->message) - 1] = 0;
+    if (c->message[0]) Log("link: the old g2render.exe said: %s", c->message);
+    c->message[0] = 0;
     c->worldSeq = 0;
     c->rendererWorldSeq = 0;
-    c->rendererState = 0;
+    c->rendererState = 0;                    // the old one may just have written it
     c->rendererFrameDone = c->frameSeq;      // nobody answers those any more
     c->betweenDone = c->betweenSeq;
     G2TexRingInit(g_view + kG2BlobOffset, G2TexRingRegion(g_blobSize));
@@ -194,6 +201,7 @@ HANDLE LinkProcess() { return g_proc; }
 
 void LinkStop() {
     CloseH(g_job);   // kill-on-close ends the renderer
+    g_relaunchedAt = 0;
     CloseH(g_proc);
     CloseH(g_req);
     CloseH(g_ack);

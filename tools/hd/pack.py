@@ -722,6 +722,8 @@ def rooted(name, m, versions):
         there, extra = near(painted, ours), near(ours, painted)
         if (there > .09).mean() > (.03, .05, .12)[k]: say('%d %% of the painted roots are missing' % (100 * (there > .09).mean()))
         if (extra > .09).mean() > .03: say('%d %% stand where none is painted' % (100 * (extra > .09).mean()))
+        t = v[i].reshape(-1, 3, 8).astype(float); f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
+        if np.linalg.norm(f[(f * t[..., 3:6].sum(1)).sum(1) < 0], axis=1).sum() > .02 * np.linalg.norm(f, axis=1).sum(): say('triangles the wrong way round')      # as fir.tube makes them
         if len(i) // 3 > (60000, 26000, 15000)[k]: say('%d triangles' % (len(i) // 3))
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3 or not np.isfinite(v).all(): say('normals')
     _, v, i, s = versions[-1]
@@ -819,6 +821,23 @@ def selftest():
     if 'ITAT_TROLLTOOTH.MRM' in mrm.catalog():               # rounded it is a lump
         m = mrm.Mesh('ITAT_TROLLTOOTH')
         if not fences(m.name, m, worn.build(m)[0], .04): bad.append('a melted tooth is not noticed')
+    with tempfile.TemporaryDirectory() as d:                 # a picture that cannot be read; ours come from build.bat's Blender run, any will do here
+        was = mrm.texture
+        def texture(n, *a):
+            if n == roots.TEX: raise ValueError('made up')
+            return was(n, *a)
+        real = globals()['picture']; mrm.texture = texture
+        globals()['picture'] = lambda n, folder: real(n, folder) if n in BARKS else np.full((8, 8, 4), 255.)
+        try: broken = pictures_made(d, d)
+        finally: mrm.texture = was; globals()['picture'] = real
+        if broken != ['HD_OLD_ROOT_BARK'] or not set(unmade(broken)) or not set(unmade(broken)) <= set(ROOTS): bad.append('a picture that cannot be read: %s, %s' % (broken, unmade(broken)))
+        else:
+            for n in MODELS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
+            with open(os.path.join(d, 'made-from.txt'), 'w') as f: f.write('\n'.join([stamp(d)] + unmade(broken)))
+            if not up_to_date(d): bad.append('without that picture the pack counts as out of date')
+    for n in ROOTS:
+        r = one(n)
+        if not rooted(n, r[1], [(u, v, i.reshape(-1, 3)[:, ::-1].reshape(-1), s) for u, v, i, s in r[2]]): bad.append(n + ': turned inside out is not noticed')
     if finite([(1e9, np.array([[0, np.nan]]), None, None)]): bad.append('invalid numbers are not noticed')
     if WORN:
         n = 'NW_CITY_SIGN_SMITH_01' if 'NW_CITY_SIGN_SMITH_01' in WORN else WORN[0]; m = mrm.Mesh(n); V = worn.build(m)[0]
@@ -852,11 +871,23 @@ def up_to_date(out):
         with open(os.path.join(out, 'made-from.txt')) as f:
             was, *failed = f.read().split('\n')
         if was != stamp(out): return False
-        for p in [('meshes', n + '.g2hd') for n in MODELS if n not in failed] + [('textures', n + '.g2t') for n in TEXTURES]:
+        for p in [('meshes', n + '.g2hd') for n in MODELS if n not in failed] + [('textures', n + '.g2t') for n in TEXTURES if any(n in textures_of(m) for m in MODELS if m not in failed)]:
             with open(os.path.join(out, *p), 'rb') as f: b = f.read()
             if len(b) < 16 or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
         return True
     except OSError: return False
+
+def pictures_made(made, out):
+    """our textures; the names of those that could not be made, as when a mod's picture is stored in another way"""
+    broken = []
+    for n in TEXTURES:
+        try: write(os.path.join(out, 'textures', n + '.g2t'), texture_file(n, picture(n, made), n in CUTOUT)); print(n)
+        except Exception as e: broken.append(n); print('%s cannot be made: %r' % (n, e))
+    return broken
+
+def unmade(broken):
+    """the models that stay as they are without these textures"""
+    return [n for n in MODELS if any(t in broken for t in textures_of(n))]
 
 def main():
     a = argparse.ArgumentParser()
@@ -875,13 +906,9 @@ def main():
     for n in GONE:
         print('Your game does not have all the files for %s: it stays as it is.' % n)
     if os.path.exists(mark): os.remove(mark)
-    for n in TEXTURES:
-        t = picture(n, a.textures)
-        write(os.path.join(a.out, 'textures', n + '.g2t'), texture_file(n, t, n in CUTOUT))
-        print(n)
-    failed = []
+    failed = unmade(pictures_made(a.textures, a.out))
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one_or_none, MODELS):
+        for name, m, versions, trees in ex.map(one_or_none, [n for n in MODELS if n not in failed]):
             if m is None:
                 print('%s stays as it is: %s' % (name, versions))
                 failed.append(name)
@@ -889,6 +916,8 @@ def main():
                 continue
             write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees, textures_of(name)))
             print(name)
+    for n in failed:
+        if os.path.exists(os.path.join(old, n + '.g2hd')): os.remove(os.path.join(old, n + '.g2hd'))
     if len(failed) == len(MODELS): return 1
     with open(mark, 'w') as f: f.write('\n'.join([stamp(a.out)] + failed))
     return 0

@@ -165,14 +165,15 @@ uint32_t UpscaleHere(uint32_t wanted, uint32_t available) {   // "auto": DLSS, e
 // everything again. The first at once; those that end soon after their start with growing pauses, and then no more.
 constexpr int kMaxRevivals = 6;
 constexpr double kStableMs = 60000;
-double g_patience = 20000, g_reviveClock = 500;
+double g_patience = 20000, g_startPatience = 120000, g_reviveClock = 500;
 double g_lookedAt = 0, g_silentFor = 0;   // counted in steps of at most 250 ms: time in which the game stood still is no silence
 double g_revivedAt = 0, g_endedAt = 0;    // 0: not yet
 int g_revivals = 0;                       // in a row
 
 bool Unanswered() {
+    const ControlBlock* c = g_ops->control();
+    if (c && !*(volatile const int32_t*)&c->rendererState) return true;   // still starting
     if (g_outstanding) {
-        const ControlBlock* c = g_ops->control();
         return c && *(volatile const uint32_t*)&c->rendererFrameDone != g_outSeq;
     }
     return g_pendingSignal && rd::WorldFenceCompleted() < g_pendingSignal;
@@ -184,7 +185,8 @@ bool Revive() {   // true: a new one was started just now
     g_lookedAt = now;
     const LinkHealth health = g_ops->health();
     if (health == LinkHealth::Refused) return false;
-    const bool silent = health == LinkHealth::Fine && g_silentFor > g_patience;
+    const ControlBlock* c = g_ops->control();   // until it has drawn the level once it may be busy with the device, DLSS and the level
+    const bool silent = health == LinkHealth::Fine && g_silentFor > (c && c->rendererWorldSeq ? g_patience : g_startPatience);
     if (health == LinkHealth::Fine && !silent) { g_endedAt = 0; return false; }
     if (!g_endedAt) {
         g_endedAt = now;
@@ -403,7 +405,7 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_lookedAt = NowMs();
     g_revivals = 0;
 }
-void WorldFrameSetPatience(double ms) { g_patience = ms; }
+void WorldFrameSetPatience(double ms, double start) { g_patience = ms; g_startPatience = start; }
 void WorldFrameSetReviveClock(double ms) { g_reviveClock = ms; }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
