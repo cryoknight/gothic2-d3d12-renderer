@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 24u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 25u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -282,9 +282,10 @@ struct ModelInstance {
 // ---- inventory previews (Phase 1E): items of the inventory, chest and trade screens, each rendered by g2render into
 // its own cell of the shared atlas Local\g2r_<pid>_g<gen>_preview (kG2PreviewAtlas square, R8G8B8A8, premultiplied,
 // alpha 0 outside the item). Cell c covers ((c % kG2PreviewPerRow) * kG2PreviewCell, (c / kG2PreviewPerRow) * kG2PreviewCell).
-static const uint32_t kG2MaxPreviews = 100, kG2PreviewCell = 192, kG2PreviewPerRow = 10, kG2PreviewAtlas = 2048;
+static const uint32_t kG2MaxPreviews = 100, kG2PreviewCell = 384, kG2PreviewPerRow = 10, kG2PreviewAtlas = 4096;
 struct PreviewInstance {
     uint32_t meshId, cell, ambient, numLights;
+    uint32_t size[2], pad[2];     // of its picture, in the cell's top-left corner; 0: the whole cell
     float objToView[16];          // object -> item camera space, row-major, row vector * matrix
     float proj[16];               // item camera space -> the cell's clip space (already remapped to the cell)
     VobLight lights[kG2MaxVobLights];   // item camera space
@@ -315,7 +316,7 @@ static const uint32_t kG2MaxWorldLights = 512;
 
 static_assert(sizeof(WorldLight) == 32, "layout differs between builds");
 static_assert(sizeof(EffectVertex) == 28 && sizeof(EffectDraw) == 32, "layout differs between builds");
-static_assert(sizeof(PreviewInstance) == 16 + 64 + 64 + 8 * 56, "layout differs between builds");
+static_assert(sizeof(PreviewInstance) == 32 + 64 + 64 + 8 * 56, "layout differs between builds");
 inline void G2PreviewCellRect(uint32_t cell, uint32_t out[4]) {
     out[0] = (cell % kG2PreviewPerRow) * kG2PreviewCell;
     out[1] = (cell / kG2PreviewPerRow) * kG2PreviewCell;

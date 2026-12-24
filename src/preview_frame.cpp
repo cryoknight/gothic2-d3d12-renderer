@@ -65,6 +65,7 @@ PreviewAction PreviewFrameNote(const VobDraw& d, const float proj[16], const flo
     pi.meshId = (uint32_t)(uintptr_t)d.visual;
     pi.cell = e.cell;
     pi.ambient = d.ambient;
+    pi.size[0] = (uint32_t)vp[2]; pi.size[1] = (uint32_t)vp[3];
     pi.numLights = d.numLights < kG2MaxVobLights ? d.numLights : kG2MaxVobLights;
     memcpy(pi.lights, d.lights, sizeof(VobLight) * pi.numLights);
     memcpy(pi.objToView, d.world, sizeof(pi.objToView));   // WORLD is object -> camera (VIEW identity), lights camera space

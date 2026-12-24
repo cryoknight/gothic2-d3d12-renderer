@@ -1728,12 +1728,36 @@ static void test_hd_preview_hides_back_faces() {
         p.previewCount = 1;
         CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
         uint32_t c = 0;
-        CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c));
+        CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + kG2PreviewCell / 2, kG2PreviewCell / 2, &c));
         seen[holes][back] = Ch(c, 3) == 255;
     }
     printf("  solid: %d and %d, with holes: %d and %d\n", seen[0][0], seen[0][1], seen[1][0], seen[1][1]);
-    CHECK(seen[0][0] + seen[0][1] == 1);
+    CHECK(!seen[0][0] && seen[0][1]);                      // turned, its triangles go round as the game's do
     CHECK(seen[1][0] && seen[1][1]);
+}
+// a slanted edge gets shades in between: every picture is drawn finer and averaged down
+static void test_hd_preview_has_smooth_edges() {
+    HdScene s("EDGE", {HdQuad(1e9f, 5)});
+    s.Draw(0, 1);
+    PreviewInstance pi = {};
+    pi.meshId = 0x8101; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Perspective(pi.proj);
+    Identity(pi.objToView);
+    const float c = cosf(0.3f), d = sinf(0.3f);
+    pi.objToView[0] = -c; pi.objToView[1] = d; pi.objToView[4] = d; pi.objToView[5] = c; pi.objToView[10] = -1;
+    pi.objToView[14] = 80;
+    FramePacket p = VobPacket(6100, 0);
+    p.previewCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+    int solid = 0, between = 0, shades[256] = {}, kinds = 0;
+    for (uint32_t y = 0; y < kG2PreviewCell; y += 2) for (uint32_t x = 0; x < kG2PreviewCell; ++x) {
+        uint32_t v = 0;
+        CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + x, y, &v));
+        const int a = Ch(v, 3);
+        solid += a == 255; if (a && a < 255) { ++between; kinds += !shades[a]++; CHECK(Ch(v, 1) <= a + 1); }   // premultiplied
+    }
+    printf("  %d solid, %d in between in %d shades\n", solid, between, kinds);
+    CHECK(solid > 1000 && between > 100 && kinds >= 8);
 }
 static void test_hd_item_in_the_inventory() {
     HdScene s("RUNE", {HdQuad(1e9f, 5), HdQuad(2e9f, 1)});
@@ -1751,9 +1775,9 @@ static void test_hd_item_in_the_inventory() {
         p.previewCount = 1; p.highDetail = on;
         CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
         red[on] = green[on] = 0;
-        for (int y = 0; y < 192; y += 2) for (int x = 0; x < 192; x += 2) {
+        for (uint32_t y = 0; y < kG2PreviewCell; y += 4) for (uint32_t x = 0; x < kG2PreviewCell; x += 4) {
             uint32_t c = 0;
-            CHECK(g2r::ReadBackPreview(3 * 192 + x, y, &c));
+            CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + x, y, &c));
             red[on] += Ch(c, 0) > 200 && Ch(c, 1) < 50; green[on] += Ch(c, 1) > 200 && Ch(c, 0) < 50;
         }
     }
@@ -3178,7 +3202,7 @@ static void test_rigid_mesh_ignores_head_morph_positions() {
 }
 
 static void test_hd_carried_item() {
-    HdScene s("HELD", {HdQuad(1e9f, 5)});
+    HdScene s("HELD", {HdQuad(50, 5), HdQuad(1e9f, 1)});   // at 80 still the finest: it would change shape in the hand
     CHECK(s.Settle(true, 1));
     ModelSlotBuf b;
     b.inst()[0] = ModelAt(80);
@@ -3212,11 +3236,11 @@ static void test_tonemap_off_is_identity_clamped() {
 static void test_preview_cell_rect() {
     uint32_t r[4] = {};
     G2PreviewCellRect(17, r);
-    CHECK(r[0] == 1344 && r[1] == 192 && r[2] == 192 && r[3] == 192);
+    CHECK(r[0] == 2688 && r[1] == 384 && r[2] == 384 && r[3] == 384);
     G2PreviewCellRect(0, r);
     CHECK(r[0] == 0 && r[1] == 0);
     G2PreviewCellRect(99, r);
-    CHECK(r[0] == 1728 && r[1] == 1728 && r[0] + r[2] <= kG2PreviewAtlas);
+    CHECK(r[0] == 3456 && r[1] == 3456 && r[0] + r[2] <= kG2PreviewAtlas);
 }
 static void test_preview_renders_into_its_cell() {
     Targets t = MakeTargets(9, 64, 64);
@@ -3237,15 +3261,15 @@ static void test_preview_renders_into_its_cell() {
     p.previewCount = 1;
     CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
     uint32_t c = 0;
-    CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c));
+    CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + kG2PreviewCell / 2, kG2PreviewCell / 2, &c));
     CHECK(Ch(c, 0) == 255 && Ch(c, 3) == 255);
     printf("  cell 3 centre %08X\n", c);
-    CHECK(g2r::ReadBackPreview(2 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
-    CHECK(g2r::ReadBackPreview(4 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
-    CHECK(g2r::ReadBackPreview(3 * 192 + 2, 2, &c) && Ch(c, 3) == 0);   // the cell's corner: cleared, outside the quad
+    CHECK(g2r::ReadBackPreview(2 * kG2PreviewCell + kG2PreviewCell / 2, kG2PreviewCell / 2, &c) && Ch(c, 3) == 0);
+    CHECK(g2r::ReadBackPreview(4 * kG2PreviewCell + kG2PreviewCell / 2, kG2PreviewCell / 2, &c) && Ch(c, 3) == 0);
+    CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + 2, 2, &c) && Ch(c, 3) == 0);   // the cell's corner: cleared, outside the quad
     pi.meshId = 0x9999;                          // a mesh g2render lacks: the cell is still cleared
     CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
-    CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c) && Ch(c, 3) == 0);
+    CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + kG2PreviewCell / 2, kG2PreviewCell / 2, &c) && Ch(c, 3) == 0);
 }
 
 // ---- Phase 1E Task 7: grass clutter
@@ -3862,7 +3886,7 @@ static void test_item_in_the_inventory_drawn_round() {
             Sleep(3);
         }
         int first = -1, last = -1, n = 0;
-        for (int x = 0; x < 192; ++x) { uint32_t c = 0; g2r::ReadBackPreview(3 * 192 + x, 96, &c); if (Ch(c, 3)) { if (first < 0) first = x; last = x; ++n; } }
+        for (int x = 0; x < (int)kG2PreviewCell; ++x) { uint32_t c = 0; g2r::ReadBackPreview(3 * kG2PreviewCell + x, kG2PreviewCell / 2, &c); if (Ch(c, 3)) { if (first < 0) first = x; last = x; ++n; } }
         wide[on] = n; rowsBad += last - first + 1 != n;
     }
     printf("  %d pixels wide, %d when round\n", wide[0], wide[1]);
@@ -3985,6 +4009,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
     RUN(test_hd_preview_hides_back_faces);
+    RUN(test_hd_preview_has_smooth_edges);
     RUN(test_hd_item_in_the_inventory);
     RUN(test_hd_carried_item);
     RUN(test_hd_leaves_thin_out_before_the_camera);

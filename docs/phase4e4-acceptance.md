@@ -18,10 +18,22 @@ Triangles close up: 16,512, 4,424 and 7,538 (20, 12 and 20 before).
 - The farthest version of a scroll (over 15 m) may shift its picture by up to 4 % of the texture.
 
 ## Self-test (`python tools/hd/pack.py --selftest`)
-Size, triangle limit, closed bodies, facing, which side lies on top, and the right place of the picture on every readable side. Turned triangles,
-wrong size, a shifted or mirrored picture and missing parts are noticed on all three shapes; a rune 2 mm smaller is not.
+Size, triangle limit, open rims (none on a rune, 2 on a scroll, 3 on a book), facing, which side lies on top, and the right place of the picture on every readable side. Turned triangles,
+wrong size, a shifted or mirrored picture and missing parts are noticed on all three shapes; a rune up to 3 mm smaller on each side is not.
 
 ## Not checked
 - A scroll, rune or book lying in the world, or a rune in the hand while casting: no save shows one closely.
 - With detail off, a flat sheet lying in the world still shows both sides (objects in the level hide none).
 - test_g2hook "path test line" failed once in a full run, then passed in the next runs and 8 repeats; cause unknown.
+
+## Review (independent, whole branch)
+No critical finding, no renderer bug. Fixed: the self-test did not look for holes and allowed books 1.4 cm too small (now open rims
+and tighter sizes); the model of an item that is no longer recognised stayed in the pack; a rune in the hand changed shape at 2.5, 6 and
+15 m (now only at 15 m); an untrue comment; the test of hidden far sides now says which side.
+Not fixed: no test of the hidden side for rounded solid items (from the code it is right).
+
+## Sharper pictures of items (inventory, chests, trading)
+- Each item was drawn at its size on the screen with one sample per pixel, so edges were stepped. g2render now draws it 4 times as wide
+  and high and averages that down (`post.hlsl`, `PSAverage`). Test: `test_hd_preview_has_smooth_edges` (0 shades before, 15 after).
+- Pictures up to 384 pixels (192 before) are drawn by g2render; larger ones by the game. The selected item is 163 pixels at 1080p.
+- Ruling: a 4096 atlas of 384-pixel cells and one 1536-pixel work picture for all items - cost if wrong: about 70 MB of video memory.

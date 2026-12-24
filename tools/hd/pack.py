@@ -243,8 +243,19 @@ def rocks(name, m, versions):
             if len(c) > 20 and off.mean() < .15: say('smooth: %.2f cm' % off.mean())
     return bad
 
+def rims(tri):
+    """how many separate open rims; tri: n x 3 x xyz"""
+    p, w = np.unique(tri.reshape(-1, 3).round(3), axis=0, return_inverse=True)
+    w = w.reshape(-1, 3)
+    w = w[(w[:, 0] != w[:, 1]) & (w[:, 1] != w[:, 2]) & (w[:, 0] != w[:, 2])]
+    e, n = np.unique(np.sort(np.stack([w, np.roll(w, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)
+    e = e[n == 1]
+    if not len(e): return 0
+    at = np.unique(e)
+    return len(np.unique(rock.pieces(np.c_[e, e[:, 1]], len(p))[at]))
+
 def items(name, m, versions):
-    """the game's size, its picture the right way round on the right side, closed bodies"""
+    """the game's size, its picture the right way round on the right side, open only where it is made so"""
     bad, what = [], item.kind(m)
     was, way = m.parts[0][1], item.outward(m)[0]
     out = np.cross(was[:, 1, :3] - was[:, 0, :3], was[:, 2, :3] - was[:, 0, :3]) * way
@@ -253,7 +264,7 @@ def items(name, m, versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
         a = v[i].reshape(-1, 3, 8)
         lo, hi = was[..., :3].reshape(-1, 3).min(0) - v[:, :3].min(0), v[:, :3].max(0) - was[..., :3].reshape(-1, 3).max(0)
-        if min(lo.min(), hi.min()) < -1.6 or max(lo.max(), hi.max()) > (3.5 if what == item.SCROLL else 1): say('%s and %s cm outside' % (lo.round(1), hi.round(1)))
+        if min(lo.min(), hi.min()) < -{item.RUNE: 1.1, item.SCROLL: 1.4, item.BOOK: .2}[what] or max(lo.max(), hi.max()) > (3.5 if what == item.SCROLL else 1): say('%s and %s cm outside' % (lo.round(1), hi.round(1)))
         if len(i) // 3 > (17000, 2700, 700, 200)[k]: say('%d triangles' % (len(i) // 3))
         if s != [(rock.GAME, 0, len(i))]: say('parts %s' % s)
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
@@ -266,6 +277,8 @@ def items(name, m, versions):
         if what != item.SCROLL:
             sizes = [(np.cross(p[t[body == b, 0]], p[t[body == b, 1]]) * p[t[body == b, 2]]).sum() * way / 6 for b in np.unique(body)]
             if len(sizes) != (1 if what == item.RUNE else 4) or min(sizes) < 100: say('bodies of %s cm3' % np.round(sizes))
+        open_ = rims(p[t])
+        if open_ != {item.RUNE: 0, item.SCROLL: 2, item.BOOK: 3}[what]: say('%d open rims' % open_)
         # the picture: at each of the game's triangles, what is nearest and faces the same way shows the same place of it
         n = f / (big[:, None] + 1e-9)
         c = a[..., :3].mean(1)
@@ -396,9 +409,11 @@ def main():
     mark = os.path.join(a.out, 'made-from.txt')
     if a.check:                                             # 0: nothing to do
         return not up_to_date(a.out)
+    old = os.path.join(a.out, 'meshes')
+    for f in os.listdir(old) if os.path.isdir(old) else []:   # of something this game has no longer, or in another shape
+        if f.endswith('.g2hd') and f[:-5] not in MODELS: os.remove(os.path.join(old, f))
     for n in GONE:
         print('Your game does not have all the files for %s: it stays as it is.' % n)
-        if os.path.exists(os.path.join(a.out, 'meshes', n + '.g2hd')): os.remove(os.path.join(a.out, 'meshes', n + '.g2hd'))
     if os.path.exists(mark): os.remove(mark)
     for n in TEXTURES:
         t = picture(n, a.textures)

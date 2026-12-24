@@ -41,6 +41,7 @@
 #include "models_rigid_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
+#include "average_ps.h"
 #include "rain.h"
 #include "effects.h"
 #include "motion.h"
@@ -60,7 +61,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr UINT kFrames = 3;
-constexpr UINT kSrvSlots = 16384;     // slot 0: white; the last four: noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
+constexpr UINT kSrvSlots = 16384;     // slot 0: white; the last five: an item of the inventory, noise and the sky's map, the picture's copy (water), the frame's depth (effects, water)
 constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
@@ -113,7 +114,9 @@ std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through
 ComPtr<ID3D12PipelineState> g_previewPso, g_previewSolidPso;   // both sides (with holes); as the engine, only the near one
 ComPtr<ID3D12PipelineState> g_roundPso[2][6];             // Phase 4D: [G-buffer] object, node mesh, head, skin, item in the inventory: with holes, solid
 float g_roundShare = 0;
-ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
+ComPtr<ID3D12Resource> g_preview, g_previewFine, g_previewDsv, g_previewCB;   // Fine: one item, kPreviewFine times as large, and its depth
+ComPtr<ID3D12PipelineState> g_averagePso;
+constexpr UINT kPreviewFine = 4;      // post.hlsl: kFine
 uint8_t* g_previewCpu = nullptr;
 // per vob draw: the Instance cbuffer of vobs.hlsl (256-aligned slots, kG2MaxInstances per frame, kFrames frames)
 struct VobGpu {
@@ -199,7 +202,7 @@ struct HdGpu {
     std::vector<float> until;
     std::vector<Mesh> lods;
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
-    uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. It lies on the simple shape or outside it: its rays need no distance
+    uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. It lies outside the simple shape, or less than 1 cm inside: rays start that far out anyway (Leave)
     float reach = 0;                  // from its trunk, for the view test
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -646,11 +649,15 @@ bool Setup() {
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         q.SampleDesc.Count = 1;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_postPso)))) { RLog("post PSO failed"); return false; }
+        q.PS = {g_averagePS, sizeof(g_averagePS)};
+        q.NumRenderTargets = 1;
+        q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_averagePso)))) { RLog("average PSO failed"); return false; }
         D3D12_DESCRIPTOR_HEAP_DESC ph = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         if (FAILED(dev->CreateDescriptorHeap(&ph, IID_PPV_ARGS(&g_postHeap)))) { RLog("post heap failed"); return false; }
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvSlots + kRtSlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 12};
+    D3D12_DESCRIPTOR_HEAP_DESC rh = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 13};
     D3D12_DESCRIPTOR_HEAP_DESC dh = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtvHeap))) ||
         FAILED(dev->CreateDescriptorHeap(&dh, IID_PPV_ARGS(&g_dsvHeap)))) { RLog("descriptor heaps failed"); return false; }
@@ -836,7 +843,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     if (it != g_tex.end()) slot = it->second.slot;
     else {
         if (!g_freeSlots.empty()) { slot = g_freeSlots.back(); g_freeSlots.pop_back(); }
-        else if (g_nextSlot >= kSrvSlots - 4) { RLog("texture slots exhausted"); return false; }
+        else if (g_nextSlot >= kSrvSlots - 5) { RLog("texture slots exhausted"); return false; }
         else slot = g_nextSlot++;
     }
     keep.push_back(it != g_tex.end() ? it->second.res : nullptr);   // the old texture lives until the GPU is idle
@@ -924,7 +931,7 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
     if (!Setup()) return false;
     WaitIdle();
     g_final.Reset(); g_between.Reset(); g_cut = true;
-    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     g_w = g_h = 0;
     wchar_t n[96];
     swprintf(n, 96, L"Local\\g2r_%lu_g%u_color", (unsigned long)pid, gen);
@@ -957,14 +964,20 @@ bool OpenTargets(uint32_t pid, uint32_t gen, uint32_t w, uint32_t h) {
         cv.DepthStencil.Depth = 1.0f;
         D3D12_RESOURCE_DESC d = {};
         d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.DepthOrArraySize = 1; d.MipLevels = 1; d.SampleDesc.Count = 1;
-        d.Width = kG2PreviewAtlas; d.Height = kG2PreviewAtlas;
+        d.Width = d.Height = kG2PreviewCell * kPreviewFine;
+        D3D12_RESOURCE_DESC fd = d;
+        fd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; fd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        const D3D12_CLEAR_VALUE none = {DXGI_FORMAT_R8G8B8A8_UNORM};
         d.Format = DXGI_FORMAT_D32_FLOAT; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         if (pd.Width != kG2PreviewAtlas || pd.Height != kG2PreviewAtlas || pd.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+            FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &fd, D3D12_RESOURCE_STATE_RENDER_TARGET, &none, IID_PPV_ARGS(&g_previewFine))) ||
             FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&g_previewDsv)))) {
             RLog("preview atlas of generation %u unusable", gen);
             g_preview.Reset();
         } else {
             Device()->CreateRenderTargetView(g_preview.Get(), nullptr, Rtv(3));
+            Device()->CreateRenderTargetView(g_previewFine.Get(), nullptr, Rtv(12));
+            Device()->CreateShaderResourceView(g_previewFine.Get(), nullptr, SrvCpu(kSrvSlots - 5));
             auto dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
             dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
             Device()->CreateDepthStencilView(g_previewDsv.Get(), nullptr, dsv);
@@ -1578,7 +1591,8 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         DrawMeshSub(cl, m, sb, bend, plain, what, bound);
     }
 }
-// One model, whole: what is carried and what lies in the inventory
+// One model, whole: what is carried and what lies in the inventory. No blending between its versions, so what is carried
+// has only two, and they change 15 m away
 const Mesh& HdWhole(const Mesh& simple, bool on, float dist) {
     Mesh& m = const_cast<Mesh&>(simple);
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
@@ -1667,7 +1681,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
                     const float dx = m.world[12] - g.camera[0], dy = m.world[13] - g.camera[1], dz = m.world[14] - g.camera[2];
-                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz)), c, m.rigid[r][1], m, rigid, 1, &bound);
+                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, dx * dx + dy * dy + dz * dz < 1500.0f * 1500 ? 0 : 1500), c, m.rigid[r][1], m, rigid, 1, &bound);
                 }
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
@@ -1757,22 +1771,17 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     return RtBuild();
 }
 
-// Phase 1E: each preview into its atlas cell: the cell cleared to (0,0,0,0) and its own depth, then the item mesh with
+// Phase 1E: each preview into its atlas cell, drawn kPreviewFine times as large first and averaged (4E): the item mesh with
 // the hook's camera (objToView, proj already remapped to the cell), vob lighting in camera space, no fog, no wind.
 void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const PreviewInstance* previews, uint32_t n) {
     if (!g_preview || !n) return;
     if (n > kG2MaxPreviews) n = kG2MaxPreviews;
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rtv(3), dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    const D3D12_CPU_DESCRIPTOR_HANDLE atlas = Rtv(3), rtv = Rtv(12);
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv = g_dsvHeap->GetCPUDescriptorHandleForHeapStart();
     dsv.ptr += Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    cl->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
     ID3D12DescriptorHeap* heaps[] = {g_srvHeap.Get()};
     cl->SetDescriptorHeaps(1, heaps);
-    cl->SetGraphicsRootSignature(g_root.Get());
-    cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
-    ID3D12PipelineState* bound = g_previewPso.Get();
-    cl->SetPipelineState(bound);
-    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     uint8_t* cpu = g_previewCpu + (size_t)g_fi * kVobStride * kG2MaxPreviews;
     const D3D12_GPU_VIRTUAL_ADDRESS gpu = g_previewCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kVobStride * kG2MaxPreviews;
     const float zero[4] = {0, 0, 0, 0};
@@ -1781,13 +1790,22 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         if (in.cell >= kG2MaxPreviews) continue;
         uint32_t r[4];
         G2PreviewCellRect(in.cell, r);
-        const D3D12_RECT rect = {(LONG)r[0], (LONG)r[1], (LONG)(r[0] + r[2]), (LONG)(r[1] + r[3])};
-        cl->ClearRenderTargetView(rtv, zero, 1, &rect);
-        cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);
+        const D3D12_RECT cell = {(LONG)r[0], (LONG)r[1], (LONG)(r[0] + r[2]), (LONG)(r[1] + r[3])};
+        cl->ClearRenderTargetView(atlas, zero, 1, &cell);
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
         const Mesh& m = HdWhole(it->second, p.highDetail != 0, 0);
-        const D3D12_VIEWPORT vp = {(float)r[0], (float)r[1], (float)r[2], (float)r[3], 0, 1};
+        const uint32_t w = in.size[0] && in.size[0] < r[2] ? in.size[0] : r[2], h = in.size[1] && in.size[1] < r[3] ? in.size[1] : r[3];
+        const D3D12_RECT rect = {0, 0, (LONG)(w * kPreviewFine), (LONG)(h * kPreviewFine)};
+        cl->ClearRenderTargetView(rtv, zero, 1, &rect);
+        cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);
+        cl->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+        cl->SetGraphicsRootSignature(g_root.Get());
+        cl->SetGraphicsRootConstantBufferView(8, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB + kMotionAt + 256);
+        ID3D12PipelineState* bound = g_previewPso.Get();
+        cl->SetPipelineState(bound);
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const D3D12_VIEWPORT vp = {0, 0, (float)(r[2] * kPreviewFine), (float)(r[3] * kPreviewFine), 0, 1};
         cl->RSSetViewports(1, &vp);
         cl->RSSetScissorRects(1, &rect);
         StaticGpu sg = {};
@@ -1814,6 +1832,20 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
             DrawMeshSub(cl, m, sb, bend, holes ? g_previewPso.Get() : g_previewSolidPso.Get(), what, &bound);
         }
+        Barrier(g_previewFine.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        const D3D12_VIEWPORT whole = {(float)r[0], (float)r[1], (float)r[2], (float)r[3], 0, 1};
+        const D3D12_RECT part = {(LONG)r[0], (LONG)r[1], (LONG)(r[0] + w), (LONG)(r[1] + h)};
+        cl->OMSetRenderTargets(1, &atlas, FALSE, nullptr);
+        cl->RSSetViewports(1, &whole);
+        cl->RSSetScissorRects(1, &part);
+        cl->SetGraphicsRootSignature(g_postRoot.Get());
+        cl->SetPipelineState(g_averagePso.Get());
+        const float corner[2] = {(float)r[0], (float)r[1]};
+        cl->SetGraphicsRoot32BitConstants(0, 2, corner, 4);
+        cl->SetGraphicsRootDescriptorTable(1, SrvGpu(kSrvSlots - 5));
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cl->DrawInstanced(3, 1, 0, 0);
+        Barrier(g_previewFine.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
 }
@@ -1962,7 +1994,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     HdFrame(p.highDetail != 0);
     RoundFrame(p.highDetail != 0, (float)(std::max)(0.0, hdStep));
     ID3D12GraphicsCommandList* cl = Begin();
-    HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 4) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
+    HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 5) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
     GpuTimerBegin(cl);
     if (targets) {
         float cam[3];
@@ -2374,7 +2406,7 @@ void ShutdownWorld() {
     if (g_roundWork.valid()) g_roundWork.get();
     g_roundWaiting.clear();
     for (auto& g : g_roundPso) for (auto& q : g) q.Reset();
-    g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_averagePso.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }

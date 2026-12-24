@@ -1274,6 +1274,7 @@ static void test_preview_replaced_after_cell_rendered() {
     CHECK(p.previewCount == 1);
     const PreviewInstance& pi = g_pslots[p.frameSeq % 3][0];
     CHECK(pi.meshId == (uint32_t)(uintptr_t)sc.proto && pi.cell == 0);
+    CHECK(pi.size[0] == 70 && pi.size[1] == 70);
     CHECK(fabsf(pi.objToView[14] - 50) < 1e-6f);                 // the draw's WORLD (object -> item camera)
     const float s = 70.0f / kG2PreviewCell;                       // the 70 px viewport onto the cell's top-left 70 px
     CHECK(fabsf(pi.proj[0] - s) < 1e-6f && fabsf(pi.proj[5] - s) < 1e-6f);
@@ -1307,7 +1308,7 @@ static void test_preview_larger_than_cell_left_to_stream() {
     VobScene sc;
     StartPreviews(sc, true);
     float proj[16]; Identity(proj);
-    const float big[4] = {0, 0, 200, 90};
+    const float big[4] = {0, 0, 400, 90};
     PreviewQuad q;
     PreviewFrame();
     CHECK(PreviewFrameNote(PreviewDraw(sc, sc.vob), proj, big, &q) == PreviewAction::Stream);
