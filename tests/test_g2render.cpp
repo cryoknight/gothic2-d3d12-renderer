@@ -1708,6 +1708,31 @@ static void test_hd_part_with_the_games_texture() {
     CHECK(green[1] == red[0]);               // the detailed shape in the game's texture
     CHECK(green[2] > 0 && green[2] != green[1]);   // the game's own model stays
 }
+static void test_hd_item_in_the_inventory() {
+    HdScene s("RUNE", {HdQuad(1e9f, 5), HdQuad(2e9f, 1)});
+    CHECK(s.Settle(true, 1));
+    PreviewInstance pi = {};
+    pi.meshId = 0x8101; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Identity(pi.objToView);
+    pi.objToView[14] = 80;
+    Perspective(pi.proj);
+    int red[2], green[2];
+    for (int on = 0; on < 2; ++on) {
+        s.Draw(on, 1); s.Draw(on, 1);
+        FramePacket p = VobPacket(6100, 0);
+        p.previewCount = 1; p.highDetail = on;
+        CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+        red[on] = green[on] = 0;
+        for (int y = 0; y < 192; y += 2) for (int x = 0; x < 192; x += 2) {
+            uint32_t c = 0;
+            CHECK(g2r::ReadBackPreview(3 * 192 + x, y, &c));
+            red[on] += Ch(c, 0) > 200 && Ch(c, 1) < 50; green[on] += Ch(c, 1) > 200 && Ch(c, 0) < 50;
+        }
+    }
+    printf("  off: %d red %d green, on: %d red %d green\n", red[0], green[0], red[1], green[1]);
+    CHECK(red[0] == 0 && green[0] > 500);
+    CHECK(green[1] == 0 && red[1] > 20 && red[1] < green[0]);
+}
 static void test_hd_leaves_thin_out_before_the_camera() {
     g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
     leaf.subs[0].alphaMode = WORLD_ALPHA_TEST;
@@ -3124,6 +3149,24 @@ static void test_rigid_mesh_ignores_head_morph_positions() {
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
 }
 
+static void test_hd_carried_item() {
+    HdScene s("HELD", {HdQuad(1e9f, 5)});
+    CHECK(s.Settle(true, 1));
+    ModelSlotBuf b;
+    b.inst()[0] = ModelAt(80);
+    b.inst()[0].rigidCount = 1; b.inst()[0].rigid[0][0] = 0x8101; b.inst()[0].rigid[0][1] = 0; b.inst()[0].nodeCount = 1;
+    NodeAt(b.nodes(), 0, 0, 0);
+    for (int on = 0; on < 2; ++on) {
+        s.Draw(on, 1); s.Draw(on, 1);
+        FramePacket p = VobPacket(6100, 0);
+        p.modelCount = 1; p.highDetail = on;
+        CHECK(g2r::RenderFrame(p, nullptr, b.b.data()));
+        int red = 0, green = 0;
+        for (uint32_t c : ReadImage(g_hdTargets, 64, 64)) { red += Ch(c, 0) > 200 && Ch(c, 1) < 50; green += Ch(c, 1) > 200 && Ch(c, 0) < 50; }
+        printf("  carried, detail %d: %d red %d green\n", on, red, green);
+        CHECK(on ? red == 16 && green == 0 : red == 0 && green > 500);
+    }
+}
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -3910,6 +3953,8 @@ int main(int argc, char** argv) {
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
+    RUN(test_hd_item_in_the_inventory);
+    RUN(test_hd_carried_item);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);

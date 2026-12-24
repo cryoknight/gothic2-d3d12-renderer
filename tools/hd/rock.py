@@ -56,12 +56,13 @@ def bark(p, middle, axis, seed):
     q = np.stack([x, y, along * .13], -1) + 5 * (noise(p, 35, seed)[:, None] - .5)
     return .6 * (1 - np.abs(2 * noise(q, 7, seed + 1) - 1)) + .4 * noise(q, 16, seed + 2)
 
-def split(p, uv, tris, longest):
-    """halves every edge longer than that, both sides of it alike, until there is none. p: points, uv and tris: per corner"""
+def split(p, uv, tris, longest, where=None):
+    """halves every edge longer than that, both sides of it alike, until there is none. p: points, uv and tris: per corner;
+    where: of an edge's two ends, its share of that length"""
     while True:
         e = np.stack([tris, np.roll(tris, -1, 1)], -1)
         length = np.linalg.norm(p[e[..., 0]] - p[e[..., 1]], axis=-1)
-        cut = length > longest
+        cut = length > (longest if where is None else longest * where(p[e[..., 0]].reshape(-1, 3), p[e[..., 1]].reshape(-1, 3)).reshape(length.shape))
         if not cut.any(): return p, uv, tris
         key = np.sort(e, -1)
         k, back = np.unique(key[cut], axis=0, return_inverse=True)

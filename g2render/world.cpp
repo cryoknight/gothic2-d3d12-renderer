@@ -1573,6 +1573,12 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         DrawMeshSub(cl, m, sb, bend, plain, what, bound);
     }
 }
+// One model, whole: what is carried and what lies in the inventory
+const Mesh& HdWhole(const Mesh& simple, bool on, float dist) {
+    Mesh& m = const_cast<Mesh&>(simple);
+    HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
+    return h && h->share >= 0.5f ? h->lods[HdPickLod(h->until, dist).lod] : simple;
+}
 struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
 void CopyModels(const FramePacket& p, const uint8_t* slot) {
     const ModelInstance* models = (const ModelInstance*)slot;
@@ -1654,7 +1660,10 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
-                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) DrawModelMesh(cl, *mesh, c, m.rigid[r][1], m, rigid, 1, &bound);
+                if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
+                    const float dx = m.world[12] - g.camera[0], dy = m.world[13] - g.camera[1], dz = m.world[14] - g.camera[2];
+                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz)), c, m.rigid[r][1], m, rigid, 1, &bound);
+                }
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
@@ -1772,7 +1781,7 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
-        const Mesh& m = it->second;
+        const Mesh& m = HdWhole(it->second, p.highDetail != 0, 0);
         const D3D12_VIEWPORT vp = {(float)r[0], (float)r[1], (float)r[2], (float)r[3], 0, 1};
         cl->RSSetViewports(1, &vp);
         cl->RSSetScissorRects(1, &rect);
