@@ -173,8 +173,8 @@ TWIG_TINT = np.array([.82, .84, .50])                      # Gothic's warm green
 def picture(name, folder):
     if name == grass.TEX: return grass.picture()
     if name == 'HD_OLD_ROOT_BARK':                       # as bright as the painted roots
-        a, b = mrm.texture(roots.TEX).astype(float), mrm.texture('NW_NATURE_' + BARKS[name]).astype(float); mean = lambda x: ((x / 255) ** 2.2).mean(0)
-        b[..., :3] = np.clip(b[..., :3] * (mean(a[a[..., 3] > 200][:, :3]) / mean(b[..., :3].reshape(-1, 3))) ** (1 / 2.2), 0, 255); return b
+        a, b = mrm.texture(roots.TEX).astype(float), mrm.texture('NW_NATURE_' + BARKS[name]).astype(float); light = (b[..., :3] / 255).mean(2) ** 2.2
+        b[..., :3] = np.clip(((a[a[..., 3] > 200][:, :3] / 255) ** 2.2).mean(0) * (light / light.mean())[..., None], 0, 1) ** (1 / 2.2) * 255; return b      # the bark's own colour turns orange by a fire
     if name in BARKS: return mrm.texture('NW_NATURE_' + BARKS[name]).astype(float)
     t = png(os.path.join(folder, RENDERED.get(name, name) + '.png')).astype(float)
     if name in TINT:
@@ -711,7 +711,7 @@ def rooted(name, m, versions):
         there, extra = near(painted, ours), near(ours, painted)
         if (there > .09).mean() > (.03, .05, .12)[k]: say('%d %% of the painted roots are missing' % (100 * (there > .09).mean()))
         if (extra > .09).mean() > .03: say('%d %% stand where none is painted' % (100 * (extra > .09).mean()))
-        if len(i) // 3 > (42000, 24000, 15000)[k]: say('%d triangles' % (len(i) // 3))
+        if len(i) // 3 > (60000, 26000, 15000)[k]: say('%d triangles' % (len(i) // 3))
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3 or not np.isfinite(v).all(): say('normals')
     _, v, i, s = versions[-1]
     if [n for *_, n in s] != [3 * len(a) for _, a in m.parts] or abs(np.sort(v[i, :3], 0) - np.sort(np.concatenate([a[..., :3].reshape(-1, 3) for _, a in m.parts]), 0)).max() > 1e-2: bad.append(name + ": the last version is not the game's")

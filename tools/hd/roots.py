@@ -8,7 +8,7 @@ from leafy import rounded, unit
 
 TEX = 'NW_NATURE_ROOTS_01'
 MODELS = {'NW_CAVEWEBS_V201': 'HD_OLD_ROOT_BARK', 'NW_NATURE_SMALL_ROOTS_30P': 'HD_OLD_ROOT_BARK', 'OW_NATURE_SMALLTREE_01': 'HD_MAPLE_BARK'}     # and their bark
-UNTIL = [(700, 10, 7, .12), (1600, 19, 5, .35), (3500, 38, 3, 1.1)]       # to (cm), length of a step, sides of a thick one, how thick the thinnest is that is drawn (radius)
+UNTIL = [(600, 6, 7, .12), (1600, 15, 5, .3), (3500, 38, 3, 1.1)]       # to (cm), length of a step, sides of a thick one, how thick the thinnest is that is drawn (radius)
 
 def thinned(on):
     """what is left when a shape is peeled from all sides as long as it stays in one (Zhang and Suen)"""
@@ -63,7 +63,7 @@ def grown(o, card, seed, step, sides, thin):
         for j in range(lo[1], hi[1]):
             for q, r, tip in lines(TEX):
                 if any(tip) and r.max() * size.mean() < thin: continue                       # one between two others stays, or they would come apart
-                q, r = even(q, r, min(step / size.mean(), .0025 * step) * (1 if r.mean() > .004 else 1.4)); q = q + [i, j]; b = np.einsum('tij,tnj->tni', inv, q[None] - uv[:, None, 0]); out = np.maximum(np.maximum(-b[..., 0], -b[..., 1]), b.sum(2) - 1)      # triangles x points
+                q, r = even(q, r, min(step / size.mean(), .0025 * step) * (1 if r.mean() > .004 else 1.5)); q = q + [i, j]; b = np.einsum('tij,tnj->tni', inv, q[None] - uv[:, None, 0]); out = np.maximum(np.maximum(-b[..., 0], -b[..., 1]), b.sum(2) - 1)      # triangles x points
                 t = out.argmin(0); on = out[t, np.arange(len(q))] < 1e-3; b = b[t, np.arange(len(q))]
                 c = p[t, 0] + (p[t, 1] - p[t, 0]) * b[:, :1] + (p[t, 2] - p[t, 0]) * b[:, 1:]; s = size[t]; c = c + n * (waves(q, seed) * s * .045)[:, None]
                 for run in np.split(np.arange(len(q)), np.flatnonzero(np.diff(on.astype(int))) + 1):
