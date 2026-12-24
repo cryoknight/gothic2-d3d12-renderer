@@ -605,7 +605,7 @@ def fittings(name, m, versions):
     rng = np.random.default_rng(1)
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        owns = fit.ground(m, k); base = np.concatenate(owns)[..., :3]
+        owns, _ = fit.ground(m, k); base = np.concatenate(owns)[..., :3]
         more = len(i) // 3 - len(base)
         if more > (0 if k == 3 else max(fit.MOST[k], fit.LIBRARY if np.ptp(all_[..., :3], axis=(0, 1)).max() > 600 else 0)): say('%d triangles added' % more)
         if k and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
