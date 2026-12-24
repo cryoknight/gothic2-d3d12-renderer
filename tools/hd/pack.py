@@ -517,7 +517,7 @@ def stamp(out):
     h = hashlib.sha1()
     for f in sorted(glob.glob(os.path.join(HERE, '*.py'))):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
-        with open(f, 'rb') as x: h.update(x.read())
+        with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS: h.update(mrm.read(n + '.MRM'))
     for n in sorted({p for n in MODELS for p in pictures_of(n)}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
