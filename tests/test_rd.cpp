@@ -1318,6 +1318,10 @@ static void test_preview_larger_than_cell_left_to_stream() {
     EndPreviewFrame();
     StopPreviews();
 }
+static void test_preview_view_told_from_the_world_by_its_share() {
+    CHECK(!PreviewIsWorldView(163, 1920) && !PreviewIsWorldView(435, 5120) && !PreviewIsWorldView(650, 7680));   // the selected item
+    CHECK(PreviewIsWorldView(640, 640) && PreviewIsWorldView(1920, 1920) && PreviewIsWorldView(7680, 7680));
+}
 static void test_preview_world_draw_not_a_preview() {
     VobScene sc;
     StartPreviews(sc, true);
@@ -1892,6 +1896,7 @@ int main() {
     RUN(test_preview_replaced_after_cell_rendered);
     RUN(test_preview_waits_for_its_textures);
     RUN(test_preview_larger_than_cell_left_to_stream);
+    RUN(test_preview_view_told_from_the_world_by_its_share);
     RUN(test_preview_world_draw_not_a_preview);
     RUN(test_preview_cells_freed_when_unused);
     RUN(test_previews_stream_switch);

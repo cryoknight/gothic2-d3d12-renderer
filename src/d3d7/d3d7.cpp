@@ -559,9 +559,11 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             vd.visual = CurrentStaticVisual();
             vd.worldPass = CurrentDrawPhase() == DrawPhase::Bsp && WorldFrameInWorldBsp();
             // Phase 1E: the late poly flush after the world's BSP (fading trees, ferns, bushes) - world vobs too
-            if (!vd.worldPass && CurrentDrawPhase() == DrawPhase::Flush && WorldFrameAfterWorldBsp() && vp.dwWidth > kG2PreviewCell)
+            UINT screenW = 0, screenH = 0;
+            rd::GetRTSize(screenW, screenH);
+            if (!vd.worldPass && CurrentDrawPhase() == DrawPhase::Flush && WorldFrameAfterWorldBsp() && PreviewIsWorldView(vp.dwWidth, screenW))
                 vd.worldPass = true;
-            if (!vd.worldPass && Probe1EEnabled() && vp.dwWidth > kG2PreviewCell) {   // diagnostics: world objects outside the world pass
+            if (!vd.worldPass && Probe1EEnabled() && PreviewIsWorldView(vp.dwWidth, screenW)) {   // diagnostics: world objects outside the world pass
                 static std::set<const void*> seen;
                 if (seen.size() < 200 && seen.insert(vd.visual).second)
                     Log("probe1e: outside-pass draw visual %p vob %p phase %d inWorldBsp %d lastComposited %d viewport %lux%lu",

@@ -1759,6 +1759,33 @@ static void test_hd_preview_has_smooth_edges() {
     printf("  %d solid, %d in between in %d shades\n", solid, between, kinds);
     CHECK(solid > 1000 && between > 100 && kinds >= 8);
 }
+// as in the game: several items, each only as large as on the screen, also in the atlas' lower rows
+static void test_hd_previews_of_their_own_size() {
+    HdScene s("SIZES", {HdQuad(1e9f, 5)});
+    s.Draw(0, 1);
+    const uint32_t cells[2] = {3, 14}, size[2][2] = {{300, 200}, {70, 40}};
+    PreviewInstance pi[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        pi[k].meshId = 0x8101; pi[k].cell = cells[k]; pi[k].ambient = 0xFFFFFFFF;
+        pi[k].size[0] = size[k][0]; pi[k].size[1] = size[k][1];
+        Perspective(pi[k].proj);
+        Identity(pi[k].objToView);
+        pi[k].objToView[0] = pi[k].objToView[10] = -1;
+        pi[k].objToView[14] = 30;                 // fills the whole view
+    }
+    FramePacket p = VobPacket(6100, 0);
+    p.previewCount = 2;
+    CHECK(g2r::RenderFrame(p, nullptr, nullptr, pi));
+    for (int k = 0; k < 2; ++k) {
+        uint32_t r[4], c = 0;
+        G2PreviewCellRect(cells[k], r);
+        const uint32_t w = size[k][0], h = size[k][1];
+        CHECK(g2r::ReadBackPreview(r[0], r[1], &c) && Ch(c, 3) == 255);
+        CHECK(g2r::ReadBackPreview(r[0] + w - 1, r[1] + h - 1, &c) && Ch(c, 3) == 255);
+        CHECK(g2r::ReadBackPreview(r[0] + w, r[1] + h - 1, &c) && Ch(c, 3) == 0);
+        CHECK(g2r::ReadBackPreview(r[0] + w - 1, r[1] + h, &c) && Ch(c, 3) == 0);
+    }
+}
 static void test_hd_item_in_the_inventory() {
     HdScene s("RUNE", {HdQuad(1e9f, 5), HdQuad(2e9f, 1)});
     CHECK(s.Settle(true, 1));
@@ -4010,6 +4037,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
     RUN(test_hd_preview_hides_back_faces);
     RUN(test_hd_preview_has_smooth_edges);
+    RUN(test_hd_previews_of_their_own_size);
     RUN(test_hd_item_in_the_inventory);
     RUN(test_hd_carried_item);
     RUN(test_hd_leaves_thin_out_before_the_camera);

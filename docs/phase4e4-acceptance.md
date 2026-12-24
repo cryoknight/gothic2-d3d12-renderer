@@ -36,4 +36,6 @@ Not fixed: no test of the hidden side for rounded solid items (from the code it 
 - Each item was drawn at its size on the screen with one sample per pixel, so edges were stepped. g2render now draws it 4 times as wide
   and high and averages that down (`post.hlsl`, `PSAverage`). Test: `test_hd_preview_has_smooth_edges` (0 shades before, 15 after).
 - Pictures up to 384 pixels (192 before) are drawn by g2render; larger ones by the game. The selected item is 163 pixels at 1080p.
-- Ruling: a 4096 atlas of 384-pixel cells and one 1536-pixel work picture for all items - cost if wrong: about 70 MB of video memory.
+- Ruling: a 4096 atlas of 384-pixel cells and one 1536-pixel work picture for all items - cost if wrong: about 50 MB more video memory.
+- In the game (three inventory pages, before and after): steps on the edges are gone, thin lines are cleaner; 9.17 instead of 9.04 ms.
+- Reviewed on its own: nothing important. Added: a test with two items of their own sizes in different rows.
