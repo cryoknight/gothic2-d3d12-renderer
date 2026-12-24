@@ -50,7 +50,7 @@ def frame(name, level):
     return np.concatenate(T)
 
 def glass(name):
-    w, h = HALF[name]; p = [(-w, -h, 4), (w, -h, 4), (w, h, 4), (-w, h, 4)]; return quad(p, (0, 0, -1), [(x / 42.5, -y / 100) for x, y, _ in p])
+    w, h = HALF[name]; p = [(-w, -h, 4), (w, -h, 4), (w, h, 4), (-w, h, 4)]; t = quad(p, (0, 0, -1), [(x / 42.5, -y / 100) for x, y, _ in p]); return np.concatenate([t, t[:, ::-1]])    # glass is drawn from one side only, and half of the walls are mirrored
 
 def room(name):
     """plaster, a floor of timber, open towards the window"""

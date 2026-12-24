@@ -804,7 +804,9 @@ def shades(name, m, versions):
         if len(v) != len(v0) or (i != i0).any() or s != s0: say('other triangles than when open'); continue
         n = np.linalg.norm(v[:, 3:6], axis=1); t = v[i].reshape(-1, 3, 8).astype(float); f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]); a = np.linalg.norm(f, axis=1); g = worn.whole(m) if not own else None; w = np.cross(g[:, 1, :3] - g[:, 0, :3], g[:, 2, :3] - g[:, 0, :3]) if not own else None; way = own or (w * g[..., 3:6].sum(1)).sum() > 0
         if not np.isfinite(v).all() or abs(n - 1).max() > .02: say('normals')
-        if a[((f * t[..., 3:6].sum(1)).sum(1) > 0) != way].sum() > .03 * a.sum(): say('sides turned round')
+        on = slice(0, s[0][2] // 3) if own else slice(None)       # not the glass, which has both
+        if a[on][((f * t[..., 3:6].sum(1)).sum(1) > 0)[on] != way].sum() > .03 * a[on].sum(): say('sides turned round')
+        if own and abs(((f * t[..., 3:6].sum(1)).sum(1))[s[0][2] // 3:].sum()) > 1: say('glass on one side only')
         if len(i) // 3 > (13000, 5000, 2000, 1200)[l]: say('%d triangles' % (len(i) // 3))
         x = np.linspace(lo[0] + 3, hi[0] - 3, 14); y = np.linspace(lo[1] + 3, hi[1] - 3, 14); q = np.array([(a_, b_) for a_ in x for b_ in y]); front = t[t[..., 2].max(1) < lo[2] - 4]      # what hangs before the panes
         A, B, C = front[:, 0, :2], front[:, 1, :2], front[:, 2, :2]; det = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (C[:, 0] - A[:, 0]) * (B[:, 1] - A[:, 1]); ok = abs(det) > 1e-6; A, B, C, det = A[ok], B[ok], C[ok], det[ok]
@@ -974,6 +976,11 @@ def plant_faults():
         if k is not None:
             _, v, i, s = odds.build(m)[0][0]; part = np.concatenate([np.full(c // 3, r) for r, (*_, c) in enumerate(s)]); sunk = covered(v[i].reshape(-1, 3, 8)[..., :3].astype(float), v[i].reshape(-1, 3, 8)[..., 3:6].mean(1), part == k)
             if sunk > .02: bad.append('the ribbon sinks into the lid: %d %%' % (100 * sunk))
+    for n in [x for x in WINDOWS + PAINTED if x + '#8' in POSED][::3]:      # left half open; and one that is not of the open one's triangles
+        q = mrm.Mesh(n + '#8'); half = one(n + '#4')[2]
+        if not shades(n + '#8', q, half): bad.append('a window that does not close is not noticed')
+        u, a, b, s_ = one(n + '#8')[2][0]
+        if not shades(n + '#8', q, [(u, a, b[::-1], s_)] + half[1:]): bad.append('other triangles are not noticed')
     return bad
 
 def selftest():
