@@ -187,7 +187,7 @@ static std::wstring HdFolder() {
     wchar_t t[MAX_PATH];
     GetTempPathW(MAX_PATH, t);
     static int n = 0;
-    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(++n);
+    std::wstring d = std::wstring(t) + L"g2hd_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(++n);   // process numbers come again, and old folders stay
     CreateDirectoryW(d.c_str(), nullptr); CreateDirectoryW((d + L"\\meshes").c_str(), nullptr); CreateDirectoryW((d + L"\\textures").c_str(), nullptr);
     return d;
 }
@@ -274,7 +274,7 @@ static void test_hd_what_is_seen_comes_first() {   // the trees, which the level
     std::vector<g2r::HdTexture> t;
     for (; TakeSoon(&m, &t, 300); ++n) { if (m.name == "YEW") { yew = n; CHECK(!g2r::HdTreesBusy()); } if (m.name == "ZED") zed = n; }
     printf("  %d models: the tree was number %d, the one asked for %d\n", n, yew, zed);
-    CHECK(n == 42 && yew >= 0 && yew <= 3 && zed >= 0 && zed <= 3);
+    CHECK(n == 42 && yew >= 0 && yew <= 1 && zed >= 0 && zed < 30);   // some may be read before it is asked for; by the alphabet it would be the last
     g2r::HdClose();
 }
 static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it

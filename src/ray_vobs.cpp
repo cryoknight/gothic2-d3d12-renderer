@@ -118,6 +118,32 @@ uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
     }
     return n;
 }
+uint32_t RayVobWindows(WorldWindow* out, uint32_t max) {
+    static const struct { const char* name; uint32_t kind; } kinds[] = {{"NW_CITY_WINDOW_STONE_OUT_01", WINDOW_STONE_OUT}, {"NW_CITY_WINDOW_WOOD_OUT_01", WINDOW_WOOD_OUT},
+                                                                        {"NW_CITY_WINDOW_WOOD_IN_01", WINDOW_IN_1}, {"NW_CITY_WINDOW_WOOD_IN_02", WINDOW_IN_2}};
+    World* w = Level();
+    uint32_t n = 0;
+    std::unordered_map<const void*, uint32_t> known;   // many objects share a visual
+    if (w) for (const Item& i : w->items) {
+        const void* visual = nullptr;
+        if (!Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || !visual) continue;
+        auto k = known.find(visual);
+        if (k == known.end()) {
+            char name[64] = {};
+            uint32_t kind = 0;
+            if (ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name)))   // zCObject::objectName
+                for (auto& x : kinds) { const size_t l = strlen(x.name); if (!_strnicmp(name, x.name, l) && (!name[l] || name[l] == '.')) kind = x.kind; }
+            k = known.emplace(visual, kind).first;
+        }
+        float m[16];
+        if (!k->second || !Place(i.vob, m)) continue;
+        if (n == max) { LOG_ONCE("windows: more than there is room for"); break; }
+        WorldWindow& o = out[n++];
+        o.kind = k->second; o.id = (uint32_t)(uintptr_t)i.vob;
+        for (int r = 0; r < 4; ++r) memcpy(o.world + 3 * r, m + 4 * r, 12);
+    }
+    return n;
+}
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]) {
     World* w = Level();
     static std::vector<std::pair<float, WorldLight>> found;

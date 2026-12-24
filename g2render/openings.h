@@ -19,5 +19,6 @@ struct CutLevel {
 };
 constexpr float kThickestWall = 150;
 void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Opening* o, uint32_t n);
+void PairOpenings(Opening* o, uint32_t n);   // two windows back to back share the wall: each opens its half
 void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out);
 }  // namespace g2r

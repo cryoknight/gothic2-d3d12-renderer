@@ -3425,6 +3425,24 @@ static void PutVisual(FakeVobBuf& vob, const void* visual) {
     const uint32_t v = (uint32_t)(uintptr_t)visual, shown = 1;
     memcpy(vob.b + kVobVisualOffset, &v, 4); memcpy(vob.b + g2::Vob_Flags, &shown, 4);
 }
+static void test_windows_are_listed() {
+    SentMesh sm;
+    static const char kName[] = "NW_CITY_WINDOW_WOOD_IN_02.3DS";
+    const uint32_t s = (uint32_t)(uintptr_t)kName, len = sizeof(kName) - 1;
+    FakeVobBuf window, hidden, chair;
+    FakeProgMesh other;
+    memcpy(sm.m.proto + 0x10 + 8, &s, 4); memcpy(sm.m.proto + 0x10 + 12, &len, 4);
+    PutVobTrafo(window, 100, 20, 50); PutVobTrafo(hidden, 1, 2, 3); PutVobTrafo(chair, 0, 0, 0);
+    PutVisual(window, sm.m.proto); PutVisual(hidden, sm.m.proto); PutVisual(chair, other.proto);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    for (FakeVobBuf* v : {&window, &hidden, &chair}) RayVobAdded(kW1, v->b);
+    WorldWindow w[4] = {};
+    CHECK(RayVobWindows(w, 4) == 1);
+    CHECK(w[0].kind == WINDOW_IN_2 && w[0].id == (uint32_t)(uintptr_t)window.b && w[0].world[9] == 100 && w[0].world[10] == 20 && w[0].world[11] == 50 && w[0].world[0] == 1 && w[0].world[4] == 1 && w[0].world[8] == 1);
+    CHECK(RayVobWindows(w, 0) == 0);
+    RayVobWorldGone(kW1);
+    CHECK(RayVobWindows(w, 4) == 0);
+}
 static void test_out_of_view_objects_cast_shadows() {
     SentMesh sm;
     float view[16], obj[16];
@@ -4178,6 +4196,7 @@ int main() {
     RUN(test_models_kept_known_off_screen);
     RUN(test_model_pose_read_at_commit);
     RUN(test_models_behind_the_camera_keep_their_shadow);
+    RUN(test_windows_are_listed);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
     RUN(test_flame_fades_with_distance);

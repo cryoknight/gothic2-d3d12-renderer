@@ -1,6 +1,7 @@
 #include "openings.h"
 #include <math.h>
 #include <algorithm>
+#include <unordered_map>
 
 namespace g2r {
 namespace {
@@ -74,14 +75,40 @@ bool Outside(const Opening& o, const Poly& p, std::vector<Poly>* left, Poly* hol
     *hole = std::move(in);
     return true;
 }
+// Which openings could touch a triangle: by squares of the ground, as a level has hundreds of thousands of triangles
+struct Places {
+    static constexpr float kCell = 1000;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> at;
+    static uint64_t Key(int x, int z) { return (uint64_t)(uint32_t)x << 32 | (uint32_t)z; }
+    static int Cell(float v) { return (int)floorf(v / kCell); }
+    Places(const Opening* o, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const float r = o[i].halfW + o[i].halfH + kThickestWall;
+            for (int x = Cell(o[i].at[0] - r); x <= Cell(o[i].at[0] + r); ++x) for (int z = Cell(o[i].at[2] - r); z <= Cell(o[i].at[2] + r); ++z) at[Key(x, z)].push_back(i);
+        }
+    }
+    void Of(const WorldVertex& a, const WorldVertex& b, const WorldVertex& c, std::vector<uint32_t>* out) const {
+        out->clear();
+        const int x0 = Cell((std::min)({a.pos[0], b.pos[0], c.pos[0]})), x1 = Cell((std::max)({a.pos[0], b.pos[0], c.pos[0]}));
+        const int z0 = Cell((std::min)({a.pos[2], b.pos[2], c.pos[2]})), z1 = Cell((std::max)({a.pos[2], b.pos[2], c.pos[2]}));
+        for (int x = x0; x <= x1; ++x) for (int z = z0; z <= z1; ++z) {
+            auto k = at.find(Key(x, z));
+            if (k != at.end()) out->insert(out->end(), k->second.begin(), k->second.end());
+        }
+        if (x0 != x1 || z0 != z1) { std::sort(out->begin(), out->end()); out->erase(std::unique(out->begin(), out->end()), out->end()); }
+    }
+};
 }  // namespace
 
 void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Opening* o, uint32_t n) {
-    for (uint32_t k = 0; k < n; ++k) {
-        Opening& w = o[k];
-        std::vector<float> hit;
-        for (uint32_t i = 0; i + 2 < ni; i += 3) {
-            const WorldVertex &a = v[idx[i]], &b = v[idx[i + 1]], &c = v[idx[i + 2]];
+    const Places places(o, n);
+    std::vector<std::vector<float>> hits(n);
+    std::vector<uint32_t> here;
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        const WorldVertex &a = v[idx[i]], &b = v[idx[i + 1]], &c = v[idx[i + 2]];
+        places.Of(a, b, c, &here);
+        for (uint32_t k : here) {
+            const Opening& w = o[k];
             if (!Near(w, a, b, c) || !Facing(w, a, b, c)) continue;
             float p[3], q[3], r[3];
             Local(w, a.pos, p); Local(w, b.pos, q); Local(w, c.pos, r);
@@ -92,9 +119,13 @@ void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Ope
                 const float s = (X * (r[1] - p[1]) - (r[0] - p[0]) * Y) / det, t = ((q[0] - p[0]) * Y - X * (q[1] - p[1])) / det;
                 if (s < 0 || t < 0 || s + t > 1) continue;
                 const float z = p[2] + s * (q[2] - p[2]) + t * (r[2] - p[2]);
-                if (z > -20 && z < kThickestWall) hit.push_back(z);
+                if (z > -20 && z < kThickestWall) hits[k].push_back(z);
             }
         }
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+        Opening& w = o[k];
+        std::vector<float>& hit = hits[k];
         w.front = 0; w.depth = -1;
         if (hit.empty()) continue;
         std::sort(hit.begin(), hit.end());
@@ -102,10 +133,25 @@ void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Ope
     }
 }
 
+void PairOpenings(Opening* o, uint32_t n) {
+    std::vector<uint8_t> done(n, 0);
+    for (uint32_t a = 0; a < n; ++a) for (uint32_t b = a + 1; b < n && !done[a]; ++b) {
+        if (done[b] || o[a].depth < o[a].front || o[b].depth < o[b].front || Dot(o[a].z, o[b].z) > -0.9f) continue;
+        float q[3];
+        Local(o[a], o[b].at, q);
+        if (q[2] < 0 || q[2] > kThickestWall + 20 || fabsf(q[0]) > 60 || fabsf(q[1]) > 60) continue;
+        o[a].depth = (std::max)(o[a].front, q[2] / 2);
+        o[b].depth = (std::max)(o[b].front, q[2] / 2);
+        done[a] = done[b] = 1;
+    }
+}
+
 void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out) {
     *out = CutLevel();
     out->idx.reserve(ni + 4096);
     std::vector<uint8_t> lined(n, 0);
+    const Places places(o, n);
+    std::vector<uint32_t> here;
     auto put = [&](const Poly& p) {
         const uint32_t at = nv + (uint32_t)out->vtx.size();
         out->vtx.insert(out->vtx.end(), p.begin(), p.end());
@@ -118,7 +164,8 @@ void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_
             const WorldVertex &a = v[idx[i]], &b = v[idx[i + 1]], &c = v[idx[i + 2]];
             std::vector<Poly> parts;
             bool whole = true;
-            for (uint32_t j = 0; j < n; ++j) {
+            places.Of(a, b, c, &here);
+            for (uint32_t j : here) {
                 if (o[j].depth < o[j].front || a.tree || !Near(o[j], a, b, c) || !Facing(o[j], a, b, c)) continue;
                 if (whole) { parts.push_back({a, b, c}); }
                 std::vector<Poly> left;

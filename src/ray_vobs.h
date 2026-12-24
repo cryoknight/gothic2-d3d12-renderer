@@ -11,6 +11,8 @@ void RayVobRemoved(void* world, void* vob);
 void RayVobWorldGone(void* world);
 // Once a frame, after VobFrameCommit: instances for the rays only, of the near objects g2render does not draw anyway.
 uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]);
+// The level's window models, all of them at once: when the level is sent
+uint32_t RayVobWindows(WorldWindow* out, uint32_t max);
 // The flames found so far within the reach, as lights
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]);
 // The class name of a visual's vtable (RTTI); tests put their own

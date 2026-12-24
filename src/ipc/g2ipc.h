@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 25u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 26u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -136,6 +136,17 @@ struct WaterBody {                // one connected surface of one material
     float boundsMin[3], boundsMax[3];
 };
 
+// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
+struct WorldTree { float minY, maxY, wind, phase; };
+// The level's window models, stuck onto closed walls (docs/2026-12-24-windows-design.md): WorldWindowTable, then `count` WorldWindows,
+// behind the WorldTree table at G2WindowsOffset. Always written: what an earlier level left there must not be read.
+#define G2WINDOWS_MAGIC 0x4E495747u   // bytes "GWIN"
+constexpr uint32_t kG2MaxWindows = 1024;
+enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4 };   // the last two have curtains
+struct WorldWindowTable { uint32_t magic, count, pad[2]; };
+struct WorldWindow { uint32_t kind, id; float world[12]; };   // id: zCVob*; world: its x, y, z directions and place, three numbers each. z points into the wall
+constexpr uint64_t G2WindowsOffset(const WorldHeader& h) { return (h.treeOffset + (uint64_t)h.treeCount * sizeof(WorldTree) + 15) / 16 * 16; }
+
 struct WorldVertex {
     float pos[3];                 // world space (engine units, cm)
     float nrm[3];
@@ -145,8 +156,6 @@ struct WorldVertex {
     uint32_t tree;                // index in the WorldTree table, 0 = does not move
 };
 
-// A tree of the level mesh: it bends from minY (still) to maxY (most), see g2render/wind.h.
-struct WorldTree { float minY, maxY, wind, phase; };
 
 enum WorldTreePart : uint32_t { WORLD_NO_TREE = 0, WORLD_NEEDLES = 1, WORLD_BARK = 2, WORLD_LEAVES = 3,
                                 WORLD_CROWN = 4, WORLD_CROWN_SUNNY = 5 };   // 4E: of the big broad-leaved trees, dark and light

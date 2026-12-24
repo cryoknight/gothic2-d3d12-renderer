@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "world_extract.h"
+#include "ray_vobs.h"
 #include "world_light.h"
 #include "world_dump.h"
 #include "world_trees.h"
@@ -314,6 +315,10 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     h.waterBodyOffset = at; at = Align16(at + water.bodies.size() * sizeof(WaterBody));
     h.treeCount = (uint32_t)trees.size();
     h.treeOffset = at; at += trees.size() * sizeof(WorldTree);
+    static std::vector<WorldWindow> windows;
+    windows.resize(kG2MaxWindows);
+    windows.resize(RayVobWindows(windows.data(), kG2MaxWindows));
+    at = (size_t)G2WindowsOffset(h) + sizeof(WorldWindowTable) + windows.size() * sizeof(WorldWindow);
     if (vtxCount > 0xFFFFFFF0ull || at > cap) {
         Log("world: blob too small (%llu MB needed, %llu MB available) - the world stays on the stream",
             (unsigned long long)(at >> 20) + 1, (unsigned long long)(cap >> 20));
@@ -332,6 +337,10 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     }
     memcpy(blob + h.matOffset, mats.data(), mats.size() * sizeof(WorldMaterial));
     memcpy(blob + h.treeOffset, trees.data(), trees.size() * sizeof(WorldTree));
+    const WorldWindowTable wt = {G2WINDOWS_MAGIC, (uint32_t)windows.size(), {}};
+    memcpy(blob + G2WindowsOffset(h), &wt, sizeof(wt));
+    memcpy(blob + G2WindowsOffset(h) + sizeof(wt), windows.data(), windows.size() * sizeof(WorldWindow));
+    Log("world: %u windows", wt.count);
     WorldVertex* vout = (WorldVertex*)(blob + h.vtxOffset);
     uint32_t* iout = (uint32_t*)(blob + h.idxOffset);
     float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f};
