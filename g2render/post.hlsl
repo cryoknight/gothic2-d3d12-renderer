@@ -31,3 +31,12 @@ Out PSMain(float4 pos : SV_Position) {
     r.colour = float4(o, drawnScene.Load(int3(uv * drawn, 0)).a);
     return r;
 }
+// An item of the inventory, drawn kFine times as large (premultiplied, nothing around it), averaged. outSize: its cell's corner.
+static const int kFine = 4;
+float4 PSAverage(float4 pos : SV_Position) : SV_Target {
+    const int2 at = int2(pos.xy - outSize) * kFine;
+    float4 sum = 0;
+    for (int y = 0; y < kFine; ++y)
+        for (int x = 0; x < kFine; ++x) sum += scene.Load(int3(at + int2(x, y), 0));
+    return sum / (kFine * kFine);
+}

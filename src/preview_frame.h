@@ -13,6 +13,8 @@ struct PreviewQuad {
     int src[4];                   // left, top, right, bottom in atlas pixels (the cell's top-left part)
 };
 
+// the late flush draws items of the inventory and things in the world: the world's view is wider than half the screen
+inline bool PreviewIsWorldView(uint32_t viewWidth, uint32_t screenWidth) { return viewWidth * 2 > screenWidth; }
 void PreviewFrameReset();
 void PreviewFrameEnable(bool on);   // [Previews] Source=engine
 bool PreviewFrameEnabled();

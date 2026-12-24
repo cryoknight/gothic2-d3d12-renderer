@@ -12,6 +12,7 @@ fxc /nologo /T vs_5_0 /E VSClutter /O3 /Fh clutter_vs.h /Vn g_clutterVS "%ROOT%g
 fxc /nologo /T vs_5_0 /E VSFir /O3 /Fh fir_vs.h /Vn g_firVS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh post_vs.h /Vn g_postVS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh post_ps.h /Vn g_postPS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSAverage /O3 /Fh average_ps.h /Vn g_averagePS "%ROOT%g2render\post.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh motion_vs.h /Vn g_motionVS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh motion_ps.h /Vn g_motionPS "%ROOT%g2render\motion.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh sky_vs.h /Vn g_skyVS "%ROOT%g2render\sky.hlsl" >nul || ( popd & exit /b 1 )

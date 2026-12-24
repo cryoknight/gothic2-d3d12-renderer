@@ -229,3 +229,7 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 ## Phase 4E, group 3 (rocks, stumps, logs)
 - The game's shape, roughened outwards only (1 cm where one can stand, up to 22 cm on steep sides), in the game's own texture. Rock that is part of the level stays.
 - Details and what was not checked: `phase4e3-acceptance.md`.
+
+## Phase 4E, group 4 (runes, scrolls, books)
+- Only runes, scrolls and books get new shapes; weapons and all other items keep the rounded shapes of 4D. Cost if wrong: weapons stay plainer than they could be.
+- Inventory pictures hide the far side of solid items, as the game does. Cost if wrong: a single-sided item could vanish when seen from behind.
