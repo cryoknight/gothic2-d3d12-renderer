@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, fern, fir, fit, item, leafy, logs, mrm, rock, stall, weapon, wood
+import board, cloth, fern, fir, fit, item, leafy, logs, mrm, rock, stall, weapon, wood
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -40,8 +40,9 @@ WEAPONS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.sta
 FENCES = [n for n in board.FENCES if able(board.kind, n)]
 BOARDS = FENCES + [n for n in board.BOARDS + board.MIXED if able(board.kind, n)]
 FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
-PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED)                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED
+CLOTHS = [n for n in cloth.MODELS if able(cloth.kind, n)]
+PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS)                                  # in the game's own pictures, nothing on them that moves
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -52,7 +53,7 @@ RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS or name in FITTED else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -185,7 +186,7 @@ def one_or_none(name):
     """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
     try:
         r = one(name)
-        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS else fittings(*r[:3]) if name in FITTED else []       # made from any shape, so looked at every time
+        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS else fittings(*r[:3]) if name in FITTED else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -202,6 +203,7 @@ def one(name):
     elif name in WEAPONS: versions, trees = weapon.build(m)
     elif name in BOARDS: versions, trees = board.build(m)
     elif name in FITTED: versions, trees = fit.build(m)
+    elif name in CLOTHS: versions, trees = cloth.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
@@ -646,7 +648,7 @@ def fences(name, m, versions):
     if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        if len(i) // 3 > max(board.most(k, all_[..., :3].reshape(-1, 3)) * board.LARGE.get(name, 1), len(all_)): say('%d triangles' % (len(i) // 3))
+        if len(i) // 3 > max((cloth.MOST + (0,))[k] if name in CLOTHS else board.most(k, all_[..., :3].reshape(-1, 3)) * board.LARGE.get(name, 1), len(all_)): say('%d triangles' % (len(i) // 3))
         if 0 < k < 3 and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
         now, had = loose(v[i, :3].reshape(-1, 3, 3).astype(float)), loose(all_[..., :3])
@@ -681,7 +683,7 @@ def outline(name, m, versions):
     if name in STALLS: return stalls(name, m, versions)
     if name in LOGS: return stacks(name, m, versions)
     if name in WEAPONS: return arms(name, m, versions)
-    if name in BOARDS: return fences(name, m, versions)
+    if name in BOARDS + CLOTHS: return fences(name, m, versions)
     if name in FITTED: return fittings(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
