@@ -1,20 +1,38 @@
-# Phase 4E group 6: the market stall's food
+# Phase 4E group 6: the four market stalls, the firewood stack, see-through textures
 
-`tools/hd/stall.py`: fish, potatoes, onions, bread, fruit, four baskets and a bowl of grain, which the game only paints on a flat board
-(NW_CITY_MARKETSTALL_FOOD_01). The game's stall stays as it is; the food lies on it as bodies, in the same places, in the same picture.
-Places were measured in the picture by hand (texels of 512 x 512).
+`tools/hd/stall.py`: what the game only paints on the flat boards of its four stalls lies on them as bodies, in the same places and with
+the same picture: food, junk (rugs, furs, saddle, shield, arrows, rope), alchemy (bottles, herbs, books, scrolls) and weapons.
+`tools/hd/logs.py`: 69 log ends on each side of OC_FIREWOOD_V3 stand out 1 to 6 cm. The game's own models stay as they are underneath.
 
-- 16188 / 6182 / 2430 / 108 triangles, to 7, 18 and 45 m; the last is the game's own.
-- Light rays meet the game's flat board: the food throws no shadows of its own on other things, and takes the light of its place.
-- Ruling: the stall with furs, shield and rope (NW_CITY_MARKETSTALL_JUNKSHOP_01) stays flat: it is in none of the places looked at so far -
-  cost if wrong: one stall looks plainer than its neighbour.
-- Ruling: no worn edges for cupboards, tables, carts and fences: tried, the difference can hardly be seen next to the relief of the
-  textures - cost if wrong: their edges stay sharp.
+| Model | Triangles to 7, 18, 90 m and beyond (times the size) |
+|---|---|
+| NW_CITY_MARKETSTALL_FOOD_01 | 16188 / 6182 / 2430 / 108 |
+| NW_CITY_MARKETSTALL_JUNKSHOP_01 | 25609 / 9114 / 3088 / 108 |
+| NW_CITY_MARKETSTALL_ALCHEMY_01 | 25292 / 8766 / 2912 / 108 |
+| NW_CITY_MARKETSTALL_WEAPONS_01 | 5289 / 2398 / 1157 / 108 |
+| OC_FIREWOOD_V3 | 14238 / 5406 / 3336 / 438 |
+
+- Light rays meet the game's flat board: the goods throw no shadows of their own on other things, and take the light of their place.
+- Withdrawn: "the junk stall stays flat" and "no worn edges for cupboards, tables, carts and fences". The user wants no model left as it is
+  (2026-12-23).
+
+## See-through textures (`enlarge.py`)
+With high detail on, a white panel stood beside a tent: NW_MISC_FULLALPHA_01, white and wholly see-through, came out solid. The step that
+keeps the solid share the same went wrong where hardly anything is solid. 24 textures were made again: hidden surfaces, cobwebs, dust,
+fog, and blood marks and small effects that had a faint veil. All 277 textures with holes were compared with the game's: solid share and
+mean alpha now agree, except for three that are up to 5 % more solid (MODIFLAG01, NW_HARBOUR_FISHINGNET_03, WASHSELF2).
 
 ## Self-test
-The game's stall unchanged; the food not under the board, at most 18 cm high, at most 6 cm beside its picture, normals, triangles.
-Noticed in all three versions: food sunk by 3 cm, moved by 8 cm, wrong picture, turned triangles, 30 % higher.
+Game's model unchanged, number of triangles, how high and how deep, beside its picture, inside the picture, normals, looking down.
+Noticed in all three versions of all five models: goods 2 cm too high (logs 12 % further out), moved by 8 cm, turned triangles.
+The textures' checks failed on the old rules: something solid from nothing, a veil around a blot.
+
+## Review of the first part (the food), 0 critical, 0 important, 5 minor
+- Fixed: basket walls took their light from under the board; a changed picture was not noticed by `--check`; the simplest version ended
+  at 45 m, now 90 m; the self-check let missing and floating food pass; two flat stalls were not mentioned.
+- Left: a mod that paints the picture differently under the same name still gets the bodies in the old places.
 
 ## In the game
-Off and on at two stalls (upper town gate, harbour), from 2 to 5 m: no gaps or flicker in the pictures. Not looked at: the other stalls,
-the simpler versions, evening light.
+- Seen off and on: the three new stalls on the marketplace, 2 to 5 m; firewood at three places. No gaps or flicker in the pictures.
+- Seen after the last change (edges of the swords, scrolls): the alchemy and weapon stalls.
+- NOT seen yet: the tent after the fix (the graphics card was busy with something else), the simpler versions, evening light.

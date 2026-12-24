@@ -239,6 +239,7 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - A model that a mod has changed keeps the game's shape. Cost if wrong: none but the missing detail.
 - Details and what was not checked: `phase4e5-acceptance.md`.
 
-## Phase 4E, group 6 (the market stall's food)
-- The food on the board gets bodies; the stall with furs and rope stays flat, cupboards, tables, carts and fences keep the game's shape. Cost if wrong: they look plainer.
+## Phase 4E, group 6 (market stalls, firewood, see-through textures)
+- What lies on the four stalls gets bodies, the firewood stack gets log ends. The earlier choice to leave some models as they are is withdrawn: the user wants a detailed version of every model.
+- Textures in which hardly anything is solid keep the game's transparency as it is. Cost if wrong: a cobweb looks a little thinner.
 - Details and what was not checked: `phase4e6-acceptance.md`.
