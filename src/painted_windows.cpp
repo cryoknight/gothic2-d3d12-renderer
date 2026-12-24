@@ -98,6 +98,9 @@ uint32_t PaintedFind(const WorldVertex* v, const uint32_t* idx, const PaintedGro
     if (!whole.empty())
         for (uint32_t k = 0; k < ng; ++k) for (uint32_t i = g[k].firstIndex; i + 2 < g[k].firstIndex + g[k].indexCount; i += 3) {
             const Tri t = {{&v[idx[i]], &v[idx[i + 1]], &v[idx[i + 2]]}};
+            bool sane = true;
+            for (const WorldVertex* p : t.c) sane = sane && fabsf(p->pos[0]) < 1e6f && fabsf(p->pos[2]) < 1e6f;
+            if (!sane) continue;
             const int x0 = cell((std::min)({t.c[0]->pos[0], t.c[1]->pos[0], t.c[2]->pos[0]})), x1 = cell((std::max)({t.c[0]->pos[0], t.c[1]->pos[0], t.c[2]->pos[0]}));
             const int z0 = cell((std::min)({t.c[0]->pos[2], t.c[1]->pos[2], t.c[2]->pos[2]})), z1 = cell((std::max)({t.c[0]->pos[2], t.c[1]->pos[2], t.c[2]->pos[2]}));
             for (int x = x0; x <= x1; ++x) for (int z = z0; z <= z1; ++z) {

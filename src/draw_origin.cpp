@@ -119,13 +119,22 @@ static DiagKeys MoveKeysNow() {
             KeyBindingHeld(s_kRight, keys, mb)};
 }
 static DiagState s_diag;
+// In a conversation: the game's information manager is not done
+static bool Talking() {
+    __try {
+        const uint8_t* m = ((const uint8_t*(__cdecl*)())g2::oCInformationManager_Get)();       // oCInformationManager::GetInformationManager
+        return m && !*(const int*)(m + g2::Info_IsDone);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static bool ReadPlayer(WindowHand* h, bool pressed) {
     __try {
         const uint8_t* player = *(const uint8_t* const*)g2::Var_Player;
         if (!player) return false;
         const float* m = (const float*)(player + g2::Vob_TrafoObjToWorld);   // columns: x, y, z, place
         for (int k = 0; k < 3; ++k) { h->at[k] = m[4 * k + 3]; h->ahead[k] = m[4 * k + 2]; }
-        h->pressed = pressed && !*(void* const*)(player + 0x9AC);            // oCNpc::focus_vob
+        // nothing in focus, no weapon or spell drawn, alive, not talking: then the key means the window
+        h->pressed = pressed && !*(void* const*)(player + g2::Npc_FocusVob) && *(const int*)(player + g2::Npc_FightMode) == 0 &&
+                     *(const int*)(player + g2::Npc_HitPoints) > 0 && !Talking();
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }

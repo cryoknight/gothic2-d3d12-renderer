@@ -95,6 +95,7 @@ struct Places {
     }
     void Of(const WorldVertex& a, const WorldVertex& b, const WorldVertex& c, std::vector<uint32_t>* out) const {
         out->clear();
+        for (const WorldVertex* p : {&a, &b, &c}) if (!(fabsf(p->pos[0]) < 1e6f && fabsf(p->pos[2]) < 1e6f)) return;
         const int x0 = Cell((std::min)({a.pos[0], b.pos[0], c.pos[0]})), x1 = Cell((std::max)({a.pos[0], b.pos[0], c.pos[0]}));
         const int z0 = Cell((std::min)({a.pos[2], b.pos[2], c.pos[2]})), z1 = Cell((std::max)({a.pos[2], b.pos[2], c.pos[2]}));
         for (int x = x0; x <= x1; ++x) for (int z = z0; z <= z1; ++z) {

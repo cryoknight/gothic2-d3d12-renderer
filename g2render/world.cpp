@@ -282,6 +282,20 @@ std::vector<WorldGroup> g_groups;
 // Windows: the same groups with openings cut into the walls (openings.h), in the same buffers behind the level's own indices. Empty: no windows.
 std::vector<WorldGroup> g_cutGroups, g_rayGroups;        // for the picture, each window opens its own side of the wall; for the rays both
 std::vector<Opening> g_openings;
+bool IsPainted(uint32_t meshId) { return (meshId & ~63u) == (kG2PaintedMesh & ~63u); }
+const char* WindowModel(uint32_t kind) {
+    switch (kind) {
+    case WINDOW_STONE_OUT: return "NW_CITY_WINDOW_STONE_OUT_01";
+    case WINDOW_WOOD_OUT: return "NW_CITY_WINDOW_WOOD_OUT_01";
+    case WINDOW_IN_1: return "NW_CITY_WINDOW_WOOD_IN_01";
+    case WINDOW_IN_2: return "NW_CITY_WINDOW_WOOD_IN_02";
+    case WINDOW_PAINTED_RICH: return "NW_CITY_WINDOW_PAINTED_RICH";
+    case WINDOW_PAINTED_RICH | WINDOW_ROOM: return "NW_CITY_WINDOW_PAINTED_RICH_ROOM";
+    case WINDOW_PAINTED_SHUT: return "NW_CITY_WINDOW_PAINTED_SHUT";
+    case WINDOW_PAINTED_SHUT | WINDOW_ROOM: return "NW_CITY_WINDOW_PAINTED_SHUT_ROOM";
+    }
+    return "";
+}
 bool g_cutNow = false;                                  // what the rays and the picture have at present
 uint32_t g_ownIndices = 0;                              // the level's as it was sent
 constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
@@ -303,7 +317,7 @@ std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHe
         memcpy(&w, region + at + sizeof(t) + i * sizeof(w), sizeof(w));
         bool ok = true;
         for (float f : w.world) ok = ok && fabsf(f) < 1e7f;
-        if (!ok) continue;
+        if (!ok || !HdHas(WindowModel(w.kind))) continue;   // without its model in the pack the wall stays closed
         Opening o = {};
         memcpy(o.x, w.world, 12); memcpy(o.y, w.world + 3, 12); memcpy(o.z, w.world + 6, 12);
         const bool painted = (w.kind & 15) >= WINDOW_PAINTED_RICH;
@@ -1179,7 +1193,7 @@ void PaintedMeshes(const uint8_t* region, size_t cap, const WorldHeader& h) {
         const uint32_t n = (uint32_t)v.size();
         Mesh m = {};
         m.worldSeq = h.worldSeq; m.kind = MESH_STATIC;
-        m.name = std::string(rich ? "NW_CITY_WINDOW_PAINTED_RICH" : "NW_CITY_WINDOW_PAINTED_SHUT") + (room ? "_ROOM" : "");
+        m.name = WindowModel(kind | room);
         m.vtxCount = m.idxCount = n;
         m.minY = -y; m.maxY = y;
         const uint64_t vb = n * sizeof(MeshVertex);
@@ -1567,7 +1581,13 @@ const Mesh* PosedLod(Mesh& m, size_t lod, float closed) {
     const int k = (std::min)((int)at, kPoses);
     const float t = at - k;
     const Mesh& open = m.hd->lods[lod];
+    if (!m.poseAsked) for (int i = kPoses; i > 0; --i) PoseOf(m, i);   // all of them at the first movement
     HdGpu *a = PoseOf(m, k), *b = t > 0.01f ? PoseOf(m, k + 1) : a;
+    for (int d = 1; !a && d <= kPoses; ++d) {                         // not there: the nearest that is
+        if (k + d <= kPoses) a = PoseOf(m, k + d);
+        if (!a && k - d >= 0) a = PoseOf(m, k - d);
+        b = a;
+    }
     if (!a) return &open;
     if (!b) b = a;
     const uint64_t bytes = open.vbv.SizeInBytes;
@@ -1634,7 +1654,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
         const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
-        if ((in.meshId & ~63u) == (kG2PaintedMesh & ~63u) && (!parts.n || parts.mesh[0] == &it->second) && (!it->second.hd || it->second.hd->share <= 0)) continue;   // only painted: the wall shows it
+        if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -1923,6 +1943,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
+        if (IsPainted(in.meshId) && !g_cutNow) continue;
         const bool shut = G2VobClosed(in.flags) > 0.6f;
         if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }

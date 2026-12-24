@@ -342,6 +342,7 @@ void RtReset() {
 }
 void RtForgetMesh(uint32_t id, ID3D12Resource* buf) {
     g_objects.erase(id);                            // its structure's space comes back with the next level
+    g_objects.erase(id + 1);                        // a window that is shut (world.cpp)
     auto it = g_slotOf.find(buf);
     if (it != g_slotOf.end()) { g_freeSlots.push_back(it->second); g_slotOf.erase(it); }
 }

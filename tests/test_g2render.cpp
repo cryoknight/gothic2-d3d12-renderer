@@ -1772,6 +1772,40 @@ static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind
     CHECK(c[0] != c[1] && d[1] > d[0]);                         // nothing behind the opening
     CHECK(g2r::OpeningsNow() == 1);
 }
+static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in
+    for (int torn = 0; torn < 2; ++torn) {
+        const std::wstring d = HdFolder();
+        g2r::HdLod l = HdQuad(1e9f, 45);
+        l.subs[0].texId = 0x10000;
+        Put(d + (torn ? L"\\meshes\\NW_CITY_WINDOW_PAINTED_SHUT_ROOM.g2hd" : L"\\meshes\\STONE.g2hd"), HdFile("STONE", 60, 60, {l}, nullptr), torn ? 90 : 0);
+        g2r::HdOpen(d.c_str());
+        CHECK(g2r::HdHas("NW_CITY_WINDOW_PAINTED_SHUT_ROOM") == (torn == 1));
+        auto w = MakeWorld(6200 + torn, 90, 0xFF0000FF, 0);
+        WorldHeader h;
+        memcpy(&h, w.data(), sizeof(h));
+        h.treeOffset = (w.size() + 15) & ~(size_t)15; h.treeCount = 0;
+        memcpy(w.data(), &h, sizeof(h));
+        const size_t at = (size_t)G2WindowsOffset(h);
+        w.resize(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
+        const WorldWindowTable t = {G2WINDOWS_MAGIC, 1, {0, 77}};
+        const WorldWindow win = {WINDOW_PAINTED_SHUT | WINDOW_ROOM, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 90}};
+        memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        VobInstance in = InstanceAt(kG2PaintedMesh + 2 * win.kind, 90, 0xFFFFFFFF);
+        FramePacket p = VobPacket(6200 + torn, 1);
+        float z[2] = {};
+        for (int on = 0; on < 2; ++on) {
+            p.highDetail = on;
+            for (int i = 0; i < 40; ++i) { CHECK(g2r::RenderFrame(p, &in)); if (on) Sleep(5); }
+            uint32_t c = 0;
+            g2r::ReadBack(32, 32, &c, &z[on]);
+        }
+        printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
+        CHECK(g2r::OpeningsNow() == (uint32_t)torn);
+        CHECK(z[0] < 1 && fabsf(z[1] - z[0]) < 2e-4f);           // no hole
+        g2r::HdClose();
+    }
+}
 static void test_hd_object_drawn_and_back() {
     g_hdTargets = MakeTargets(610, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
@@ -4198,6 +4232,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
+    RUN(test_painted_window_without_its_model);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);

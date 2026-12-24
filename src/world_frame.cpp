@@ -50,7 +50,8 @@ int g_betweenMisses = 0, g_betweenPause = 0;   // answers in a row that did not 
 float g_renderScale = 0;           // 0: the full size
 bool g_highDetail = false;         // [HighDetail] Models
 float g_glow = 1.0f;                // [Effects] Glow
-static uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
+static uint32_t g_previews = 0;                 // items the last frame showed in an inventory, a chest or a trade
+uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
 uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
@@ -299,6 +300,17 @@ bool StartFrame(const WorldDrawInfo& d) {
     ModelFrameKeepNear(p->rays != 0);
     float cam[3];
     for (int i = 0; i < 3; ++i) cam[i] = -(p->view[12] * p->view[i * 4] + p->view[13] * p->view[i * 4 + 1] + p->view[14] * p->view[i * 4 + 2]);
+    float hour = 0;                          // of day, as SkyState::time
+    if (SkyTimeOfDay(&hour)) {               // windows open and close
+        static double was = 0;
+        const double now = NowMs();
+        WindowsFrame(hour, now - was < 250 ? (now - was) / 1000 : 0.25, g_previews > 0);
+        was = now;
+    }
+    if (slot) {                              // before what only casts shadows, of which there may be too many: a painted window left out is a hole
+        const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
+        p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
+    }
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
         p->instanceCount += g_rayObjects;
@@ -306,17 +318,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
     } else DynLightsFlames(nullptr, 0);
-    if (p->sky.time >= 0) {   // windows open and close
-        static double was = 0;
-        const double now = NowMs();
-        WindowsFrame(p->sky.time, now - was < 250 ? (now - was) / 1000 : 0.25);
-        was = now;
-        if (slot && g_highDetail) {
-            const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
-            p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
-        }
-        if (slot) WindowsDress(slot, p->instanceCount);
-    }
+    if (slot) WindowsDress(slot, p->instanceCount);
     p->clutterDensity = g_clutterDensity;
     p->clutterRadius = g_clutterRadius;
     if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);
@@ -329,6 +331,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     // Phase 1E: last frame's inventory previews, rendered into their atlas cells
     uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
     p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;
+    g_previews = p->previewCount;
     uint8_t* es = g_ops->effectSlot ? g_ops->effectSlot(seq) : nullptr;   // Phase 1H: last frame's effects
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;

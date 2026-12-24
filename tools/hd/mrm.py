@@ -34,7 +34,7 @@ def read(name):
 MADE = {}                                                        # models that the game does not have: name -> what makes one with parts, normals, vertices, indices (paint.py)
 
 class Mesh:
-    def __new__(cls, name):
+    def __new__(cls, name=''):                                   # without a name: a copy from another process
         make = MADE.get(name.partition('#')[0]); return make(name) if make else super().__new__(cls)
     """parts: [(texture name without extension, triangles as n x 3 x (x y z u v))]; vertices, indices: as the game counts them"""
     def __init__(self, name):

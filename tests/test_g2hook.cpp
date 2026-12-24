@@ -3480,9 +3480,13 @@ static void test_windows_open_and_close() {
     CHECK(WindowClosed(11) == 0);                                       // the next morning counts again
     press(30, -150, 1);
     VobInstance in[2] = {};
-    in[0].key = 12; in[1].key = 11; in[1].flags = VOB_RAYS_ONLY;
+    in[0].key = 912; in[1].key = 911; in[1].flags = VOB_RAYS_ONLY;      // another savegame: the same windows are other objects now
+    in[0].world[12] = 5000.4f; in[0].world[13] = 100; in[1].world[12] = -0.6f; in[1].world[13] = 100.3f; in[1].world[14] = 0.2f;
     WindowsDress(in, 2);
     CHECK(in[0].flags == 0 && in[1].flags == (VOB_RAYS_ONLY | 255u << 8) && G2VobClosed(in[1].flags) == 1);
+    in[0].world[12] = 30;                                               // something else beside it
+    WindowsDress(in, 1);
+    CHECK(in[0].flags == 0);
     WindowsSet(nullptr, 0);
 }
 static void test_painted_windows_are_found() {   // a wall of 2 x 1 pictures, 240 cm each, facing -z; half a picture more; and a wall behind the first

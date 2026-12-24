@@ -976,6 +976,9 @@ def plant_faults():
         if k is not None:
             _, v, i, s = odds.build(m)[0][0]; part = np.concatenate([np.full(c // 3, r) for r, (*_, c) in enumerate(s)]); sunk = covered(v[i].reshape(-1, 3, 8)[..., :3].astype(float), v[i].reshape(-1, 3, 8)[..., 3:6].mean(1), part == k)
             if sunk > .02: bad.append('the ribbon sinks into the lid: %d %%' % (100 * sunk))
+    if 'NW_CITY_WINDOW_WOOD_IN_01.MRM' in mrm.catalog() and (len(WINDOWS), len(PAINTED), len(POSED)) != (4, 4, 64): bad.append('windows are missing')
+    src = os.path.join(HERE, '..', '..', 'src', 'painted_windows.cpp')
+    if os.path.exists(src) and any(('%d, %d, %d, %d}' % paint.PANE[n]) not in open(src).read() for n in paint.PANE): bad.append('the panes in painted_windows.cpp are others than in paint.py')
     for n in [x for x in WINDOWS + PAINTED if x + '#8' in POSED][::3]:      # left half open; and one that is not of the open one's triangles
         q = mrm.Mesh(n + '#8'); half = one(n + '#4')[2]
         if not shades(n + '#8', q, half): bad.append('a window that does not close is not noticed')

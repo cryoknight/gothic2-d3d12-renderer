@@ -9,9 +9,9 @@ struct WindowHand { float at[3], ahead[3]; bool pressed; };   // the player: pla
 void WindowsSet(const WorldWindow* w, uint32_t n);             // a new level
 void WindowsStep(float dayTime, double seconds, const WindowHand* hand);   // once a frame; dayTime: SkyState::time
 float WindowClosed(uint32_t id);                               // 0 open .. 1 closed; 0 for what is no window
-void WindowsDress(VobInstance* in, uint32_t n);                // writes it into the instances' flags (G2VobPose)
+void WindowsDress(VobInstance* in, uint32_t n);                // writes it into the flags (G2VobPose) of the instances that stand where a window is
 // The painted ones as instances of g2render's own models; those behind the camera only for the rays, those far away not at all. lut: lightStat -> colour
 uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], const float ahead[3], const uint32_t* lut);
 bool WindowsScheduledShut(uint32_t id, float hour);
 void WindowsHandFrom(bool (*source)(WindowHand*));             // who tells about the player (draw_origin.cpp); none in tests
-void WindowsFrame(float dayTime, double seconds);              // WindowsStep with that
+void WindowsFrame(float dayTime, double seconds, bool busy);   // WindowsStep with that; busy: the player looks at their things, a chest or a trader's: no hand
