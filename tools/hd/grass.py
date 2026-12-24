@@ -12,9 +12,9 @@ KINDS = 4                                                        # blades beside
 UNTIL = [(700, 4, 1.), (1800, 3, .7), (4000, 2, .4), (1e9, 1, .2)]     # to (cm), steps along a blade, how many of them; fewer are wider
 MOST = 700                                                       # blades of one model
 
-def picture():
+def picture(like=None):
     """blades side by side, foot at the bottom: fibres, a pale rib, darker towards the foot, one kind half dry"""
-    w, h = 64, 512; rng = np.random.default_rng(11); game = mrm.texture(LIKE).astype(float); on = game[..., 3] > 200; green = ((game[on][:, :3] / 255) ** 2.2).mean(0) ** (1 / 2.2) * 255
+    w, h = 64, 512; rng = np.random.default_rng(11); game = mrm.texture(like or LIKE).astype(float); on = game[..., 3] > 200; green = ((game[on][:, :3] / 255) ** 2.2).mean(0) ** (1 / 2.2) * 255
     out = np.zeros((h, w * KINDS, 4)); y = np.linspace(1, 0, h)[:, None]; x = np.linspace(-1, 1, w)[None]
     for k in range(KINDS):
         fibre = np.interp(np.linspace(0, 24, w), np.arange(25), rng.normal(0, 1, 25))[None]; spots = np.stack([np.interp(np.linspace(0, 40, h), np.arange(41), rng.normal(0, 1, 41))] * w, 1)

@@ -266,3 +266,8 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - What the game still draws itself in shallow water (a fading character, something whose texture is not sent yet) is cut off at the surface, although the water is see-through there - before, it showed on top of it without the water's colour.
 - A new g2render has 120 s until it has drawn the level once, then 20 s per frame; one that hangs before it reports counts as silent as well. Of several failures in a row the first log is kept, and the reason goes into gothic_d3d12.log.
 - A picture that cannot be read (a mod's) costs only the models that use it; before, the whole build stopped.
+
+## Phase 4E10: plants
+- A leaf whose two sides have different pictures shows the brighter one from both sides.
+- Wheat, tufts and ivy have pictures of our own in the colours of the game's; curved plants keep the game's.
+- The bushes and crowns are fuller than the flat originals, with the same outline.
