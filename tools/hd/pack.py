@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import fern, fir, item, leafy, mrm, rock, wood
+import fern, fir, item, leafy, mrm, rock, stall, wood
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -34,8 +34,9 @@ def able(kind, n):
 ITEMS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITRU_', 'ITSC_', 'ITWR_', 'FAKESCROLL')) and able(item.kind, n[:-4])]   # runes, scrolls, books
 WOOD = [n for n in ('NW_HARBOUR_BARREL_01', 'NW_HARBOUR_BARRELGROUP_01', 'NW_HARBOUR_BARRELGROUP_02', 'OC_BARREL_V1', 'OC_BARRELS_REIHE', 'OC_BARRELS_STRUBBELIG', 'NW_HARBOUR_CRATE_01',
                     'NW_HARBOUR_CRATEPILE_01', 'AW_CRATE_01', 'AW_CRATEPILE_01') if able(wood.kind, n)]
-PLAIN = set(ROCKS + ITEMS + WOOD)                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD
+STALLS = [n for n in ('NW_CITY_MARKETSTALL_FOOD_01',) if able(stall.kind, n) is not None]
+PLAIN = set(ROCKS + ITEMS + WOOD + STALLS)                                  # in the game's own pictures, nothing on them that moves
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -183,6 +184,7 @@ def one(name):
     elif name in ROCKS: versions, trees = rock.build(m)
     elif name in ITEMS: versions, trees = item.build(m)
     elif name in WOOD: versions, trees = wood.build(m)
+    elif name in STALLS: versions, trees = stall.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
@@ -345,6 +347,36 @@ def woods(name, m, versions):
                 if abs(here - q[0, 3:] - y @ (q[1:, 3:] - q[0, 3:])).max(1).min() > .05: say('another part of the picture at %s' % x.round()); break
     return bad
 
+def stalls(name, m, versions):
+    """the game's stall, and on its board the food: where the picture shows it, not under the board"""
+    bad, k = [], stall.kind(m)
+    F, _ = stall.frame(m.parts[k][1])
+    up = leafy.unit(m.normals[k].reshape(-1, 3).sum(0))
+    was = [np.concatenate([a, n], 2) for (_, a), n in zip(m.parts, m.normals)]
+    way = np.sign(sum((np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * a[..., 5:].sum(1)).sum() for a in was))
+    for j, (_, v, i, s) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, j, x))
+        if [x[0] for x in s] != [rock.GAME + q for q in range(len(m.parts))]: say('parts %s' % s); continue
+        for q, (_, first, count) in enumerate(s):
+            a = v[i[first:first + count]].reshape(-1, 3, 8)
+            if len(a) < len(was[q]) or abs(a[:len(was[q])][..., [0, 1, 2, 6, 7, 3, 4, 5]] - was[q]).max() > 1e-3: say("part %d is not the game's" % q); continue
+            a = a[len(was[q]):]
+            if len(a) > ((16500, 6500, 2500, 0)[j] if q == k else 0): say('%d triangles more in part %d' % (len(a), q))
+            if q != k or j == 3: continue
+            if len(a) < 1500: say('only %d triangles of food' % len(a)); continue
+            f, n = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * way, a[..., 3:6]
+            if abs(np.linalg.norm(n, axis=2) - 1).max() > 1e-3: say('normals')
+            big = np.linalg.norm(f, axis=1)
+            if big[(f * n.sum(1)).sum(1) < 0].sum() > .001 * big.sum(): say('normals against the triangles')
+            if (n @ up < -.7).any(): say("something looks down")      # a basket leans outwards
+            h = (a[..., :3] - F[2]) @ up
+            if h.min() < -.5 or h.max() > 18 or h.max() < 8: say('%.1f to %.1f cm above the board' % (h.min(), h.max()))
+            off = np.linalg.norm(a[..., :3] - h[..., None] * up - (a[..., 6:] * 512) @ F[:2] - F[2], axis=2)
+            if off.max() > 6: say('up to %.1f cm beside its picture' % off.max())
+            lo, hi = m.parts[k][1][..., 3:].reshape(-1, 2).min(0), m.parts[k][1][..., 3:].reshape(-1, 2).max(0)
+            if (a[..., 6:] < lo - .002).any() or (a[..., 6:] > hi + .002).any(): say('outside the picture')
+    return bad
+
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
@@ -352,6 +384,7 @@ def outline(name, m, versions):
     if name in ROCKS: return rocks(name, m, versions)
     if name in ITEMS: return items(name, m, versions)
     if name in WOOD: return woods(name, m, versions)
+    if name in STALLS: return stalls(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
         for k, (_, v, i, s) in enumerate(versions):
