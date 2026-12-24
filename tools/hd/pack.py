@@ -180,7 +180,10 @@ def picture(name, folder):
 
 def one_or_none(name):
     """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
-    try: return one(name)
+    try:
+        r = one(name)
+        bad = arms(*r[:3]) if name in WEAPONS else []       # made from any shape, so looked at every time
+        return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
 def one(name):
@@ -462,6 +465,68 @@ def holes(tri, way, n=1500):
         seen += t.min() < 1e8 and (f[first] @ r > 0).all()
     return 100 * seen / n
 
+def pieces(part):
+    """a part of the game's model: its connected pieces (corners in one place that show one place of the picture)"""
+    _, i = np.unique(part[..., :5].reshape(-1, 5).round(3), axis=0, return_inverse=True); t = i.reshape(-1, 3)
+    k = rock.pieces(t, i.max() + 1)[t[:, 0]]
+    return [part[k == j] for j in np.unique(k)]
+
+def lost(b, c):
+    """a piece of the game's part b and all of ours, c: what is wrong with it, or None"""
+    f = np.linalg.norm(np.cross(b[:, 1, :3] - b[:, 0, :3], b[:, 2, :3] - b[:, 0, :3]), axis=1)
+    if f.sum() < 2: return None                              # less than a square centimetre
+    g = np.cross(b[:, 1, :3] - b[:, 0, :3], b[:, 2, :3] - b[:, 0, :3]) / (f[:, None] + 1e-9)
+    e = np.ptp(b[..., :3].reshape(-1, 3), axis=0); k = e.argmin()
+    if len(b) <= 8 and (f.sum() / 2 / np.linalg.norm(e) < 2.6 and (g @ g[f.argmax()]).min() > .2 or e[k] < 2.6 and abs(g[:, k]).max() < .3): return None     # a narrow side: ground to an edge
+    rng = np.random.default_rng(5); n = 40
+    q = (b[rng.choice(len(b), n, p=f / f.sum())] * rng.dirichlet((1, 1, 1), n)[..., None]).sum(1)
+    lo, hi = b[..., :3].reshape(-1, 3).min(0) - 1.2, b[..., :3].reshape(-1, 3).max(0) + 1.2
+    c = c[((c[..., :3].min(1) < hi) & (c[..., :3].max(1) > lo)).all(1)]
+    if not len(c): return 'is missing'
+    far, uv = nearest(q[:, :3], c[..., :3], c[..., 6:])
+    there = np.array([d < 1.2 and abs(x - y[3:5]).max(1).min() < .07 for d, x, y in zip(far, uv, q)])
+    if there.mean() < .6: return 'is there to %.0f %% only' % (100 * there.mean())
+    # as wide as it was: something near each of its ends; but for flat sides and strips along an outline, which are ground to an edge
+    e, face = hi - lo - 2.4, (abs(g) * f[:, None]).sum(0) / f.sum()
+    for k in range(3):
+        for end in (-1, 1):
+            at = q[:, k] * end > (hi[k] - 1.2 if end > 0 else -lo[k] - 1.2) - .15 * e[k]
+            if e[k] > 1 and at.sum() > 3 and .15 < face[k] < .7 and np.median(far[at]) > max(.35, .22 * min(e[k], 7)): return 'ends %.1f cm short of its %.1f' % (np.median(far[at]), e[k])
+
+def ends(tri, places):
+    """the edges, as two points each, that only one triangle has; places: how many of the first numbers of a corner must be alike"""
+    _, i = np.unique(tri[..., :places].reshape(-1, places).round(2), axis=0, return_inverse=True); t = i.reshape(-1, 3)
+    ok = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2]); t, x = t[ok], tri[ok][..., :3]
+    e = np.sort(np.stack([t, np.roll(t, -1, 1)], -1).reshape(-1, 2), 1); _, k, n = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+    return np.stack([x, np.roll(x, -1, 1)], 2).reshape(-1, 2, 3)[n[k.reshape(-1)] == 1]
+
+def torn(own, was):
+    """centimetres of open edge in the middle of a surface: away from where the game's pieces meet"""
+    a, b = ends(own, 3), ends(was, 5)
+    if not len(a): return 0.
+    m, d = a.mean(1), np.full(len(a), 1e9)
+    for p, q in b:
+        x = q - p; d = np.minimum(d, np.linalg.norm(m - p - np.clip((m - p) @ x / max(x @ x, 1e-9), 0, 1)[:, None] * x, axis=1))
+    return np.linalg.norm(a[:, 1] - a[:, 0], axis=1)[d > .6].sum()
+
+def layered(part):
+    """whether sheets lie on each other in the game's own: more than two triangles on several edges"""
+    _, i = np.unique(part[..., :3].reshape(-1, 3).round(2), axis=0, return_inverse=True); t = i.reshape(-1, 3)
+    n = np.unique(np.sort(np.stack([t, np.roll(t, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)[1]
+    return (n > 2).sum() >= 2
+
+def doubled(tri, way, n=700):
+    """how much of the surface, in %, has another one within .02 cm parallel to it: they would flicker"""
+    rng = np.random.default_rng(4)
+    a, e0, e1 = tri[:, 0], tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    f = np.cross(e0, e1) * way; size = np.linalg.norm(f, axis=1) + 1e-9; f = f / size[:, None]
+    k = rng.choice(len(tri), n, p=size / size.sum()); x = (tri[k] * (.6 * rng.dirichlet((1, 1, 1), n) + .4 / 3)[..., None]).sum(1); seen = 0
+    for j, p in zip(k, x):
+        h = np.cross(f[j], e1); det = (e0 * h).sum(1); ok = (abs(det) > 1e-7) & (f @ f[j] > .999); ok[j] = False; det = np.where(ok, det, 1)
+        q = p - a; g = np.cross(q, e0); u, v, t = (q * h).sum(1) / det, (g @ f[j]) / det, (e1 * g).sum(1) / det
+        seen += (ok & (u > 1e-3) & (v > 1e-3) & (u + v < .999) & (abs(t) < .02)).any()
+    return 100 * seen / n
+
 def arms(name, m, versions):
     """a weapon: as large as the game's, everywhere near its surface, each place with its part of the picture"""
     bad = []
@@ -470,7 +535,8 @@ def arms(name, m, versions):
     way = np.sign((np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * all_[..., 5:].sum(1)).sum())
     lo0, hi0 = all_[..., :3].reshape(-1, 3).min(0), all_[..., :3].reshape(-1, 3).max(0)
     rng = np.random.default_rng(1)
-    had = holes(all_[..., :3], way)
+    had, twice = holes(all_[..., :3], way), doubled(all_[..., :3], way)
+    own = [pieces(b) for b in was]
     for k, (_, v, i, s) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
         if [x[0] for x in s] != [rock.GAME + j for j in range(len(m.parts))]: say('parts %s' % s); continue
@@ -481,12 +547,17 @@ def arms(name, m, versions):
         if not np.isfinite(v).all() or abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals'); continue
         f = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * way
         big = np.linalg.norm(f, axis=1)
-        if k < 3 and big[(f * a[..., 3:6].sum(1)).sum(1) < 0].sum() > .01 * big.sum(): say('normals against the triangles')
+        if k < 3 and big[(f * a[..., 3:6].sum(1)).sum(1) < 0].sum() > .001 * big.sum(): say('normals against the triangles')
         out, in_ = max((lo0 - v[:, :3].min(0)).max(), (v[:, :3].max(0) - hi0).max()), max((v[:, :3].min(0) - lo0).max(), (hi0 - v[:, :3].max(0)).max())
         if out > 1.6 or in_ > 1: say('%.1f cm larger, %.1f cm smaller' % (out, in_))
         for (part, first, n), b in zip(s, was):
             c = v[i[first:first + n]].reshape(-1, 3, 8)
-            if not len(b): continue
+            if not len(b) or not n: say('part %d is empty' % (part - rock.GAME)); continue
+            for b1 in own[part - rock.GAME] if k < 3 else []:
+                x = lost(b1, c)
+                if x: say('part %d: the piece at %s %s' % (part - rock.GAME, b1[..., :3].mean((0, 1)).round(), x))
+            open_ = torn(c, b) if k < 3 and not layered(b) else 0
+            if open_ > (14, 12, 22, 0)[k]: say('part %d: %.0f cm of open edges' % (part - rock.GAME, open_))
             def some(t, n):                                  # places on triangles, more on large ones
                 size = np.linalg.norm(np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]), axis=1) + 1e-9
                 j = rng.choice(len(t), n, p=size / size.sum()); w = rng.dirichlet((1, 1, 1), n)[..., None]
@@ -498,6 +569,8 @@ def arms(name, m, versions):
             if np.mean(off > .05) > (.05, .08, .08, .05)[k]: say('part %d: %.0f %% shows another part of the picture' % (part - rock.GAME, 100 * np.mean(off > .05)))
             far, _ = nearest(theirs[:, :3], c[..., :3], c[..., 6:])
             if far.max() > 2.4 or np.mean(far > 1.4) > .03: say('part %d: lacks what the game has, %.1f cm away' % (part - rock.GAME, far.max()))
+        now = doubled(a[..., :3], way) if k < 3 else twice
+        if now > twice + 1.5: say('%.1f %% of it lies on another surface, the original %.1f %%' % (now, twice))
         now = holes(a[..., :3], way) if k < 3 else had
         if now > had + (.7, 1, 1.5, 0)[k]: say('shows its inside in %.1f %% of looks, the original in %.1f %%' % (now, had))
     return bad
@@ -558,7 +631,8 @@ def outline(name, m, versions):
 
 def checked(name):
     r = one(name)
-    return (*r, outline(*r[:3]))
+    try: return (*r, outline(*r[:3]))
+    except Exception as e: return (*r, ['%s: cannot be checked: %r' % (name, e)])
 
 def selftest():
     bad = []

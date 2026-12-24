@@ -65,6 +65,7 @@ def weapon_(names, parts, normals, most):
     out = [[] for _ in parts]; log = []
     size = np.linalg.norm(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]), axis=1).sum() / 2
     p, w = np.unique(a[..., :3].reshape(-1, 3).round(2), axis=0, return_inverse=True); t = w.reshape(-1, 3)
+    if not size > 1 or not np.isfinite(a).all() or not np.isfinite(size): raise ValueError('nothing to build from')
     ok = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2]); t, uv, of = t[ok], a[ok][..., 3:], of[ok]
     groups = []                                                  # role, part, corners, uv, part of each triangle
     for k in range(len(parts)):
@@ -173,7 +174,11 @@ def shape(names, part, tex, r, p, t, uv, longest):
         if s[2] < .8 * e[0]: A = V.T
         s = np.sort(s if s[2] < .8 * e[0] else np.ptp(c, axis=0))
         if s[0] > .55 * s[1]: r = ('shaft' if s[2] > 1.6 * s[1] else 'bar') if r != 'other' or s[2] > 1.6 * s[1] else 'other'                   # as thick as wide: a core, a spike, a ball
-        elif r == 'other': r = 'head'
+        elif r == 'other':
+            q = p @ A.T; g = np.cross(q[t[:, 1]] - q[t[:, 0]], q[t[:, 2]] - q[t[:, 0]]); w = np.linalg.norm(g, axis=1); k = int(np.argmin(np.ptp(q[np.unique(t)], axis=0)))
+            if tex == 'ITMISC' or w[abs(g[:, k]) < .5 * w].sum() < .3 * w.sum(): r = 'head'                        # else a ring, a collar, a block
+        if r == 'head' and s[0] > max(4, .3 * s[1]): r = 'other'                               # far too thick for a blade
+    if r == 'shaft' and tex == 'ITMELEEORCWEAPONS': r = 'other'            # of rough shapes joined every which way: only smoothed
     x, face = shape_(names, part, tex, r, p @ A.T, t, uv, longest)
     x[..., :3] = x[..., :3] @ A; x[..., 3:6] = x[..., 3:6] @ A
     return x, face
@@ -191,6 +196,9 @@ def shape_(names, part, tex, r, p, t, uv, longest):
     e0, cnt = np.unique(np.sort(np.stack([t, np.roll(t, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)
     rand = np.zeros(len(p), bool); rand[e0[cnt == 1].reshape(-1)] = True; H[rand] = 0                    # where pieces meet nothing moves
     e1 = np.sort(ext); done = False
+    if r == 'shaft' and tex == 'ITMELEEBLADES' and e1[0] > 5:       # a hammer's block with four sides stays one
+        w = np.linalg.norm(np.cross(orig[t0[:, 1]] - orig[t0[:, 0]], orig[t0[:, 2]] - orig[t0[:, 0]]), axis=1); g = f0[abs(f0[:, long_]) < .3]; all_ = w.sum(); w = w[abs(f0[:, long_]) < .3]
+        if len(g) and w.sum() > .6 * all_ and w[abs(g @ g[w.argmax()]) > .97].sum() + w[abs(g @ g[w.argmax()]) < .25].sum() > .9 * w.sum(): r = 'bar'
     if len(t0) <= 6 and r in ('head', 'bar', 'other', 'shaft') and tex != 'ITMELEEREST': done = True      # a small spike: as it is
     elif r == 'sleeve' and tex in ('ITMELEEBLADES', 'ITMELEEREST') and not any(x.startswith('NW_') for x in names) or r in ('grip', 'shaft', 'horn') and ext[long_] > 1.6 * e1[1]:
         if r == 'sleeve': long_ = 0                               # around the shaft, however short
@@ -214,7 +222,7 @@ def shape_(names, part, tex, r, p, t, uv, longest):
     elif r in ('knob', 'bar', 'grip'):                          # evened out, then brought back to its size
         e, cnt = np.unique(np.sort(np.stack([t, np.roll(t, -1, 1)], -1).reshape(-1, 2), 1), axis=0, return_counts=True)
         hold = np.zeros(len(p), bool); hold[e[cnt != 2].reshape(-1)] = True
-        step_ = np.linalg.norm(p[e[:, 0]] - p[e[:, 1]], axis=1).mean(); wide = min(.3, .2 * e1[0]) if r == 'bar' and ext[long_] > 5 else .7 * np.sort(ext)[0]
+        step_ = np.linalg.norm(p[e[:, 0]] - p[e[:, 1]], axis=1).mean(); wide = min(.3, .2 * e1[0]) if r == 'bar' and ext[long_] > 5 else (.35 if r == 'knob' else .7) * np.sort(ext)[0]
         P = soft(p, t, int(min(3 * (wide / step_) ** 2, 250)), hold)
         c = (orig.max(0) + orig.min(0)) / 2; P = c + (P - (P.max(0) + P.min(0)) / 2) * (ext / np.maximum(np.ptp(P, axis=0), .2 * ext + 1e-6))
         f1 = np.cross(P[t[:, 1]] - P[t[:, 0]], P[t[:, 2]] - P[t[:, 0]]); N = np.zeros_like(P); np.add.at(N, t.reshape(-1), np.repeat(f1, 3, 0)); N = unit(N + 1e-12)
@@ -236,7 +244,7 @@ def shape_(names, part, tex, r, p, t, uv, longest):
         n, side, sheet = len(p), f0[face, thin], (abs(orig[t0][..., thin] - mid) < .06).all(1)[face]
         low = np.where(abs(side)[:, None] < .3, p[t, thin] < mid, side[:, None] < 0)
         key, t = np.unique(t + n * low + 2 * n * sheet[:, None], return_inverse=True); t = t.reshape(-1, 3)
-        was_at, up, flat = key % n, np.where(key // n % 2, -1, 1), np.where(key // (2 * n), .8, 1)
+        was_at, up, flat = key % n, np.where(key // n % 2, -1, 1), np.where(key // (2 * n), .8, 1); ridge = sheet.any() and not sheet.all()
         p, P, count = p[was_at], P[was_at], np.bincount(t.reshape(-1))
         H, G, m = np.bincount(t.reshape(-1), np.concatenate([at(relief(names[k], {'blade': 5}.get(r, 9)), q[pic == k]) for k in np.unique(pic)])[np.argsort(np.concatenate([np.flatnonzero(pic == k) for k in np.unique(pic)]))]) / count, np.zeros(len(p)), count
         d = segs(p[:, o], orig[[x[0] for x in rim]][:, o], orig[[x[1] for x in rim]][:, o]) if rim else np.full(len(p), 9.)
@@ -250,7 +258,8 @@ def shape_(names, part, tex, r, p, t, uv, longest):
         elif tex == 'ITMISC': y = abs(P[:, thin] - mid)                                 # a pick: only its curve
         else:
             was = abs(p[:, thin] - mid); y = np.maximum(was, T * .45) * np.minimum(1, d / 1.3) + .16 * H * np.minimum(1, d / 1.6)
-        P[:, thin] = mid + up * flat * np.maximum(y, 0)
+        if ridge: y = np.where(flat < 1, .35 * T * np.minimum(1, d / 1.3), abs(p[:, thin] - mid) + .04 * H * (abs(p[:, thin] - mid) > .4 * T))     # a sheet with a ridge on it, which keeps its slopes
+        P[:, thin] = mid + up * (1 if ridge else flat) * np.maximum(y, 0)
     g = np.cross(P[t[:, 1]] - P[t[:, 0]], P[t[:, 2]] - P[t[:, 0]]); gn = unit(g + 1e-12)
     # smooth, but for real edges
     cv = t.reshape(-1); cf = np.repeat(np.arange(len(t)), 3); s = np.argsort(cv, kind='stable'); st = np.searchsorted(cv[s], np.arange(len(P) + 1)); val = np.diff(st); N = np.zeros((len(cv), 3))
