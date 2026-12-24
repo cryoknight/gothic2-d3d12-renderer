@@ -22,3 +22,12 @@ A fish close up, flags and water plants of the Valley, most of the worn models, 
 
 ## Left
 Spike traps, ship hulls, sacks, twisted mine walkways, crystals, hidden doors; then metal and stone in detail, the remaining plants, food and other items, characters and creatures.
+
+## Review, 0 critical, 2 important, 7 minor
+- Fixed: a picture stored in another way (a mod's) stopped the whole model build; now only the models that use it stay as they are.
+- Fixed: a new g2render got the usual 20 s also for its first frame; a slow PC could have had it replaced again and again. It gets 120 s until it has drawn the level once.
+- Fixed: an old process that does not end at once no longer counts as running; one that hangs before it reports is replaced too; the reason and the first log are kept.
+- Fixed: `rooted` did not notice roots turned inside out. New tests: a restart that fails, the longer first patience.
+- Left: `fittings` compares the bevelled body mostly with what made it (measured by the reviewer: at most .05 m more open edge, 1 % turned area); a worn model 4 % smaller
+  can pass; the hook on free morph objects itself is only tried in the game; `test_lost_device_is_noticed` does not follow the process to its end.
+- After the fixes: full suite, pack self-test, g2render ended twice in the game (back after 3.5 and 3.8 s).
