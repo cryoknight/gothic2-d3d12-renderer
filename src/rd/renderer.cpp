@@ -1436,6 +1436,7 @@ void DebugFillWorld(uint32_t argb, float depth) {
     TexState(g_worldColor, D3D12_RESOURCE_STATE_COMMON);
     TexState(g_worldDepth, D3D12_RESOURCE_STATE_COMMON);
 }
+bool DeviceAlive() { return g_dev && SUCCEEDED(g_dev->GetDeviceRemovedReason()); }
 uint64_t WorldFenceCompleted() { return g_worldFence ? g_worldFence->GetCompletedValue() : 0; }
 void DebugSignalWorldFence(uint64_t v) {
     if (g_worldFence) g_worldFence->Signal(v);

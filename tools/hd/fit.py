@@ -142,34 +142,49 @@ def tri(F, a, b, c):
     return np.concatenate([p[:, :3], np.repeat(board.unit(f[None]), 3, 0), p[:, 3:]], 1)
 
 def kind(m): return any(t in FITTINGS for t, _ in m.parts)
-def ground(game, v):
-    """the game's own triangles of each part, rounded where they are round"""
-    x = soft.rounded(np.concatenate([np.concatenate([t, np.full(t.shape[:2] + (1,), k)], 2) for k, t in enumerate(game)]), (4, 2, 1, 1)[v])
+def corners(m): return [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
+
+def ground(m, v):
+    """the game's own triangles of each part, rounded where they are round; a piece with doors or books on it stays flat, or it would swallow them"""
+    game = corners(m); flat = bears(m); x = np.concatenate([np.concatenate([t, np.full(t.shape[:2] + (1,), k)], 2) for k, t in enumerate(game)])
+    x = np.concatenate([x[flat], soft.rounded(x[~flat], (4, 2, 1, 1)[v])])
     return [x[x[:, 0, 8].round() == k][..., :8] for k in range(len(game))]
+
+def spots(t, name):
+    """where fittings stand on these triangles: (face, its place of picture 0 0, what, repeats of the picture along u and v, the face's triangles)"""
+    size = np.array(mrm.texture(name).shape[1::-1], float)
+    for on, O, U, V, n in faces(t):
+        F = Face(O, U, V, n, size); uv = on[..., 6:8]; a, b = uv.min((0, 1)), uv.max((0, 1))
+        for q in FITTINGS[name]:
+            px = q[1] if q[0] == 'book' else np.array([[q[1], q[2]]]) if q[0] == 'nail' else np.array([[q[1], q[2]], [q[3], q[2]], [q[3], q[4]], [q[1], q[4]]], float)
+            lo, hi = px.min(0) / size, px.max(0) / size
+            for i in range(int(np.floor(a[0] - hi[0])) + 1, int(np.ceil(b[0] - lo[0]))):
+                for j in range(int(np.floor(a[1] - hi[1])) + 1, int(np.ceil(b[1] - lo[1]))):
+                    c = px / size + [i, j]; mid = c.mean(0); test = np.concatenate([mid + (c - mid) * .96, mid[None], (mid + (c - mid) * .5)])
+                    if inside(test, uv).all(): yield F, O, q, i, j, on
+
+def bears(m):
+    """which triangles, all parts in order, belong to a connected piece that carries something"""
+    al, of, piece = board.pieces(m); out = np.zeros(len(al), bool); key = lambda t: t[..., :3].round(2).tobytes()
+    for k, (name, _) in enumerate(m.parts):
+        if name not in FITTINGS: continue
+        t = corners(m)[k]; on = {key(x) for *_, f in spots(t, name) for x in f}
+        out |= np.isin(piece, np.unique(piece[of == k][[key(x) in on for x in t]]))
+    return out
 
 def build(m):
     """as rock.build"""
-    versions = []; game = [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
+    versions = []; game = corners(m)
     al = np.concatenate(game); way = (np.cross(al[:, 1, :3] - al[:, 0, :3], al[:, 2, :3] - al[:, 0, :3]) * al[..., 3:6].sum(1)).sum()
     large = np.ptp(al[..., :3], axis=(0, 1)).max() > 600
     for v, until in enumerate(UNTIL):
         level = v if not large else 2 if v < 2 else 3
         out = []; rng = np.random.default_rng(zlib.crc32(m.name.encode()))
-        for (name, _), t, own in zip(m.parts, game, ground(game, v)):
+        for (name, _), t, own in zip(m.parts, game, ground(m, v)):
             made = []
             if level < 3 and name in FITTINGS:
-                size = np.array(mrm.texture(name).shape[1::-1], float)
-                for on, O, U, V, n in faces(t):
-                    F = Face(O, U, V, n, size); uv = on[..., 6:8]; a, b = uv.min((0, 1)), uv.max((0, 1))
-                    for q in FITTINGS[name]:
-                        px = q[1] if q[0] == 'book' else np.array([[q[1], q[2]]]) if q[0] == 'nail' else np.array([[q[1], q[2]], [q[3], q[2]], [q[3], q[4]], [q[1], q[4]]], float)
-                        lo, hi = px.min(0) / size, px.max(0) / size
-                        for i in range(int(np.floor(a[0] - hi[0])) + 1, int(np.ceil(b[0] - lo[0]))):
-                            for j in range(int(np.floor(a[1] - hi[1])) + 1, int(np.ceil(b[1] - lo[1]))):
-                                c = px / size + [i, j]; mid = c.mean(0); test = np.concatenate([mid + (c - mid) * .96, mid[None], (mid + (c - mid) * .5)])
-                                r = np.random.default_rng(rng.integers(1 << 30))
-                                if inside(test, uv).all(): F.O = O + i * U + j * V; keep = len(F.out); add(F, q, level, r); F.out[keep:] = [x + np.array([0] * 6 + [i, j]) for x in F.out[keep:]]
-                    made += F.out
+                for F, O, q, i, j, _ in spots(t, name):
+                    F.O = O + i * F.U + j * F.V; F.out = []; add(F, q, level, np.random.default_rng(rng.integers(1 << 30))); made += [x + np.array([0] * 6 + [i, j]) for x in F.out]
             out.append(np.concatenate([own] + ([np.stack(made) if way >= 0 else np.stack(made)[:, ::-1]] if made else [])))
         vs, ix, subs, base, first = [], [], [], 0, 0
         for k, x in enumerate(out):

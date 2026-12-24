@@ -164,7 +164,15 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_frameGenSent = false;
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
     if (!c || !c->worldSeq) return false;
-    if (rd::WorldFenceCompleted() == UINT64_MAX) {   // lost with a g2render that ended, which Windows may say late: all anew
+    if (!rd::DeviceAlive()) {                        // no targets to be had any more; once in the log, not every frame
+        static bool said = false;
+        if (!said) Log("world: the game's own D3D12 device is gone - g2render's picture stays off");
+        said = true;
+        return false;
+    }
+    // Lost with an earlier g2render, which Windows may say late: all anew. The game starts g2render once and that one opens the
+    // fence once, so in the game this only keeps the state clean; it is the test program, which starts several, that needs it.
+    if (rd::WorldFenceCompleted() == UINT64_MAX) {
         Log("world: the fence shared with g2render is lost - new targets");
         g_outstanding = false;
         g_pendingSignal = g_released = 0;

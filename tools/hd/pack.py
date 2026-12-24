@@ -580,6 +580,15 @@ def arms(name, m, versions):
         if now > had + (.7, 1, 1.5, 0)[k]: say('shows its inside in %.1f %% of looks, the original in %.1f %%' % (now, had))
     return bad
 
+def buried(p, n, tris, reach=5.):
+    """the share of these places from which, looking outwards, one meets these triangles within reach: they lie inside the model"""
+    a, e0, e1 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]; hit = 0
+    for q, d in zip(p, n):
+        h = np.cross(d, e1); det = (e0 * h).sum(1); ok = np.abs(det) > 1e-9; r = 1 / np.where(ok, det, 1)
+        s = q - a; u = (s * h).sum(1) * r; g = np.cross(s, e0); w = (g * d).sum(1) * r; t = (e1 * g).sum(1) * r
+        hit += (ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > .02) & (t < reach)).any()
+    return hit / max(len(p), 1)
+
 def fittings(name, m, versions):
     """furniture: all of the game's surface as it was, and on it low parts that face outwards and carry the picture from where they are"""
     bad = []
@@ -591,16 +600,22 @@ def fittings(name, m, versions):
     rng = np.random.default_rng(1)
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        more = len(i) // 3 - sum(map(len, fit.ground([x.astype(float) for x in was], k)))
+        owns = fit.ground(m, k); base = np.concatenate(owns)[..., :3]
+        more = len(i) // 3 - len(base)
         if more > (0 if k == 3 else max(fit.MOST[k], fit.LIBRARY if np.ptp(all_[..., :3], axis=(0, 1)).max() > 600 else 0)): say('%d triangles added' % more)
         if k and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
-        for (part, first, n), old, own in zip(subs, was, fit.ground([x.astype(float) for x in was], k)):
+        for (part, first, n), old, own in zip(subs, was, owns):
             t = v[i[first:first + n]].reshape(-1, 3, 8)
             if len(t) < len(own) or abs(t[:len(own)] - own).max() > 1e-3: say("the game's own surface has changed"); continue
             if len(own) != len(old) and nearest(own.mean(1)[:, :3], old[..., :3].astype(float), old[..., 6:].astype(float))[0].max() > 5: say('rounded too much')
             t = t[len(own):].astype(float)
             if not len(t): continue
+            if k < 2:
+                n_ = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way; big = np.linalg.norm(n_, axis=1); r_ = np.random.default_rng(2)
+                q = r_.choice(len(t), 400, p=big / big.sum()); n_ = n_[q] / big[q, None]
+                under = buried((t[q][..., :3] * r_.dirichlet((1, 1, 1), 400)[..., None]).sum(1), n_, base)
+                if under > .1: say('%d %% of the parts are under the surface' % (under * 100))
             f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way
             if ((f * t[..., 3:6].sum(1)).sum(1) < 0).any(): say('triangles the wrong way round')
             x = t[rng.choice(len(t), min(len(t), 500), replace=False)].mean(1); o = old.astype(float)
@@ -622,11 +637,12 @@ def fences(name, m, versions):
     was = [np.concatenate([a, n], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
     all_ = np.concatenate(was); way = np.sign((np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * all_[..., 5:].sum(1)).sum())
     rng = np.random.default_rng(1)
-    def spread(t, n):
+    def spread(t, n, rng=rng):
         """n places on these triangles, evenly"""
         f = np.linalg.norm(np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]), axis=1)
         w = rng.dirichlet((1, 1, 1), n)[..., None]
         return (t[rng.choice(len(t), n, p=f / f.sum())] * w).sum(1)
+    to = np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * way; to /= np.maximum(np.linalg.norm(to, axis=1, keepdims=True), 1e-9)
     if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
@@ -634,7 +650,13 @@ def fences(name, m, versions):
         if 0 < k < 3 and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
         now, had = loose(v[i, :3].reshape(-1, 3, 3).astype(float)), loose(all_[..., :3])
-        if now > (had if worn else 3 * had) + .1: say('%.1f m of open edges, the original has %.1f' % (now, had))
+        if now > (had if worn else 2 * had) + .1: say('%.1f m of open edges, the original has %.1f' % (now, had))
+        ours = v[i, :3].reshape(-1, 3, 3).astype(float); look = np.cross(ours[:, 1] - ours[:, 0], ours[:, 2] - ours[:, 0]) * way; look /= np.maximum(np.linalg.norm(look, axis=1, keepdims=True), 1e-9)
+        for d in np.concatenate([np.eye(3), -np.eye(3)]):              # every side is there and faces the way it did
+            side = all_[to @ d > .8]; mine = ours[look @ d > .3]
+            if not len(side) or np.linalg.norm(np.cross(side[:, 1, :3] - side[:, 0, :3], side[:, 2, :3] - side[:, 0, :3]), axis=1).sum() < 200: continue
+            far = nearest(spread(side, 150, np.random.default_rng(3))[:, :3], mine, np.zeros((len(mine), 3, 2)))[0] if len(mine) else np.array([99.])
+            if (far > 14).mean() > .03: say('%d %% of the side facing %s is missing' % ((far > 14).mean() * 100, d.astype(int)))
         for (part, first, n), old in zip(subs, was):
             t = v[i[first:first + n]].reshape(-1, 3, 8).astype(float)
             f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way; turned = (f * t[..., 3:6].sum(1)).sum(1) < 0
