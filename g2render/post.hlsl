@@ -1,10 +1,11 @@
 // Phase 1F post pass: HDR scene (R16G16B16A16F) -> shared colour target (R8G8B8A8), filmic tone curve.
 #include "tonemap.h"
-cbuffer Post : register(b0) { uint look; float exposure; float glowStrength; uint pad; float2 outSize; };
+cbuffer Post : register(b0) { uint look; float exposure; float glowStrength; uint water; float2 outSize; };
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> glow : register(t1);   // Phase 1H: light around bright effects, half size
 Texture2D<float> sceneZ : register(t2);
 Texture2D<float4> drawnScene : register(t3);   // before upscaling: only its alpha tells where nothing was drawn
+Texture2D<float> waterZ : register(t4);        // the depth with the water's surface, when there is water
 SamplerState lin : register(s0);
 struct Out { float4 colour : SV_Target0; float depth : SV_Target1; };
 
@@ -28,6 +29,7 @@ Out PSMain(float4 pos : SV_Position) {
     float2 drawn;                         // the depth keeps the drawn size when an upscaler has made the picture larger
     sceneZ.GetDimensions(drawn.x, drawn.y);
     r.depth = sceneZ.Load(int3(uv * drawn, 0));
+    if (water) r.depth = min(r.depth, waterZ.Load(int3(uv * drawn, 0)));
     r.colour = float4(o, drawnScene.Load(int3(uv * drawn, 0)).a);
     return r;
 }

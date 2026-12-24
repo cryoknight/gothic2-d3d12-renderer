@@ -28,7 +28,7 @@ What was asked: every model gets a detailed version, built from real parts; the 
 ## Review, 0 critical, 3 important, 4 minor
 - Fixed: rounding the body of the two rich cupboards buried 52 and 82 % of their doors and straps; a piece that carries something is no longer rounded.
 - Fixed: `fittings` could not see that; it now looks outwards from the parts and complains when more than 10 % lie under the surface.
-- Corrected: the note on the lost fence claimed more than it does (above).
+- Corrected: the note on the lost fence claimed more than it does (above). Since phase 4E9 the game does start a new g2render itself.
 - Fixed: a log line every frame once the game's own device is gone (not tested: a device cannot be taken away in the test program without ending it).
 - Fixed: `fences` took models that were inside out or lacked a side; it now wants every side there and facing the way it did, and at most twice the
   original's open edges. Damage made on purpose to all models but OW_PLANKHUTII: top, bottom, +x and +z missing are all noticed, inside out on all but

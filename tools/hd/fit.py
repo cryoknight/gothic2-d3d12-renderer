@@ -1,8 +1,9 @@
 """Furniture whose doors, straps, handles, mouldings and books the game only painted: they stand out where the picture shows them.
 The game's own surface stays; everything here lies on it. Places are pixels of the picture, heights cm."""
-import re, zlib
+import functools, re, zlib
 import numpy as np
-import board, mrm, rock, soft
+import bevel, board, mrm, rock, soft
+from soft import unit
 
 UNTIL = (700, 1600, 3500, 1e9)
 MOST = (12000, 8000, 5000)                                    # triangles added; a whole library: LIBRARY
@@ -144,11 +145,14 @@ def tri(F, a, b, c):
 def kind(m): return any(t in FITTINGS for t, _ in m.parts)
 def corners(m): return [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
 
+@functools.lru_cache(8)
 def ground(m, v):
-    """the game's own triangles of each part, rounded where they are round; a piece with doors or books on it stays flat, or it would swallow them"""
+    """the game's own triangles of each part, rounded where they are round, and how far fittings go with them. A piece with doors or books on it
+    keeps its sides, or it would swallow them: only its edges are rounded"""
     game = corners(m); flat = bears(m); x = np.concatenate([np.concatenate([t, np.full(t.shape[:2] + (1,), k)], 2) for k, t in enumerate(game)])
-    x = np.concatenate([x[flat], soft.rounded(x[~flat], (4, 2, 1, 1)[v])])
-    return [x[x[:, 0, 8].round() == k][..., :8] for k in range(len(game))]
+    y, go = bevel.bevelled(x[flat], (2, 1, 1, 0)[v]) if flat.any() else (x[flat], None)
+    x = np.concatenate([y, soft.rounded(x[~flat], (4, 2, 1, 1)[v])])
+    return [x[x[:, 0, 8].round() == k][..., :8] for k in range(len(game))], go
 
 def spots(t, name):
     """where fittings stand on these triangles: (face, its place of picture 0 0, what, repeats of the picture along u and v, the face's triangles)"""
@@ -179,12 +183,13 @@ def build(m):
     large = np.ptp(al[..., :3], axis=(0, 1)).max() > 600
     for v, until in enumerate(UNTIL):
         level = v if not large else 2 if v < 2 else 3
-        out = []; rng = np.random.default_rng(zlib.crc32(m.name.encode()))
-        for (name, _), t, own in zip(m.parts, game, ground(m, v)):
+        out = []; own, go = ground(m, v); rng = np.random.default_rng(zlib.crc32(m.name.encode()))
+        for (name, _), t, own in zip(m.parts, game, own):
             made = []
             if level < 3 and name in FITTINGS:
                 for F, O, q, i, j, _ in spots(t, name):
-                    F.O = O + i * F.U + j * F.V; F.out = []; add(F, q, level, np.random.default_rng(rng.integers(1 << 30))); made += [x + np.array([0] * 6 + [i, j]) for x in F.out]
+                    F.O = O + i * F.U + j * F.V; F.out = []; add(F, q, level, np.random.default_rng(rng.integers(1 << 30)))
+                    if F.out: made += list(bevel.laid(np.stack(F.out), F.O, unit(F.n), go) + np.array([0] * 6 + [i, j]))
             out.append(np.concatenate([own] + ([np.stack(made) if way >= 0 else np.stack(made)[:, ::-1]] if made else [])))
         vs, ix, subs, base, first = [], [], [], 0, 0
         for k, x in enumerate(out):

@@ -886,6 +886,116 @@ static void test_lost_fence_is_made_anew() {
     CHECK(PlainFrame());
 }
 
+// g2render that ended or does not answer is replaced
+static LinkHealth g_health = LinkHealth::Fine;
+static int g_relaunched = 0;
+static bool g_relaunchOk = true;
+static bool FAliveNow() { return g_health == LinkHealth::Fine && g_fc.rendererState == 1; }
+static LinkHealth FHealth() { return g_health; }
+static bool FRelaunch() {
+    ++g_relaunched;
+    if (!g_relaunchOk) return false;
+    g_health = LinkHealth::Fine;
+    g_fc.worldSeq = 7;                                    // published again by the game's next look at the level
+    g_fc.rendererFrameDone = g_fc.frameSeq;
+    return true;
+}
+static const WorldLinkOps kFakeMortalOps = {FAliveNow, FControl, FNext, FSend, FWaitAck, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, FHealth, FRelaunch};
+static void MortalFake() {
+    ResetFake(7, 7);
+    g_health = LinkHealth::Fine; g_relaunched = 0; g_relaunchOk = true; g_fc.rendererState = 1;
+    WorldFrameInstall(&kFakeMortalOps, kPatient);
+}
+static void test_ended_g2render_is_replaced_at_once() {
+    MortalFake();
+    CHECK(PlainFrame() && g_relaunched == 0);
+    const uint32_t gen = g_fc.gen;
+    TextureFeedReset();
+    TextureFeedTrack(0x1001);
+    g_health = LinkHealth::Ended;
+    CHECK(!PlainFrame());                                 // the game draws this one
+    CHECK(g_relaunched == 1);                             // and a new one is on its way before the next
+    CHECK(TextureFeedTrackedCount() == 0);                // it knows no texture yet
+    CHECK(PlainFrame());
+    CHECK(g_fc.gen > gen && g_relaunched == 1);
+}
+static void test_ended_with_a_packet_under_way() {
+    MortalFake();
+    CHECK(PlainFrame());
+    g_ackNow = false;
+    CHECK(!PlainFrame());                                 // sent, and never answered
+    g_health = LinkHealth::Ended;
+    CHECK(!PlainFrame() && g_relaunched == 1);
+    g_ackNow = true;
+    CHECK(PlainFrame());
+}
+static void test_silent_g2render_is_replaced() {
+    MortalFake();
+    WorldFrameSetPatience(50);
+    CHECK(PlainFrame());
+    g_ackNow = false;
+    CHECK(!PlainFrame() && g_relaunched == 0);
+    Sleep(80);
+    PlainFrame();
+    CHECK(g_relaunched == 1);
+    g_ackNow = true;
+    CHECK(PlainFrame());
+    g_signalNow = false;                                  // answers, but its graphics work never ends
+    WorldFrameInstall(&kFakeMortalOps, 20);
+    CHECK(!PlainFrame());
+    Sleep(80);
+    PlainFrame();
+    CHECK(g_relaunched == 2);
+    g_signalNow = true;
+    WorldFrameSetPatience(20000);
+}
+static void test_g2render_gets_longer_for_its_first_frame() {   // device, DLSS and the level: a slow PC may need more than the usual patience
+    MortalFake();
+    WorldFrameSetPatience(50, 400);
+    g_ackNow = false;
+    CHECK(!PlainFrame());
+    for (int i = 0; i < 5; ++i) { Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched == 0);
+    for (int i = 0; i < 20; ++i) { Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched == 1);
+    MortalFake();
+    g_fc.rendererState = 0;                               // stuck before it ever said it runs: silent too
+    WorldFrameSetPatience(50, 200);
+    for (int i = 0; i < 12; ++i) { g_ackNow = false; Sleep(30); PlainFrame(); }
+    CHECK(g_relaunched >= 1);
+    g_ackNow = true;
+    WorldFrameSetPatience(20000);
+}
+static void test_new_g2render_that_does_not_start() {
+    MortalFake();
+    CHECK(PlainFrame());
+    WorldFrameSetReviveClock(1);
+    g_health = LinkHealth::Ended;
+    g_relaunchOk = false;
+    CHECK(!PlainFrame() && g_relaunched == 1);
+    Sleep(10);
+    CHECK(!PlainFrame());
+    Sleep(10);
+    g_relaunchOk = true;
+    PlainFrame();
+    CHECK(g_relaunched >= 2);
+    CHECK(PlainFrame());                                  // the try that worked
+    WorldFrameSetReviveClock(500);
+}
+static void test_g2render_that_keeps_ending_is_left_alone() {
+    MortalFake();
+    for (int i = 0; i < 40; ++i) { g_health = LinkHealth::Ended; PlainFrame(); }
+    CHECK(g_relaunched == 1);                             // the second waits a while: no process per frame
+    WorldFrameSetReviveClock(1);                          // waits of a millisecond
+    for (int i = 0; i < 40; ++i) { g_health = LinkHealth::Ended; PlainFrame(); Sleep(40); }
+    CHECK(g_relaunched == 6);                             // then it is given up
+    WorldFrameSetReviveClock(500);
+    MortalFake();
+    g_health = LinkHealth::Refused;
+    PlainFrame(); PlainFrame();
+    CHECK(g_relaunched == 0);                             // another version of the file: a new one says the same
+}
+
 static void test_missing_fence_signal_does_not_hang() {
     ResetFake(7, 7);
     g_signalNow = false;
@@ -1916,6 +2026,12 @@ int main() {
     RUN(test_frame_without_level_draws_composites);
     RUN(test_back_off_ends_while_the_game_is_faster);
     RUN(test_back_off_silent_or_always_late);
+    RUN(test_ended_g2render_is_replaced_at_once);
+    RUN(test_ended_with_a_packet_under_way);
+    RUN(test_silent_g2render_is_replaced);
+    RUN(test_g2render_gets_longer_for_its_first_frame);
+    RUN(test_new_g2render_that_does_not_start);
+    RUN(test_g2render_that_keeps_ending_is_left_alone);
     RUN(test_static_vob_draws_dropped_when_composited);
     RUN(test_preview_without_rendered_cell_left_to_stream);
     RUN(test_preview_replaced_after_cell_rendered);

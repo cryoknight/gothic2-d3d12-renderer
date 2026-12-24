@@ -80,6 +80,52 @@ static int CountInLog(const char* needle) {
     for (size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1)) ++count;
     return count;
 }
+static FILETIME WrittenAt(const wchar_t* name) {
+    wchar_t path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"%s%s", ModuleDir(), name);
+    WIN32_FILE_ATTRIBUTE_DATA a = {};
+    GetFileAttributesExW(path, GetFileExInfoStandard, &a);
+    return a.ftLastWriteTime;
+}
+
+static void test_relaunch_keeps_the_section() {
+    CHECK(LinkStart(ModuleDir()));
+    CHECK(WaitFor(StateIsUp, 2000));
+    ControlBlock* c = LinkControl();
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    if (!c || !blob) { CHECK(false); return; }
+    blob[size - 1] = 77;
+    c->worldSeq = 5; c->rtW = 3; c->upscalers = 9;
+    CHECK(LinkState() == LinkHealth::Fine);
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    strcpy_s(c->message, "no picture today");                // why it ends
+    ((TexRingHeader*)blob)->writePos = 640;                 // left in the ring by the old one
+    TerminateProcess(LinkProcess(), 1);
+    CHECK(WaitForSingleObject(LinkProcess(), 2000) == WAIT_OBJECT_0);
+    CHECK(LinkState() == LinkHealth::Ended && !LinkAlive());
+    LinkNextPacket(); LinkSendFrame();                      // a frame nobody answered
+    CHECK(!LinkWaitAck(50));
+    CHECK(LinkRelaunch());
+    CHECK(LinkControl() == c && LinkBlob(nullptr) == blob && blob[size - 1] == 77);
+    CHECK(CountInLog("no picture today") == 1 && !c->message[0]);
+    const FILETIME first = WrittenAt(L"g2render-before.log");
+    CHECK(c->worldSeq == 0 && c->rtW == 3 && c->upscalers == 9 && ((TexRingHeader*)blob)->writePos == 0);
+    CHECK(WaitFor(StateIsUp, 2000));
+    CHECK(LinkAlive() && LinkState() == LinkHealth::Fine && c->rendererFrameDone == c->frameSeq);
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    CHECK(LinkRelaunch());                                  // one that still runs is ended first
+    const FILETIME second = WrittenAt(L"g2render-before.log");
+    CHECK(first.dwLowDateTime && !CompareFileTime(&first, &second));   // of several in a row the first log is kept: it says what began it
+    CHECK(WaitFor(StateIsUp, 2000));
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    LinkStop();
+    CHECK(!LinkRelaunch() && LinkState() == LinkHealth::Fine);   // no link: nothing to look after
+}
+
 
 static void test_missing_renderer_falls_back() {
     std::wstring dir = std::wstring(ModuleDir()) + L"noexe\\";
@@ -98,7 +144,7 @@ static void test_version_mismatch_refused() {
     CHECK(c && c->rendererState == -1);
     CHECK(c && c->message[0] != 0);
     if (c) printf("  renderer said: %s\n", c->message);
-    CHECK(!LinkAlive());
+    CHECK(!LinkAlive() && LinkState() == LinkHealth::Refused);
     LinkStop();
 }
 
@@ -127,6 +173,7 @@ int main() {
     RUN(test_renderer_dies_with_parent_job);
     RUN(test_missing_renderer_falls_back);
     RUN(test_version_mismatch_refused);
+    RUN(test_relaunch_keeps_the_section);
     RUN(test_skin_vertex_layout);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;

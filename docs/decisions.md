@@ -254,3 +254,15 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Ruling: furniture keeps the game's surface and gets doors, handles, straps and books on it, at most .5 cm on what looks up - cost: panels are raised, never sunk in.
 - Ruling: twisted walkways stay the game's - cost: mine bridges only get new posts.
 - Ruling: broadcasts of the game skip windows that do not answer within 200 ms - cost: a program that is slow misses a message only Gothic's launcher parts use.
+
+## Phase 4E9: g2render started again; bevelled furniture, curtains, grass (2026-12-24)
+- g2render that ends, loses its graphics device or leaves a frame unanswered for 20 s of play is replaced: the first at once, later ones after 0.5, 1, 2, 4, 8 s, then no more; one that ran a minute starts the count anew. The level is sent again from shared memory. Measured in the town: new process with the next frame, its picture back after about 4 s, of which 2.4 s are DLSS and FSR starting; the game draws meanwhile. Cost if wrong: a short change of picture, at most six times in a row.
+- A g2render that says its version does not fit is not started again. Its last log is kept as g2render-before.log.
+- Furniture that carries doors, straps or books: rounding bent its sides and swallowed them, so it was left flat. Now only its edges are rounded (`tools/hd/bevel.py`): 1.6 cm on sharp ones, up to 14 cm on blunt corners; sides stay in place, fittings go along. 14 models. Cost if wrong: a corner looks up to 1.2 cm narrower than the game's.
+- Effects fade out at the water's surface as at a wall (the depth kept right after the water is what they read) - cost: smoke and foam lying on water are softer there.
+- `tools/hd/worn.py`: 201 models that are shaped well enough get worn edges only; round pieces are bent as g2render does, open sheets stay. A model may move by 4 % of its size at most - cost: flat stones and signs change little.
+- Not worn: hidden doors and secret walls (edges would give them away), crystals and the troll tooth (they lose their points), the blank rune, spike traps, ship hulls, editor marks, and the magic door (its game file holds invalid numbers). They keep the game's shape until they get a treatment of their own.
+- A model whose game file holds invalid numbers is never put into the pack.
+- What the game still draws itself in shallow water (a fading character, something whose texture is not sent yet) is cut off at the surface, although the water is see-through there - before, it showed on top of it without the water's colour.
+- A new g2render has 120 s until it has drawn the level once, then 20 s per frame; one that hangs before it reports counts as silent as well. Of several failures in a row the first log is kept, and the reason goes into gothic_d3d12.log.
+- A picture that cannot be read (a mod's) costs only the models that use it; before, the whole build stopped.

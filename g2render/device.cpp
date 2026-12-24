@@ -73,6 +73,7 @@ void ShutdownDevice() {
 }
 
 ID3D12Device* Device() { return g_dev.Get(); }
+bool DeviceLost() { return g_dev && FAILED(g_dev->GetDeviceRemovedReason()); }
 ID3D12CommandQueue* Queue() { return g_queue.Get(); }
 
 uint64_t Signal() {

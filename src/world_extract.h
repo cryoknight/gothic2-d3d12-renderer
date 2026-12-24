@@ -22,6 +22,9 @@ bool WorldOnBspRender(void* bspTree);
 bool WorldIsWaterSurface(void* surface);
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
+// g2render is new and knows nothing: withdraws the level and all that was sent. The next WorldPublish of the same tree sends it
+// again from the region, without reading the game's level a second time.
+void WorldSendAgain(ControlBlock* c);
 // Phase 1E: find the level mesh's trees and let g2render sway them ([Vegetation] Source=engine, [Wind] Amplitude).
 void WorldTreesEnable(bool on, float scale);
 // Phase 1E: comma-separated parts of ground texture or material names that grass grows on ("" = none). Decals, grass

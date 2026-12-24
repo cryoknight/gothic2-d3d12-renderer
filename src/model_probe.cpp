@@ -13,6 +13,7 @@
 #include "model_mesh.h"
 #include "model_frame.h"
 #include "vob_mesh.h"
+#include "vob_frame.h"
 #include "texture_feed.h"
 #include "probe1e.h"
 #include <unordered_map>
@@ -198,9 +199,13 @@ bool SetHeadTexAniState(const void* morphMesh) {   // zCMorphMesh texAniState +0
     __try { ((ThisFn)kUpdateTexList)((uint8_t*)morphMesh + 0x40, nullptr); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool ShownTextures(ModelMeshSet* set);
 bool ModelSwaps(const void* model, ModelMeshSet* set) {
     if (!SetTexAniState(model)) return false;
     if (set->morph && (!set->morphMesh || !SetHeadTexAniState(set->morphMesh))) set->morph = 0;   // head: the stream
+    return ShownTextures(set);
+}
+bool ShownTextures(ModelMeshSet* set) {
     std::vector<uint32_t> bases;
     ModelSwapBases(*set, &bases);
     ModelTextureSwaps(bases, &AniTexture, set);
@@ -339,11 +344,50 @@ int __fastcall D_ModelRender(void* self, void* edx, void* ctx) {
     return r;
 }
 
+void* g_origMorph = nullptr;
+const void* VisualOf(const void* vob) {
+    uintptr_t v = 0;
+    return vob && Copy((const uint8_t*)vob + kVobVisualOffset, &v, 4) ? (const void*)v : nullptr;
+}
+constexpr int kCtxVob = 1;                       // zTRenderContext dword 1 = the vob
+constexpr uintptr_t kMorphRender = 0x005A6370;
+constexpr size_t Morph_Proto = 0x34, MorphProto_Name = 0x0C;
+bool RecordFreeMorph(const void* vob, const void* morph) {
+    if (!WorldFrameInWorldBsp()) return false;
+    ModelMeshSet set;
+    float world[16];
+    std::vector<float> nodes;
+    if (!FreeMorphSet(vob, morph, MeshFeedWorldSeq(), &set) || !SetHeadTexAniState(morph) || !ShownTextures(&set) ||
+        !FreeMorphPose(vob, world, &nodes))
+        return false;
+    if (!ModelFrameHasName(vob)) {   // for snapshot rows
+        char name[64] = {};
+        uintptr_t proto = 0;
+        if (Copy((const uint8_t*)morph + Morph_Proto, &proto, 4) && proto) ReadZString((const uint8_t*)proto + MorphProto_Name, name, sizeof(name));
+        ModelFrameSetName(vob, name);
+    }
+    return ModelFrameRecord(vob, set, world, nodes.data(), 1, 0, 1);
+}
+int __fastcall D_MorphRender(void* self, void* edx, void* ctx) {
+    uint32_t v = 0;
+    if (!ModelFrameEnabled() || CurrentModel() || !Copy((const uint8_t*)ctx + 4 * kCtxVob, &v, 4) || !v || VisualOf((const void*)(uintptr_t)v) != self)
+        return ((RenderFn)g_origMorph)(self, edx, ctx);   // a head: its character takes care of it
+    const void* vob = (const void*)(uintptr_t)v;
+    const bool rec = RecordFreeMorph(vob, self);
+    const bool mark = ModelFrameShouldMark(vob, rec);
+    if (mark) ModelMarkerPush(vob);
+    const int r = ((RenderFn)g_origMorph)(self, edx, ctx);
+    if (mark) ModelMarkerPop();
+    std::vector<float> pos;
+    if (rec && MeshFeedMorphPositions(MorphProgMesh(self), &pos)) ModelFrameMorphPositions(vob, pos.data(), (uint32_t)(pos.size() / 3));
+    return r;
+}
+
 // The pose at packet commit (ModelFrameSetPoseReader): the model must still be a zCModel on the same vob.
 bool EnginePose(const void* model, float world[16], std::vector<float>* nodes) {
     uintptr_t vt = 0;
     __try { vt = *(const uintptr_t*)model; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    if (vt != kModelVtable) return false;
+    if (vt != kModelVtable) return FreeMorphPose(model, world, nodes);
     ModelHeaderInfo h;
     return ReadModelHeader(model, &h) && h.homeVob && ReadVobWorld(h.homeVob, world) && ReadModelNodes(model, nodes);
 }
@@ -359,6 +403,22 @@ bool VobFaded(const void* vob) {
         alpha = At<float>(vob, 0xCC);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     return (flags & 0x4) && alpha < 0.999f;
+}
+
+bool FreeMorphSet(const void* vob, const void* morphMesh, uint32_t worldSeq, ModelMeshSet* set) {
+    *set = {};
+    if (!morphMesh || VisualOf(vob) != morphMesh || VobFaded(vob) || worldSeq != MeshFeedWorldSeq()) return false;
+    const void* mesh = MorphProgMesh(morphMesh);
+    if (!mesh) return false;
+    set->morph = MeshFeedRequestMorph(mesh);
+    set->morphMesh = morphMesh;
+    return set->morph != 0;
+}
+bool FreeMorphPose(const void* vob, float world[16], std::vector<float>* nodes) {
+    if (!MorphProgMesh(VisualOf(vob)) || VobFaded(vob) || !ReadVobWorld(vob, world)) return false;
+    nodes->assign(12, 0.0f);
+    (*nodes)[0] = (*nodes)[5] = (*nodes)[10] = 1.0f;
+    return true;
 }
 
 bool ReadModelHeader(const void* model, ModelHeaderInfo* out) {
@@ -393,6 +453,15 @@ bool ModelProbeInstall(bool diagnostics) {
     *slot = (void*)&D_ModelRender;
     VirtualProtect(slot, sizeof(void*), old, &old);
     ModelFrameSetPoseReader(&EnginePose);
+    slot = (void**)kMorphVtable + kRenderSlot;
+    if (!VtableRttiName((const void*)kMorphVtable, rtti, sizeof(rtti)) || strcmp(rtti, ".?AVzCMorphMesh@@") != 0 || *slot != (void*)kMorphRender ||
+        !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
+        Log("modelprobe: zCMorphMesh's render not found - fish, flags and water plants stay with the game");
+    else {
+        g_origMorph = *slot;
+        *slot = (void*)&D_MorphRender;
+        VirtualProtect(slot, sizeof(void*), old, &old);
+    }
     Log("modelprobe: zCModel vtable %08X render slot hooked (%p)", (unsigned)kModelVtable, g_orig);
     return true;
 }

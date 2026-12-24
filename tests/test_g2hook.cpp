@@ -1851,6 +1851,7 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\nmode 3\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
@@ -2052,6 +2053,37 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+// A new g2render: the level goes out again under a new number, from what already lies in the region.
+static void test_level_is_sent_again_without_reading_it() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    const uint32_t first = c.worldSeq;
+    const size_t tracked = TextureFeedTrackedCount();
+    CHECK(first != 0 && tracked > 0);
+    WorldHeader h;
+    memcpy(&h, blob.data(), sizeof(h));
+    blob[(size_t)h.vtxOffset] ^= 0x55;                                                 // a mark that reading the level would wipe out
+    const uint8_t mark = blob[(size_t)h.vtxOffset];
+    WorldSendAgain(&c);
+    CHECK(c.worldSeq == 0 && TextureFeedTrackedCount() == 0);
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(c.worldSeq > first && ((WorldHeader*)blob.data())->worldSeq == c.worldSeq);
+    CHECK(TextureFeedTrackedCount() == tracked && MeshFeedWorldSeq() == c.worldSeq);
+    CHECK(blob[(size_t)h.vtxOffset] == mark);
+    const uint32_t second = c.worldSeq;
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1) && c.worldSeq == second);   // once
+    WorldSendAgain(&c);
+    CHECK(WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1) && c.worldSeq > second);    // meanwhile another level: read
+    CHECK(((WorldHeader*)blob.data())->vtxCount == 6);
+    WorldForget();
 }
 
 // Review 1E: textures of the level left behind must not be asked for again, even when the new level is not published.
@@ -2841,6 +2873,38 @@ static void test_morph_positions_only_when_layout_matches_sent_mesh() {
     uint32_t three = 3;
     memcpy(skull.mesh.sub + pm::Sub_NumWedges, &three, 4);            // the layout changed since it was sent
     CHECK(!MeshFeedMorphPositions(skull.mesh.proto, &pos));
+}
+
+// 4E9: an object that is itself a morph mesh (a fish, a flag, a water plant): one still node that carries it
+static void test_free_morph_object_recorded_as_a_model() {
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    FakeHead fish, other;
+    alignas(4) uint8_t vob[0x200] = {};
+    const float trafo[16] = {0, 0, 1, 500, 0, 1, 0, -900, -1, 0, 0, 70, 0, 0, 0, 1};   // turned; column vectors, as the engine
+    memcpy(vob + 0x3C, trafo, 64);
+    FakePolyWorld::put<void*>(vob, 0xC8, fish.obj);
+    MeshFeedReset(5);
+    ModelMeshSet set;
+    CHECK(!FreeMorphSet(vob, fish.obj, 5, &set));                    // its mesh is not sent yet
+    MeshFeedFlushTo(region.data());
+    CHECK(FreeMorphSet(vob, fish.obj, 5, &set));
+    CHECK(set.morph == (uint32_t)(uintptr_t)fish.mesh.proto && set.morphNode == 0 && set.morphMesh == fish.obj && set.skinCount == 0 && set.rigidCount == 0);
+    CHECK(!FreeMorphSet(vob, fish.obj, 6, &set));                    // another level
+    CHECK(!FreeMorphSet(vob, other.obj, 5, &set));                   // a character's head: its object shows something else
+    CHECK(!FreeMorphSet(nullptr, fish.obj, 5, &set));
+    float world[16];
+    std::vector<float> nodes;
+    CHECK(FreeMorphPose(vob, world, &nodes) && nodes.size() == 12);
+    CHECK(world[12] == 500 && world[13] == -900 && world[14] == 70 && world[8] == 1 && world[2] == -1);
+    const float still[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(nodes.size() == 12 && memcmp(nodes.data(), still, sizeof(still)) == 0);
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 4); FakePolyWorld::put<float>(vob, 0xCC, 0.5f);   // fading: the game draws it
+    CHECK(!FreeMorphSet(vob, fish.obj, 5, &set) && !FreeMorphPose(vob, world, &nodes));
+    FakePolyWorld::put<uint32_t>(vob, 0x104, 0);
+    FakePolyWorld::put<void*>(vob, 0xC8, vob);                       // the object shows something else now
+    CHECK(!FreeMorphPose(vob, world, &nodes));
+    CHECK(!FreeMorphPose((const void*)16, world, &nodes));           // gone
 }
 
 static uint32_t g_swapFrom = 0, g_swapTo = 0;
@@ -4088,6 +4152,7 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_level_is_sent_again_without_reading_it);
     RUN(test_failed_extraction_forgets_old_textures);
     RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);
@@ -4102,6 +4167,7 @@ int main() {
     RUN(test_ensure_finds_the_head);
     RUN(test_ensure_collects_extra_morphs);
     RUN(test_morph_positions_only_when_layout_matches_sent_mesh);
+    RUN(test_free_morph_object_recorded_as_a_model);
     RUN(test_head_texture_variant_swapped);
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);

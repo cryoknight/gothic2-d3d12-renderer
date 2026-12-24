@@ -768,6 +768,22 @@ static void test_water_covers_deep_ground_and_leaves_the_shore() {
     printf("  bed %08X, under deep water %08X, shallow %08X, dry %08X\n", off, deep, near1, dry);
     CHECK(Ch(off, 0) > 230 && Ch(deep, 0) < 170 && Ch(dry, 0) > 230 && Ch(dry, 3) == 255 && shown < 1);
 }
+static void test_the_game_gets_the_waters_depth() {   // what the game still draws under the surface must not show on top of it
+    Targets t = MakeTargets(94, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 94, 128, 128));
+    auto w = MakeSea(94, WATER_LAKE, 0, 0xFF808080);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(94);
+    uint32_t c; float bed = 0, water = 0, dry = 0, dryWith = 1;
+    p.water = 0;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &c, &bed) && g2r::ReadBack(64, 75, &c, &dry));
+    p.water = 1;
+    CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 46, &c, &water) && g2r::ReadBack(64, 75, &c, &dryWith));
+    const float y = (1 - 2 * 46.5f / 128) / p.proj[5];                 // the pixel's ray, 30 degrees down
+    const float z = 300 / (0.5f - 0.8660254f * y);                     // where it meets the water, 300 below
+    printf("  depth: bed %.6f, with water %.6f (expected %.6f), dry %.6f %.6f\n", bed, water, p.proj[10] + p.proj[14] / z, dry, dryWith);
+    CHECK(water < bed && fabsf(water - (p.proj[10] + p.proj[14] / z)) < 1e-4f && fabsf(dry - dryWith) < 1e-6f);
+}
 static void test_water_seen_from_above_hides_its_underside() {   // the level has both, in one plane, the underside dark
     auto w = MakeSea(100, WATER_LAKE, 0, 0xFFFFFFFF);
     WorldHeader h; memcpy(&h, w.data(), sizeof(h));
@@ -3636,6 +3652,21 @@ static void test_particle_fades_into_the_wall_behind_it() {
     printf("  20 cm away %d, 5 cm %d, 0.5 cm %d, a mark %d\n", g[0], g[1], g[2], g[3]);
     CHECK(g[0] > 185 && Near(g[1], g[0] / 2, 8) && g[2] < 20 && g[3] > 185);
 }
+static void test_haze_fades_into_the_waters_surface() {   // the light shafts under water ended in steps where they met it
+    Targets t = MakeTargets(97, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 97, 128, 128));
+    auto w = MakeSea(97, WATER_LAKE, 0, 0xFF000000);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(97);
+    const float up = (1 - 2 * 46.5f / 128) / p.proj[5], z = 300 / (0.5f - 0.8660254f * up);   // where the pixel's ray meets the water
+    const float at[3] = {0, 300 + z * (0.8660254f * up - 0.5f), z * (0.5f * up + 0.8660254f)};
+    int g[3];
+    const float before[2] = {2, 400}; 
+    { EffectScene none; g[2] = Ch(EffectPixel(p, none, 64, 46), 0); }
+    for (int i = 0; i < 2; ++i) { EffectScene e; e.Quad(at[0], at[1], at[2] - before[i], 200, 0xFFFF4040, 5, 6, 0, 100); g[i] = Ch(EffectPixel(p, e, 64, 46), 0); }
+    printf("  water %d, haze 2 cm before it %d, 4 m before it %d\n", g[2], g[0], g[1]);
+    CHECK(g[1] > g[2] + 60 && g[0] < g[2] + 15);
+}
 static void test_level_polygon_wins_the_tie_with_the_wall_it_lies_on() {   // waterfalls: a see-through layer on a solid one
     const FramePacket p = EffectPacket(96);
     EffectScene none, tie, behind;
@@ -3932,6 +3963,14 @@ static void test_box_stays_and_a_new_mesh_has_no_old_curves() {
     CHECK(s.Late(true) == first && s.all == firstAll && s.Late(false) == first && s.all == firstAll);
 }
 
+static void test_lost_device_is_noticed() {
+    CHECK(!g2r::DeviceLost());
+    Microsoft::WRL::ComPtr<ID3D12Device5> d;
+    CHECK(SUCCEEDED(g2r::Device()->QueryInterface(IID_PPV_ARGS(&d))));
+    if (d) d->RemoveDevice();
+    CHECK(g2r::DeviceLost());
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -3961,6 +4000,7 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_hides_its_back);
     RUN(test_water_covers_deep_ground_and_leaves_the_shore);
     RUN(test_water_seen_from_above_hides_its_underside);
+    RUN(test_the_game_gets_the_waters_depth);
     RUN(test_water_has_no_broken_pixels_in_any_light);
     RUN(test_shore_points_and_occasional_bursts);
     RUN(test_water_shows_behind_a_fading_object);
@@ -4108,9 +4148,11 @@ int main(int argc, char** argv) {
     RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
+    RUN(test_haze_fades_into_the_waters_surface);
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);
+    RUN(test_lost_device_is_noticed);             // the last: nothing can be drawn after it
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
