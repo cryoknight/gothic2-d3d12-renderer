@@ -178,7 +178,7 @@ static g2r::HdLod HdQuad(float until, float half, float z = 0) {   // facing -z,
     g2r::HdLod l;
     l.until = until;
     for (int k = 0; k < 4; ++k) { MeshVertex v = {}; v.pos[0] = k == 1 || k == 2 ? half : -half; v.pos[1] = k >= 2 ? half : -half; v.pos[2] = z; v.nrm[2] = -1; l.v.push_back(v); }
-    l.i = {0, 1, 2, 0, 2, 3};
+    l.i = {0, 2, 1, 0, 3, 2};
     l.subs.push_back({1, WORLD_OPAQUE, 0, 6, 1.0f, 0.0f});
     return l;
 }
@@ -208,7 +208,7 @@ static void test_hd_file_round_trip() {
     CHECK(g2r::HdRead(p.c_str(), &m, &why) && why.empty());
     CHECK(m.name == "FIR" && m.origVtx == 86 && m.origIdx == 297 && m.orig.size() == 15 && m.orig[14] == 14 && m.tex.size() == 1 && m.tex[0] == "BARK");
     CHECK(m.foliage == WORLD_NEEDLES && m.foliageTris == 1);
-    CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 3);
+    CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 2);
     CHECK(m.lods.size() == 2 && m.lods[0].subs[0].texId == g2r::HdTexId("BARK") && (g2r::HdTexId("BARK") & 3) == 2 && g2r::HdTexId("BARK") != g2r::HdTexId("TWIG"));
 }
 static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an index past the end: an answer, never a crash
@@ -1708,12 +1708,40 @@ static void test_hd_part_with_the_games_texture() {
     CHECK(green[1] == red[0]);               // the detailed shape in the game's texture
     CHECK(green[2] > 0 && green[2] != green[1]);   // the game's own model stays
 }
+// Phase 4E: the game hides the far side of what it shows in the inventory; a letter's two sides lie in one plane
+static void test_hd_preview_hides_back_faces() {
+    HdScene s("SHEET", {HdQuad(1e9f, 5)});                // its targets and level
+    s.Draw(0, 1);
+    PutTexture(0x9151, 0xFFFFFFFF);
+    PutMesh(0x9152, 6100, 0x9151);
+    PutMesh(0x9153, 6100, 0x9151, WORLD_ALPHA_TEST);
+    PreviewInstance pi = {};
+    pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Perspective(pi.proj);
+    int seen[2][2];   // solid / with holes, front / back
+    for (int holes = 0; holes < 2; ++holes) for (int back = 0; back < 2; ++back) {
+        pi.meshId = holes ? 0x9153 : 0x9152;
+        Identity(pi.objToView);
+        if (back) pi.objToView[0] = pi.objToView[10] = -1;   // turned half round
+        pi.objToView[14] = 80;
+        FramePacket p = VobPacket(6100, 0);
+        p.previewCount = 1;
+        CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+        uint32_t c = 0;
+        CHECK(g2r::ReadBackPreview(3 * 192 + 96, 96, &c));
+        seen[holes][back] = Ch(c, 3) == 255;
+    }
+    printf("  solid: %d and %d, with holes: %d and %d\n", seen[0][0], seen[0][1], seen[1][0], seen[1][1]);
+    CHECK(seen[0][0] + seen[0][1] == 1);
+    CHECK(seen[1][0] && seen[1][1]);
+}
 static void test_hd_item_in_the_inventory() {
     HdScene s("RUNE", {HdQuad(1e9f, 5), HdQuad(2e9f, 1)});
     CHECK(s.Settle(true, 1));
     PreviewInstance pi = {};
     pi.meshId = 0x8101; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
     Identity(pi.objToView);
+    pi.objToView[0] = pi.objToView[10] = -1;     // its front, as the engine counts it
     pi.objToView[14] = 80;
     Perspective(pi.proj);
     int red[2], green[2];
@@ -3202,6 +3230,7 @@ static void test_preview_renders_into_its_cell() {
     PreviewInstance pi = {};
     pi.meshId = 0x9201; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
     Identity(pi.objToView);
+    pi.objToView[0] = pi.objToView[10] = -1;     // its front, as the engine counts it
     pi.objToView[14] = 80;                       // the quad 80 in front of the item camera
     Perspective(pi.proj);
     FramePacket p = VobPacket(90, 0);
@@ -3815,7 +3844,9 @@ static void test_no_crack_beside_a_late_cutout() {   // one half of every stave 
     CHECK(before == 0 && s.holes == 0);
 }
 static void test_item_in_the_inventory_drawn_round() {
-    RoundScene s(Barrel(6, 30, 80, true), false);
+    RoundM b = Barrel(6, 30, 80, true);
+    for (size_t t = 0; t + 2 < b.i.size(); t += 3) std::swap(b.i[t + 1], b.i[t + 2]);   // round the way the game's go: its outside is drawn
+    RoundScene s(b, false);
     PreviewInstance pi = {};
     pi.meshId = 0x8501; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
     Identity(pi.objToView);
@@ -3953,6 +3984,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
+    RUN(test_hd_preview_hides_back_faces);
     RUN(test_hd_item_in_the_inventory);
     RUN(test_hd_carried_item);
     RUN(test_hd_leaves_thin_out_before_the_camera);

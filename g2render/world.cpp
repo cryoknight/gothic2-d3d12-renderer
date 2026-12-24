@@ -110,8 +110,8 @@ struct Mesh;
 struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; uint32_t detailed; };   // cb: its constants' index in the frame's slot; detailed: kHdDetailed or 0
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
-ComPtr<ID3D12PipelineState> g_previewPso;
-ComPtr<ID3D12PipelineState> g_roundPso[2][5];             // Phase 4D: [G-buffer] object, node mesh, head, skin, item in the inventory
+ComPtr<ID3D12PipelineState> g_previewPso, g_previewSolidPso;   // both sides (with holes); as the engine, only the near one
+ComPtr<ID3D12PipelineState> g_roundPso[2][6];             // Phase 4D: [G-buffer] object, node mesh, head, skin, item in the inventory: with holes, solid
 float g_roundShare = 0;
 ComPtr<ID3D12Resource> g_preview, g_previewDsv, g_previewCB;
 uint8_t* g_previewCpu = nullptr;
@@ -533,11 +533,16 @@ bool Setup() {
         q.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         q.RTVFormats[1] = q.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewPso)))) { RLog("preview PSO failed"); return false; }
+        q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;   // as the engine: D3DCULL_CW; the two sides of a letter lie in one plane
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_previewSolidPso)))) { RLog("solid preview PSO failed"); return false; }
         q.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
         q.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)};
         q.DS = {g_shapeDS, sizeof(g_shapeDS)};
-        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_roundPso[0][4])))) RLog("rounded shapes: preview PSO failed");
-        g_roundPso[1][4] = g_roundPso[0][4];
+        for (int solid = 1; solid >= 0; --solid) {
+            if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_roundPso[0][4 + solid])))) RLog("rounded shapes: preview PSO %d failed", solid);
+            g_roundPso[1][4 + solid] = g_roundPso[0][4 + solid];
+            q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        }
     }
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
@@ -1797,15 +1802,17 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         const uint32_t round = RoundOf(m, in.objToView[14], sqrtf(in.objToView[0] * in.objToView[0] + in.objToView[1] * in.objToView[1] + in.objToView[2] * in.objToView[2]));
         for (const MeshSub& sb : m.subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;   // glass: the stream draws it over the item
-            c.alphaTest = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0;
+            const bool holes = sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId);
+            const int what = holes ? 4 : 5;
+            c.alphaTest = holes ? 1 : 0;
             const HdTexDraw td = DrawTex(sb.texId, 0);
             const UINT slot = td.slot;
-            const uint32_t bend = RoundSub(m, sb, 4) ? round : 0;
+            const uint32_t bend = RoundSub(m, sb, what) ? round : 0;
             c.alphaTest |= td.bits | bend << 3;
             cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
             if (sb.texId && !slot) NoteMissing(sb.texId, "preview mesh");
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-            DrawMeshSub(cl, m, sb, bend, g_previewPso.Get(), 4, &bound);
+            DrawMeshSub(cl, m, sb, bend, holes ? g_previewPso.Get() : g_previewSolidPso.Get(), what, &bound);
         }
     }
     Barrier(g_preview.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
@@ -2367,7 +2374,7 @@ void ShutdownWorld() {
     if (g_roundWork.valid()) g_roundWork.get();
     g_roundWaiting.clear();
     for (auto& g : g_roundPso) for (auto& q : g) q.Reset();
-    g_vobPso.Reset(); g_previewPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
+    g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_preview.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
