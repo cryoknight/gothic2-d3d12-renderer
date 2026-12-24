@@ -2,10 +2,11 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, stall, weapon, wood, worn
+import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, stall, weapon, wood, worn, odds
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
+WORKERS = max(1, min(20, (os.cpu_count() or 1) * 5 // 8))
 FIRS = ['NW_NATURE_' + n for n in ('TANNE_75P', 'TANNE_100P', 'HOHETANNE_59P', 'HOHETANNE_91P', 'HOHETANNE_MIDDLE_59P',
                                    'HOHETANNE_VERYHIGH_59P', 'HOHETANNEN_01_531P', 'HOHETANNEN_02_531P')]
 TEX = ['HD_FIR_BARK', 'HD_FIR_TWIGS']
@@ -60,8 +61,11 @@ def legible(names):
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS
-def textures_of(name): return plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
+_known = set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
+ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
+PLAIN |= {n for n in ODDS if not odds.textures(n)}
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS
+def textures_of(name): return odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
 TINT = {'HD_MAPLE_TWIGS': ('TREE_04', 1.2, 1), 'HD_MAPLE_SUNNY_TWIGS': ('TREE_01', 1.2, 1), 'HD_BUSH_TWIGS': ('LEAVE_03', .87, 1.35),
@@ -218,7 +222,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else []       # made from any shape, so looked at every time
+        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -240,6 +244,7 @@ def one(name):
     elif name in WORN: versions, trees = worn.build(m)
     elif name in GRASSES: versions, trees = grass.build(m)
     elif name in ROOTS: versions, trees = roots.build(m)
+    elif name in ODDS: versions, trees = odds.build(m)
     elif name in PLANTS: versions, trees = plants.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
@@ -786,11 +791,34 @@ def grown(name, m, versions):
             if [p - rock.GAME for p, *_ in s] != list(range(len(m.parts))): say('parts')
     return bad
 
+def refined(name, m, versions):
+    """the rest: the same thing at every distance, without gaps, in the same places of the pictures"""
+    bad = []; g = worn.whole(m); o = g[..., :3].reshape(-1, 3); size = np.ptp(o, axis=0).max(); own = name in odds.OWN and odds.OWN[name][0] in (odds.twigs, odds.carpet, odds.straw)
+    def cross(t): return np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
+    def side(t): f = cross(t); a = np.linalg.norm(f, axis=1); return a[(f * t[..., 3:6].sum(1)).sum(1) > 0].sum() / max(a.sum(), 1e-9)
+    rim, way, whole = worn.loose(g), side(g), np.linalg.norm(cross(g), axis=1).sum()
+    for k, (_, v, i, s) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, k, x))
+        x = v[i].reshape(-1, 3, 8).astype(float); w = np.linalg.norm(cross(x), axis=1)
+        if not np.isfinite(v).all() or k < len(versions) - 1 and abs(np.linalg.norm(x[w > 1e-6][..., 3:6], axis=2) - 1).max() > 1e-3: say('normals'); continue
+        far = max((o.min(0) - x[..., :3].min((0, 1))).max(), (x[..., :3].max((0, 1)) - o.max(0)).max()); near = max((x[..., :3].min((0, 1)) - o.min(0)).max(), (o.max(0) - x[..., :3].max((0, 1))).max())
+        if far > .05 * size + (4 if not own else 18): say('it bulges out')
+        if near > (.3 if name in odds.OWN and odds.OWN[name][0] is odds.twigs else .15 if own else .02) * size + .1: say('smaller')
+        if len(i) // 3 > ((30000, 12000, 5000, 1200) if own else (14000, 5000, 5000, 5000))[min(k, 3)]: say('%d triangles' % (len(i) // 3))
+        if own: continue
+        if not .8 < w.sum() / whole < 1.7: say('%d %% of the surface' % (100 * w.sum() / whole))
+        if abs(side(x) - way) > .12: say('sides turned round')
+        if worn.loose(x) > 1.15 * rim + .3 + size / 1e3: say('open gaps')
+        part = np.concatenate([np.full(n // 3, p) for p, _, n in s])
+        if any(abs(f(x[part == rock.GAME + q][..., 6:], axis=(0, 1)) - f(g[g[:, 0, 8] == q][..., 6:8], axis=(0, 1))).max() > .01 for q in range(len(m.parts)) for f in (np.min, np.max)): say('another place in the picture')
+    return bad
+
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
     bad = []
     if name in ROCKS: return rocks(name, m, versions)
+    if name in ODDS: return refined(name, m, versions)
     if name in ITEMS: return items(name, m, versions)
     if name in WOOD: return woods(name, m, versions)
     if name in STALLS: return stalls(name, m, versions)
@@ -850,6 +878,13 @@ def checked(name):
     try: return (*r, outline(*r[:3]))
     except Exception as e: return (*r, ['%s: cannot be checked: %r' % (name, e)])
 
+def covered(t, q, on, far=4):
+    """how much of the triangles t[on] lies under others within far cm, along their normals q"""
+    rest = t[~on]; a, b, c = rest[:, 0], rest[:, 1] - rest[:, 0], rest[:, 2] - rest[:, 0]; hit = []
+    for p, d in zip(t[on].mean(1), q[on] / np.maximum(np.linalg.norm(q[on], axis=1), 1e-9)[:, None]):
+        h = np.cross(d, c); det = (b * h).sum(1); det = np.where(abs(det) < 1e-9, 1e12, det); r = p - a; u = (r * h).sum(1) / det; g = np.cross(r, b); w = g @ d / det; z = (c * g).sum(1) / det; hit.append(bool(((u >= 0) & (w >= 0) & (u + w <= 1) & (z > 1e-4) & (z < far)).any()))
+    return float(np.mean(hit))
+
 def plant_faults():
     """what must not pass, and what must not stop the build"""
     bad = []
@@ -882,19 +917,29 @@ def plant_faults():
         m = mrm.Mesh(n); V = plants.build(m)[0]; bad += grown(n, m, V)
         for f in F:
             if not grown(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+    for n in ('NW_CITY_CANDLE_01', 'ORC_SKULLSONFLOOR'):
+        if n not in ODDS: continue
+        m = mrm.Mesh(n); V = odds.build(m)[0]; bad += refined(n, m, V)
+        for f in every + (dark, inside_out, thinned, apart):
+            if not refined(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+    if 'NW_MONASTERY_ALTAR_01' in ODDS:                      # a ribbon that lies on a lid must not sink in
+        m = mrm.Mesh('NW_MONASTERY_ALTAR_01'); k = [t for t, _ in m.parts].index('NW_SHIP_FLAG_01') if 'NW_SHIP_FLAG_01' in [t for t, _ in m.parts] else None
+        if k is not None:
+            _, v, i, s = odds.build(m)[0][0]; part = np.concatenate([np.full(c // 3, r) for r, (*_, c) in enumerate(s)]); sunk = covered(v[i].reshape(-1, 3, 8)[..., :3].astype(float), v[i].reshape(-1, 3, 8)[..., 3:6].mean(1), part == k)
+            if sunk > .02: bad.append('the ribbon sinks into the lid: %d %%' % (100 * sunk))
     return bad
 
 def selftest():
     bad = plant_faults()
-    with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
+    with concurrent.futures.ProcessPoolExecutor(WORKERS) as ex:
         for name, m, versions, trees, complaints in ex.map(checked, MODELS):
             bad += complaints
             n, ov, oi, t, tex, orig, back, kind, carried = read_mesh_file(mesh_file(m, versions, trees, textures_of(name)))
-            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS and len(back) > 1)
+            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS + ODDS and len(back) > 1)
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             pics = {t for t, a in m.parts if 'BARK' not in t}
-            want = LEAVES if name in BUSHES or name in FERNS or name in GRASSES or name in ROOTS or name in PLANTS or name in PLAIN else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
+            want = LEAVES if name in BUSHES or name in FERNS or name in GRASSES or name in ROOTS or name in PLANTS or name in ODDS or name in PLAIN else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
             if kind != want or carried != (0 if name in PLAIN else sum(len(a) for t, a in m.parts if 'BARK' not in t)): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
             if trees != (0 if want == LEAVES else 9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
@@ -998,7 +1043,7 @@ def main():
         print('Your game does not have all the files for %s: it stays as it is.' % n)
     if os.path.exists(mark): os.remove(mark)
     failed = unmade(pictures_made(a.textures, a.out))
-    with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
+    with concurrent.futures.ProcessPoolExecutor(WORKERS) as ex:
         for name, m, versions, trees in ex.map(one_or_none, [n for n in MODELS if n not in failed]):
             if m is None:
                 print('%s stays as it is: %s' % (name, versions))
