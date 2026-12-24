@@ -28,13 +28,17 @@ def rounded(tris, steps):
     at = {(i, j): q for q, (i, j) in enumerate((i, j) for i in range(n + 1) for j in range(n + 1 - i))}
     f = [(at[i, j], at[i + 1, j], at[i, j + 1]) for i in range(n) for j in range(n - i)] + [(at[i + 1, j], at[i + 1, j + 1], at[i, j + 1]) for i in range(n - 1) for j in range(n - 1 - i)]
     pos = np.einsum('kc,tcd->tkd', w, P)
-    move, mid = np.zeros_like(pos), 0
+    move, mid = np.zeros_like(pos), 0; way = np.stack([k, np.roll(k, -1, 1)], 2); way = np.concatenate([way, way[..., ::-1]]).reshape(-1, 2) @ [k.max() + 1, 1]; _, way = np.unique(way, return_inverse=True)       # every end of every edge
+    bend = []
     for a, b in ((0, 1), (1, 2), (2, 0)):
         e = P[:, b] - P[:, a]
         ca = N[:, a] * (-(e * N[:, a]).sum(1) / 3)[:, None]
         cb = N[:, b] * ((e * N[:, b]).sum(1) / 3)[:, None]
         most = np.linalg.norm(e, axis=1)[:, None] * .2
-        ca, cb = [c * np.minimum(1, most / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-6)) for c in (ca, cb)]
+        bend.append([c * np.minimum(1, most / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-6)) for c in (ca, cb)])
+    d = np.stack([np.stack([c[e] for c in bend], 1) for e in (0, 1)]).reshape(-1, 3); size = np.linalg.norm(d, axis=1); total, weight = np.zeros((way.max() + 1, 3)), np.zeros(way.max() + 1)
+    np.add.at(total, way, d * size[:, None]); np.add.at(weight, way, size); d = (total / np.maximum(weight, 1e-9)[:, None])[way].reshape(2, len(P), 3, 3)       # an edge is one curve for all its triangles, or gaps open there
+    for (a, b), ca, cb in zip(((0, 1), (1, 2), (2, 0)), d[0].swapaxes(0, 1), d[1].swapaxes(0, 1)):
         u, v = w[:, a][None, :, None], w[:, b][None, :, None]
         move += 3 * u * v * (u * ca[:, None] + v * cb[:, None])
         mid = mid + ca + cb
@@ -52,6 +56,7 @@ def leaf_points(leaves, count, rng):
     area = np.linalg.norm(np.cross(tri[:, 1, :3] - tri[:, 0, :3], tri[:, 2, :3] - tri[:, 0, :3]), axis=1)
     got = []
     while sum(map(len, got)) < count:
+        if len(got) > 20 and not sum(map(len, got)): raise ValueError('its leaves show nothing')
         t = rng.choice(len(tri), count * 3, p=area / area.sum())
         r = rng.random((len(t), 2))
         r = np.where(r.sum(1, keepdims=True) > 1, 1 - r, r)

@@ -54,6 +54,10 @@ CLOTHS = [n for n in cloth.MODELS if able(cloth.kind, n)]
 WORN = [n for n in worn.MODELS if able(lambda m: m.parts, n)]                      # what they gain was looked at when the list was made: seconds each
 GRASSES = [n for n in grass.MODELS if able(grass.kind, n)]
 ROOTS = {n: [k] for n, k in roots.MODELS.items() if able(roots.kind, n)}
+def legible(names):
+    """without those whose file is there but cannot be read"""
+    return [n for n in names if n + '.MRM' not in mrm.catalog() or able(lambda m: m.parts, n)]
+BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS
@@ -68,7 +72,7 @@ def game_name(n): return n if n.startswith(('OW_', 'NW_', 'MOWO')) else 'NW_NATU
 BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02', 'HD_OLD_ROOT_BARK': 'BARK_02', 'HD_JUNGLE_BARK': 'NW_SEQ_NATURE_TREEBARK_01', 'HD_CANYON_BARK': 'NW_SEQ_NATURE_CANYONTREEBARK_01',
          'HD_LOB_BARK_3': 'MOWOBARK03', 'HD_LOB_BARK_4': 'MOWOBARK04', 'HD_LOB_BARK_5': 'MOWOBARK05'}                 # these keep the game's look
 RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS', 'HD_PINE_TWIGS': 'HD_FIR_TWIGS', 'HD_CANYON_TWIGS': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_1': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_2': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_3': 'HD_BUSH_TWIGS'}
-CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, 'HD_SPIKES')]      # blades are cut out by their shape
+CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, 'HD_SPIKES', 'HD_WHEAT')]      # blades are cut out by their shape
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
 def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + [game_name(BARKS[t]) for t in textures_of(name) if t in BARKS] if name in PLANTS or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P', *CROWNS) else [roots.TEX, *(game_name(BARKS[t]) for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
@@ -181,6 +185,7 @@ def levels(a, cut):
 def texture_file(name, a, cut):
     h, w = a.shape[:2]
     l = levels(a, cut)
+    if [len(x) for x in l] != [max(1, w >> k) * max(1, h >> k) * 4 for k in range(len(l))]: raise ValueError('%s: %d x %d does not halve evenly' % (name, w, h))
     b = b''.join(l)
     return packed(TEXTURE, struct.pack('<8I', 0, w, h, len(l), 0, len(b), 0, 0) + name64(name) + b)
 
@@ -203,7 +208,7 @@ def picture(name, folder):
         t[..., :3] = np.clip(flat + (t[..., :3] - flat) * contrast, 0, 255)
         t[..., :3] = np.clip(t[..., :3] * bright * (mean(mrm.texture(game_name(game))) / mean(t)) ** (1 / 2.2), 0, 255)   # single leaves let less light through than its flat pictures
     elif name in CUTOUT: t[..., :3] *= TWIG_TINT
-    if name == 'HD_BUSH_TWIGS': t[:, 1024:, :3] *= .5            # leafy.build: for the inside
+    if name in ('HD_BUSH_TWIGS', 'HD_DARK_TWIGS'): t[:, 1024:, :3] *= .5            # leafy.build: for the inside
     return t
 
 def finite(versions): return all(np.isfinite(v).all() for _, v, *_ in versions)
@@ -213,7 +218,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else []       # made from any shape, so looked at every time
+        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -751,6 +756,9 @@ def grown(name, m, versions):
     """plants: where the original has something there is something, nothing far from it, and the same size at every distance"""
     bad = []; own = plants.MODELS[name][0] is not plants.curved; rng = np.random.default_rng(3); size = np.ptp(np.concatenate([a[..., :3].reshape(-1, 3) for _, a in m.parts]), axis=0).max()
     was = np.concatenate([leafy.leaf_points([(t, a)], 3000, rng) for t, a in m.parts if len(a) and (t + '-C.TEX' in mrm.catalog())])
+    keep = plants.shown(m); g = worn.whole(m)[np.concatenate([k + s for k, s in zip(keep, np.cumsum([0] + [len(a) for _, a in m.parts]))])]; solid = np.array([not plants.holed(t) for t, _ in m.parts]); of = g[:, 0, 8].astype(int); first = None
+    def cross(t): return np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
+    def side(t): f = cross(t); a = np.linalg.norm(f, axis=1); return a[(f * t[..., 3:6].sum(1)).sum(1) > 0].sum() / max(a.sum(), 1e-9)
     was = was[rng.permutation(len(was))[:4000]]; near = lambda a, b: np.array([np.sqrt(((b - q) ** 2).sum(1).min()) for q in a[:700]])
     for k, (_, v, i, s) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
@@ -760,7 +768,19 @@ def grown(name, m, versions):
         if (there > most).mean() > (.04 if k < 2 else .1): say('%d %% of it is missing' % (100 * (there > most).mean()))
         if own and (extra > most * 1.3).mean() > .06: say('%d %% stands where nothing was' % (100 * (extra > most * 1.3).mean()))
         if len(i) // 3 > (17000, 9500, 3000, 1200)[k]: say('%d triangles' % (len(i) // 3))
+        x = v[i].reshape(-1, 3, 8).astype(float); part = np.concatenate([np.full(n // 3, p) for p, _, n in s])
+        box = np.r_[v[i, :3].min(0), v[i, :3].max(0)] if not own else np.r_[np.percentile(now, 2, 0), np.percentile(now, 98, 0)]; first = box if first is None else first
+        if abs(box - first).max() > (.03, .05)[own] * size: say('another size than near by')
+        if own and (part == 1).any() and (x[part == 1][..., 6:].min() < -.001 or x[part == 1][..., 6:].max() > 1.001 or np.ptp(x[part == 1][..., 6:].reshape(-1, 2), axis=0).min() < .4): say('not in the picture')
         if not own:
+            o = g[..., :3].reshape(-1, 3); area = np.linalg.norm(cross(x), axis=1).sum() / np.linalg.norm(cross(g), axis=1).sum(); on, there = solid[(part - rock.GAME).astype(int)], solid[of]
+            if max((box[:3] - o.min(0)).max(), (o.max(0) - box[3:]).max()) > .02 * size: say('smaller')
+            if not .85 < area < 1.4: say('%d %% of the surface' % (100 * area))
+            if there.any() and abs(side(x[on]) - side(g[there])) > .1: say('sides turned round')
+            if there.any() and worn.loose(x[on]) > 1.12 * worn.loose(g[there]) + .3 + size / 1e3: say('open gaps')
+            if (~there).any() and (x[~on][..., 4] < -.05).mean() > .05: say('leaves lit from below')
+            if (~there).any() and worn.loose(x[~on]) > 1.35 * worn.loose(g[~there]) + .3: say('leaves come apart')
+            if any(abs(f(x[part == rock.GAME + k][..., 6:], axis=(0, 1)) - f(g[of == k][..., 6:8], axis=(0, 1))).max() > .01 for k in range(len(m.parts)) for f in (np.min, np.max)): say('another place in the picture')
             lo, hi = [f(np.concatenate([a[..., :3].reshape(-1, 3) for _, a in m.parts]), axis=0) for f in (np.min, np.max)]
             if max((lo - v[:, :3].min(0)).max(), (v[:, :3].max(0) - hi).max()) > .06 * size + 1: say('it bulges out')
             if [p - rock.GAME for p, *_ in s] != list(range(len(m.parts))): say('parts')
@@ -830,8 +850,42 @@ def checked(name):
     try: return (*r, outline(*r[:3]))
     except Exception as e: return (*r, ['%s: cannot be checked: %r' % (name, e)])
 
-def selftest():
+def plant_faults():
+    """what must not pass, and what must not stop the build"""
     bad = []
+    try: texture_file('X', np.full((64, 24, 4), 200.), False); bad.append('a picture whose smaller levels do not fit is written')
+    except ValueError: pass
+    was = mrm.texture; blank = lambda n, *a: was(n, *a) * [1, 1, 1, 0]; m = mrm.Mesh('NW_NATURE_BUSH_120P'); mrm.texture = blank
+    try: leafy.leaf_points(m.parts, 100, np.random.default_rng(1)); bad.append('leaves that show nothing are not noticed')
+    except ValueError: pass
+    finally: mrm.texture = was
+    real = mrm.Mesh
+    def cut(n):
+        if n == 'OW_LOB_TREE_V5': raise IndexError('made up')
+        return real(n)
+    mrm.Mesh = cut
+    try:
+        if 'OW_LOB_TREE_V5' in legible(['OW_LOB_TREE_V5', 'OW_LOB_TREE_V4']): bad.append('a damaged tree is not left out')
+    finally: mrm.Mesh = real
+    rng = np.random.default_rng(1)
+    def smaller(v, i, k): v[:, :3] *= .9; return v, i
+    def far_smaller(v, i, k): v[:, :3] *= .9 if k else 1; return v, i
+    def moved(v, i, k): v[:, 6:] += .3; return v, i
+    def one_colour(v, i, k): v[:, 6:] = 0; return v, i
+    def dark(v, i, k): v[:, 3:6] *= -1; return v, i
+    def inside_out(v, i, k): return v, i.reshape(-1, 3)[:, ::-1].reshape(-1)
+    def thinned(v, i, k): j = i.reshape(-1, 3).copy(); j[rng.random(len(j)) < .3] = 0; return v, j.reshape(-1)
+    def apart(v, i, k): t = v[i].reshape(-1, 3, 8); t[..., :3] += (t[..., :3].mean(1, keepdims=True) - t[..., :3]) * .1; return t.reshape(-1, 8), np.arange(len(i), dtype='<u4')
+    every = (smaller, far_smaller, moved, one_colour)
+    for n, F in (('ADDON_CANYONPLANT_CACTUSBIG_02_165P', every + (dark, inside_out, thinned, apart)), ('ADDON_PLANTS_PALM_STRAIGHT_01_151P', every + (dark, thinned, apart)), ('OW_NATURE_BUSH_02', every[1:]), ('NW_NATURE_PLANT_03', every[1:])):
+        if n not in PLANTS: continue
+        m = mrm.Mesh(n); V = plants.build(m)[0]; bad += grown(n, m, V)
+        for f in F:
+            if not grown(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+    return bad
+
+def selftest():
+    bad = plant_faults()
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
         for name, m, versions, trees, complaints in ex.map(checked, MODELS):
             bad += complaints
