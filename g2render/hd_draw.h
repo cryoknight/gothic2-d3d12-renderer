@@ -18,6 +18,8 @@ inline HdPick HdPickLod(const std::vector<float>& until, float dist) {
 }
 // Into the shaders' alphaTest: bits 16-23 the share, 24 the pixels that are left, 25 dissolve at all, 26 a detailed surface
 constexpr uint32_t kHdDetailed = 1u << 26;
+// Bits 3-7 with bit 26: so many cm inside the simple shape. (Without it they are how finely a bent shape is divided; a pack's is not bent.)
+inline uint32_t HdInside(float cm) { return cm <= 1 ? 0 : kHdDetailed | (cm >= 12 ? 12u : (uint32_t)(cm + 0.999f)) << 3; }
 inline uint32_t HdDither(float share, bool rest) {
     const float s = share < 0 ? 0 : share > 1 ? 1 : share;
     return (uint32_t)(s * 255 + 0.5f) << 16 | (rest ? 1u << 24 : 0) | 1u << 25;

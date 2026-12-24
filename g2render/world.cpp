@@ -204,7 +204,7 @@ struct HdGpu {
     std::vector<float> until;
     std::vector<Mesh> lods;
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
-    uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. It lies outside the simple shape, or less than 1 cm inside: rays start that far out anyway (Leave)
+    uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
     float reach = 0;                  // from its trunk, for the view test
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -1486,7 +1486,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         bool glass = false;
         for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
-            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & kHdDetailed});
+            g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & (kHdDetailed | 0xF8)});
         if (fading) continue;
         const float depth = in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3];
         for (int k = 0; k < parts.n; ++k) {
@@ -2435,7 +2435,7 @@ void ShutdownWorld() {
     g_nextSlot = 1;
     g_freeSlots.clear();
 }
-// One texture or model a frame goes to the graphics card; and the shares move on. Not inside Begin .. Submit.
+// Some textures and models a frame go to the graphics card; and the shares move on. Not inside Begin .. Submit.
 bool HdUpload(HdModel& m) {
     HdGpu g;
     uint64_t all = 0;
@@ -2467,7 +2467,7 @@ bool HdUpload(HdModel& m) {
     Submit();
     WaitIdle();
     RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
-    if (std::all_of(g.game.begin(), g.game.end(), [](const std::vector<uint32_t>& l) { return std::all_of(l.begin(), l.end(), [](uint32_t part) { return part != 0; }); })) g.bits = 0;
+    if (std::all_of(g.game.begin(), g.game.end(), [](const std::vector<uint32_t>& l) { return std::all_of(l.begin(), l.end(), [](uint32_t part) { return part != 0; }); })) g.bits = HdInside(m.inside);
     m.lods.clear();
     g.info = std::move(m);
     const std::string name = g.info.name;
@@ -2518,7 +2518,7 @@ void FirsFrame() {                        // once a frame while the switch is on
     if (f.job.valid()) { if (f.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) FirsReady(); return; }
     if (f.tris.empty()) return;
     if (!f.asked) { f.asked = true; HdWantAll(); }
-    if (g_hdNext.has || HdBusy()) return;
+    if ((g_hdNext.has && g_hdNext.m.trees) || HdTreesBusy()) return;
     std::vector<const HdModel*> models;
     for (auto& kv : g_hd) if (kv.second.info.trees) { f.models.push_back(&kv.second); models.push_back(&kv.second.info); }
     if (models.empty()) { f.tris.clear(); f.idx.clear(); return; }
@@ -2582,6 +2582,7 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         at += kv.second.size();
     }
 }
+bool HdNext();
 void HdFrame(bool on) {
     const double dt = g_now - g_hdNext.clock;
     g_hdNext.clock = g_now;
@@ -2593,8 +2594,12 @@ void HdFrame(bool on) {
     g_firs.share = on && g_firs.ib ? (std::min)(1.0f, g_firs.share + fs) : (std::max)(0.0f, g_firs.share - fs);
     if (!on) return;
     FirsFrame();
+    // the graphics card is idle after the first: a few more cost little
+    for (const auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(6) && HdNext();) {}
+}
+bool HdNext() {                           // one texture or model
     if (!g_hdNext.has) g_hdNext.has = HdTake(&g_hdNext.m, &g_hdNext.tex);
-    if (!g_hdNext.has) return;
+    if (!g_hdNext.has) return false;
     if (!g_hdNext.tex.empty()) {
         HdTexture t = std::move(g_hdNext.tex.back());
         g_hdNext.tex.pop_back();
@@ -2603,12 +2608,13 @@ void HdFrame(bool on) {
         if (!AddTexture(t.r, t.bytes.data(), keep)) RLog("high detail: texture %s refused", t.r.name);
         Submit();
         WaitIdle();
-        return;
+        return true;
     }
     HdModel& m = g_hdNext.m;
     if (!std::all_of(m.tex.begin(), m.tex.end(), [](const std::string& t) { return HasTexture(HdTexId(t.c_str())); })) RLog("high detail: %s stays as the game has it: a texture is missing", m.name.c_str());
     else if (!g_hd.count(m.name)) HdUpload(m);
     g_hdNext.has = false;
+    return true;
 }
 
 void ConsumeMeshes(uint8_t* region) {

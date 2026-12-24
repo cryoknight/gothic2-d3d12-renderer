@@ -1,7 +1,9 @@
 #include "hd_pack.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <math.h>
 #include <string.h>
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -64,12 +66,30 @@ std::map<std::string, bool> g_files;      // name -> asked for
 std::deque<std::string> g_queue;
 std::deque<Done> g_done;
 std::set<std::string> g_texOut;           // only the worker's
+std::set<std::string> g_trees;            // models for the level's trees that are not handed out yet
 std::thread g_thread;
-bool g_stop = false, g_working = false;
+bool g_stop = false, g_working = false, g_looked = true;   // g_looked: g_trees is complete
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }   // file names of the game: ASCII
+bool ForTrees(const std::string& name) {  // from the file's first bytes: three numbers, its name, two more, HdModel::trees
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (g_folder + L"\\meshes\\" + Wide(name) + L".g2hd").c_str(), L"rb") || !f) return false;
+    uint32_t trees = 0;
+    const bool ok = !fseek(f, 12 + 64 + 8, SEEK_SET) && fread(&trees, 4, 1, f) == 1;
+    fclose(f);
+    return ok && trees;
+}
 void Work() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    {
+        std::vector<std::string> names, trees;
+        { std::lock_guard<std::mutex> l(g_lock); for (auto& f : g_files) names.push_back(f.first); }
+        for (const std::string& n : names) if (ForTrees(n)) trees.push_back(n);
+        std::lock_guard<std::mutex> l(g_lock);
+        g_trees.insert(trees.begin(), trees.end());
+        std::stable_partition(g_queue.begin(), g_queue.end(), [](const std::string& n) { return g_trees.count(n) != 0; });
+        g_looked = true;
+    }
     for (;;) {
         std::string name;
         {
@@ -95,16 +115,24 @@ void Work() {
         if (!why.empty()) {
             RLog("high detail: %s stays as the game has it: %s", name.c_str(), why.c_str());
             g_files.erase(name);
+            g_trees.erase(name);
             continue;
         }
         for (auto& t : d.m.tex) g_texOut.insert(t);
         g_done.push_back(std::move(d));
     }
 }
-void Ask(std::map<std::string, bool>::iterator it) {   // g_lock held
-    if (it->second) return;
+void Ask(std::map<std::string, bool>::iterator it, bool now) {   // g_lock held
+    if (it->second) {
+        if (!now) return;                 // one that is seen already need not wait for all the others
+        auto q = std::find(g_queue.begin(), g_queue.end(), it->first);
+        if (q != g_queue.end()) { g_queue.erase(q); g_queue.push_front(it->first); }
+        auto d = std::find_if(g_done.begin(), g_done.end(), [&](const Done& x) { return x.m.name == it->first; });
+        if (d != g_done.end() && d->tex.empty() && d->m.tex.empty()) { Done x = std::move(*d); g_done.erase(d); g_done.push_front(std::move(x)); }   // textures keep their order: an earlier one may bring this one's
+        return;
+    }
     it->second = true;
-    g_queue.push_back(it->first);
+    if (now || (g_looked && g_trees.count(it->first))) g_queue.push_front(it->first); else g_queue.push_back(it->first);
     g_wake.notify_one();
 }
 }  // namespace
@@ -113,6 +141,37 @@ uint32_t HdTexId(const char* name) {
     uint32_t h = 2166136261u;             // FNV-1a
     for (; *name; ++name) h = (h ^ (uint8_t)*name) * 16777619u;
     return h << 2 | 2;
+}
+
+// The last version is the game's own shape. From points of the first along their normals: is the next surface one that is left, not met?
+static float Inside(const HdModel& m) {
+    const HdLod &a = m.lods.front(), &b = m.lods.back();
+    if (m.lods.size() < 2 || a.v.empty() || b.i.size() > 3 * 4000) return 0;
+    constexpr float kMost = 12.5f;
+    std::vector<float> deep;
+    const size_t step = a.v.size() / 1200 + 1;
+    for (size_t i = 0; i < a.v.size(); i += step) {
+        const float *p = a.v[i].pos, *n = a.v[i].nrm;
+        float best = kMost, found = 0;
+        for (size_t k = 0; k + 2 < b.i.size(); k += 3) {
+            const MeshVertex &x = b.v[b.i[k]], &y = b.v[b.i[k + 1]], &z = b.v[b.i[k + 2]];
+            float e[3], f[3], r[3];
+            for (int c = 0; c < 3; ++c) { e[c] = y.pos[c] - x.pos[c]; f[c] = z.pos[c] - x.pos[c]; r[c] = p[c] - x.pos[c]; }
+            const float h[3] = {n[1] * f[2] - n[2] * f[1], n[2] * f[0] - n[0] * f[2], n[0] * f[1] - n[1] * f[0]};
+            const float det = e[0] * h[0] + e[1] * h[1] + e[2] * h[2];
+            if (fabsf(det) < 1e-6f) continue;
+            const float u = (r[0] * h[0] + r[1] * h[1] + r[2] * h[2]) / det;
+            if (u < 0 || u > 1) continue;
+            const float g[3] = {r[1] * e[2] - r[2] * e[1], r[2] * e[0] - r[0] * e[2], r[0] * e[1] - r[1] * e[0]};
+            const float w = (n[0] * g[0] + n[1] * g[1] + n[2] * g[2]) / det, t = (f[0] * g[0] + f[1] * g[1] + f[2] * g[2]) / det;
+            if (w < 0 || u + w > 1 || t < 0.05f || t >= best) continue;
+            best = t;
+            found = n[0] * (x.nrm[0] + y.nrm[0] + z.nrm[0]) + n[1] * (x.nrm[1] + y.nrm[1] + z.nrm[1]) + n[2] * (x.nrm[2] + y.nrm[2] + z.nrm[2]) > 0 ? t : 0;
+        }
+        deep.push_back(found);
+    }
+    std::sort(deep.begin(), deep.end());
+    return deep[deep.size() * 97 / 100];
 }
 
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
@@ -142,6 +201,9 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         m.lods.push_back(std::move(l));
     }
     if (!ok || !r.ok || r.left) { *why = "its contents do not fit together"; return false; }
+    bool all = true;                      // in the game's materials: what it depends on (HdGpu::bits)
+    for (const HdLod& l : m.lods) for (uint32_t part : l.game) all = all && part != 0;
+    if (all) m.inside = Inside(m);
     *out = std::move(m);
     return true;
 }
@@ -174,6 +236,7 @@ void HdOpen(const wchar_t* folder) {
     FindClose(h);
     if (g_files.empty()) return;
     RLog("high detail: %zu models in the pack", g_files.size());
+    g_looked = false;
     g_thread = std::thread(Work);
 }
 bool HdHas(const char* name) { std::lock_guard<std::mutex> l(g_lock); return g_files.count(name) != 0; }
@@ -181,11 +244,11 @@ int HdFiles() { std::lock_guard<std::mutex> l(g_lock); return (int)g_files.size(
 void HdWant(const char* name) {
     std::lock_guard<std::mutex> l(g_lock);
     auto it = g_files.find(name);
-    if (it != g_files.end()) Ask(it);
+    if (it != g_files.end()) Ask(it, true);
 }
 void HdWantAll() {
     std::lock_guard<std::mutex> l(g_lock);
-    for (auto it = g_files.begin(); it != g_files.end(); ++it) Ask(it);
+    for (auto it = g_files.begin(); it != g_files.end(); ++it) Ask(it, false);
 }
 bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
     std::lock_guard<std::mutex> l(g_lock);
@@ -193,14 +256,17 @@ bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
     *out = std::move(g_done.front().m);
     *tex = std::move(g_done.front().tex);
     g_done.pop_front();
+    g_trees.erase(out->name);
     return true;
 }
-bool HdBusy() { std::lock_guard<std::mutex> l(g_lock); return g_working || !g_queue.empty() || !g_done.empty(); }
+bool HdTreesBusy() { std::lock_guard<std::mutex> l(g_lock); return !g_looked || !g_trees.empty(); }
 void HdClose() {
     { std::lock_guard<std::mutex> l(g_lock); g_stop = true; }
     g_wake.notify_all();
     if (g_thread.joinable()) g_thread.join();
     g_stop = g_working = false;
+    g_looked = true;
+    g_trees.clear();
     g_files.clear(); g_queue.clear(); g_done.clear(); g_texOut.clear();
 }
 }  // namespace g2r

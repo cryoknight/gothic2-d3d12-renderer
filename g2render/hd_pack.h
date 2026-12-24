@@ -17,6 +17,7 @@ struct HdModel {
     std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
+    float inside = 0;                    // cm: how far its surface lies inside the game's simple shape, which the rays meet. At most 12
 };
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
@@ -30,9 +31,9 @@ uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTextu
 void HdOpen(const wchar_t* folder);      // lists its files; no thread without any
 bool HdHas(const char* name);            // a mesh file of this name is there and has not failed
 int HdFiles();
-void HdWant(const char* name);           // starts loading it, once
-void HdWantAll();
+void HdWant(const char* name);           // starts loading it, once, before all that wait
+void HdWantAll();                        // the rest, those for the level's trees first
 bool HdTake(HdModel* out, std::vector<HdTexture>* tex);   // a finished one with the textures not handed out before
-bool HdBusy();                           // something asked for is not handed out yet
+bool HdTreesBusy();                      // a model for the level's trees is not handed out yet
 void HdClose();                          // stops the thread
 }  // namespace g2r

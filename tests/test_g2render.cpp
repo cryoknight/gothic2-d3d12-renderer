@@ -256,6 +256,26 @@ static void test_hd_loads_once() {
     g2r::HdClose();
     CHECK(!g2r::HdHas("FIR"));
 }
+static void test_hd_what_is_seen_comes_first() {   // the trees, which the level waits for, then what is asked for by name, then the rest
+    const std::wstring d = HdFolder();
+    g2r::HdLod stone = HdQuad(1e9f, 3);
+    stone.subs[0].texId = 0x10000;
+    for (int i = 0; i < 40; ++i) { char n[8]; sprintf_s(n, "A%02d", i); Put(d + L"\\meshes\\" + std::wstring(n, n + 3) + L".g2hd", HdFile(n, 4, 6, {stone}, nullptr)); }
+    Put(d + L"\\meshes\\YEW.g2hd", HdFile("YEW", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\ZED.g2hd", HdFile("ZED", 4, 6, {stone}, nullptr));
+    Put(d + L"\\textures\\BARK.g2t", HdTexFile("BARK", 0xFF112233));
+    g2r::HdOpen(d.c_str());
+    g2r::HdWantAll();
+    g2r::HdWant("ZED");
+    CHECK(g2r::HdTreesBusy());
+    int yew = -1, zed = -1, n = 0;
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    for (; TakeSoon(&m, &t, 300); ++n) { if (m.name == "YEW") { yew = n; CHECK(!g2r::HdTreesBusy()); } if (m.name == "ZED") zed = n; }
+    printf("  %d models: the tree was number %d, the one asked for %d\n", n, yew, zed);
+    CHECK(n == 42 && yew >= 0 && yew <= 3 && zed >= 0 && zed <= 3);
+    g2r::HdClose();
+}
 static void test_hd_no_folder() {
     g2r::HdOpen(L"C:\\nowhere\\at all");
     CHECK(g2r::HdFiles() == 0 && !g2r::HdHas("FIR"));
@@ -2399,6 +2419,30 @@ static void test_wall_shadows_the_lamp() {
     printf("  picture: %08X in the light, %08X in the shadow\n", lit, unlit);
     CHECK(Ch(lit, 0) > Ch(unlit, 0) + 20);
 }
+static void test_hd_shape_inside_the_simple_one_is_lit() {   // the rays meet the simple shape, 5 cm in front of what is drawn: it must not shadow that
+    if (!g2r::RtAvailable()) return;
+    g2r::HdLod l[2] = {HdQuad(1e5f, 50, 5), HdQuad(1e9f, 50)};
+    for (auto& x : l) x.subs[0].texId = 0x10000;
+    HdScene s("SUNKEN", {l[0], l[1]});
+    for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+    s.Draw(true, 1); s.Draw(true);
+    WorldLight lamp = {{-60, 0, 0}, 900, {1, 1, 1}, 7};
+    float r[2];
+    for (int on = 0; on < 2; ++on) {
+        s.Draw(on, 1); s.Draw(on, 1);
+        FramePacket p = VobPacket(6100, 1);
+        p.highDetail = on;
+        r[on] = LightAt(p, &s.in, &lamp, 1, {{37, 20}})[0].r;
+    }
+    printf("  the game's own %.3f, the sunken one %.3f\n", r[0], r[1]);
+    {
+        g2r::HdModel m; std::string why; const std::wstring f = HdFolder() + L"\\meshes\\SUNKEN.g2hd";
+        Put(f, HdFile("SUNKEN", 4, 6, {l[0], l[1]}, "X"));
+        CHECK(g2r::HdRead(f.c_str(), &m, &why) && fabsf(m.inside - 5) < 0.1f);
+        printf("  %.2f cm inside\n", m.inside);
+    }
+    CHECK(r[0] > 0.02f && r[1] > 0.7f * r[0]);
+}
 static void test_hd_stone_keeps_the_shadow_of_a_small_thing() {   // lying on it, 5 cm high
     if (!g2r::RtAvailable()) return;
     g2r::HdLod l = HdQuad(1e9f, 50);
@@ -3979,6 +4023,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_file_round_trip);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
+    RUN(test_hd_what_is_seen_comes_first);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
@@ -4074,6 +4119,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_object_drawn_and_back);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
+    RUN(test_hd_shape_inside_the_simple_one_is_lit);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
     RUN(test_hd_preview_hides_back_faces);
     RUN(test_hd_preview_has_smooth_edges);
