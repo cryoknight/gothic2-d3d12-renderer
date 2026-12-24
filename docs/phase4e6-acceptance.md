@@ -21,7 +21,9 @@ With high detail on, a white panel stood beside a tent: NW_MISC_FULLALPHA_01, wh
 keeps the solid share the same went wrong where hardly anything is solid. 24 textures were made again: hidden surfaces, cobwebs, dust,
 fog, and blood marks and small effects that had a faint veil. The review found the veil in 22 more, and solid parts that the first fix
 made too thin. The rule now keeps clear parts clear and solid parts solid, on the smaller levels too, and all 280 textures with an alpha
-of their own are made again once. PENDING: that run and the comparison of all of them with the game's.
+of their own were made again. Compared with the game's (the 277 with holes): no veil where the game is clear, nothing solid below 240 of
+255; solid share more than 1.5 % off in three (MODIFLAG01 4.6, WASHSELF2 3.4, NW_HARBOUR_FISHINGNET_03 2.5 % too much); mean alpha off by
+more than 5 in 21, by more than 10 in 4, by more than 20 in none.
 
 ## Self-test
 Game's model unchanged, number of triangles, how high and how deep, beside its picture, inside the picture, normals, looking down.
@@ -42,4 +44,5 @@ The textures' checks failed on the old rules: something solid from nothing, a ve
 ## In the game
 - Seen off and on: the three new stalls on the marketplace, 2 to 5 m; firewood at three places. No gaps or flicker in the pictures.
 - Seen after the last change (edges of the swords, scrolls): the alchemy and weapon stalls.
-- NOT seen yet: the tent after the fix (the graphics card was busy with something else), the simpler versions, evening light.
+- The tent after the fix: no white panel, on and off alike. 12.3 ms a frame there and at the marketplace, 1,788 MB.
+- NOT seen: the simpler versions, evening light.
