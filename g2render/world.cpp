@@ -198,6 +198,8 @@ struct HdGpu {
     HdModel info;                     // without the vertices
     std::vector<float> until;
     std::vector<Mesh> lods;
+    std::vector<std::vector<uint32_t>> game;   // HdLod::game
+    uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. It lies on the simple shape or outside it: its rays need no distance
     float reach = 0;                  // from its trunk, for the view test
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -1278,7 +1280,22 @@ HdGpu* HdOf(Mesh& m) {
         m.name.clear();
         return nullptr;
     }
-    return m.hd = &it->second;
+    HdGpu& h = it->second;
+    for (int pass = 0; pass < 2; ++pass)      // parts in the game's materials: this level's
+        for (size_t l = 0; l < h.lods.size(); ++l) for (size_t k = 0; k < h.game[l].size(); ++k) {
+            const uint32_t part = h.game[l][k];
+            if (!part) continue;
+            if (part > m.subs.size()) {
+                RLog("high detail: %s has no part %u here: not used", m.name.c_str(), part);
+                m.name.clear();
+                return nullptr;
+            }
+            if (!pass) continue;
+            MeshSub& to = h.lods[l].subs[k];
+            const MeshSub& from = m.subs[part - 1];
+            to.texId = from.texId; to.alphaMode = from.alphaMode; to.opacity = from.opacity; to.shine = from.shine;
+        }
+    return m.hd = &h;
 }
 // Phase 4D: bent edges are worked out on a thread of their own, a batch at a time.
 struct RoundJob {
@@ -1376,12 +1393,12 @@ HdParts HdChoose(Mesh& m, bool on, float dist) {
     if (!h || h->share <= 0) { r.Add(&m, 0); return r; }
     const HdPick k = HdPickLod(h->until, dist);
     if (h->share < 1) {                   // coming or going: the simple one has the rest
-        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | kHdDetailed);
+        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | h->bits);
         r.Add(&m, HdDither(h->share, true));
-    } else if (k.other < 0) r.Add(&h->lods[k.lod], kHdDetailed);
+    } else if (k.other < 0) r.Add(&h->lods[k.lod], h->bits);
     else {
-        r.Add(&h->lods[k.lod], HdDither(k.in, false) | kHdDetailed);
-        r.Add(&h->lods[k.other], HdDither(k.in, true) | kHdDetailed);
+        r.Add(&h->lods[k.lod], HdDither(k.in, false) | h->bits);
+        r.Add(&h->lods[k.other], HdDither(k.in, true) | h->bits);
     }
     return r;
 }
@@ -2375,6 +2392,7 @@ bool HdUpload(HdModel& m) {
         k.vbv = {vram->GetGPUVirtualAddress() + at, (UINT)vb, sizeof(MeshVertex)};
         k.ibv = {vram->GetGPUVirtualAddress() + at + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
         k.subs = l.subs;
+        g.game.push_back(l.game);
         g.lods.push_back(std::move(k));
         g.until.push_back(l.until);
         at += vb + ib;
@@ -2385,6 +2403,7 @@ bool HdUpload(HdModel& m) {
     Submit();
     WaitIdle();
     RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
+    if (std::all_of(g.game.begin(), g.game.end(), [](const std::vector<uint32_t>& l) { return std::all_of(l.begin(), l.end(), [](uint32_t part) { return part != 0; }); })) g.bits = 0;
     m.lods.clear();
     g.info = std::move(m);
     const std::string name = g.info.name;
