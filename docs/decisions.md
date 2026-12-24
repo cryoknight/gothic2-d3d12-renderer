@@ -243,3 +243,8 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - What lies on the four stalls gets bodies, the firewood stack gets log ends. The earlier choice to leave some models as they are is withdrawn: the user wants a detailed version of every model.
 - Textures in which hardly anything is solid keep the game's transparency as it is. Cost if wrong: a cobweb looks a little thinner.
 - Details and what was not checked: `phase4e6-acceptance.md`.
+
+## Phase 4E, group 7 (weapons, arrows, bolts)
+- All weapons are rebuilt from their parts; group 4's choice to leave them is withdrawn. Their outer size stays within 1.6 cm of the game's, so sheaths, hands and effects still fit. Cost if wrong: a weapon looks a little rounder than intended.
+- The glow overlays of the skull sword stay as the game has them. Cost if wrong: none seen; they are effects.
+- Details and what was not checked: `phase4e7-acceptance.md`.

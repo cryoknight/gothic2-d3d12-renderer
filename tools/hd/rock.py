@@ -64,6 +64,7 @@ def split(p, uv, tris, longest, where=None):
         length = np.linalg.norm(p[e[..., 0]] - p[e[..., 1]], axis=-1)
         cut = length > (longest if where is None else longest * where(p[e[..., 0]].reshape(-1, 3), p[e[..., 1]].reshape(-1, 3)).reshape(length.shape))
         if not cut.any(): return p, uv, tris
+        if len(tris) > 1000000: raise ValueError('far too many triangles')
         key = np.sort(e, -1)
         k, back = np.unique(key[cut], axis=0, return_inverse=True)
         mid = np.zeros(tris.shape, int)
