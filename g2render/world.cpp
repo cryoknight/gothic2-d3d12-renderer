@@ -8,6 +8,7 @@
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
+#include <deque>
 #include <vector>
 #include <string>
 #include <map>
@@ -189,6 +190,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
     std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
     uint32_t vtxCount = 0, idxCount = 0;
+    uint32_t poseAsked = 0;          // a window: positions of the pack asked for, a bit each
     bool asked = false;
     struct HdGpu* hd = nullptr;
     // Phase 4D: its bent edges, once they are worked out: 72 bytes a triangle (objects) or 4 (what moves its points)
@@ -207,6 +209,7 @@ struct HdGpu {
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
     uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
     float reach = 0;                  // from its trunk, for the view test
+    std::vector<std::vector<MeshVertex>> corners;   // of a window (shade.py): it moves from one position's to the next's
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
 std::map<std::string, HdGpu> g_hd;
@@ -1468,18 +1471,67 @@ bool RoundSub(const Mesh& m, const MeshSub& sb, int what) { const size_t i = &sb
 
 struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
 // What stands for a mesh in this frame. dist: to the camera, in the model's own size.
-HdParts HdChoose(Mesh& m, bool on, float dist) {
+// A window on its way between two of its nine positions: all are of the same triangles, NAME and NAME#1 .. #8.
+constexpr int kPoses = 8;
+constexpr uint64_t kPoseBytes = 6ull << 20;              // a frame's moving windows
+ComPtr<ID3D12Resource> g_poseBuf;
+uint8_t* g_poseCpu = nullptr;
+uint64_t g_poseUsed = 0;
+std::deque<Mesh> g_posed;                                // this frame's
+bool IsWindow(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") == 0; }
+HdGpu* PoseOf(Mesh& m, int k) {
+    if (!k) return m.hd;
+    const std::string name = m.name + "#" + std::to_string(k);
+    auto it = g_hd.find(name);
+    if (it != g_hd.end()) return it->second.lods.size() == m.hd->lods.size() ? &it->second : nullptr;
+    if (!(m.poseAsked >> k & 1)) { m.poseAsked |= 1u << k; HdWant(name.c_str()); }
+    return nullptr;
+}
+const Mesh* PosedLod(Mesh& m, size_t lod, float closed) {
+    const float at = closed * kPoses;
+    const int k = (std::min)((int)at, kPoses);
+    const float t = at - k;
+    const Mesh& open = m.hd->lods[lod];
+    HdGpu *a = PoseOf(m, k), *b = t > 0.01f ? PoseOf(m, k + 1) : a;
+    if (!a) return &open;
+    if (!b) b = a;
+    const uint64_t bytes = open.vbv.SizeInBytes;
+    if ((a == m.hd && b == a) || a->lods[lod].vbv.SizeInBytes != bytes) return &open;
+    g_posed.push_back(open);                             // its parts and indices, other corners
+    Mesh& r = g_posed.back();
+    r.vbv = a->lods[lod].vbv;
+    if (a == b || lod >= a->corners.size() || lod >= b->corners.size() || a->corners[lod].size() * sizeof(MeshVertex) != bytes || b->corners[lod].size() != a->corners[lod].size()) return &r;
+    if (!g_poseBuf) {
+        g_poseBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, kPoseBytes * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (!g_poseBuf || FAILED(g_poseBuf->Map(0, nullptr, (void**)&g_poseCpu))) { g_poseBuf.Reset(); return &r; }
+    }
+    if (g_poseUsed + bytes > kPoseBytes) return &r;      // many at once: the nearest position will do
+    const uint64_t to = kPoseBytes * g_fi + g_poseUsed;
+    g_poseUsed += (bytes + 15) / 16 * 16;
+    static std::vector<MeshVertex> mid;                  // built in ordinary memory: the upload heap is slow to read
+    mid = a->corners[lod];
+    const std::vector<MeshVertex>& next = b->corners[lod];
+    for (size_t i = 0; i < mid.size(); ++i) for (int c = 0; c < 3; ++c) {
+        mid[i].pos[c] += (next[i].pos[c] - mid[i].pos[c]) * t;
+        mid[i].nrm[c] += (next[i].nrm[c] - mid[i].nrm[c]) * t;
+    }
+    memcpy(g_poseCpu + to, mid.data(), (size_t)bytes);
+    r.vbv.BufferLocation = g_poseBuf->GetGPUVirtualAddress() + to;
+    return &r;
+}
+HdParts HdChoose(Mesh& m, bool on, float dist, float closed = 0) {
     HdParts r;
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
     if (!h || h->share <= 0) { r.Add(&m, 0); return r; }
     const HdPick k = HdPickLod(h->until, dist);
+    auto lod = [&](int i) { return closed > 0 && IsWindow(m.name) ? PosedLod(m, (size_t)i, closed) : &h->lods[i]; };
     if (h->share < 1) {                   // coming or going: the simple one has the rest
-        r.Add(&h->lods[k.other >= 0 && k.in < 0.5f ? k.other : k.lod], HdDither(h->share, false) | h->bits);
+        r.Add(lod(k.other >= 0 && k.in < 0.5f ? k.other : k.lod), HdDither(h->share, false) | h->bits);
         r.Add(&m, HdDither(h->share, true));
-    } else if (k.other < 0) r.Add(&h->lods[k.lod], h->bits);
+    } else if (k.other < 0) r.Add(lod(k.lod), h->bits);
     else {
-        r.Add(&h->lods[k.lod], HdDither(k.in, false) | h->bits);
-        r.Add(&h->lods[k.other], HdDither(k.in, true) | h->bits);
+        r.Add(lod(k.lod), HdDither(k.in, false) | h->bits);
+        r.Add(lod(k.other), HdDither(k.in, true) | h->bits);
     }
     return r;
 }
@@ -1497,6 +1549,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     CameraOf(p, cam);
     uint32_t drawn = 0, swaying = 0;
     g_seeThrough.clear();
+    g_posed.clear(); g_poseUsed = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const VobInstance in = instances[i];   // shared memory: one copy
         if (in.flags & VOB_RAYS_ONLY) continue;
@@ -1505,7 +1558,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const Mesh& m = it->second;
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
-        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1));
+        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -1781,20 +1834,21 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
             if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) m.parts.push_back(RayPart(g_mats[g.matIndex].texId, g_mats[g.matIndex].alphaMode, g.firstIndex, g.indexCount));
         RtLevel(m);
     }
-    auto object = [&](uint32_t id) {   // known to the ray scene, or made known
+    auto object = [&](uint32_t id, bool shut = false) {   // known to the ray scene, or made known; shut: a window through which nothing falls, as id + 1
         auto it = g_meshes.find(id);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) return false;
-        if (RtWantsMesh(id)) {
+        if (RtWantsMesh(id + shut)) {
             const Mesh& s = it->second;
             RtMesh m = {s.buf.Get(), s.buf.Get(), 0, s.vbv.SizeInBytes, sizeof(MeshVertex), s.vbv.SizeInBytes / (uint32_t)sizeof(MeshVertex)};
-            for (const MeshSub& sb : s.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount && !(g_cutNow && (size_t)(&sb - s.subs.data()) == PaneOf(s.name))) m.parts.push_back(RayPart(sb.texId, sb.alphaMode, sb.firstIndex, sb.indexCount));
-            RtObjectMesh(id, m);
+            for (const MeshSub& sb : s.subs) if (sb.alphaMode != WORLD_BLEND && sb.indexCount && !(g_cutNow && !shut && (size_t)(&sb - s.subs.data()) == PaneOf(s.name))) m.parts.push_back(RayPart(sb.texId, sb.alphaMode, sb.firstIndex, sb.indexCount));
+            RtObjectMesh(id + shut, m);
         }
         return true;
     };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
-        if (in.transparency <= 0.5f && object(in.meshId)) RtObject(in.meshId, in.world, RT_OBJECT);
+        const bool shut = G2VobClosed(in.flags) > 0.6f;
+        if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }
     const float* nodes = modelSlot ? (const float*)(modelSlot + (size_t)kG2MaxModels * sizeof(ModelInstance)) : nullptr;
     for (const ModelInstance& m : g_models.in) {
@@ -2485,6 +2539,8 @@ void ShutdownWorld() {
     g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_averagePso.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }
+    if (g_poseBuf) { g_poseBuf->Unmap(0, nullptr); g_poseCpu = nullptr; g_poseBuf.Reset(); }
+    g_posed.clear(); g_poseUsed = 0;
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
     g_skinPso.Reset(); g_rigidPso.Reset();
@@ -2528,6 +2584,7 @@ bool HdUpload(HdModel& m) {
     WaitIdle();
     RLog("high detail: %s: %zu distance versions, %llu KB", m.name.c_str(), g.lods.size(), (unsigned long long)(all >> 10));
     if (std::all_of(g.game.begin(), g.game.end(), [](const std::vector<uint32_t>& l) { return std::all_of(l.begin(), l.end(), [](uint32_t part) { return part != 0; }); })) g.bits = HdInside(m.inside);
+    if (IsWindow(m.name)) for (HdLod& l : m.lods) g.corners.push_back(std::move(l.v));
     m.lods.clear();
     g.info = std::move(m);
     const std::string name = g.info.name;

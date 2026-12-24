@@ -2,6 +2,7 @@
 #include "world_frame.h"
 #include "dyn_lights.h"
 #include "ray_vobs.h"
+#include "window_state.h"
 #include "probe1e.h"
 #include "render_link.h"
 #include "world_extract.h"
@@ -305,6 +306,13 @@ bool StartFrame(const WorldDrawInfo& d) {
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
     } else DynLightsFlames(nullptr, 0);
+    if (p->sky.time >= 0) {   // windows open and close
+        static double was = 0;
+        const double now = NowMs();
+        WindowsFrame(p->sky.time, now - was < 250 ? (now - was) / 1000 : 0.25);
+        was = now;
+        if (slot) WindowsDress(slot, p->instanceCount);
+    }
     p->clutterDensity = g_clutterDensity;
     p->clutterRadius = g_clutterRadius;
     if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);

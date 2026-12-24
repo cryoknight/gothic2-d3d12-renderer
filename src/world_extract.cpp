@@ -8,6 +8,7 @@
 #include <vector>
 #include "world_extract.h"
 #include "ray_vobs.h"
+#include "window_state.h"
 #include "world_light.h"
 #include "world_dump.h"
 #include "world_trees.h"
@@ -318,6 +319,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     static std::vector<WorldWindow> windows;
     windows.resize(kG2MaxWindows);
     windows.resize(RayVobWindows(windows.data(), kG2MaxWindows));
+    WindowsSet(windows.data(), (uint32_t)windows.size());
     at = (size_t)G2WindowsOffset(h) + sizeof(WorldWindowTable) + windows.size() * sizeof(WorldWindow);
     if (vtxCount > 0xFFFFFFF0ull || at > cap) {
         Log("world: blob too small (%llu MB needed, %llu MB available) - the world stays on the stream",

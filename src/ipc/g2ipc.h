@@ -252,6 +252,9 @@ struct VobLight {
 };
 static const uint32_t kG2MaxVobLights = 8;
 enum VobFlags : uint32_t { VOB_RAYS_ONLY = 1 };   // out of view: casts shadows, is not drawn (Phase 3)
+// Bits 8-15 of the flags: how far a window's shutters or curtains are closed
+constexpr uint32_t G2VobPose(float closed) { return (uint32_t)(closed * 255 + 0.5f) << 8; }
+constexpr float G2VobClosed(uint32_t flags) { return (flags >> 8 & 255) / 255.0f; }
 struct VobInstance {
     uint32_t meshId;
     uint32_t ambient;             // D3DCOLOR (the AMBIENT render state of the vob's draws)

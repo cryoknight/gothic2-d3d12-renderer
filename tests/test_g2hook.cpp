@@ -16,6 +16,7 @@
 #include "engine_probe.h"
 #include "dyn_lights.h"
 #include "ray_vobs.h"
+#include "window_state.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -3443,6 +3444,46 @@ static void test_windows_are_listed() {
     RayVobWorldGone(kW1);
     CHECK(RayVobWindows(w, 4) == 0);
 }
+static WorldWindow WindowAt(uint32_t id, float x, float z, float into) {   // into: +1: the wall lies towards +z
+    WorldWindow w = {WINDOW_IN_2, id, {into, 0, 0, 0, 1, 0, 0, 0, into, x, 100, z}};
+    return w;
+}
+static void test_windows_open_and_close() {
+    const WorldWindow w[2] = {WindowAt(11, 0, 0, 1), WindowAt(12, 5000, 0, 1)};
+    const float noon = 0, night = 0.5f, evening = 7 / 24.0f, nine = 9 / 24.0f;
+    WindowsSet(w, 2);
+    WindowsStep(night, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 1 && WindowClosed(12) == 1 && WindowClosed(99) == 0);   // at once: nobody saw it open
+    WindowsStep(noon, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 0);                                       // the player slept
+    WindowsStep(evening, 0.016, nullptr);
+    int first[2] = {-1, -1}, n = 0;
+    bool between = false;
+    for (float h = evening; h < nine; h += 0.0002f, ++n) {              // time goes by: they close, one before the other
+        WindowsStep(h, 0.016, nullptr);
+        for (int k = 0; k < 2; ++k) { const float c = WindowClosed(11 + k); if (c > 0 && first[k] < 0) first[k] = n; between = between || (c > 0.3f && c < 0.7f); }
+    }
+    printf("  closing after %d and %d steps\n", first[0], first[1]);
+    CHECK(WindowClosed(11) == 1 && WindowClosed(12) == 1);
+    CHECK(between && first[0] > 0 && first[1] > 0 && first[0] != first[1]);
+    // by hand: from the room, looking at it; not from behind the wall, not looking away, not from afar
+    WindowsStep(noon, 0.016, nullptr);
+    auto press = [&](float x, float z, float az) { WindowHand a = {{x, 90, z}, {0, 0, az}, true}; WindowsStep(noon, 0.016, &a); a.pressed = false; for (int i = 0; i < 120; ++i) WindowsStep(noon, 0.016, &a); return WindowClosed(11); };
+    CHECK(press(0, 150, -1) == 0);
+    CHECK(press(0, -150, -1) == 0);
+    CHECK(press(0, -400, 1) == 0);
+    CHECK(press(30, -150, 1) == 1 && WindowClosed(12) == 0);
+    CHECK(press(30, -150, 1) == 0);
+    CHECK(press(30, -150, 1) == 1);
+    WindowsStep(night, 0.016, nullptr); WindowsStep(noon, 0.016, nullptr);
+    CHECK(WindowClosed(11) == 0);                                       // the next morning counts again
+    press(30, -150, 1);
+    VobInstance in[2] = {};
+    in[0].key = 12; in[1].key = 11; in[1].flags = VOB_RAYS_ONLY;
+    WindowsDress(in, 2);
+    CHECK(in[0].flags == 0 && in[1].flags == (VOB_RAYS_ONLY | 255u << 8) && G2VobClosed(in[1].flags) == 1);
+    WindowsSet(nullptr, 0);
+}
 static void test_out_of_view_objects_cast_shadows() {
     SentMesh sm;
     float view[16], obj[16];
@@ -4197,6 +4238,7 @@ int main() {
     RUN(test_model_pose_read_at_commit);
     RUN(test_models_behind_the_camera_keep_their_shadow);
     RUN(test_windows_are_listed);
+    RUN(test_windows_open_and_close);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
     RUN(test_flame_fades_with_distance);

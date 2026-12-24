@@ -114,6 +114,7 @@ uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
             !Within(in.world + 12, cam, kRayVobReach) || !MeshFeedRequest(visual)) continue;
         in.meshId = (uint32_t)(uintptr_t)visual;
         in.flags = VOB_RAYS_ONLY;
+        in.key = (uint32_t)(uintptr_t)i.vob;
         slot[n++] = in;
     }
     return n;

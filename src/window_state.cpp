@@ -1,0 +1,79 @@
+#include <math.h>
+#include <string.h>
+#include <unordered_map>
+#include "window_state.h"
+
+namespace {
+struct Window { WorldWindow w; float closed = 0; bool shut = false, clock = false; };
+std::unordered_map<uint32_t, Window> g_windows;
+bool g_fresh = true;                       // the first frame of a level: no movement, they are as the hour has them
+float g_lastHour = -1;
+bool (*g_source)(WindowHand*) = nullptr;
+constexpr float kSwing = 1.3f;             // seconds from open to closed
+constexpr float kReach = 230;              // cm
+
+float HourOf(float dayTime) { const float h = 12 + 24 * dayTime; return h >= 24 ? h - 24 : h; }
+float Own(uint32_t id, uint32_t salt) {    // -1..1, always the same for a window
+    uint32_t h = (id ^ salt) * 2654435761u;
+    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+    return (h & 0xFFFF) / 32767.5f - 1;
+}
+}  // namespace
+
+bool WindowsScheduledShut(uint32_t id, float hour) {
+    // by its place, not its number: the same window keeps its hours from one game to the next
+    auto it = g_windows.find(id);
+    const uint32_t own = it == g_windows.end() ? id : (uint32_t)(int)it->second.w.world[9] * 31 + (uint32_t)(int)it->second.w.world[11];
+    return hour < 6 + 0.4f * Own(own, 1) || hour >= 20 + 0.7f * Own(own, 2);
+}
+void WindowsSet(const WorldWindow* w, uint32_t n) {
+    g_windows.clear();
+    for (uint32_t i = 0; i < n; ++i) { Window x; x.w = w[i]; g_windows[w[i].id] = x; }
+    g_fresh = true;
+}
+void WindowsStep(float dayTime, double seconds, const WindowHand* hand) {
+    const float hour = HourOf(dayTime);
+    float passed = fabsf(hour - g_lastHour);
+    if (passed > 12) passed = 24 - passed;
+    const bool jump = g_fresh || passed > 0.5f;   // slept, or another savegame
+    g_lastHour = hour;
+    Window* touched = nullptr;
+    if (hand && hand->pressed) {
+        float best = kReach;
+        for (auto& k : g_windows) {
+            const float* m = k.second.w.world;
+            const float d[3] = {m[9] - hand->at[0], m[10] - hand->at[1], m[11] - hand->at[2]};
+            const float flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
+            if (flat >= best || fabsf(d[1]) > 200) continue;
+            if (d[0] * m[6] + d[1] * m[7] + d[2] * m[8] < -30) continue;                       // it is on the wall's other side
+            if (flat > 60 && d[0] * hand->ahead[0] + d[2] * hand->ahead[2] < 0.6f * flat) continue;   // not looked at
+            best = flat; touched = &k.second;
+        }
+    }
+    for (auto& k : g_windows) {
+        Window& w = k.second;
+        const bool clock = WindowsScheduledShut(k.first, hour);
+        if (jump || clock != w.clock) w.shut = clock;
+        w.clock = clock;
+        if (&w == touched) w.shut = !w.shut;
+        const float to = w.shut ? 1.0f : 0.0f, step = jump ? 1.0f : (float)(seconds / kSwing);
+        w.closed = to > w.closed ? (w.closed + step > to ? to : w.closed + step) : (w.closed - step < to ? to : w.closed - step);
+    }
+    g_fresh = false;
+}
+float WindowClosed(uint32_t id) {
+    auto it = g_windows.find(id);
+    if (it == g_windows.end()) return 0;
+    const float t = it->second.closed;
+    return t * t * (3 - 2 * t);            // begins and ends softly
+}
+void WindowsDress(VobInstance* in, uint32_t n) {
+    if (g_windows.empty()) return;
+    for (uint32_t i = 0; i < n; ++i) if (in[i].key) if (const float c = WindowClosed(in[i].key)) in[i].flags |= G2VobPose(c);
+}
+void WindowsHandFrom(bool (*source)(WindowHand*)) { g_source = source; }
+void WindowsFrame(float dayTime, double seconds) {
+    WindowHand hand = {};
+    const bool there = g_source && g_source(&hand);
+    WindowsStep(dayTime, seconds, there ? &hand : nullptr);
+}

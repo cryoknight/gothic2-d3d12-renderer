@@ -34,7 +34,7 @@ def read(name):
 class Mesh:
     """parts: [(texture name without extension, triangles as n x 3 x (x y z u v))]; vertices, indices: as the game counts them"""
     def __init__(self, name):
-        b = read(name + '.MRM')
+        b = read(name.partition('#')[0] + '.MRM')
         _, content = struct.unpack_from('<HI', b, 6)
         base = 12
         q = base + content

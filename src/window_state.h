@@ -1,0 +1,15 @@
+// The level's windows (docs/2026-12-24-windows-design.md): how far each one's shutters or curtains are closed. By the clock they are
+// open from about six to about eight in the evening, each a few minutes earlier or later; by hand the player opens and closes the one
+// they stand before. That holds until the clock's next change.
+#pragma once
+#include <stdint.h>
+#include "ipc/g2ipc.h"
+
+struct WindowHand { float at[3], ahead[3]; bool pressed; };   // the player: place, direction looked in; pressed: the action key went down, and the game has nothing to act on
+void WindowsSet(const WorldWindow* w, uint32_t n);             // a new level
+void WindowsStep(float dayTime, double seconds, const WindowHand* hand);   // once a frame; dayTime: SkyState::time
+float WindowClosed(uint32_t id);                               // 0 open .. 1 closed; 0 for what is no window
+void WindowsDress(VobInstance* in, uint32_t n);                // writes it into the instances' flags (G2VobPose)
+bool WindowsScheduledShut(uint32_t id, float hour);
+void WindowsHandFrom(bool (*source)(WindowHand*));             // who tells about the player (draw_origin.cpp); none in tests
+void WindowsFrame(float dayTime, double seconds);              // WindowsStep with that

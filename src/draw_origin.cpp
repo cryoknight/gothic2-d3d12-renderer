@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <vector>
 #include "input_hook.h"
+#include "window_state.h"
 #include "input_trace.h"
 #include "draw_origin.h"
 #include "texture_feed.h"
@@ -118,6 +119,32 @@ static DiagKeys MoveKeysNow() {
             KeyBindingHeld(s_kRight, keys, mb)};
 }
 static DiagState s_diag;
+static bool ReadPlayer(WindowHand* h, bool pressed) {
+    __try {
+        const uint8_t* player = *(const uint8_t* const*)g2::Var_Player;
+        if (!player) return false;
+        const float* m = (const float*)(player + g2::Vob_TrafoObjToWorld);   // columns: x, y, z, place
+        for (int k = 0; k < 3; ++k) { h->at[k] = m[4 * k + 3]; h->ahead[k] = m[4 * k + 2]; }
+        h->pressed = pressed && !*(void* const*)(player + 0x9AC);            // oCNpc::focus_vob
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The player for the windows: the game's own action key, when nothing of the game's is in focus
+static bool HandAtWindows(WindowHand* h) {
+    static KeyBinding action = [] {
+        wchar_t w[64] = {};
+        char a[64] = {};
+        GetPrivateProfileStringW(L"KEYS", L"keyAction", L"0c023900", w, 64, (std::wstring(ModuleDir()) + L"Gothic.ini").c_str());
+        for (int k = 0; k < 63 && w[k]; ++k) a[k] = (char)w[k];
+        Log("windows: opened and closed with keyAction = %s", a);
+        return ParseKeyBinding(a);
+    }();
+    static bool was = true;
+    const bool down = KeyBindingHeld(action, InputKeysDown(), InputMouseButtons()), pressed = down && !was;
+    was = down;
+    return ReadPlayer(h, pressed);
+}
+void WindowsHandEnable() { WindowsHandFrom(&HandAtWindows); }
 void DiagonalRunEnable(bool on) {
     s_diagOn = on;
     if (!on) return;
@@ -247,6 +274,7 @@ void DrawOriginInstall(bool engineWorld, bool cameraSmooth, bool diagonal) {
         if (!InstallHookSet(&act, 1)) { ok = false; Log("camera: zCCamera::Activate hook NOT installed - camera changes off"); }
     }
     CameraSmoothEnable(CameraSmoothUsable(cameraSmooth, probe, ok));
+    WindowsHandEnable();
     if (diagonal) DiagonalRunEnable(CameraSmoothUsable(true, probe, ok));   // same zCWorld::Render detours
     if (cameraSmooth) Log("camera: step bounce smoothing %s%s", CameraSmoothEnabled() ? "on" : "OFF (hooks not installed)",
                           CameraSmoothEnabled() && probe ? " (via the engine probe's zCWorld::Render)" : "");
