@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, fern, fir, item, leafy, logs, mrm, rock, stall, weapon, wood
+import board, fern, fir, fit, item, leafy, logs, mrm, rock, stall, weapon, wood
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -39,8 +39,9 @@ STALLS = [n for n in stall.STALLS if able(stall.kind, n) is not None]
 WEAPONS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITMW_', 'ITRW_')) and able(weapon.kind, n[:-4])]
 FENCES = [n for n in board.FENCES if able(board.kind, n)]
 BOARDS = FENCES + [n for n in board.BOARDS if able(board.kind, n)]
-PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS)                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS
+FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
+PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED)                                  # in the game's own pictures, nothing on them that moves
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -51,7 +52,7 @@ RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS or name in FITTED else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -184,7 +185,7 @@ def one_or_none(name):
     """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
     try:
         r = one(name)
-        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS else []       # made from any shape, so looked at every time
+        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS else fittings(*r[:3]) if name in FITTED else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -200,6 +201,7 @@ def one(name):
     elif name in LOGS: versions, trees = logs.build(m)
     elif name in WEAPONS: versions, trees = weapon.build(m)
     elif name in BOARDS: versions, trees = board.build(m)
+    elif name in FITTED: versions, trees = fit.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
@@ -578,6 +580,40 @@ def arms(name, m, versions):
         if now > had + (.7, 1, 1.5, 0)[k]: say('shows its inside in %.1f %% of looks, the original in %.1f %%' % (now, had))
     return bad
 
+def fittings(name, m, versions):
+    """furniture: all of the game's surface as it was, and on it low parts that face outwards and carry the picture from where they are"""
+    bad = []
+    was = [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype('<f4') for (_, a), n in zip(m.parts, m.normals)]
+    all_ = np.concatenate(was).astype(float)
+    way = np.sign((np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * all_[..., 3:6].sum(1)).sum())
+    if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
+    if len(versions[0][2]) // 3 < len(all_) + 40: bad.append(name + ': nothing added')
+    rng = np.random.default_rng(1)
+    for k, (_, v, i, subs) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, k, x))
+        more = len(i) // 3 - len(all_)
+        if more > (0 if k == 3 else max(fit.MOST[k], fit.LIBRARY if np.ptp(all_[..., :3], axis=(0, 1)).max() > 600 else 0)): say('%d triangles added' % more)
+        if k and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
+        if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
+        for (part, first, n), old in zip(subs, was):
+            t = v[i[first:first + n]].reshape(-1, 3, 8)
+            if not (t[:len(old)] == old).all(): say("the game's own surface has changed"); continue
+            t = t[len(old):].astype(float)
+            if not len(t): continue
+            f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way
+            if ((f * t[..., 3:6].sum(1)).sum(1) < 0).any(): say('triangles the wrong way round')
+            x = t[rng.choice(len(t), min(len(t), 500), replace=False)].mean(1); o = old.astype(float)
+            far, uv = nearest(x[:, :3], o[..., :3], o[..., 6:])
+            if far.max() > 7.5: say("%.1f cm from the game's" % far.max())
+            off = np.array([np.linalg.norm(u - q, axis=1).min() if len(u) else 0 for u, q in zip(uv, x[:, 6:])])[far < 2]
+            if len(off) and np.percentile(off, 95) > .03: say('picture moved by %.3f' % np.percentile(off, 95))
+            up = way * np.cross(o[:, 1, :3] - o[:, 0, :3], o[:, 2, :3] - o[:, 0, :3])[:, 1] / np.maximum(np.linalg.norm(np.cross(o[:, 1, :3] - o[:, 0, :3], o[:, 2, :3] - o[:, 0, :3]), axis=1), 1e-9) > .9
+            if up.any():
+                side, _ = nearest(x[:, :3], o[~up][..., :3], o[~up][..., 6:]) if (~up).any() else (np.full(len(x), 99.), 0)     # what a door carries is no matter
+                h = above(x[:, :3], o[up][..., :3]); h = h[np.isfinite(h) & (h < 3) & (side > far + .05)]
+                if len(h) and h.max() > .75: say('things on it would sink %.1f cm in' % h.max())
+    return bad
+
 def fences(name, m, versions):
     """boards and beams: near the game's surface and all of it there, splinters up to 9 cm long, the picture in its place; between two boards one looks deeper in"""
     worn = name in FENCES
@@ -623,6 +659,7 @@ def outline(name, m, versions):
     if name in LOGS: return stacks(name, m, versions)
     if name in WEAPONS: return arms(name, m, versions)
     if name in BOARDS: return fences(name, m, versions)
+    if name in FITTED: return fittings(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
         for k, (_, v, i, s) in enumerate(versions):
