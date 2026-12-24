@@ -21,6 +21,13 @@ OC_LOB_TABLE_HEAVY_LONG OC_MOB_DESK OC_MOB_SHELVES_BIG OC_MOB_SHELVES_MEDIUM OC_
 OC_STABLE_PLANKS OC_TABLE_V1 OC_TABLE_V1_DESTROYED OC_TABLE_V2 OC_TABLE_V2_DESTROYED OC_TABLE_V3 OC_WEAPON_SHELF_EMPTY_V1 OC_WEAPON_SHELF_EMPTY_V2
 OC_WEAPON_SHELF_NEW_V1 OC_WEAPON_SHELF_NEW_V2 OC_WEAPON_SHELF_OLD_V1 OC_WEAPON_SHELF_OLD_V2 OM_ORETABLE OW_LOB_WOODPLANKS_V1 OW_LOB_WOODPLANKS_V2
 OW_LOB_WOODPLANKS_V3 OW_LOB_WOODPLANKS_V4 OW_LOB_WOODPLANKS_V5'''.split()
+# also with parts that are no boards: those stay the game's (none of them round: the renderer rounds only what is not replaced)
+MIXED = '''
+DT_SHELF_V1 NW_MISC_POOR_HUT_01 OC_SHELF_V2 OW_PALISSADE OW_PLANKHUTII DT_BED_V1 DT_CRATE_V1 DT_CRATE_V2 MIN_LOB_BRIDGESTAND_02 MIN_LOB_COVER_4X7M
+MIN_LOB_STANDINGWORKPLANK_5X7M MIN_LOB_WORKPLANK_4X6M MIN_LOB_WORKPLANK_5X7M OC_CHIMNEY_V2 OC_LOB_TABLE_EBA OC_MOB_SHELVES_SMALL OW_LOOKOUT
+OW_TUNNELCOVER'''.split()
+LARGE = {'OW_PLANKHUTII': 2}                                   # a whole yard in one model: this many times the triangles
+
 def seams(name):
     """places of the dark lines between painted boards, 0..1: (across u, across v)"""
     if name not in seams.c:
@@ -296,7 +303,7 @@ def shaped(tri):
 def kind(m):
     """whether nearly all of it is boxes, straight or bent; a fence: every piece"""
     al,_,pc=pieces(m); w=np.linalg.norm(np.cross(al[:,1,:3]-al[:,0,:3],al[:,2,:3]-al[:,0,:3]),axis=1)
-    return sum(w[pc==c].sum() for c in np.unique(pc) if shaped(al[pc==c][...,:5]) is not None)>(.999 if FENCE.search(m.name) else .85)*w.sum()
+    return sum(w[pc==c].sum() for c in np.unique(pc) if shaped(al[pc==c][...,:5]) is not None)>(.999 if FENCE.search(m.name) else .4 if m.name in MIXED else .85)*w.sum()
 def boards2(m,tri,ks,fine,rng,worn,level):
     """a piece may show several pictures: each made triangle goes with the picture of the side it lies on"""
     main=np.bincount(ks,np.linalg.norm(np.cross(tri[:,1,:3]-tri[:,0,:3],tri[:,2,:3]-tri[:,0,:3]),axis=1)).argmax()
@@ -324,7 +331,7 @@ def build(m):
                     for k,x in made: out[k].append(x if way>=0 else x[:,::-1])
                 else:                                             # its other pieces stay the game's
                     for k in np.unique(of[on]): out[k].append(al[on&(of==k)][...,[0,1,2,5,6,7,3,4]])
-            if worn or v>1 or sum(len(x) for q in out for x in q)<=most(v,al[...,:3].reshape(-1,3)) or fine>200: break
+            if worn or v>1 or sum(len(x) for q in out for x in q)<=most(v,al[...,:3].reshape(-1,3))*LARGE.get(m.name,1) or fine>200: break
             fine*=1.4
         vs,ix,subs,base,first=[],[],[],0,0
         for k,x in enumerate(out):

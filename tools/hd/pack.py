@@ -38,7 +38,7 @@ LOGS = [logs.MODEL] if able(logs.kind, logs.MODEL) else []
 STALLS = [n for n in stall.STALLS if able(stall.kind, n) is not None]
 WEAPONS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITMW_', 'ITRW_')) and able(weapon.kind, n[:-4])]
 FENCES = [n for n in board.FENCES if able(board.kind, n)]
-BOARDS = FENCES + [n for n in board.BOARDS if able(board.kind, n)]
+BOARDS = FENCES + [n for n in board.BOARDS + board.MIXED if able(board.kind, n)]
 FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
 PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED)                                  # in the game's own pictures, nothing on them that moves
 MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED
@@ -629,7 +629,7 @@ def fences(name, m, versions):
     if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
     for k, (_, v, i, subs) in enumerate(versions):
         def say(x): bad.append('%s version %d: %s' % (name, k, x))
-        if len(i) // 3 > max(board.most(k, all_[..., :3].reshape(-1, 3)), len(all_)): say('%d triangles' % (len(i) // 3))
+        if len(i) // 3 > max(board.most(k, all_[..., :3].reshape(-1, 3)) * board.LARGE.get(name, 1), len(all_)): say('%d triangles' % (len(i) // 3))
         if 0 < k < 3 and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
         now, had = loose(v[i, :3].reshape(-1, 3, 3).astype(float)), loose(all_[..., :3])
