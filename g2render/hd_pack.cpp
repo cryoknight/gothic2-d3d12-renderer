@@ -66,12 +66,30 @@ std::map<std::string, bool> g_files;      // name -> asked for
 std::deque<std::string> g_queue;
 std::deque<Done> g_done;
 std::set<std::string> g_texOut;           // only the worker's
+std::set<std::string> g_trees;            // models for the level's trees that are not handed out yet
 std::thread g_thread;
-bool g_stop = false, g_working = false;
+bool g_stop = false, g_working = false, g_looked = true;   // g_looked: g_trees is complete
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }   // file names of the game: ASCII
+bool ForTrees(const std::string& name) {  // from the file's first bytes: three numbers, its name, two more, HdModel::trees
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (g_folder + L"\\meshes\\" + Wide(name) + L".g2hd").c_str(), L"rb") || !f) return false;
+    uint32_t trees = 0;
+    const bool ok = !fseek(f, 12 + 64 + 8, SEEK_SET) && fread(&trees, 4, 1, f) == 1;
+    fclose(f);
+    return ok && trees;
+}
 void Work() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    {
+        std::vector<std::string> names, trees;
+        { std::lock_guard<std::mutex> l(g_lock); for (auto& f : g_files) names.push_back(f.first); }
+        for (const std::string& n : names) if (ForTrees(n)) trees.push_back(n);
+        std::lock_guard<std::mutex> l(g_lock);
+        g_trees.insert(trees.begin(), trees.end());
+        std::stable_partition(g_queue.begin(), g_queue.end(), [](const std::string& n) { return g_trees.count(n) != 0; });
+        g_looked = true;
+    }
     for (;;) {
         std::string name;
         {
@@ -97,16 +115,24 @@ void Work() {
         if (!why.empty()) {
             RLog("high detail: %s stays as the game has it: %s", name.c_str(), why.c_str());
             g_files.erase(name);
+            g_trees.erase(name);
             continue;
         }
         for (auto& t : d.m.tex) g_texOut.insert(t);
         g_done.push_back(std::move(d));
     }
 }
-void Ask(std::map<std::string, bool>::iterator it) {   // g_lock held
-    if (it->second) return;
+void Ask(std::map<std::string, bool>::iterator it, bool now) {   // g_lock held
+    if (it->second) {
+        if (!now) return;                 // one that is seen already need not wait for all the others
+        auto q = std::find(g_queue.begin(), g_queue.end(), it->first);
+        if (q != g_queue.end()) { g_queue.erase(q); g_queue.push_front(it->first); }
+        auto d = std::find_if(g_done.begin(), g_done.end(), [&](const Done& x) { return x.m.name == it->first; });
+        if (d != g_done.end() && d->tex.empty() && d->m.tex.empty()) { Done x = std::move(*d); g_done.erase(d); g_done.push_front(std::move(x)); }   // textures keep their order: an earlier one may bring this one's
+        return;
+    }
     it->second = true;
-    g_queue.push_back(it->first);
+    if (now || (g_looked && g_trees.count(it->first))) g_queue.push_front(it->first); else g_queue.push_back(it->first);
     g_wake.notify_one();
 }
 }  // namespace
@@ -210,6 +236,7 @@ void HdOpen(const wchar_t* folder) {
     FindClose(h);
     if (g_files.empty()) return;
     RLog("high detail: %zu models in the pack", g_files.size());
+    g_looked = false;
     g_thread = std::thread(Work);
 }
 bool HdHas(const char* name) { std::lock_guard<std::mutex> l(g_lock); return g_files.count(name) != 0; }
@@ -217,11 +244,11 @@ int HdFiles() { std::lock_guard<std::mutex> l(g_lock); return (int)g_files.size(
 void HdWant(const char* name) {
     std::lock_guard<std::mutex> l(g_lock);
     auto it = g_files.find(name);
-    if (it != g_files.end()) Ask(it);
+    if (it != g_files.end()) Ask(it, true);
 }
 void HdWantAll() {
     std::lock_guard<std::mutex> l(g_lock);
-    for (auto it = g_files.begin(); it != g_files.end(); ++it) Ask(it);
+    for (auto it = g_files.begin(); it != g_files.end(); ++it) Ask(it, false);
 }
 bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
     std::lock_guard<std::mutex> l(g_lock);
@@ -229,14 +256,17 @@ bool HdTake(HdModel* out, std::vector<HdTexture>* tex) {
     *out = std::move(g_done.front().m);
     *tex = std::move(g_done.front().tex);
     g_done.pop_front();
+    g_trees.erase(out->name);
     return true;
 }
-bool HdBusy() { std::lock_guard<std::mutex> l(g_lock); return g_working || !g_queue.empty() || !g_done.empty(); }
+bool HdTreesBusy() { std::lock_guard<std::mutex> l(g_lock); return !g_looked || !g_trees.empty(); }
 void HdClose() {
     { std::lock_guard<std::mutex> l(g_lock); g_stop = true; }
     g_wake.notify_all();
     if (g_thread.joinable()) g_thread.join();
     g_stop = g_working = false;
+    g_looked = true;
+    g_trees.clear();
     g_files.clear(); g_queue.clear(); g_done.clear(); g_texOut.clear();
 }
 }  // namespace g2r

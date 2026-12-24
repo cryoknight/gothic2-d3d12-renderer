@@ -31,9 +31,9 @@ uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTextu
 void HdOpen(const wchar_t* folder);      // lists its files; no thread without any
 bool HdHas(const char* name);            // a mesh file of this name is there and has not failed
 int HdFiles();
-void HdWant(const char* name);           // starts loading it, once
-void HdWantAll();
+void HdWant(const char* name);           // starts loading it, once, before all that wait
+void HdWantAll();                        // the rest, those for the level's trees first
 bool HdTake(HdModel* out, std::vector<HdTexture>* tex);   // a finished one with the textures not handed out before
-bool HdBusy();                           // something asked for is not handed out yet
+bool HdTreesBusy();                      // a model for the level's trees is not handed out yet
 void HdClose();                          // stops the thread
 }  // namespace g2r

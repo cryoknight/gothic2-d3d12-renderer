@@ -22,3 +22,6 @@
 - The user was right: the tall firs covered 54-86 % of what the game's do, tree groups 78-89 %. The crown's outline was taken from the corners of the game's sheets, narrowed at the top, and the inside was nearly empty.
 - Firs: outline from the painted needles, wide boughs in layers inside, slightly larger with distance. Broad-leaved crowns: larger and more twigs. Needles as dark as the game's.
 - `cover.py` measures it from eight sides: every tree and bush covers at least 90 % of what the game's covers in every version, most over 100 %; part of the self-test, with a thinned fir as the fault.
+
+## Loading
+- With 1224 models g2render needed 28 s after its start until all were there, one a frame in the order of the alphabet: beach grass and wheat turned into the detailed ones in plain sight. Now what is in view comes first, the level's trees before that, and several a frame: 5 s, the level's firs found after 4 s (`test_hd_what_is_seen_comes_first`).

@@ -256,6 +256,26 @@ static void test_hd_loads_once() {
     g2r::HdClose();
     CHECK(!g2r::HdHas("FIR"));
 }
+static void test_hd_what_is_seen_comes_first() {   // the trees, which the level waits for, then what is asked for by name, then the rest
+    const std::wstring d = HdFolder();
+    g2r::HdLod stone = HdQuad(1e9f, 3);
+    stone.subs[0].texId = 0x10000;
+    for (int i = 0; i < 40; ++i) { char n[8]; sprintf_s(n, "A%02d", i); Put(d + L"\\meshes\\" + std::wstring(n, n + 3) + L".g2hd", HdFile(n, 4, 6, {stone}, nullptr)); }
+    Put(d + L"\\meshes\\YEW.g2hd", HdFile("YEW", 4, 6, {HdQuad(1e9f, 3)}, "BARK"));
+    Put(d + L"\\meshes\\ZED.g2hd", HdFile("ZED", 4, 6, {stone}, nullptr));
+    Put(d + L"\\textures\\BARK.g2t", HdTexFile("BARK", 0xFF112233));
+    g2r::HdOpen(d.c_str());
+    g2r::HdWantAll();
+    g2r::HdWant("ZED");
+    CHECK(g2r::HdTreesBusy());
+    int yew = -1, zed = -1, n = 0;
+    g2r::HdModel m;
+    std::vector<g2r::HdTexture> t;
+    for (; TakeSoon(&m, &t, 300); ++n) { if (m.name == "YEW") { yew = n; CHECK(!g2r::HdTreesBusy()); } if (m.name == "ZED") zed = n; }
+    printf("  %d models: the tree was number %d, the one asked for %d\n", n, yew, zed);
+    CHECK(n == 42 && yew >= 0 && yew <= 3 && zed >= 0 && zed <= 3);
+    g2r::HdClose();
+}
 static void test_hd_no_folder() {
     g2r::HdOpen(L"C:\\nowhere\\at all");
     CHECK(g2r::HdFiles() == 0 && !g2r::HdHas("FIR"));
@@ -4003,6 +4023,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_file_round_trip);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
+    RUN(test_hd_what_is_seen_comes_first);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);

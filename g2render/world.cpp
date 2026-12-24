@@ -2435,7 +2435,7 @@ void ShutdownWorld() {
     g_nextSlot = 1;
     g_freeSlots.clear();
 }
-// One texture or model a frame goes to the graphics card; and the shares move on. Not inside Begin .. Submit.
+// Some textures and models a frame go to the graphics card; and the shares move on. Not inside Begin .. Submit.
 bool HdUpload(HdModel& m) {
     HdGpu g;
     uint64_t all = 0;
@@ -2518,7 +2518,7 @@ void FirsFrame() {                        // once a frame while the switch is on
     if (f.job.valid()) { if (f.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) FirsReady(); return; }
     if (f.tris.empty()) return;
     if (!f.asked) { f.asked = true; HdWantAll(); }
-    if (g_hdNext.has || HdBusy()) return;
+    if ((g_hdNext.has && g_hdNext.m.trees) || HdTreesBusy()) return;
     std::vector<const HdModel*> models;
     for (auto& kv : g_hd) if (kv.second.info.trees) { f.models.push_back(&kv.second); models.push_back(&kv.second.info); }
     if (models.empty()) { f.tris.clear(); f.idx.clear(); return; }
@@ -2582,6 +2582,7 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         at += kv.second.size();
     }
 }
+bool HdNext();
 void HdFrame(bool on) {
     const double dt = g_now - g_hdNext.clock;
     g_hdNext.clock = g_now;
@@ -2593,8 +2594,12 @@ void HdFrame(bool on) {
     g_firs.share = on && g_firs.ib ? (std::min)(1.0f, g_firs.share + fs) : (std::max)(0.0f, g_firs.share - fs);
     if (!on) return;
     FirsFrame();
+    // the graphics card is idle after the first: a few more cost little
+    for (const auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(6) && HdNext();) {}
+}
+bool HdNext() {                           // one texture or model
     if (!g_hdNext.has) g_hdNext.has = HdTake(&g_hdNext.m, &g_hdNext.tex);
-    if (!g_hdNext.has) return;
+    if (!g_hdNext.has) return false;
     if (!g_hdNext.tex.empty()) {
         HdTexture t = std::move(g_hdNext.tex.back());
         g_hdNext.tex.pop_back();
@@ -2603,12 +2608,13 @@ void HdFrame(bool on) {
         if (!AddTexture(t.r, t.bytes.data(), keep)) RLog("high detail: texture %s refused", t.r.name);
         Submit();
         WaitIdle();
-        return;
+        return true;
     }
     HdModel& m = g_hdNext.m;
     if (!std::all_of(m.tex.begin(), m.tex.end(), [](const std::string& t) { return HasTexture(HdTexId(t.c_str())); })) RLog("high detail: %s stays as the game has it: a texture is missing", m.name.c_str());
     else if (!g_hd.count(m.name)) HdUpload(m);
     g_hdNext.has = false;
+    return true;
 }
 
 void ConsumeMeshes(uint8_t* region) {
