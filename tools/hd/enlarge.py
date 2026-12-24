@@ -94,6 +94,11 @@ def relief(rgb, steep):
     r = np.sqrt((s ** 2).sum(-1).mean())
     return np.clip(s * (steep / max(r, 1e-3)), -1.6, 1.6) if r > 1e-4 else s * 0
 
+def moved(al, x, steep):
+    """x comes to lie at the cut; what is clear stays clear, what is solid stays solid"""
+    c = CUT + .5
+    return np.clip(np.where(al < x, np.minimum(c + (al - x) * steep, al * c / max(x, 1)), c + (al - x) * max(steep, (255 - c) / max(255 - x, 1))), 0, 255)
+
 def chain(a, cut):
     out, a = [], a.astype(float)
     if cut: want = (a[..., 3] >= CUT).mean()
@@ -102,7 +107,7 @@ def chain(a, cut):
         if cut and out:
             q = a.copy()
             t = np.sort(q[..., 3].ravel())[min(q[..., 3].size - 1, max(0, int(round((1 - want) * q[..., 3].size))))]
-            q[..., 3] = np.clip(q[..., 3] * ((CUT + .5) / max(t, 8)), 0, 255)
+            q[..., 3] = moved(q[..., 3], max(t, 8), 1)
         out.append(np.clip(q + .5, 0, 255).astype(np.uint8))
         if a.shape[0] == 1 and a.shape[1] == 1: return out
         a = half(a)
@@ -117,14 +122,11 @@ def slopes_chain(s):
 
 def holes(t): return (t[..., 3] < 128).mean() > .002
 def cut_out(t): return holes(t) and ((t[..., 3] < 40) | (t[..., 3] > 215)).mean() > .75 and (t[..., 3] >= CUT).mean() > .005   # hardly anything solid in it: a hidden surface, a cobweb, dust
-AGAIN = ('BROWNDUST', 'GREENWASTE', 'GROUNDBREAK_A0', 'GROUNDFOG', 'MODIALPHA01', 'MODIALPHA02', 'MODISPIDERSILK01', 'MODISPIDERSILK02', 'MODISPIDERSILK04', 'DRUGPARTICLE', 'LEAF_A6', 'LEAF_A7', 'LEAF_A8', 'ZBLOODPOOL', 'ZBLOODSPLAT1', 'ZBLOODSPLAT4', 'ZBLOODSPLAT5', 'ZBLOODSPLAT7', 'ZBLOODSPLAT8',
-         'NW_MISC_FULLALPHA_01', 'OWDISPIDERWEB', 'OWDISPIDERWEBHANG', 'OW_DIRTDECAL', 'WHIRLWIND_16')   # came out solid, empty or with a veil once: made again
-
 def alpha(t, al):
     """the enlarged alpha, with the same share left as in the game's: it cuts at CUT"""
     if not cut_out(t): return np.minimum(al, t[..., 3].max())
     x = np.sort(al.ravel())[min(al.size - 1, int((t[..., 3] < CUT).mean() * al.size))]
-    return np.clip(np.minimum((al - x) * 1.6 + CUT + .5, al * (CUT + .5) / max(x, 1)), 0, 255)     # what is clear stays clear
+    return moved(al, x, 1.6)
 
 def prepare(name, folder):
     t = mrm.texture(name).astype(float)
@@ -149,7 +151,9 @@ def finish(name, folder, k):
         dds(os.path.join(folder, 'r', name + '#R.dds'), slopes_chain(relief(down(c, 2), steep)))
     return (b.mean() + 1) / (filled(t).mean() + 1)
 
-def done_mark(name): return hashlib.sha1(MAKE.encode() + b'd' * (name in AGAIN) + mrm.read(name + '-C.TEX')).digest()[:8]
+def done_mark(name):
+    b = mrm.read(name + '-C.TEX')
+    return hashlib.sha1(MAKE.encode() + b'e' * (b[8:12] != b'\x0a\0\0\0') + b).digest()[:8]     # those with an alpha of their own were made again once
 def is_done(name, out):
     """its own mark stands in the unused words of the record"""
     try:
@@ -231,6 +235,13 @@ def selftest():
         check(max(v[..., 3].max() for v in q) <= most + 1 and abs(q[0][..., 3].mean() - t[..., 3].mean()) < 1, 'something solid where the game has nothing (%d, %s)' % (most, [int(v[..., 3].max()) for v in q]))
     check(all(n in sizes for n in names) and not any(n.startswith(('MENU', 'FONT', 'SKY')) for n in sizes), 'which textures')
     y, x = np.mgrid[:128, :128] - 63.5
+    t = np.full((64, 64, 4), 255.0)
+    r = np.hypot(*(np.mgrid[:64, :64] - 31.5))[..., None]
+    t[..., 3] = np.where(r[..., 0] < 20, 255, 0)
+    for steep in (.5, 1.5, 6):                                 # the enlarger made its edge too light by this much
+        q = alpha(t, np.clip(255 - r * steep, 0, 255))
+        v = chain(np.concatenate([t[..., :3], q], -1), True)
+        check(q[32, 32, 0] > 250 and min(x[..., 3].max() for x in v[:4]) > 225 and abs((q >= CUT).mean() - (t[..., 3] >= CUT).mean()) < .02, 'what is solid gets thin (%.1f)' % steep)
     t = np.full((128, 128, 4), 255.0)
     t[..., 3] = np.clip(260 - np.hypot(x, y) * 12, 0, 255)     # a blot
     q = alpha(t, blur(t[..., 3:], 4) * .5)                     # the enlarger dims such things

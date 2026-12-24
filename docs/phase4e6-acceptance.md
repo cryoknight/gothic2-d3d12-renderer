@@ -19,8 +19,9 @@ the same picture: food, junk (rugs, furs, saddle, shield, arrows, rope), alchemy
 ## See-through textures (`enlarge.py`)
 With high detail on, a white panel stood beside a tent: NW_MISC_FULLALPHA_01, white and wholly see-through, came out solid. The step that
 keeps the solid share the same went wrong where hardly anything is solid. 24 textures were made again: hidden surfaces, cobwebs, dust,
-fog, and blood marks and small effects that had a faint veil. All 277 textures with holes were compared with the game's: solid share and
-mean alpha now agree, except for three that are up to 5 % more solid (MODIFLAG01, NW_HARBOUR_FISHINGNET_03, WASHSELF2).
+fog, and blood marks and small effects that had a faint veil. The review found the veil in 22 more, and solid parts that the first fix
+made too thin. The rule now keeps clear parts clear and solid parts solid, on the smaller levels too, and all 280 textures with an alpha
+of their own are made again once. PENDING: that run and the comparison of all of them with the game's.
 
 ## Self-test
 Game's model unchanged, number of triangles, how high and how deep, beside its picture, inside the picture, normals, looking down.
@@ -31,6 +32,12 @@ The textures' checks failed on the old rules: something solid from nothing, a ve
 - Fixed: basket walls took their light from under the board; a changed picture was not noticed by `--check`; the simplest version ended
   at 45 m, now 90 m; the self-check let missing and floating food pass; two flat stalls were not mentioned.
 - Left: a mod that paints the picture differently under the same name still gets the bodies in the old places.
+
+## Review of the rest, 0 critical, 1 important, 4 minor: all fixed
+- A mod's stall picture of another size stopped the whole build. It is read at any size now, and a model that a generator cannot use
+  stays as the game has it while the rest is made (tried with a generator that fails).
+- Transparency: see above. - The self-check compares number, area and centre of what was added: collapsed, missing and floating goods
+  are noticed (tried on all five models).
 
 ## In the game
 - Seen off and on: the three new stalls on the marketplace, 2 to 5 m; firewood at three places. No gaps or flicker in the pictures.

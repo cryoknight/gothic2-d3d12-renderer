@@ -177,6 +177,11 @@ def picture(name, folder):
     if name == 'HD_BUSH_TWIGS': t[:, 1024:, :3] *= .5            # leafy.build: for the inside
     return t
 
+def one_or_none(name):
+    """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
+    try: return one(name)
+    except Exception as e: return name, None, repr(e), 0
+
 def one(name):
     m = mrm.Mesh(name)
     if name in LEAFY: versions, trees = leafy.build(m, *LEAFY[name][3:])
@@ -350,7 +355,7 @@ def woods(name, m, versions):
     return bad
 
 def on_top(name, m, versions, most, where):
-    """the game's model unchanged, and what comes on top of it. most: per part and version the triangles more; where: say, version, part, corners -> looks at them"""
+    """the game's model unchanged, and what comes on top of it. most: per part and version the triangles more, their area in m2 and centre; where: say, version, part, corners -> looks at them"""
     bad = []
     was = [np.concatenate([a, n], 2) for (_, a), n in zip(m.parts, m.normals)]
     way = np.sign(sum((np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * a[..., 5:].sum(1)).sum() for a in was))
@@ -361,20 +366,34 @@ def on_top(name, m, versions, most, where):
             a = v[i[first:first + count]].reshape(-1, 3, 8)
             if len(a) < len(was[q]) or abs(a[:len(was[q])][..., [0, 1, 2, 6, 7, 3, 4, 5]] - was[q]).max() > 1e-3: say("part %d is not the game's" % q); continue
             a, want = a[len(was[q]):], most[q][j]
-            if abs(len(a) - want) > .02 * want: say('%d triangles more in part %d, not %d' % (len(a), q, want)); continue
-            if not want: continue
+            if len(a) != want[0]: say('%d triangles more in part %d, not %d' % (len(a), q, want[0])); continue
+            if not len(a): continue
             f, n = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * way, a[..., 3:6]
             if abs(np.linalg.norm(n, axis=2) - 1).max() > 1e-3: say('normals')
             big = np.linalg.norm(f, axis=1)
             if big[(f * n.sum(1)).sum(1) < 0].sum() > .001 * big.sum(): say('normals against the triangles')
+            c = (a[..., :3].mean(1) * big[:, None]).sum(0) / big.sum()
+            if abs(big.sum() / 2e4 - want[1]) > .005 * want[1] or abs(c - want[2:]).max() > .04: say('part %d: %.3f m2 around %s, not %s' % (q, big.sum() / 2e4, c.round(2), want[1:]))
             where(say, j, q, a)
     return bad
 
-# triangles by version, cm of the highest thing
-STALL_SIZE = {'FOOD': ((16080, 6074, 2322, 0), 16.1), 'JUNK': ((25501, 9006, 2980, 0), 9.8), 'ALCH': ((25184, 8658, 2804, 0), 13), 'WEAP': ((5181, 2290, 1049, 0), 7.7)}
+HIGHEST = {'FOOD': 16.1, 'JUNK': 9.8, 'ALCH': 13, 'WEAP': 7.7}       # cm above the board
+# what comes on top of the game's model, per part and version: triangles, m2, centre; to be measured again when a generator changes
+MEASURES = {
+    'NW_CITY_MARKETSTALL_FOOD_01': (((0,), (0,), (0,), (0,)),
+        ((16080, 7.955, -1.46, -24.52, -3.03), (6074, 7.776, -1.52, -24.51, -2.84), (2322, 7.315, -1.59, -24.49, -2.43), (0,))),
+    'NW_CITY_MARKETSTALL_JUNKSHOP_01': (((0,), (0,), (0,), (0,)),
+        ((25501, 4.885, 10.17, -27.93, -6.87), (9006, 4.997, 7.91, -28.15, -7.04), (2980, 5.251, 3.03, -28.59, -7.24), (0,))),
+    'NW_CITY_MARKETSTALL_ALCHEMY_01': (((0,), (0,), (0,), (0,)),
+        ((25184, 5.676, -21.29, -29.21, -12.21), (8658, 5.700, -19.65, -29.36, -12.10), (2804, 5.789, -17.26, -29.34, -10.85), (0,))),
+    'NW_CITY_MARKETSTALL_WEAPONS_01': (((0,), (0,), (0,), (0,)),
+        ((5181, 2.248, 7.40, -34.04, -22.47), (2290, 2.276, 7.70, -34.18, -22.44), (1049, 2.322, 8.06, -34.62, -22.60), (0,))),
+    'OC_FIREWOOD_V3': (((8280, 6.194, 7.77, 64.60, 1.87), (1656, 5.788, 7.69, 64.60, 1.88), (966, 5.280, 7.70, 64.67, 1.88), (0,)),
+        ((5520, 3.196, 5.56, 68.27, 1.45), (3312, 3.749, 6.08, 67.78, 1.53), (1932, 3.660, 6.10, 67.80, 1.53), (0,))),
+}
 def stalls(name, m, versions):
     """the goods: where the picture shows them, on the board and as high as they are"""
-    k, (most, top) = stall.kind(m), STALL_SIZE[name.split('_')[3][:4]]
+    k, top = stall.kind(m), HIGHEST[name.split('_')[3][:4]]
     F, _ = stall.frame(m.parts[k][1])
     up = leafy.unit(m.normals[k].reshape(-1, 3).sum(0))
     u = m.parts[k][1][..., 3:].reshape(-1, 2)
@@ -385,7 +404,7 @@ def stalls(name, m, versions):
         off = np.linalg.norm(a[..., :3] - h[..., None] * up - (a[..., 6:] * 512) @ F[:2] - F[2], axis=2)
         if off.max() > 6: say('up to %.1f cm beside its picture' % off.max())
         if (a[..., 6:] < u.min(0) - .006).any() or (a[..., 6:] > u.max(0) + .006).any(): say('outside the picture')
-    return on_top(name, m, versions, [most if q == k else (0,) * 4 for q in range(len(m.parts))], where)
+    return on_top(name, m, versions, MEASURES[name], where)
 
 def stacks(name, m, versions):
     """the logs: 1 to 6 cm in front of the stack's two sides, the picture where it was"""
@@ -404,7 +423,7 @@ def stacks(name, m, versions):
             d = mine[:, :3] - on; h = d @ way
             if np.isnan(h).any() or h.min() < .5 or h.max() > 6.5 or h.max() < 4: say('%.1f to %.1f cm out' % (h.min(), h.max()))
             elif np.linalg.norm(d - h[:, None] * way, axis=1).max() > 1.5: say('beside its picture')
-    return on_top(name, m, versions, [(8280, 1656, 966, 0) if q == k else (5520, 3312, 1932, 0) for q in range(2)], where)
+    return on_top(name, m, versions, MEASURES[name], where)
 
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
@@ -506,8 +525,9 @@ def stamp(out):
 def up_to_date(out):
     try:
         with open(os.path.join(out, 'made-from.txt')) as f:
-            if f.read() != stamp(out): return False
-        for p in [('meshes', n + '.g2hd') for n in MODELS] + [('textures', n + '.g2t') for n in TEXTURES]:
+            was, *failed = f.read().split('\n')
+        if was != stamp(out): return False
+        for p in [('meshes', n + '.g2hd') for n in MODELS if n not in failed] + [('textures', n + '.g2t') for n in TEXTURES]:
             with open(os.path.join(out, *p), 'rb') as f: b = f.read()
             if len(b) < 16 or struct.unpack_from('<I', b, len(b) - 4)[0] != zlib.crc32(b[12:-4]): return False
         return True
@@ -534,11 +554,18 @@ def main():
         t = picture(n, a.textures)
         write(os.path.join(a.out, 'textures', n + '.g2t'), texture_file(n, t, n in CUTOUT))
         print(n)
+    failed = []
     with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as ex:
-        for name, m, versions, trees in ex.map(one, MODELS):
+        for name, m, versions, trees in ex.map(one_or_none, MODELS):
+            if m is None:
+                print('%s stays as it is: %s' % (name, versions))
+                failed.append(name)
+                if os.path.exists(os.path.join(old, name + '.g2hd')): os.remove(os.path.join(old, name + '.g2hd'))
+                continue
             write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees, textures_of(name)))
             print(name)
-    with open(mark, 'w') as f: f.write(stamp(a.out))
+    if len(failed) == len(MODELS): return 1
+    with open(mark, 'w') as f: f.write('\n'.join([stamp(a.out)] + failed))
     return 0
 
 if __name__ == '__main__': sys.exit(int(main()))

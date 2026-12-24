@@ -142,10 +142,8 @@ def along(q, x):
 def bright(picture, x):
     """how light the picture is around x, 0 to 1"""
     a = mrm.texture(picture)[..., :3].max(2) / 255
-    if a.shape != (512, 512): raise ValueError(picture + ': another size')
-    p = np.pad(a, 1, 'edge')
-    a = sum(p[1 + j:513 + j, 1 + i:513 + i] for i in (-1, 0, 1) for j in (-1, 0, 1)) / 9
-    return a[np.clip(x[:, 1].astype(int), 0, 511), np.clip(x[:, 0].astype(int), 0, 511)]
+    h, w = a.shape                                          # a mod's may have another size than 512
+    return sum(a[np.clip((x[:, 1] + j).astype(int), 0, 511) * h // 512, np.clip((x[:, 0] + i).astype(int), 0, 511) * w // 512] for i in (-1, 0, 1) for j in (-1, 0, 1)) / 9
 
 def snapped(things, x, step, top):
     """grid points close to the edge of something lie on it: else the edge is a saw"""
