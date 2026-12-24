@@ -932,6 +932,19 @@ static void test_blits_do_not_use_up_the_log_budget() {
     CHECK(LogDistinct("log budget test line"));
 }
 
+// 2026-12-24: at its start Gothic sends a message to every window and waits for all answers; one frozen program kept it from starting.
+static int g_sent, g_sentTimed; static UINT g_timedFlags, g_timedMs;
+static LRESULT WINAPI FakeSend(HWND, UINT, WPARAM, LPARAM) { ++g_sent; return 7; }
+static LRESULT WINAPI FakeSendTimed(HWND, UINT, WPARAM, LPARAM, UINT flags, UINT ms, PDWORD_PTR) { ++g_sentTimed; g_timedFlags = flags; g_timedMs = ms; return 0; }
+static void test_broadcast_does_not_wait_for_frozen_windows() {
+    g_sent = g_sentTimed = 0;
+    CHECK(SendWithoutHanging(HWND_BROADCAST, 0xC123, 0, 5, FakeSend, FakeSendTimed) == 0);
+    CHECK(g_sent == 0 && g_sentTimed == 1);
+    CHECK((g_timedFlags & SMTO_ABORTIFHUNG) && g_timedMs > 0 && g_timedMs <= 250);
+    CHECK(SendWithoutHanging((HWND)0x1234, WM_USER, 1, 2, FakeSend, FakeSendTimed) == 7);   // to one window: as the game meant it
+    CHECK(g_sent == 1 && g_sentTimed == 1);
+}
+
 // Final review: the focus guard patches Gothic's imports in both modes, so it has an off switch ([Window] FocusGuard).
 static void test_focus_guard_switch() {
     CHECK(WantFocusGuard(true, 1));
@@ -1065,6 +1078,7 @@ int main() {
     RUN(test_primary_without_window_keeps_presenting);
     RUN(test_renderer_recreate_does_not_leak);
     RUN(test_blits_do_not_use_up_the_log_budget);
+    RUN(test_broadcast_does_not_wait_for_frozen_windows);
     RUN(test_focus_guard_switch);
     RUN(test_background_wait_returns_when_in_front);
     RUN(test_background_wait_ends_on_quit_and_keeps_it);

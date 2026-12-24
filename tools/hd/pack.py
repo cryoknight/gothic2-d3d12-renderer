@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import fern, fir, item, leafy, logs, mrm, rock, stall, weapon, wood
+import board, fern, fir, fit, item, leafy, logs, mrm, rock, stall, weapon, wood
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -37,8 +37,11 @@ WOOD = [n for n in ('NW_HARBOUR_BARREL_01', 'NW_HARBOUR_BARRELGROUP_01', 'NW_HAR
 LOGS = [logs.MODEL] if able(logs.kind, logs.MODEL) else []
 STALLS = [n for n in stall.STALLS if able(stall.kind, n) is not None]
 WEAPONS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITMW_', 'ITRW_')) and able(weapon.kind, n[:-4])]
-PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS)                                  # in the game's own pictures, nothing on them that moves
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS
+FENCES = [n for n in board.FENCES if able(board.kind, n)]
+BOARDS = FENCES + [n for n in board.BOARDS + board.MIXED if able(board.kind, n)]
+FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
+PLAIN = set(ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED)                                  # in the game's own pictures, nothing on them that moves
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -49,7 +52,7 @@ RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t]
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS or name in FITTED else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = ['NW_NATURE_' + n for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -182,7 +185,7 @@ def one_or_none(name):
     """a model or picture of a mod that a generator cannot use: that one stays as it is, the rest is made"""
     try:
         r = one(name)
-        bad = arms(*r[:3]) if name in WEAPONS else []       # made from any shape, so looked at every time
+        bad = arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS else fittings(*r[:3]) if name in FITTED else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -197,6 +200,8 @@ def one(name):
     elif name in STALLS: versions, trees = stall.build(m)
     elif name in LOGS: versions, trees = logs.build(m)
     elif name in WEAPONS: versions, trees = weapon.build(m)
+    elif name in BOARDS: versions, trees = board.build(m)
+    elif name in FITTED: versions, trees = fit.build(m)
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
 
@@ -575,6 +580,97 @@ def arms(name, m, versions):
         if now > had + (.7, 1, 1.5, 0)[k]: say('shows its inside in %.1f %% of looks, the original in %.1f %%' % (now, had))
     return bad
 
+def buried(p, n, tris, reach=5.):
+    """the share of these places from which, looking outwards, one meets these triangles within reach: they lie inside the model"""
+    a, e0, e1 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]; hit = 0
+    for q, d in zip(p, n):
+        h = np.cross(d, e1); det = (e0 * h).sum(1); ok = np.abs(det) > 1e-9; r = 1 / np.where(ok, det, 1)
+        s = q - a; u = (s * h).sum(1) * r; g = np.cross(s, e0); w = (g * d).sum(1) * r; t = (e1 * g).sum(1) * r
+        hit += (ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > .02) & (t < reach)).any()
+    return hit / max(len(p), 1)
+
+def fittings(name, m, versions):
+    """furniture: all of the game's surface as it was, and on it low parts that face outwards and carry the picture from where they are"""
+    bad = []
+    was = [np.concatenate([a[..., :3], n, a[..., 3:]], 2).astype('<f4') for (_, a), n in zip(m.parts, m.normals)]
+    all_ = np.concatenate(was).astype(float)
+    way = np.sign((np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * all_[..., 3:6].sum(1)).sum())
+    if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
+    if len(versions[0][2]) // 3 < len(all_) + 40: bad.append(name + ': nothing added')
+    rng = np.random.default_rng(1)
+    for k, (_, v, i, subs) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, k, x))
+        owns = fit.ground(m, k); base = np.concatenate(owns)[..., :3]
+        more = len(i) // 3 - len(base)
+        if more > (0 if k == 3 else max(fit.MOST[k], fit.LIBRARY if np.ptp(all_[..., :3], axis=(0, 1)).max() > 600 else 0)): say('%d triangles added' % more)
+        if k and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
+        if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
+        for (part, first, n), old, own in zip(subs, was, owns):
+            t = v[i[first:first + n]].reshape(-1, 3, 8)
+            if len(t) < len(own) or abs(t[:len(own)] - own).max() > 1e-3: say("the game's own surface has changed"); continue
+            if len(own) != len(old) and nearest(own.mean(1)[:, :3], old[..., :3].astype(float), old[..., 6:].astype(float))[0].max() > 5: say('rounded too much')
+            t = t[len(own):].astype(float)
+            if not len(t): continue
+            if k < 2:
+                n_ = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way; big = np.linalg.norm(n_, axis=1); r_ = np.random.default_rng(2)
+                q = r_.choice(len(t), 400, p=big / big.sum()); n_ = n_[q] / big[q, None]
+                under = buried((t[q][..., :3] * r_.dirichlet((1, 1, 1), 400)[..., None]).sum(1), n_, base)
+                if under > .1: say('%d %% of the parts are under the surface' % (under * 100))
+            f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way
+            if ((f * t[..., 3:6].sum(1)).sum(1) < 0).any(): say('triangles the wrong way round')
+            x = t[rng.choice(len(t), min(len(t), 500), replace=False)].mean(1); o = old.astype(float)
+            far, uv = nearest(x[:, :3], o[..., :3], o[..., 6:])
+            if far.max() > 7.5: say("%.1f cm from the game's" % far.max())
+            off = np.array([np.linalg.norm(u - q, axis=1).min() if len(u) else 0 for u, q in zip(uv, x[:, 6:])])[far < 2]
+            if len(off) and np.percentile(off, 95) > .03: say('picture moved by %.3f' % np.percentile(off, 95))
+            up = way * np.cross(o[:, 1, :3] - o[:, 0, :3], o[:, 2, :3] - o[:, 0, :3])[:, 1] / np.maximum(np.linalg.norm(np.cross(o[:, 1, :3] - o[:, 0, :3], o[:, 2, :3] - o[:, 0, :3]), axis=1), 1e-9) > .9
+            if up.any():
+                side, _ = nearest(x[:, :3], o[~up][..., :3], o[~up][..., 6:]) if (~up).any() else (np.full(len(x), 99.), 0)     # what a door carries is no matter
+                h = above(x[:, :3], o[up][..., :3]); h = h[np.isfinite(h) & (h < 3) & (side > far + .05)]
+                if len(h) and h.max() > .75: say('things on it would sink %.1f cm in' % h.max())
+    return bad
+
+def fences(name, m, versions):
+    """boards and beams: near the game's surface and all of it there, splinters up to 9 cm long, the picture in its place; between two boards one looks deeper in"""
+    worn = name in FENCES
+    bad = []
+    was = [np.concatenate([a, n], 2).astype(float) for (_, a), n in zip(m.parts, m.normals)]
+    all_ = np.concatenate(was); way = np.sign((np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * all_[..., 5:].sum(1)).sum())
+    rng = np.random.default_rng(1)
+    def spread(t, n, rng=rng):
+        """n places on these triangles, evenly"""
+        f = np.linalg.norm(np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]), axis=1)
+        w = rng.dirichlet((1, 1, 1), n)[..., None]
+        return (t[rng.choice(len(t), n, p=f / f.sum())] * w).sum(1)
+    to = np.cross(all_[:, 1, :3] - all_[:, 0, :3], all_[:, 2, :3] - all_[:, 0, :3]) * way; to /= np.maximum(np.linalg.norm(to, axis=1, keepdims=True), 1e-9)
+    if any([q[0] for q in x[3]] != [rock.GAME + k for k in range(len(was))] for x in versions): bad.append(name + ': parts')
+    for k, (_, v, i, subs) in enumerate(versions):
+        def say(x): bad.append('%s version %d: %s' % (name, k, x))
+        if len(i) // 3 > max(board.most(k, all_[..., :3].reshape(-1, 3)) * board.LARGE.get(name, 1), len(all_)): say('%d triangles' % (len(i) // 3))
+        if 0 < k < 3 and len(i) > len(versions[k - 1][2]): say('not simpler than the one before')
+        if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
+        now, had = loose(v[i, :3].reshape(-1, 3, 3).astype(float)), loose(all_[..., :3])
+        if now > (had if worn else 2 * had) + .1: say('%.1f m of open edges, the original has %.1f' % (now, had))
+        ours = v[i, :3].reshape(-1, 3, 3).astype(float); look = np.cross(ours[:, 1] - ours[:, 0], ours[:, 2] - ours[:, 0]) * way; look /= np.maximum(np.linalg.norm(look, axis=1, keepdims=True), 1e-9)
+        for d in np.concatenate([np.eye(3), -np.eye(3)]):              # every side is there and faces the way it did
+            side = all_[to @ d > .8]; mine = ours[look @ d > .3]
+            if not len(side) or np.linalg.norm(np.cross(side[:, 1, :3] - side[:, 0, :3], side[:, 2, :3] - side[:, 0, :3]), axis=1).sum() < 200: continue
+            far = nearest(spread(side, 150, np.random.default_rng(3))[:, :3], mine, np.zeros((len(mine), 3, 2)))[0] if len(mine) else np.array([99.])
+            if (far > 14).mean() > .03: say('%d %% of the side facing %s is missing' % ((far > 14).mean() * 100, d.astype(int)))
+        for (part, first, n), old in zip(subs, was):
+            t = v[i[first:first + n]].reshape(-1, 3, 8).astype(float)
+            f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]) * way; turned = (f * t[..., 3:6].sum(1)).sum(1) < 0
+            if np.linalg.norm(f[turned], axis=1).sum() > .02 * np.linalg.norm(f, axis=1).sum(): say('triangles the wrong way round')
+            x = spread(t, 500); far, uv = nearest(x[:, :3], old[..., :3], old[..., 3:5])
+            if far.max() > (9 if worn else 14) or np.percentile(far, 90 if worn else 50) > 3: say('%.1f cm from the game\'s, a tenth above %.1f' % (far.max(), np.percentile(far, 90)))
+            on = far < 1.5
+            d = np.array([np.linalg.norm(u - q, axis=1).min() for u, q in zip(uv, x[:, 6:])])[on]
+            d = np.percentile(d, 90 if worn else 60) if len(d) else 0
+            if d > .12: say('picture moved by %.2f' % d)
+            far, _ = nearest(spread(old, 500)[:, :3], t[..., :3], t[..., 6:])
+            if far.max() > (7 if worn else 9): say('a place of the game\'s is %.1f cm away' % far.max())
+    return bad
+
 def outline(name, m, versions):
     """how far each version's height and width are from the original's, and triangle counts within their limits"""
     p = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'NEEDLE_02' not in t])
@@ -585,6 +681,8 @@ def outline(name, m, versions):
     if name in STALLS: return stalls(name, m, versions)
     if name in LOGS: return stacks(name, m, versions)
     if name in WEAPONS: return arms(name, m, versions)
+    if name in BOARDS: return fences(name, m, versions)
+    if name in FITTED: return fittings(name, m, versions)
     if name in LEAFY:
         lowest = leafy.shown(m)[:, 1].min()
         for k, (_, v, i, s) in enumerate(versions):

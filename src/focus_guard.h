@@ -17,6 +17,13 @@ HWND ForegroundForGame(HWND real, HWND game, bool fromEventLoop);
 // Patches Gothic2.exe's user32 imports. borderless: our own renderer shows the game (steadies the event loop, above).
 // Returns how many were patched.
 int InstallFocusGuard(HMODULE exe, bool borderless);
+// At its start Gothic sends a message to every top-level window and waits for all the answers: one frozen program (seen: a
+// crash helper of a video editor) kept it from starting at all, without a window. Broadcasts now skip windows that do not answer.
+typedef LRESULT(WINAPI* SendMsg_t)(HWND, UINT, WPARAM, LPARAM);
+typedef LRESULT(WINAPI* SendMsgTimed_t)(HWND, UINT, WPARAM, LPARAM, UINT, UINT, PDWORD_PTR);
+LRESULT SendWithoutHanging(HWND h, UINT msg, WPARAM w, LPARAM l, SendMsg_t send, SendMsgTimed_t timed);
+// Patches the exe's SendMessageA. Called from DllMain, as the game does this before its first DirectDraw call.
+bool InstallBroadcastGuard(HMODULE exe);
 // Called every frame: remembers that the game has been in front; with [Window] PauseInBackground=1 (default 0: the mouse stays frozen while paused),
 // waits while another program is in front (after the game has been in front once).
 void NoteForeground();
