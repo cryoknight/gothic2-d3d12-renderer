@@ -281,7 +281,7 @@ std::vector<WorldGroup> g_cutGroups;
 std::vector<Opening> g_openings;
 bool g_cutNow = false;                                  // what the rays and the picture have at present
 uint32_t g_ownIndices = 0;                              // the level's as it was sent
-constexpr float kGlass = 0.3f;                           // how much of a pane's picture is seen
+constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
 size_t PaneOf(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") ? ~(size_t)0 : 1; }   // the part that is glass: the second of all four window models
 const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
 const std::vector<WorldGroup>& LevelNow() { return g_cutNow ? CutGroups() : g_groups; }
@@ -1539,7 +1539,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         ++drawn;
         const bool fading = in.transparency > 0;
         bool glass = false;
-        for (const MeshSub& sb : m.subs) glass = glass || sb.alphaMode == WORLD_BLEND;
+        for (int k = 0; k < parts.n; ++k) for (const MeshSub& sb : parts.mesh[k]->subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
             g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & (kHdDetailed | 0xF8)});
         if (fading) continue;
@@ -2642,6 +2642,7 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         at += kv.second.size();
     }
 }
+uint32_t OpeningsNow() { return g_cutNow ? (uint32_t)g_openings.size() : 0; }
 bool HdNext();
 void HdFrame(bool on) {
     const double dt = g_now - g_hdNext.clock;

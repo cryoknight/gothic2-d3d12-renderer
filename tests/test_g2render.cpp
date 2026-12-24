@@ -1740,6 +1740,35 @@ static void test_level_change_while_matching() {
     for (int i = 0; i < 20; ++i) s.Draw(true);
     CHECK(s.Settle(true));               // the models are in memory already
 }
+static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind a pane: with detail the wall is open there and the pane is glass
+    g2r::HdLod l = HdQuad(1e9f, 45);
+    l.subs[0].texId = 0x10000; l.subs[0].indexCount = 3;
+    l.subs.push_back({0x10001, WORLD_OPAQUE, 3, 3, 1.0f, 0.0f});
+    HdScene s("NW_CITY_WINDOW_WOOD_OUT_01", {l});
+    auto w = MakeWorld(6101, 90, 0xFF0000FF, 0);
+    WorldHeader h;
+    memcpy(&h, w.data(), sizeof(h));
+    h.treeOffset = (w.size() + 15) & ~(size_t)15; h.treeCount = 0;
+    memcpy(w.data(), &h, sizeof(h));
+    const size_t at = (size_t)G2WindowsOffset(h);
+    w.resize(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
+    const WorldWindowTable t = {G2WINDOWS_MAGIC, 1, {}};
+    const WorldWindow win = {WINDOW_WOOD_OUT, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 80}};
+    memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    CHECK(g2r::OpeningsNow() == 0);
+    s.in.meshId = 0;
+    FramePacket p = VobPacket(6101, 0);
+    uint32_t c[2] = {}; float d[2] = {};
+    for (int on = 0; on < 2; ++on) {
+        p.highDetail = on;
+        for (int i = 0; i < 3; ++i) CHECK(g2r::RenderFrame(p, &s.in));
+        g2r::ReadBack(32, 32, &c[on], &d[on]);
+    }
+    printf("  the wall %08X at %.4f, opened %08X at %.4f\n", c[0], d[0], c[1], d[1]);
+    CHECK(c[0] != c[1] && d[1] > d[0]);                         // nothing behind the opening
+    CHECK(g2r::OpeningsNow() == 1);
+}
 static void test_hd_object_drawn_and_back() {
     g_hdTargets = MakeTargets(610, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
@@ -4165,6 +4194,7 @@ int main(int argc, char** argv) {
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
     RUN(test_hd_object_drawn_and_back);
+    RUN(test_window_shows_what_is_behind);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);

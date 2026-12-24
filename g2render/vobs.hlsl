@@ -102,6 +102,17 @@ POut PSMain(VOut i) {
     if (alphaTest & 4) light *= BumpShade(plain, bump, false);
 #endif
     float3 c = t.rgb * light;
+    float cover = blendAlpha * t.a;
+    float lead = 0;
+    if (blendAlpha > 1) {   // a window pane (world.cpp: kGlass): clear glass in a lattice of lead, diamonds of 14 x 17 cm
+        const float2 q = float2(i.uv.x * 3 + i.uv.y * 6, i.uv.x * 3 - i.uv.y * 6), w = max(fwidth(q), 1e-4);
+        const float2 off = 0.5 - abs(frac(q) - 0.5), line_ = lerp(1 - smoothstep(0.028, 0.028 + w, off), 0.06, saturate(w * 2 - 0.5));   // far away: how much of it is lead
+        lead = max(line_.x, line_.y);
+        const float2 cell = floor(q);
+        const float one = frac(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);   // no two pieces of old glass are the same
+        c = lerp(float3(0.55, 0.62, 0.52) * (0.8 + 0.4 * one), float3(0.10, 0.10, 0.11), lead) * light;
+        cover = lerp((blendAlpha - 1) * (0.7 + 0.6 * one), 1, lead);
+    }
     const float shine = ((alphaTest >> 8) & 255) / 255.0;
     if (shine > 0) {   // the open sky (the fog's colour, brighter upwards) or dark ground, stronger at glancing angles
         const float3 v = normalize(i.toEye);
@@ -111,14 +122,15 @@ POut PSMain(VOut i) {
         const float3 env = lerp(fogColor.rgb * 0.25, fogColor.rgb * 1.2 + 0.1, smoothstep(-0.3, 0.6, up)) *
                            saturate(0.2 + dot(light, 0.4));
         const float k = shine * (0.3 + 0.6 * pow(1 - saturate(dot(n, v)), 4));
-        c = lerp(c, env, saturate(k));
+        c = lerp(c, env, saturate(k) * (1 - 0.8 * lead));
+        if (blendAlpha > 1) cover = max(cover, 0.8 * saturate(k));
     }
     if (fogColor.a > 0) {
         const float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
         c = lerp(fogColor.rgb, c, f);
     }
     POut o;
-    o.color = float4(c, blendAlpha > 0 ? blendAlpha * t.a * (1 - asfloat(info.w)) : 1);
+    o.color = float4(c, blendAlpha > 0 ? cover * (1 - asfloat(info.w)) : 1);
     o.depth = i.pos.z;
     o.motion = PixelMotion(i.pos.xy, i.prevClip);
     return o;

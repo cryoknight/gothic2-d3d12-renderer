@@ -114,7 +114,7 @@ void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Ope
             Local(w, a.pos, p); Local(w, b.pos, q); Local(w, c.pos, r);
             const float det = (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]);
             if (fabsf(det) < 1e-3f) continue;
-            for (float x : {-0.5f, 0.0f, 0.5f}) for (float y : {-0.5f, 0.0f, 0.5f}) {
+            for (float x : {-0.97f, 0.0f, 0.97f}) for (float y : {-0.97f, 0.0f, 0.97f}) {
                 const float X = x * w.halfW - p[0], Y = y * w.halfH - p[1];
                 const float s = (X * (r[1] - p[1]) - (r[0] - p[0]) * Y) / det, t = ((q[0] - p[0]) * Y - X * (q[1] - p[1])) / det;
                 if (s < 0 || t < 0 || s + t > 1) continue;
