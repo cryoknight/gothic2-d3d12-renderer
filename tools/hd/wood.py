@@ -53,8 +53,9 @@ def barrel(v, seed):
     height = lambda t: np.interp(t, RING[::-1, 1], RING[::-1, 0])
     n = (16, 24, 16, 8)[v]
     if v == 0:                                               # 16 staves with joints
-        off = np.array([0, .07, .5, .93])
-        a = ((np.arange(16)[:, None] + off) / 16).reshape(-1)
+        k = np.arange(17)
+        seam = np.where(k % 4 == 1, k + .13, np.where(k % 4 == 3, k - .13, k)) / 16      # every second one is painted beside the middle
+        a = (seam[:-1, None] + np.diff(seam)[:, None] * np.array([0, .07, .5, .93])).reshape(-1)
         joint = np.tile(np.array([1, 0, 0, 0.]), 16)
         lift = np.repeat(rock.hashed(np.c_[np.arange(16), np.zeros((16, 2))], seed)[:, 0] * .5, 4)
     else:
@@ -75,11 +76,12 @@ def barrel(v, seed):
     y = height(t)
     r = wide(y)[:, None] + np.where(hoop[:, None] > 0, .75, lift - .75 * joint)
     ang = a * 2 * np.pi
+    eight = np.cos(np.pi / 8) / np.cos(ang % (np.pi / 4) - np.pi / 8)      # the game's barrel and the picture of the lid are octagons
+    if v < 3: r = np.maximum(r, np.interp(y, RING[:, 0], [32, 40, 40, 32])[:, None] * eight - IN)
     p = np.stack([r * np.cos(ang), np.repeat(y[:, None], len(a), 1), r * np.sin(ang)], -1)
     tri = abs((a * 8 + 1) % 2 - 1)                           # to and fro, two staves wide
     s.grid(p, np.stack([np.repeat(tri[None] * .2, len(t), 0), np.repeat(t[:, None], len(a), 1)], -1), flip=True)
-    c, d = np.cos(a * 2 * np.pi), np.sin(a * 2 * np.pi)
-    eight = np.cos(np.pi / 8) / np.cos((a * 2 * np.pi) % (np.pi / 4) - np.pi / 8)      # the picture is an octagon
+    c, d = np.cos(ang), np.sin(ang)
     for end in (0, 1):
         y0, out = (RING[0, 0], -1) if end == 0 else (RING[3, 0], 1)
         top = r[-1] if end == 0 else r[0]
@@ -104,8 +106,8 @@ def barrel(v, seed):
                 plank(s, np.array([0, low, 0]), A, B, np.array([0, out * 1., 0]), X, Y, 1.2, .3 if v == 0 else 0, lid)
     return s.corners()
 
-def plank(s, o, a, b, up, along, across, high, edge, uv):
-    """a board lying on a face: a x b points up; edge: broken off by that much, 0: sharp"""
+def plank(s, o, a, b, up, along, across, high, edge, uv, under=False):
+    """a board lying on a face: a x b points up; edge: broken off by that much, 0: sharp; under: its ends stand out over the face"""
     def ring(d, h): return np.array([o + a * x + b * y + up * h for x, y in ((along[0] + d, across[0] + d), (along[1] - d, across[0] + d), (along[1] - d, across[1] - d), (along[0] + d, across[1] - d))])
     R = [ring(0, 0), ring(0, high - edge)] + ([ring(edge, high)] if edge else [])
     for x, y in zip(R, R[1:]):
@@ -113,12 +115,13 @@ def plank(s, o, a, b, up, along, across, high, edge, uv):
         s.grid(g, uv(g), flip=False)
     q = R[-1]
     s.add(q, uv(q), np.array([[0, 1, 2], [0, 2, 3]]))
+    if under: s.add(R[0], uv(R[0]), np.array([[0, 2, 1], [0, 3, 2]]))
 
 # ---- crate
+CHIP = 250                                                   # twice the area of a corner broken off, at most
 BARS = ((.111, .209), (.779, .880))
-def crate(a, tex, out, v, seed):
-    """a: the triangles of one box, tex: which picture each has, out: its outside"""
-    s = {CRATE: Solid(), CRATE_LID: Solid()}
+def box(a, out):
+    """axes, the ends along them, which triangles lie on which side (3 x 2 x n); None if it is no box. Corners broken off do not count."""
     big = np.linalg.norm(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]), axis=1)
     ax = [unit(out[np.argmax(big)])]
     rest = big * (abs(out @ ax[0]) < .1)
@@ -126,11 +129,19 @@ def crate(a, tex, out, v, seed):
     ax = np.array(ax)
     q = a[..., :3].reshape(-1, 3) @ ax.T
     lo, hi = q.min(0), q.max(0)
+    on = np.array([[(out @ ax[k] * way > .98) & (abs(a[..., :3] @ ax[k] - at[k]).max(1) < .6) for way, at in ((-1, lo), (1, hi))] for k in range(3)])
+    return (ax, lo, hi, on) if (on.any((0, 1)) | (big < CHIP)).all() and on.any(2).sum() > 4 else None
+
+def crate(a, tex, out, v, seed):
+    """a: the triangles of one box, tex: which picture each has, out: its outside"""
+    s = {CRATE: Solid(), CRATE_LID: Solid()}
+    ax, lo, hi, sides = box(a, out)
     size = (hi - lo).mean() / 107
+    e0, e1 = (sides.any(2).T * (IN if v < 3 else 0))         # in from each side that is there: some boxes have no underside
     for k in range(3):
         for end in (0, 1):
             n = ax[k] * (1 if end else -1)
-            on = (out @ n > .98) & (abs(a[..., :3] @ ax[k] - (hi if end else lo)[k]).max(1) < .6)
+            on = sides[k, end]
             if not on.any(): continue
             c = a[on].reshape(-1, 5)
             name = tex[on][0]
@@ -141,8 +152,8 @@ def crate(a, tex, out, v, seed):
             up = n[1] > .7
             base = (hi if end else lo)[k] * ax[k] - n * IN
             l0, h0, l1, h1 = lo[(k + 1) % 3], hi[(k + 1) % 3], lo[(k + 2) % 3], hi[(k + 2) % 3]
-            e = IN if v < 3 else 0
-            face = np.array([[(ax[k] * (hi if end else lo)[k] - n * e) + i * x + j * z for z in (l1 + e, h1 - e)] for x in (l0 + e, h0 - e)])
+            x0, x1, z0, z1 = l0 + e0[(k + 1) % 3], h0 - e1[(k + 1) % 3], l1 + e0[(k + 2) % 3], h1 - e1[(k + 2) % 3]
+            face = np.array([[ax[k] * (hi - e1 if end else lo + e0)[k] + i * x + j * z for z in (z0, z1)] for x in (x0, x1)])
             s[name].grid(face, uv(face), flip=not end)
             if v == 3: continue
             # where the bars of the picture are on this face: the picture's u or v runs along i or j
@@ -161,17 +172,28 @@ def crate(a, tex, out, v, seed):
                 long = 0 if (upright == swap) else 1         # along i or j
                 short = .12 * k + .05                        # ends of two bars in one plane would flicker
                 p0[long] += short; p1[long] -= short
-                h = (IN + (.25 if up else .8 + .3 * jit[bar % 3])) * (1 if up else min(1, size)) + (0 if upright else .45 if not up else .25)
+                p0[1 - long] += .06 * k; p1[1 - long] -= .06 * k      # nor their sides
+                h = IN + (.25 + .25 * (not upright) if up else (.8 + .3 * jit[bar % 3] + .45 * (not upright)) * min(1, size))
                 A, B, X, Y = (i, j, (p0[0], p1[0]), (p0[1], p1[1]))
                 if not end: A, B, X, Y = B, A, Y, X
-                plank(s[name], base, A, B, n, X, Y, h, .35 * min(1, size * 1.3) if v < 2 else 0, uv)
+                plank(s[name], base, A, B, n, X, Y, h, .35 * min(1, size * 1.3) if v < 2 else 0, uv, True)
     return {t: x.corners() for t, x in s.items() if x.n}
 
 def kind(mesh):
     """what to make of it: per part a barrel's or a box's triangles; None: not made of these alone"""
     names, b = {t for t, _ in mesh.parts}, bits(mesh)
-    if len(names) == 1 and all(len(g) == 60 for g in b) and all(fitted(mesh.parts[0][1][g], mrm.Mesh(BARREL).parts[0][1])[2] < .5 for g in b): return BARREL
-    if names == {CRATE, CRATE_LID} and all(len(g) <= 18 for g in b): return CRATE
+    if names == {CRATE, CRATE_LID}: return CRATE if all(len(g) <= 18 and box(*x) for g in b for x in [[y[g] for y in outside(mesh)]]) else None
+    if len(names) > 1 or any(len(g) != 60 for g in b) or BARREL + '.MRM' not in mrm.catalog(): return None
+    ref = mrm.Mesh(BARREL).parts[0][1]
+    p = ref[..., :3].reshape(-1, 3)
+    if len(ref) != 60 or abs(np.hypot(p[:, 0], p[:, 2]) - np.interp(p[:, 1], RING[:, 0], [32, 40, 40, 32])).max() > .3 or abs(p[:, 1].min() + 55.9) + abs(p[:, 1].max() - 54.9) > .3: return None
+    if all(fitted(mesh.parts[0][1][g], ref)[2] < .5 for g in b): return BARREL
+
+def outside(mesh):
+    """all its triangles, and which way each looks"""
+    a = np.concatenate([x for _, x in mesh.parts])
+    f = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3])
+    return a, unit(f * (1 if (f * np.concatenate(mesh.normals).sum(1)).sum() >= 0 else -1))
 
 def bits(mesh):
     """triangle numbers, over all parts, of each connected piece"""
@@ -227,7 +249,7 @@ def build(mesh):
         vs, ix, subs, base, first = [], [], [], 0, 0
         for k, (t, _) in enumerate(mesh.parts):
             c = np.concatenate(got[t])
-            n = np.concatenate([creased(x, 40) for x in got[t]])
+            n = np.concatenate([creased(x, 50 if what == BARREL and v == 3 else 40) for x in got[t]])      # the last barrel has eight sides
             u, back = np.unique(np.concatenate([c[..., :3], n, c[..., 3:]], 2).reshape(-1, 8).astype('<f4'), axis=0, return_inverse=True)
             i = back.reshape(-1, 3)
             if sign < 0: i = i[:, ::-1]

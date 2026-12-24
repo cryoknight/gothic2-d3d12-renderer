@@ -26,9 +26,14 @@ ROCKS = (['NW_NATURE_STONE_' + n for n in ('BIGFLAT_01', 'BIGFLAT_02', 'BIGHIGH_
          + ['ADDON_STONES_' + n for n in ('COUPLESTONES_01_230P', 'STONE_01_84P', 'STONE_02_BIG_124P', 'STONE_02_MED_124P', 'STONE_03_SMALL_92P', 'STONE_04_MED_114P')]
          + ['MIN_COB_STONE_V%d_10' % k for k in (1, 2, 3)] + ['MIN_MOB_STONE_V%d_20' % k for k in (1, 2, 3)] + ['MIN_LOB_' + n for n in ('COUPLESTONES', 'STONE_V1_30', 'STONE_V2_30', 'STONE_V3_30', 'STONE_V3_40', 'STONE_V3_50')]
          + ['OW_LOB_TREE_ROOT_V2'])                          # V1: sheets folded both ways, there is no outside
-ITEMS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITRU_', 'ITSC_', 'ITWR_', 'FAKESCROLL')) and item.kind(mrm.Mesh(n[:-4]))]   # runes, scrolls, books
+def able(kind, n):
+    """what a generator makes of a model; a file that cannot be read: nothing, it stays as it is"""
+    if n + '.MRM' not in mrm.catalog(): return None
+    try: return kind(mrm.Mesh(n))
+    except Exception as e: print('%s stays as it is: %s' % (n, e), file=sys.stderr)
+ITEMS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITRU_', 'ITSC_', 'ITWR_', 'FAKESCROLL')) and able(item.kind, n[:-4])]   # runes, scrolls, books
 WOOD = [n for n in ('NW_HARBOUR_BARREL_01', 'NW_HARBOUR_BARRELGROUP_01', 'NW_HARBOUR_BARRELGROUP_02', 'OC_BARREL_V1', 'OC_BARRELS_REIHE', 'OC_BARRELS_STRUBBELIG', 'NW_HARBOUR_CRATE_01',
-                    'NW_HARBOUR_CRATEPILE_01', 'AW_CRATE_01', 'AW_CRATEPILE_01') if n + '.MRM' in mrm.catalog() and wood.BARREL + '.MRM' in mrm.catalog() and wood.kind(mrm.Mesh(n))]
+                    'NW_HARBOUR_CRATEPILE_01', 'AW_CRATE_01', 'AW_CRATEPILE_01') if able(wood.kind, n)]
 PLAIN = set(ROCKS + ITEMS + WOOD)                                  # in the game's own pictures, nothing on them that moves
 MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD
 def textures_of(name): return LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else [] if name in PLAIN else TEX
@@ -312,14 +317,15 @@ def woods(name, m, versions):
         a, part = v[i].reshape(-1, 3, 8), np.concatenate([np.full(c // 3, x - rock.GAME) for x, _, c in s])
         lo, hi = p0.min(0) - v[:, :3].min(0), v[:, :3].max(0) - p0.max(0)
         if min(lo.min(), hi.min()) < -.4 or max(lo.max(), hi.max()) > (4.5 if what == wood.BARREL else 1.8): say('%s and %s cm outside' % (lo.round(1), hi.round(1)))
-        most = ((3400, 1150, 420, 64) if what == wood.BARREL else (380, 380, 220, 12))[k] * n
+        most = ((3400, 1150, 420, 64) if what == wood.BARREL else (420, 420, 260, 12))[k] * n
         if len(a) > most: say('%d triangles' % len(a))
         if abs(np.linalg.norm(v[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals')
         f = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * way
         big = np.linalg.norm(f, axis=1)
         if big[(f * a[..., 3:6].sum(1)).sum(1) < 0].sum() > .001 * big.sum(): say('normals against the triangles')
         open_ = rims(a[..., :3])
-        if what == wood.BARREL and open_ != (4 * n if k < 3 else 0): say('%d open rims' % open_)      # the undersides of the battens
+        want = (4 * n if k < 3 else 0) if what == wood.BARREL else sum(wood.box(was[g], out[g])[3].any(2).sum() < 6 for g in wood.bits(m))
+        if open_ != want: say('%d open rims, not %d' % (open_, want))      # the undersides of a lid's battens; boxes that have none in the game
         # in front of each of the game's triangles: the same place of the picture, and nothing missing
         u, c = f / (big[:, None] + 1e-9), a[..., :3].mean(1)
         rng = np.random.default_rng(1)
@@ -331,7 +337,7 @@ def woods(name, m, versions):
                 e0, e1, d = a[g, 1, :3] - a[g, 0, :3], a[g, 2, :3] - a[g, 0, :3], x - a[g, 0, :3]     # a line along o through x
                 h = np.cross(np.broadcast_to(o, e1.shape), e1); det = (e0 * h).sum(1)
                 U = (d * h).sum(1) / det; Q = np.cross(d, e0); V = (Q @ o) / det; T = (e1 * Q).sum(1) / det
-                hit = np.flatnonzero((U > -.01) & (V > -.01) & (U + V < 1.01) & (T > -1.5) & (T < 7))
+                hit = np.flatnonzero((U > -.01) & (V > -.01) & (U + V < 1.01) & (T > -1) & (T < 7))
                 if not len(hit): say('nothing in front of the original at %s' % x.round()); break
                 U, V, t = U[hit, None], V[hit, None], g[hit]   # all that lie there: in a pile also a neighbour
                 here = a[t, 0, 6:] * (1 - U - V) + a[t, 1, 6:] * U + a[t, 2, 6:] * V
