@@ -22,6 +22,12 @@ bool Facing(const Opening& o, const WorldVertex& a, const WorldVertex& b, const 
     const float n[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]}, l = sqrtf(Dot(n, n));
     return l > 1e-3f && fabsf(Dot(n, o.z)) > 0.6f * l;
 }
+bool Seen(const Opening& o, const WorldVertex& a, const WorldVertex& b, const WorldVertex& c) {   // from its side: the level is drawn with what turns clockwise left out
+    float e[3], f[3];
+    for (int k = 0; k < 3; ++k) { e[k] = b.pos[k] - a.pos[k]; f[k] = c.pos[k] - a.pos[k]; }
+    const float n[3] = {e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+    return Dot(n, o.z) > 0;
+}
 WorldVertex Mix(const WorldVertex& a, const WorldVertex& b, float t) {
     WorldVertex r = a;
     for (int k = 0; k < 3; ++k) { r.pos[k] += (b.pos[k] - a.pos[k]) * t; r.nrm[k] += (b.nrm[k] - a.nrm[k]) * t; }
@@ -146,10 +152,11 @@ void PairOpenings(Opening* o, uint32_t n) {
     }
 }
 
-void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out) {
+void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out, bool ownSide) {
     *out = CutLevel();
     out->idx.reserve(ni + 4096);
     std::vector<uint8_t> lined(n, 0);
+    for (uint32_t j = 0; j < n; ++j) lined[j] = o[j].depth - o[j].front < 0.5f;   // one layer: nothing to line
     const Places places(o, n);
     std::vector<uint32_t> here;
     auto put = [&](const Poly& p) {
@@ -166,7 +173,7 @@ void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_
             bool whole = true;
             places.Of(a, b, c, &here);
             for (uint32_t j : here) {
-                if (o[j].depth < o[j].front || a.tree || !Near(o[j], a, b, c) || !Facing(o[j], a, b, c)) continue;
+                if (o[j].depth < o[j].front || a.tree || !Near(o[j], a, b, c) || !Facing(o[j], a, b, c) || (ownSide && !Seen(o[j], a, b, c))) continue;
                 if (whole) { parts.push_back({a, b, c}); }
                 std::vector<Poly> left;
                 bool any = false;

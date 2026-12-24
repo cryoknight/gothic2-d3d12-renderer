@@ -320,6 +320,9 @@ static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, 
     CHECK(fabs(wall[0] - 112000) < 10 && fabs(wall[1] - 112000) < 10 && open && facing && picture);
     CHECK(fabs(lining - 2 * 46 * 2 * (100 + 80)) < 10);         // both sides of it
     CHECK(c.idx.size() >= 6 && c.idx[c.idx.size() - 6] == 8);   // the floor as it was
+    // only what is seen from the window's side: here that is the second layer
+    g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 1, &c, true);
+    CHECK(c.cut == 2 && c.lined == 1 && c.idx.size() > 6 && c.idx[0] == 0 && c.idx[1] == 1 && c.idx[2] == 2 && c.idx[5] == 3 && c.idx[6] >= v.size());
     g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o + 1, 1, &c);
     CHECK(c.vtx.empty() && c.idx == idx && c.cut == 0);
 }

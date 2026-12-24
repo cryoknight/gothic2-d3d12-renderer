@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade
+import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -52,7 +52,8 @@ BOARDS = FENCES + [n for n in board.BOARDS + board.MIXED if able(board.kind, n)]
 FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
 BROKEN = [n for n in broken.MODELS if able(broken.kind, n)]
 WINDOWS = [n for n in shade.INSIDE + shade.OUTSIDE if able(shade.kind, n)]           # that open and close
-POSED = [n + '#%d' % k for n in WINDOWS for k in range(1, shade.LAST + 1)]
+PAINTED = [n for n in paint.MODELS if paint.PICTURE[paint.base(n)] + '-C.TEX' in mrm.catalog()]      # only on the level's walls
+POSED = [n + '#%d' % k for n in WINDOWS + PAINTED for k in range(1, shade.LAST + 1)]
 CLOTHS = [n for n in cloth.MODELS if n not in WINDOWS and able(cloth.kind, n)]
 WORN = [n for n in worn.MODELS if n not in WINDOWS and able(lambda m: m.parts, n)]                      # what they gain was looked at when the list was made: seconds each
 GRASSES = [n for n in grass.MODELS if able(grass.kind, n)]
@@ -62,11 +63,11 @@ def legible(names):
     return [n for n in names if n + '.MRM' not in mrm.catalog() or able(lambda m: m.parts, n)]
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
-PLAIN = set(WINDOWS + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
+PLAIN = set(WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 _known = set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
 PLAIN |= {n for n in ODDS if not odds.textures(n)}
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + POSED
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED
 def textures_of(name): return odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -85,7 +86,7 @@ def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX
 PICTURES = [game_name(n) for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
-    gone = [n for n in MODELS if lacking(shade.split(n)[0] + '.MRM') or any(lacking(p + '-C.TEX') for p in pictures_of(n))]
+    gone = [n for n in MODELS if (shade.split(n)[0] not in mrm.MADE and lacking(shade.split(n)[0] + '.MRM')) or any(lacking(p + '-C.TEX') for p in pictures_of(n))]
     models = [n for n in MODELS if n not in gone]
     need = {t for n in models for t in textures_of(n)}
     return models, [t for t in TEXTURES if t in need], gone
@@ -224,7 +225,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = shades(*r[:3]) if name in WINDOWS + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else []       # made from any shape, so looked at every time
+        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -241,6 +242,7 @@ def one(name):
     elif name in WEAPONS: versions, trees = weapon.build(m)
     elif name in BOARDS: versions, trees = board.build(m)
     elif name in FITTED: versions, trees = fit.build(m)
+    elif shade.split(name)[0] in PAINTED: versions, trees = paint.build(m)
     elif name in WINDOWS + POSED: versions, trees = shade.build(m)
     elif name in CLOTHS: versions, trees = cloth.build(m)
     elif name in BROKEN: versions, trees = broken.build(m)
@@ -796,15 +798,15 @@ def grown(name, m, versions):
 
 def shades(name, m, versions):
     """a window in one of its positions: the triangles of the open one, the frame where it is, shutters and curtains over the panes when closed"""
-    base, k = shade.split(name); bad = []; first = shade.build(mrm.Mesh(base))[0]; pane = np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'WINDOWSTONE' in t]); lo, hi = pane.min(0), pane.max(0)
+    base, k = shade.split(name); bad = []; own = base in PAINTED; first = (paint if own else shade).build(mrm.Mesh(base))[0]; pane = m.parts[1][1][..., :3].reshape(-1, 3) if own else np.concatenate([a[..., :3].reshape(-1, 3) for t, a in m.parts if 'WINDOWSTONE' in t]); lo, hi = pane.min(0), pane.max(0)
     for l, ((_, v, i, s), (_, v0, i0, s0)) in enumerate(zip(versions, first)):
         def say(x): bad.append('%s version %d: %s' % (name, l, x))
         if len(v) != len(v0) or (i != i0).any() or s != s0: say('other triangles than when open'); continue
-        n = np.linalg.norm(v[:, 3:6], axis=1); t = v[i].reshape(-1, 3, 8).astype(float); f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]); a = np.linalg.norm(f, axis=1); g = worn.whole(m); w = np.cross(g[:, 1, :3] - g[:, 0, :3], g[:, 2, :3] - g[:, 0, :3]); way = (w * g[..., 3:6].sum(1)).sum() > 0
+        n = np.linalg.norm(v[:, 3:6], axis=1); t = v[i].reshape(-1, 3, 8).astype(float); f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3]); a = np.linalg.norm(f, axis=1); g = worn.whole(m) if not own else None; w = np.cross(g[:, 1, :3] - g[:, 0, :3], g[:, 2, :3] - g[:, 0, :3]) if not own else None; way = own or (w * g[..., 3:6].sum(1)).sum() > 0
         if not np.isfinite(v).all() or abs(n - 1).max() > .02: say('normals')
         if a[((f * t[..., 3:6].sum(1)).sum(1) > 0) != way].sum() > .03 * a.sum(): say('sides turned round')
         if len(i) // 3 > (13000, 5000, 2000, 1200)[l]: say('%d triangles' % (len(i) // 3))
-        x = np.linspace(lo[0] + 3, hi[0] - 3, 12); y = np.linspace(lo[1] + 3, hi[1] - 3, 12); q = np.array([(a_, b_) for a_ in x for b_ in y]); front = t[t[..., 2].max(1) < lo[2] - 4]      # what hangs before the panes
+        x = np.linspace(lo[0] + 3, hi[0] - 3, 14); y = np.linspace(lo[1] + 3, hi[1] - 3, 14); q = np.array([(a_, b_) for a_ in x for b_ in y]); front = t[t[..., 2].max(1) < lo[2] - 4]      # what hangs before the panes
         A, B, C = front[:, 0, :2], front[:, 1, :2], front[:, 2, :2]; det = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (C[:, 0] - A[:, 0]) * (B[:, 1] - A[:, 1]); ok = abs(det) > 1e-6; A, B, C, det = A[ok], B[ok], C[ok], det[ok]
         u = ((q[:, None, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (C[:, 0] - A[:, 0]) * (q[:, None, 1] - A[:, 1])) / det; z = ((B[:, 0] - A[:, 0]) * (q[:, None, 1] - A[:, 1]) - (q[:, None, 0] - A[:, 0]) * (B[:, 1] - A[:, 1])) / det; share = ((u >= 0) & (z >= 0) & (u + z <= 1)).any(1).mean()
         if k == shade.LAST and share < .95: say('closed, it covers %d %% of the panes' % (100 * share))
@@ -853,7 +855,7 @@ def outline(name, m, versions):
     bad = []
     if name in ROCKS: return rocks(name, m, versions)
     if name in ODDS: return refined(name, m, versions)
-    if name in WINDOWS + POSED: return shades(name, m, versions)
+    if name in WINDOWS + PAINTED + POSED: return shades(name, m, versions)
     if name in ITEMS: return items(name, m, versions)
     if name in WOOD: return woods(name, m, versions)
     if name in STALLS: return stalls(name, m, versions)
@@ -1044,7 +1046,7 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS:
-        if n not in POSED: h.update(mrm.read(n + '.MRM'))
+        if n not in POSED + PAINTED: h.update(mrm.read(n + '.MRM'))
     for n in sorted({p for n in MODELS for p in pictures_of(n)}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 

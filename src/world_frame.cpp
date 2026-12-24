@@ -311,6 +311,10 @@ bool StartFrame(const WorldDrawInfo& d) {
         const double now = NowMs();
         WindowsFrame(p->sky.time, now - was < 250 ? (now - was) / 1000 : 0.25);
         was = now;
+        if (slot && g_highDetail) {
+            const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
+            p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
+        }
         if (slot) WindowsDress(slot, p->instanceCount);
     }
     p->clutterDensity = g_clutterDensity;

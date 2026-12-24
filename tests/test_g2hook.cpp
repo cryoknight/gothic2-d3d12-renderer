@@ -17,6 +17,7 @@
 #include "dyn_lights.h"
 #include "ray_vobs.h"
 #include "window_state.h"
+#include "painted_windows.h"
 #include "g2_addresses.h"
 #include "exports_resolve.h"
 #include "crash_log.h"
@@ -3484,6 +3485,37 @@ static void test_windows_open_and_close() {
     CHECK(in[0].flags == 0 && in[1].flags == (VOB_RAYS_ONLY | 255u << 8) && G2VobClosed(in[1].flags) == 1);
     WindowsSet(nullptr, 0);
 }
+static void test_painted_windows_are_found() {   // a wall of 2 x 1 pictures, 240 cm each, facing -z; half a picture more; and a wall behind the first
+    CHECK(PaintedKindOf("nw_city_rich_window_01.tga") == WINDOW_PAINTED_RICH && PaintedKindOf("NW_CITY_WINDOW_03") == WINDOW_PAINTED_SHUT);
+    CHECK(!PaintedKindOf("NW_CITY_WINDOW_031.TGA") && !PaintedKindOf("NW_CITY_RICH_WALL_01.TGA") && !PaintedKindOf(""));
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    auto quad = [&](float x0, float x1, float z, float u0, float u1) {
+        const uint32_t at = (uint32_t)v.size();
+        for (int k = 0; k < 4; ++k) {
+            WorldVertex w = {};
+            const bool right = k == 2 || k == 3, up = k == 1 || k == 2;
+            w.pos[0] = right ? x1 : x0; w.pos[1] = up ? 240.0f : 0; w.pos[2] = z; w.nrm[2] = -1; w.uv[0] = right ? u1 : u0; w.uv[1] = up ? 0.0f : 1; w.color = 0xFF505050;
+            v.push_back(w);
+        }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(at + i);
+    };
+    quad(0, 480, 0, 0, 2);
+    quad(480, 600, 0, 0, 0.5f);
+    quad(0, 240, 50, 0, 1);
+    const PaintedGroup g[2] = {{WINDOW_PAINTED_RICH, 0, 12}, {0, 12, 6}};
+    WorldWindow w[8] = {};
+    const uint32_t n = PaintedFind(v.data(), idx.data(), g, 2, w, 8);
+    CHECK(n == 2);
+    const WorldWindow &a = w[0].world[9] < w[1].world[9] ? w[0] : w[1], &b = w[0].world[9] < w[1].world[9] ? w[1] : w[0];
+    printf("  at %.1f %.1f, %.2f x %.2f of the model, kinds %u and %u\n", a.world[9], a.world[10], a.world[0], a.world[4], a.kind, b.kind);
+    CHECK(a.kind == WINDOW_PAINTED_RICH && b.kind == (WINDOW_PAINTED_RICH | WINDOW_ROOM));
+    CHECK(fabsf(a.world[9] - 252.5f / 512 * 240) < 0.1f && fabsf(a.world[10] - (1 - 208.5f / 512) * 240) < 0.1f && fabsf(b.world[9] - a.world[9] - 240) < 0.1f);
+    CHECK(fabsf(a.world[0] * 27 - 135 / 1024.0f * 240) < 0.1f && fabsf(a.world[4] * 49 - 193 / 1024.0f * 240) < 0.1f && fabsf(a.world[8] - 1) < 1e-3f);
+    CHECK((a.id & 1) && a.id != b.id && a.light == 0x50);
+    for (WorldVertex& x : v) x.uv[1] = 1 - x.uv[1];                       // upside down: a painter's mistake, not a window
+    CHECK(PaintedFind(v.data(), idx.data(), g, 2, w, 8) == 0);
+}
 static void test_out_of_view_objects_cast_shadows() {
     SentMesh sm;
     float view[16], obj[16];
@@ -4239,6 +4271,7 @@ int main() {
     RUN(test_models_behind_the_camera_keep_their_shadow);
     RUN(test_windows_are_listed);
     RUN(test_windows_open_and_close);
+    RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
     RUN(test_flame_fades_with_distance);

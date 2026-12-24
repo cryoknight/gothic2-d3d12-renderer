@@ -71,6 +71,27 @@ void WindowsDress(VobInstance* in, uint32_t n) {
     if (g_windows.empty()) return;
     for (uint32_t i = 0; i < n; ++i) if (in[i].key) if (const float c = WindowClosed(in[i].key)) in[i].flags |= G2VobPose(c);
 }
+uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], const float ahead[3], const uint32_t* lut) {
+    uint32_t n = 0;
+    for (auto& k : g_windows) {
+        const WorldWindow& w = k.second.w;
+        if ((w.kind & 15) < WINDOW_PAINTED_RICH) continue;
+        const float d[3] = {w.world[9] - cam[0], w.world[10] - cam[1], w.world[11] - cam[2]};
+        const float away = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const bool behind = away > 500 && d[0] * ahead[0] + d[1] * ahead[1] + d[2] * ahead[2] < -300;
+        if (away > 40000 || (behind && away > 10000)) continue;
+        if (n == max) break;
+        VobInstance& o = out[n++];
+        memset(&o, 0, sizeof(o));
+        o.meshId = kG2PaintedMesh + 2 * w.kind;
+        o.key = w.id;
+        o.flags = behind ? VOB_RAYS_ONLY : 0;
+        const uint32_t c = lut ? lut[w.light & 255] : 0;
+        o.ambient = c >> 24 ? c : 0xFF000000u | (w.light & 255) * 0x10101u;
+        for (int r = 0; r < 4; ++r) { memcpy(o.world + 4 * r, w.world + 3 * r, 12); o.world[4 * r + 3] = r == 3 ? 1.0f : 0.0f; }
+    }
+    return n;
+}
 void WindowsHandFrom(bool (*source)(WindowHand*)) { g_source = source; }
 void WindowsFrame(float dayTime, double seconds) {
     WindowHand hand = {};

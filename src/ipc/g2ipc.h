@@ -142,9 +142,13 @@ struct WorldTree { float minY, maxY, wind, phase; };
 // behind the WorldTree table at G2WindowsOffset. Always written: what an earlier level left there must not be read.
 #define G2WINDOWS_MAGIC 0x4E495747u   // bytes "GWIN"
 constexpr uint32_t kG2MaxWindows = 1024;
-enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4 };   // the last two have curtains
-struct WorldWindowTable { uint32_t magic, count, pad[2]; };
-struct WorldWindow { uint32_t kind, id; float world[12]; };   // id: zCVob*; world: its x, y, z directions and place, three numbers each. z points into the wall
+enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4,        // these two have curtains
+                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16 };   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
+constexpr uint32_t kG2PaintedMesh = 0x57494E01u;         // VobInstance::meshId of a painted window: this + 2 * its kind
+constexpr float G2PaintedHalf(uint32_t kind, int axis) { return (kind & 15) == WINDOW_PAINTED_RICH ? (axis ? 49.0f : 27.0f) : 45.0f; }   // cm: half its pane in the model
+struct WorldWindowTable { uint32_t magic, count, picture[2]; };   // picture: the wall's texture of WINDOW_PAINTED_RICH and _SHUT, 0: none
+struct WorldWindow { uint32_t kind, id; float world[12]; uint32_t light, pad; };   // light: the wall's lightStat (painted ones)
+                                     // id: zCVob*; world: its x, y, z directions and place, three numbers each. z points into the wall
 constexpr uint64_t G2WindowsOffset(const WorldHeader& h) { return (h.treeOffset + (uint64_t)h.treeCount * sizeof(WorldTree) + 15) / 16 * 16; }
 
 struct WorldVertex {

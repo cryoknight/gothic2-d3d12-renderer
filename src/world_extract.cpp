@@ -9,6 +9,7 @@
 #include "world_extract.h"
 #include "ray_vobs.h"
 #include "window_state.h"
+#include "painted_windows.h"
 #include "world_light.h"
 #include "world_dump.h"
 #include "world_trees.h"
@@ -62,7 +63,7 @@ constexpr size_t Mat_IgnoreSun = 0x78;   // bit 0 (the game leaves the others as
 constexpr uint32_t kSunlessLight = 0x00C8C8C8;   // that light (measured at night, 1H); alpha 0: g2render uses it as it is
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
-struct MatInfo { bool skip, water, sunless; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
+struct MatInfo { bool skip, water, sunless; uint32_t painted; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
 WorldSkips g_lastSkips = {};
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
@@ -82,6 +83,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     out->alphaFunc = alphaFunc;
     char texName[64] = {};
     if (out->m.texId) ReadZString((const uint8_t*)(uintptr_t)out->m.texId + Obj_Name, texName, sizeof(texName));
+    out->painted = PaintedKindOf(texName);
     out->part = TreePartOf(texName);
     if (out->part == TREEPART_NONE) out->part = TreePartOf(name);
     out->m.treePart = LevelTreePart(out->part, texName);
@@ -207,6 +209,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::vector<TreePoly> treePolys;
     std::vector<TreePart> matPart;                       // per mats entry
     std::vector<bool> matSunless;                        // per mats entry
+    std::vector<uint32_t> matPainted;                    // windows on its picture: PaintedKindOf
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
@@ -229,7 +232,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             if (!ReadMatInfo(wp.material, &mi)) { memset(&mi, 0, sizeof(mi)); mi.skip = true; mi.why = Unreadable; }
             if (mi.skip && !mi.water) skipMats[wp.material] = {0, mi.alphaFunc, mi.why, mi.name};
             slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
-            if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); matSunless.push_back(mi.sunless); }
+            if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); matSunless.push_back(mi.sunless); matPainted.push_back(mi.painted); }
             matSlot[wp.material] = slot;
         }
         if (slot == -2) {
@@ -319,8 +322,8 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     static std::vector<WorldWindow> windows;
     windows.resize(kG2MaxWindows);
     windows.resize(RayVobWindows(windows.data(), kG2MaxWindows));
-    WindowsSet(windows.data(), (uint32_t)windows.size());
-    at = (size_t)G2WindowsOffset(h) + sizeof(WorldWindowTable) + windows.size() * sizeof(WorldWindow);
+    const uint32_t mostWindows = std::any_of(matPainted.begin(), matPainted.end(), [](uint32_t k) { return k != 0; }) ? kG2MaxWindows : (uint32_t)windows.size();
+    at = (size_t)G2WindowsOffset(h) + sizeof(WorldWindowTable) + mostWindows * sizeof(WorldWindow);   // the painted ones are looked for when the level is written
     if (vtxCount > 0xFFFFFFF0ull || at > cap) {
         Log("world: blob too small (%llu MB needed, %llu MB available) - the world stays on the stream",
             (unsigned long long)(at >> 20) + 1, (unsigned long long)(cap >> 20));
@@ -339,10 +342,6 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     }
     memcpy(blob + h.matOffset, mats.data(), mats.size() * sizeof(WorldMaterial));
     memcpy(blob + h.treeOffset, trees.data(), trees.size() * sizeof(WorldTree));
-    const WorldWindowTable wt = {G2WINDOWS_MAGIC, (uint32_t)windows.size(), {}};
-    memcpy(blob + G2WindowsOffset(h), &wt, sizeof(wt));
-    memcpy(blob + G2WindowsOffset(h) + sizeof(wt), windows.data(), windows.size() * sizeof(WorldWindow));
-    Log("world: %u windows", wt.count);
     WorldVertex* vout = (WorldVertex*)(blob + h.vtxOffset);
     uint32_t* iout = (uint32_t*)(blob + h.idxOffset);
     float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f};
@@ -384,6 +383,20 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
         }
         vtxAt[g] += nv;
     }
+    {
+        std::vector<PaintedGroup> pg(groups.size());
+        for (size_t g = 0; g < groups.size(); ++g) pg[g] = {matPainted[groups[g].mat], outGroups[g].firstIndex, outGroups[g].indexCount};
+        const uint32_t had = (uint32_t)windows.size();
+        const DWORD t0 = GetTickCount();
+        windows.resize(mostWindows);
+        windows.resize(had + PaintedFind(vout, iout, pg.data(), (uint32_t)pg.size(), windows.data() + had, mostWindows - had));
+        Log("world: %u windows and %u painted ones, %lu ms", had, (uint32_t)windows.size() - had, GetTickCount() - t0);
+    }
+    WindowsSet(windows.data(), (uint32_t)windows.size());
+    WorldWindowTable wt = {G2WINDOWS_MAGIC, (uint32_t)windows.size(), {}};
+    for (size_t m = 0; m < mats.size(); ++m) if (matPainted[m]) wt.picture[matPainted[m] - WINDOW_PAINTED_RICH] = mats[m].texId;
+    memcpy(blob + G2WindowsOffset(h), &wt, sizeof(wt));
+    memcpy(blob + G2WindowsOffset(h) + sizeof(wt), windows.data(), windows.size() * sizeof(WorldWindow));
     {   // water: body by body, fanned like the world (already read in pass 1)
         WaterVertex* wv = (WaterVertex*)(blob + h.waterVtxOffset);
         uint32_t* wi = (uint32_t*)(blob + h.waterIdxOffset);
