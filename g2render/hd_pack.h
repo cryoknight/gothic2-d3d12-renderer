@@ -17,6 +17,7 @@ struct HdModel {
     std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
+    float inside = 0;                    // cm: how far its surface lies inside the game's simple shape, which the rays meet. At most 12
 };
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 

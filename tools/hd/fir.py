@@ -4,13 +4,13 @@ import numpy as np
 
 UP = np.array([0, 1.0, 0])
 # to (cm), at most so many triangles: one tree, a grove
-VERSIONS = [(1200, 32000, 60000), (3500, 8000, 26000), (9000, 4000, 9000), (1e9, 900, 3600)]
+VERSIONS = [(1200, 40000, 90000), (3500, 15000, 48000), (9000, 6500, 22000), (1e9, 1800, 9000)]
 
 def unit(a): return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-9)
 
 class Tree:
     """what a tree of the original looks like: trunk (foot, top, radius), crown (bottom, top, largest radius per height)"""
-    def __init__(self, bark, needles, dead):
+    def __init__(self, bark, needles, dead, alpha=None):
         p = bark[..., :3].reshape(-1, 3)
         self.bottom, self.top = p[:, 1].min(), max(p[:, 1].max(), needles[..., 1].max())
         low = p[p[:, 1] < self.bottom + 0.1 * (self.top - self.bottom)]
@@ -18,18 +18,23 @@ class Tree:
         self.foot, self.lean = low[:, [0, 2]].mean(0), high[:, [0, 2]].mean(0)
         self.thick = np.hypot(*(low[:, [0, 2]] - self.foot).T).max() * 0.72      # three-sided originals: their corners stick out
         self.crown = needles[..., 1].min()
-        w = np.array([(i, j, 12 - i - j) for i in range(13) for j in range(13 - i)]) / 12.0
-        q = np.einsum('kc,tcd->tkd', w, needles[..., :3].astype(float)).reshape(-1, 3)
+        w = np.array([(i, j, 60 - i - j) for i in range(61) for j in range(61 - i)]) / 60.0
+        q = np.einsum('kc,tcd->tkd', w, needles.astype(float)).reshape(-1, 5)
+        if alpha is not None:                                # the outline is where needles are painted, not where the sheets end
+            h, k = alpha.shape
+            seen = q[alpha[np.floor(q[:, 4] % 1 * h).astype(int) % h, np.floor(q[:, 3] % 1 * k).astype(int) % k] >= 128]
+            if len(seen) > 200: q = seen; self.crown = np.percentile(q[:, 1], .3)
         r = np.hypot(q[:, 0] - self.axis(q[:, 1])[:, 0], q[:, 2] - self.axis(q[:, 1])[:, 2])
         n = 9
         e = np.linspace(self.crown, self.top, n + 1)
         self.ys = (e[1:] + e[:-1]) / 2
-        r = np.array([np.max(r[(q[:, 1] >= a) & (q[:, 1] <= b)], initial=0) for a, b in zip(e, e[1:])])
+        r = np.array([np.percentile(r[k], 99) if (k := (q[:, 1] >= a) & (q[:, 1] <= b)).any() else 0 for a, b in zip(e, e[1:])])
         r = np.where(r < 0.25 * np.maximum(np.r_[0, r[:-1]], np.r_[r[1:], 0]), 0, r)
         good = r > 0
         r = np.interp(self.ys, self.ys[good], r[good])                           # gaps between the painted cones
         r = np.convolve(np.r_[r[0], r, r[-1]], [.2, .6, .2], 'valid')
-        self.ys, self.rs = np.r_[self.ys, self.top], np.r_[np.minimum(r * 0.97, np.maximum(30, (self.top - self.ys) * .75)), 12]   # to a point
+        self.ys, self.rs = np.r_[self.ys, self.top], np.r_[np.minimum(r * 1.0, np.maximum(40, (self.top - self.ys) * 1.25)), 12]   # to a point
+        self.full, self.low = 1.0, 0.0                       # larger with distance, where single needles are lost between the pixels
         self.dead = dead[..., 1].min() if len(dead) else None
         self.dead_r = np.hypot(dead[..., 0] - self.foot[0], dead[..., 2] - self.foot[1]).max() if len(dead) else 0
 
@@ -37,17 +42,18 @@ class Tree:
         t = (np.asarray(y, float) - self.bottom) / (self.top - self.bottom)
         c = self.foot + np.multiply.outer(t, self.lean - self.foot)
         return np.stack([c[..., 0], np.asarray(y, float), c[..., 1]], -1)
-    def radius(self, y): return np.interp(y, self.ys, self.rs)
+    def radius(self, y): return np.interp(y, self.ys, self.rs) * self.full
     def under(self, p):
         """how low the crown hangs in the direction of p: people walk below, and it is not cut off at one height"""
         a = self.axis(p[..., 1])
         t = np.arctan2(p[..., 2] - a[..., 2], p[..., 0] - a[..., 0])
-        return self.crown + min(130, .16 * (self.top - self.crown)) * (.5 + .3 * np.sin(3 * t + self.foot[0]) + .2 * np.sin(7 * t + self.foot[1]))
+        return self.crown - self.low + min(50, .05 * (self.top - self.crown)) * (.5 + .3 * np.sin(3 * t + self.foot[0]) + .2 * np.sin(7 * t + self.foot[1]))
     def within(self, p):
         """what sticks out of the original's outline is pulled in, all but a little"""
         p = p.copy()
         p[:, 1] = np.where(p[:, 1] > self.top, self.top + (p[:, 1] - self.top) * .15, p[:, 1])
-        p[:, 1] = np.where(p[:, 1] < self.crown, self.crown - 18 * np.tanh((self.crown - p[:, 1]) / 90), p[:, 1])
+        low = self.crown - self.low
+        p[:, 1] = np.where(p[:, 1] < low, low - 18 * np.tanh((low - p[:, 1]) / 90), p[:, 1])
         a = self.axis(p[:, 1])
         d = p - a
         r, R = np.hypot(d[:, 0], d[:, 2]), self.radius(p[:, 1])
@@ -67,7 +73,14 @@ def components(t):
         if (new == lab).all(): return [t[lab[k[:, 0]] == v] for v in np.unique(lab[k[:, 0]])]
         lab = new
 
+def painted(mesh, word):
+    """how solid the picture of those sheets is; None if it cannot be read"""
+    import mrm
+    try: return next(mrm.texture(t)[..., 3] for t, _ in mesh.parts if word in t)
+    except Exception: return None
+
 def trees_of(mesh):
+    alpha = painted(mesh, 'NEEDLE_03')
     none = np.zeros((0, 3, 5))
     def part(word): return np.concatenate([a for t, a in mesh.parts if word in t] or [none])
     bark, green, dead = part('BARK'), part('NEEDLE_03'), part('NEEDLE_02')
@@ -80,7 +93,7 @@ def trees_of(mesh):
             d.append(np.hypot(t[..., 0].mean(1) - p[:, 0].mean(), t[..., 2].mean(1) - p[:, 2].mean()))
         return np.argmin(d, 0)
     g, d = near(green), near(dead)
-    return [Tree(b, green[g == k], dead[d == k]) for k, b in enumerate(trunks) if (g == k).sum() >= 4]
+    return [Tree(b, green[g == k], dead[d == k], alpha) for k, b in enumerate(trunks) if (g == k).sum() >= 4]
 
 class Out:
     """parts: 0 trunk, 1 twigs, 2 branches (they fade with their twigs right in front of the camera, a trunk does not)"""
@@ -113,9 +126,9 @@ def tube(o, c, r, k, vscale, wrap, lobes=1.0, part=2):
     g = [f for i in range(n - 1) for j in range(k) for f in ((i * m + j, i * m + j + 1, i * m + m + j), (i * m + j + 1, i * m + m + j + 1, i * m + m + j))]
     o.put(part, p.reshape(-1, 3), q.reshape(-1, 3), uv.reshape(-1, 2), g)
 
-def spray(o, tree, b, d, side, L, droop, var, flip, k):
+def spray(o, tree, b, d, side, L, droop, var, flip, k, broad=1.0):
     """a twig card: two halves folded along the stem, bent downwards in k - 1 steps"""
-    w, t = L * 0.5, np.linspace(0, 1, max(k, 2))
+    w, t = L * 0.5 * broad, np.linspace(0, 1, max(k, 2))
     nrm = unit(np.cross(side, d))
     nrm = nrm if nrm[1] > 0 else -nrm
     flat, k = k == 1, max(k, 2)                             # flat: a single quad
@@ -195,6 +208,13 @@ def grow(o, tree, version, big, seed):
                 spray(o, tree, at(t), d, sd, size * rng.uniform(.5, .78) * (1.1 - .45 * t), -.12, rng.integers(4), rng.random() < .5, cards)
             if version < 3 or f > .5: spray(o, tree, c[-2] * .35 + c[-1] * .65, unit(c[-1] - c[-2]), side0, min(size, L) * .8, .06, rng.integers(4), False, cards)
         yy += (50 - 20 * f) * step
+    ph, gap = 0.0, max((38, 46, 60, 85)[version], high / (26, 22, 18, 13)[version])    # inside, layer upon layer of wide boughs: no sky between the branches, as in the original's cones
+    for yy in np.arange(tree.crown + .1 * high, H - 40, gap):
+        R, f = tree.radius(yy), (yy - tree.crown) / high
+        n = (8, 7, 6, 5)[version]; ph += 1.9
+        for j in range(n):
+            az = ph + 2 * math.pi * j / n + rng.normal(0, .12); out = np.array([math.cos(az), 0, math.sin(az)]); side = np.array([-out[2], 0, out[0]]); L = R * rng.uniform(.8, .97) * 1.05
+            spray(o, tree, tree.axis(yy + rng.uniform(-10, 10) + .16 * L), unit(out - UP * rng.uniform(.18, .34)), side, L, .22 * (1 - f), rng.integers(4), rng.random() < .5, (3, 3, 2, 1)[version], 1.5)
     for q in range(3 if version < 3 else 2):                  # the leader
         az = q * math.pi / (3 if version < 3 else 2)
         spray(o, tree, tree.axis(H - 75), UP, np.array([math.cos(az), 0, math.sin(az)]), 82, 0, q, False, (3, 3, 2, 1)[version])
@@ -203,12 +223,12 @@ def build(mesh):
     """[(until, vertices as n x 8 (place, normal, uv), indices, [(texture, first, count)])], number of trees"""
     trees, out = trees_of(mesh), []
     for v, (until, one, grove) in enumerate(VERSIONS):
-        most, big = one if len(trees) == 1 else grove, (1, 1.7, 2.6, 4)[v]
+        most, big = one if len(trees) == 1 else grove, (1, 1.35, 1.8, 2.8)[v]
         fuller = v > 0                                      # slim crowns: smaller twigs until the triangles are used
         for _ in range(40):
             o = Out()
             for k, t in enumerate(trees):
-                n = len(o.p[1])
+                n = len(o.p[1]); t.full, t.low = (1.12, 1.16, 1.22, 1.28)[v] * (1.04 if t.crown > .4 * t.top else 1), ((.04, .05, .055, .06)[v] * (t.top - t.crown) if t.crown > .4 * t.top else 0)
                 grow(o, t, v, big, 21 + 7 * k)
                 for i in range(n, len(o.p[1])): o.p[1][i] = t.within(o.p[1][i])
             if o.triangles() > most:

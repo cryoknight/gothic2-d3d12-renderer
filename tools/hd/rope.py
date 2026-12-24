@@ -62,4 +62,10 @@ def uneven(v, i, s):
     c = np.arange(72); good = out < np.median(out) * 1.1; w = 2 * np.pi * c / 72; B = np.stack([g(k * w) for k in range(4) for g in ((np.cos, np.sin) if k else (np.cos,))], 1); return float(np.std((out - B @ np.linalg.lstsq(B[good], out[good], rcond=None)[0])[good]) / np.median(out))
 
 BUILD = {COIL: coil, HOLDER: holder}
+SIZES = {COIL: ([115, 62], [-89.1, -23.4, -146.1, 89.1, 23.4, 146.1]), HOLDER: ([64, 98], [-54.9, -48.7, -41.5, 54.9, 48.7, 41.5])}      # triangles of its parts, its box
+def known(m):
+    """whether it is the game's own model, not a mod's of the same name: ours is laid to its measure"""
+    if m.name not in SIZES: return False
+    p = np.concatenate([a[..., :3].reshape(-1, 3) for _, a in m.parts]); count, *box = SIZES[m.name]
+    return [len(a) for _, a in m.parts] == count and abs(np.concatenate([p.min(0), p.max(0)]) - box[0]).max() < 1
 def build(m): return BUILD[m.name](m), 0

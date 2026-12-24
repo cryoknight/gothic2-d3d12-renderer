@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds
+import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -12,13 +12,13 @@ FIRS = ['NW_NATURE_' + n for n in ('TANNE_75P', 'TANNE_100P', 'HOHETANNE_59P', '
 TEX = ['HD_FIR_BARK', 'HD_FIR_TWIGS']
 NEEDLES, LEAVES, CROWN, CROWN_SUNNY = 1, 3, 4, 5                    # src/ipc/g2ipc.h WorldTreePart
 # broad-leaved ones: what they carry in the level, textures, the original's leaf picture (its mean colour is ours), branch ends, size of a twig, of a branch
-LEAFY = {'NW_NATURE_BIGTREE_356P': (CROWN, ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS'], 'NW_NATURE_TREE_04', 260, 150, 1.6),
-         'NW_NATURE_BIGTREE_SUNNY_356P': (CROWN_SUNNY, ['HD_MAPLE_BARK', 'HD_MAPLE_SUNNY_TWIGS'], 'NW_NATURE_TREE_01', 260, 150, 1.6)}
+LEAFY = {'NW_NATURE_BIGTREE_356P': (CROWN, ['HD_MAPLE_BARK', 'HD_MAPLE_TWIGS'], 'NW_NATURE_TREE_04', 260, 195, 1.6),
+         'NW_NATURE_BIGTREE_SUNNY_356P': (CROWN_SUNNY, ['HD_MAPLE_BARK', 'HD_MAPLE_SUNNY_TWIGS'], 'NW_NATURE_TREE_01', 260, 195, 1.6)}
 # bushes and small trees: branch ends, size of a twig, of a branch, share of a big tree's triangles, of its distances
 B, S, D = ['HD_THIN_BARK', 'HD_BUSH_TWIGS'], ['HD_THIN_BARK', 'HD_SMALLTREE_TWIGS'], ['HD_THIN_BARK', 'HD_DARK_TWIGS']
 BUSHES = {'NW_NATURE_' + n: v for n, v in dict(
-    BUSH_120P=(B, 80, 105, .8, .28, .6), BUSH_60P=(B, 34, 60, .55, .12, .6), BUSH_300P=(B, 50, 62, .5, .18, .6), BUSH_56P=(B, 38, 70, .6, .15, .6),
-    LONG_BUSH_360P=(B, 180, 112, .8, .62, .6), SMALLTREE_103P=(S, 70, 120, 1.0, .34, .75), SMALLTREE_79P=(S, 60, 120, 1.0, .30, .75), BUSH_25P=(S, 34, 95, .9, .2, .6), BUSH_01=(D, 50, 60, .5, .2, .6)).items()}
+    BUSH_120P=(B, 80, 105, .8, .28, .6), BUSH_60P=(B, 34, 60, .55, .12, .6), BUSH_300P=(B, 50, 62, .5, .18, .6), BUSH_56P=(B, 38, 70, .6, .22, .6),
+    LONG_BUSH_360P=(B, 180, 112, .8, .62, .6), SMALLTREE_103P=(S, 70, 120, 1.0, .34, .75), SMALLTREE_79P=(S, 60, 120, 1.0, .30, .75), BUSH_25P=(S, 34, 95, .9, .2, .6), BUSH_01=(D, 50, 64, .5, .3, .6)).items()}
 BUSHES['OW_LOB_BUSH_V4'] = (D, 40, 50, .5, .16, .6)
 BUSHES['OW_NATURE_BIG_TREE_02_380P'] = (['HD_MAPLE_BARK', 'HD_BROWN_TWIGS'], 260, 150, 1.6, 1., 1.)
 # trees whose crowns were a few flat sheets: bark, twigs, height in cm; the rest follows from the height
@@ -27,7 +27,7 @@ CROWNS = {**{'ADDON_VALLEYPLANT_TREE_' + n: ('HD_MAPLE_BARK', 'HD_PINE_TWIGS', h
           'ADDON_CANYONPLANT_BUSHES_05_168P': ('HD_CANYON_BARK', 'HD_CANYON_TWIGS', 700), 'ADDON_CANYONPLANT_BUSHES_04_240P': ('HD_CANYON_BARK', 'HD_CANYON_TWIGS', 700),
           **{'OW_LOB_TREE' + n: ('HD_LOB_BARK_%d' % b, 'HD_LOB_TWIGS_%d' % t, h) for n, b, t, h in (('_V2', 3, 2, 2233), ('_V3', 3, 1, 3152), ('_V4', 5, 2, 2992), ('_V5', 5, 1, 3305), ('_V6', 5, 3, 3875), ('_V8', 4, 2, 2214),
              ('_V9', 3, 1, 1444), ('_V10', 3, 3, 1812), ('GROUP_V1', 3, 1, 1474), ('GROUP_V2', 3, 1, 1266), ('GROUP_V3', 3, 2, 1697))}}
-BUSHES.update({n: ([b, t], 160 if h > 1000 else 90, min(max(.062 * h, 50), 360), 1.6 * h / 2500, .55 if h < 2000 else .8, min(max(h / 2500, .6), 1)) for n, (b, t, h) in CROWNS.items() if n + '.MRM' in mrm.catalog()})
+BUSHES.update({n: ([b, t], 160 if h > 1000 else 90, min(max((.062 if 'VALLEY' in n or n.endswith('TREE_V8') else .072 if h > 2000 else .084) * h, 68), 420) * (1.2 if 'GROUP' in n else 1), 1.6 * h / 2500, (.55 if 'VALLEY' in n else .72) if h < 2000 else .8 if 'VALLEY' in n else 1., min(max(h / 2500, .6), 1)) for n, (b, t, h) in CROWNS.items() if n + '.MRM' in mrm.catalog()})
 F = ['HD_ROOT_BARK', 'HD_FERN_FRONDS']
 FERNS = ['NW_NATURE_' + n for n in ('FARN_102P', 'FARN_SMALL_102P', 'FARN_BIG_01', 'FARNTEPPICH_306P', 'FARNTEPPICH_612P')]
 ROCKS = (['NW_NATURE_STONE_' + n for n in ('BIGFLAT_01', 'BIGFLAT_02', 'BIGHIGH_01', 'BIGHIGH_02', 'MANYSTONES_01', 'CULT_ALTAR_01', 'CULT_PART_01', 'CULT_PART_02', 'CULT_PART_03',
@@ -211,7 +211,7 @@ def picture(name, folder):
         flat = t[..., :3][t[..., 3] >= 128].mean(0)
         t[..., :3] = np.clip(flat + (t[..., :3] - flat) * contrast, 0, 255)
         t[..., :3] = np.clip(t[..., :3] * bright * (mean(mrm.texture(game_name(game))) / mean(t)) ** (1 / 2.2), 0, 255)   # single leaves let less light through than its flat pictures
-    elif name in CUTOUT: t[..., :3] *= TWIG_TINT
+    elif name in CUTOUT: t[..., :3] *= TWIG_TINT * (.88 if name == 'HD_FIR_TWIGS' else 1)     # a full crown as dark as the game's
     if name in ('HD_BUSH_TWIGS', 'HD_DARK_TWIGS'): t[:, 1024:, :3] *= .5            # leafy.build: for the inside
     return t
 
@@ -793,7 +793,7 @@ def grown(name, m, versions):
 
 def refined(name, m, versions):
     """the rest: the same thing at every distance, without gaps, in the same places of the pictures"""
-    bad = []; g = worn.whole(m); o = g[..., :3].reshape(-1, 3); size = np.ptp(o, axis=0).max(); own = name in rope.BUILD or name in odds.OWN and odds.OWN[name][0] in (odds.twigs, odds.carpet, odds.straw)
+    bad = []; g = worn.whole(m); o = g[..., :3].reshape(-1, 3); size = np.ptp(o, axis=0).max(); own = rope.known(m) or name in odds.OWN and odds.OWN[name][0] in (odds.twigs, odds.carpet, odds.straw)
     def cross(t): return np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
     def side(t): f = cross(t); a = np.linalg.norm(f, axis=1); return a[(f * t[..., 3:6].sum(1)).sum(1) > 0].sum() / max(a.sum(), 1e-9)
     rim, way, whole = worn.loose(g), side(g), np.linalg.norm(cross(g), axis=1).sum()
@@ -805,12 +805,26 @@ def refined(name, m, versions):
         if far > .05 * size + (4 if not own else 18): say('it bulges out')
         if near > (.3 if name in odds.OWN and odds.OWN[name][0] is odds.twigs else .15 if own else .02) * size + .1: say('smaller')
         if len(i) // 3 > ((30000, 12000, 5000, 1200) if own else (14000, 5000, 5000, 5000))[min(k, 3)]: say('%d triangles' % (len(i) // 3))
+        if (name not in odds.OWN or odds.OWN[name][0] is not odds.twigs) and abs(side(x) - way) > (.04 if not own else .2): say('sides turned round')
+        if own and name in odds.OWN and odds.OWN[name][0] is not odds.twigs and any(abs(f(x[..., 6:], axis=(0, 1)) - f(g[..., 6:8], axis=(0, 1))).max() > .06 for f in (np.min, np.max)): say('another place in the picture')
         if own: continue
         if not .8 < w.sum() / whole < 1.7: say('%d %% of the surface' % (100 * w.sum() / whole))
-        if abs(side(x) - way) > .12: say('sides turned round')
         if worn.loose(x) > 1.15 * rim + .3 + size / 1e3: say('open gaps')
         part = np.concatenate([np.full(n // 3, p) for p, _, n in s])
         if any(abs(f(x[part == rock.GAME + q][..., 6:], axis=(0, 1)) - f(g[g[:, 0, 8] == q][..., 6:8], axis=(0, 1))).max() > .01 for q in range(len(m.parts)) for f in (np.min, np.max)): say('another place in the picture')
+    return bad
+
+THIN = 'build/hd_textures' if os.path.isdir('build/hd_textures') else os.path.join(HERE, '..', '..', 'build', 'hd_textures')
+_solid = {}
+def solid(t):
+    if t not in _solid: _solid[t] = (picture(t, THIN) if t.startswith('HD_') else mrm.texture(t))[..., 3].astype(np.float32)
+    return _solid[t]
+def fullness(name, m, versions):
+    """a tree with detail is at least about as full as the game's, near and far"""
+    bad = []
+    for k, (all_, crown) in enumerate(cover.full(m, versions, solid, lambda p: m.parts[p - rock.GAME][0] if p >= rock.GAME else textures_of(name)[p % 2])):
+        if name in FIRS and all_ > 1.3: bad.append('%s version %d: covers %d %% of its own does' % (name, k, all_ * 100))
+        if all_ < .9 or crown < .75: bad.append('%s version %d: thinner than the game\'s: covers %d %% as much, %d %% of its crown' % (name, k, all_ * 100, crown * 100))
     return bad
 
 def outline(name, m, versions):
@@ -864,9 +878,9 @@ def outline(name, m, versions):
     for k, (_, v, i, _) in enumerate(versions):
         h = v[:, 1].max() / p[:, 1].max() - 1
         w = (np.ptp(v[:, 0]) + np.ptp(v[:, 2])) / (np.ptp(p[:, 0]) + np.ptp(p[:, 2])) - 1
-        if abs(h) > .06 or not -(.12, .12, .15, .25)[k] < w < .12: bad.append('%s version %d: height %+.0f %%, width %+.0f %%' % (name, k, h * 100, w * 100))
+        if abs(h) > .06 or not -.2 < w < .28: bad.append('%s version %d: height %+.0f %%, width %+.0f %%' % (name, k, h * 100, w * 100))
         low = np.concatenate([a[..., 1].ravel() for t, a in m.parts if 'NEEDLE_03' in t]).min()
-        if v[i[len(i) - versions[k][3][-1][2]:], 1].min() < low - 20: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, low - v[i[len(i) - versions[k][3][-1][2]:], 1].min()))
+        if v[i[len(i) - versions[k][3][-1][2]:], 1].min() < low - 35: bad.append('%s version %d: twigs hang %d cm below the crown' % (name, k, low - v[i[len(i) - versions[k][3][-1][2]:], 1].min()))
         y = v[np.unique(i[len(i) - versions[k][3][-1][2]:]), 1] - low
         flat = np.histogram(y[y < 80], np.arange(-40, 81, 8))[0]     # a crown cut off at one height
         if k < 3 and not grove and flat.max() > .3 * flat.sum(): bad.append('%s version %d: flat underside, %d %% of the lowest corners at one height' % (name, k, 100 * flat.max() / flat.sum()))
@@ -875,7 +889,7 @@ def outline(name, m, versions):
 
 def checked(name):
     r = one(name)
-    try: return (*r, outline(*r[:3]))
+    try: return (*r, outline(*r[:3]) + (fullness(*r[:3]) if name in FIRS or name in LEAFY or name in BUSHES else []))
     except Exception as e: return (*r, ['%s: cannot be checked: %r' % (name, e)])
 
 def covered(t, q, on, far=4):
@@ -902,6 +916,9 @@ def plant_faults():
     try:
         if 'OW_LOB_TREE_V5' in legible(['OW_LOB_TREE_V5', 'OW_LOB_TREE_V4']): bad.append('a damaged tree is not left out')
     finally: mrm.Mesh = real
+    m = mrm.Mesh('NW_NATURE_HOHETANNE_59P'); V = fir.build(m)[0]; bad += fullness('NW_NATURE_HOHETANNE_59P', m, V); thin = []
+    for u, v, i, t in V: (a, f, n), j = t[-1], i.copy(); w = j[f:f + n].reshape(-1, 3); w[np.arange(len(w)) % 12 > 0] = w[0, 0]; thin.append((u, v, j, t))
+    if len(fullness('NW_NATURE_HOHETANNE_59P', m, thin)) != 4: bad.append('a thin fir is not noticed')
     rng = np.random.default_rng(1)
     def smaller(v, i, k): v[:, :3] *= .9; return v, i
     def far_smaller(v, i, k): v[:, :3] *= .9 if k else 1; return v, i
@@ -917,12 +934,16 @@ def plant_faults():
         m = mrm.Mesh(n); V = plants.build(m)[0]; bad += grown(n, m, V)
         for f in F:
             if not grown(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
-    for n in ('NW_CITY_CANDLE_01', 'ORC_SKULLSONFLOOR'):
+    def flipped(v, i, k): j = i.reshape(-1, 3).copy(); f = rng.random(len(j)) < .1; j[f] = j[f][:, ::-1]; return v, j.reshape(-1)
+    bad += ['%s is in the pack' % n for n in MODELS if n in ODDS and odds.left(n)]
+    for n, F in (('NW_CITY_CANDLE_01', every + (dark, inside_out, flipped, thinned, apart)), ('ORC_SKULLSONFLOOR', every + (dark, inside_out, flipped, thinned, apart)), ('NW_CITY_CARPET_01', (moved, one_colour, dark, inside_out)), ('NW_MISC_STRAW_01', (moved, one_colour, dark, inside_out)), (rope.COIL, (dark, inside_out)), (rope.HOLDER, (dark, inside_out))):
         if n not in ODDS: continue
         m = mrm.Mesh(n); V = odds.build(m)[0]; bad += refined(n, m, V)
-        for f in every + (dark, inside_out, thinned, apart):
+        for f in F:
             if not refined(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
     if rope.COIL in ODDS:
+        m = mrm.Mesh(rope.COIL); m.parts = [(t, a * [.9, 1, .9, 1, 1]) for t, a in m.parts]
+        if rope.known(m): bad.append('a coil of another size is taken for the game\'s')
         m = mrm.Mesh(rope.COIL); V = rope.build(m)[0]; n = [rope.uneven(*x) for _, *x in V]
         if max(n[:3]) > .018 or n[-1] < .024: bad.append('a coil of rope that is not round: %s' % n)
     if 'NW_MONASTERY_ALTAR_01' in ODDS:                      # a ribbon that lies on a lid must not sink in

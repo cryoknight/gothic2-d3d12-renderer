@@ -35,7 +35,7 @@ def reach(m): return min(max(np.ptp(np.concatenate([a[..., :3].reshape(-1, 3) fo
 
 def relief(m, deep, fine=24, bend=True):
     """deep: cm; fine: how small the parts of the picture are; bend: whether its few sides are rounded, None: only where it is round"""
-    A = np.concatenate([a for _, a in m.parts]).astype(float); total = len(A); G = np.concatenate(m.normals); part = np.repeat(np.arange(len(m.parts)), [len(a) for _, a in m.parts]); versions = []; pics = [np.zeros((2, 2)) if plants.holed(t) else height(t, fine) for t, _ in m.parts]
+    A = np.concatenate([a for _, a in m.parts]).astype(float); total = len(A); G = np.concatenate(m.normals); part = np.repeat(np.arange(len(m.parts)), [len(a) for _, a in m.parts]); versions = []; pics = [np.zeros((2, 2)) if plants.holed(t) else height(t, fine) for t, _ in m.parts]; wet = [t.startswith('WAT_') for t, _ in m.parts]
     for until, most in UNTIL:
         n = max(1, min(8, int((most / total) ** .5))) if most else 1
         until = 1e9 if versions and n == 1 else until * reach(m) if until < 1e9 else until
@@ -43,7 +43,7 @@ def relief(m, deep, fine=24, bend=True):
         way = np.sign((Q.mean(1) * G.mean(1)).sum(1)); Q *= np.where(way == 0, 1, way)[:, None, None]
         if n > 1:
             x, q = P.reshape(-1, 3), Q.reshape(-1, 3); w = np.unique(np.round(x * 20).astype(int), axis=0, return_inverse=True)[1].reshape(-1); d, z, c = np.zeros((w.max() + 1, 3)), np.zeros(w.max() + 1), np.zeros(w.max() + 1); lift = np.zeros((total, one))
-            for k, pic in enumerate(pics): lift[part == k] = at(pic, T[part == k].reshape(-1, 2)).reshape(-1, one)
+            for k, pic in enumerate(pics): lift[part == k] = -1 if wet[k] else at(pic, T[part == k].reshape(-1, 2)).reshape(-1, one)
             calm = np.ones(w.max() + 1); np.minimum.at(calm, w, still)
             np.add.at(d, w, q); np.add.at(z, w, lift.reshape(-1)); np.add.at(c, w, 1); P = P + (unit(d) * (np.linalg.norm(d, axis=1) > .3 * c)[:, None] * ((z / c + 1) / 2 * deep * calm)[:, None])[w].reshape(P.shape)       # what meets moves together; a leaf with two sides stays
             H = (F[None] + np.arange(total)[:, None, None] * one).reshape(-1, 3); x = P.reshape(-1, 3); fn = np.cross(x[H[:, 1]] - x[H[:, 0]], x[H[:, 2]] - x[H[:, 0]]); fn *= np.sign((fn * q[H[:, 0]]).sum(1))[:, None]; own = np.zeros_like(x)
@@ -54,6 +54,7 @@ def relief(m, deep, fine=24, bend=True):
         for k in range(len(m.parts)):
             on = part == k; v = np.concatenate([P[on], Q[on], T[on]], 2).reshape(-1, 8); i = (F[None] + np.arange(on.sum())[:, None, None] * one).reshape(-1); V.append(v); I.append(i + k0); S.append((rock.GAME + k, f0, i.size)); k0 += len(v); f0 += i.size
         versions.append((until, np.concatenate(V).astype('<f4'), np.concatenate(I).astype('<u4'), S))
+        if len(versions) > 1 and len(versions[-1][2]) == len(versions[-2][2]): versions[-2:] = [(until, *versions[-2][1:])]      # the same again
         if until == 1e9: break
     return versions
 
@@ -71,6 +72,7 @@ def gently(A, G, n, deep):
     """bent as g2render/shape.cpp does it: round things only, a box stays a box"""
     x, _, uv, f = plain(A, n); W = np.array([(n - i - j, i, j) for i in range(n + 1) for j in range(n + 1 - i)]) / n; c = soft.curves(A[..., :3], G); m = 6 * W.prod(1)[None, :, None] * (c.sum((1, 2)) / 4)[:, None]
     for k in range(3): a, b = W[:, k][None, :, None], W[:, (k + 1) % 3][None, :, None]; m = m + 3 * a * a * b * c[:, k, 0][:, None] + 3 * a * b * b * c[:, k, 1][:, None]
+    f_ = unit(np.cross(A[:, 1, :3] - A[:, 0, :3], A[:, 2, :3] - A[:, 0, :3])); f_ *= np.where((f_ * G.mean(1)).sum(1) < 0, -1, 1)[:, None]; m = m * min(1, 6 / max(-(m * f_[:, None]).sum(2).min(), 1e-6))      # at most 6 cm inwards: the rays meet the simple shape
     calm = layers(A, G, n, 3 * deep + np.linalg.norm(m, axis=2).max(1)); return x + m.reshape(-1, 3) * calm[:, None], unit(np.einsum('kc,tcd->tkd', W, G.astype(float))).reshape(-1, 3), uv, f, calm
 
 def auto(m):
@@ -79,6 +81,7 @@ def auto(m):
 
 def carpet(m):
     """a woven piece with a little thickness, lying in shallow waves, with fringes at its short ends"""
+    if len(m.parts) > 1: raise ValueError('a carpet with a second part')
     t, a = max(m.parts, key=lambda p: len(p[1])); k = [t for t, _ in m.parts].index(t); g = rock.GAME + k; n = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]); flat = np.abs(unit(n)[:, 1]) > .9; up = np.array([(q @ UP) for q in m.normals[k].mean(1)]) > 0; top = a[flat & up]; at = sheet(top)
     uv = top[..., 3:].reshape(-1, 2).astype(float); lo, hi = uv.min(0), uv.max(0); P = lambda u, v: at((lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v)); a0, b0, c0 = P(0, 0), P(1, 0), P(0, 1); du, dv = b0 - a0, c0 - a0; lu, lv = np.linalg.norm(du), np.linalg.norm(dv); versions = []
     for lv_, ((until, _), (nu, nv)) in enumerate(zip(UNTIL, ((70, 50), (35, 25), (12, 8), (0, 0)))):
@@ -106,7 +109,7 @@ def straw(m):
     rng = np.random.default_rng(7); S = []
     for k, (t, a) in enumerate(m.parts):
         a = a.astype(float); high, broad = mrm.texture(t).shape[:2]; broad = broad > high; n = np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]); area = np.linalg.norm(n, axis=1); n = unit(n) * np.sign((n * m.normals[k].mean(1)).sum(1))[:, None]
-        for x in rng.choice(len(a), int(area.sum() / 2 / 90), p=area / area.sum()):
+        for x in rng.choice(len(a), min(int(area.sum() / 2 / 90), 9000), p=area / area.sum()):
             r = rng.dirichlet((1, 1, 1)); p = r @ a[x]; e = np.linalg.lstsq(np.c_[a[x][1, 3:] - a[x][0, 3:], a[x][2, 3:] - a[x][0, 3:]], np.array([1., 0]) if broad else np.array([0, 1.]), rcond=None)[0]
             along = unit(e[0] * (a[x][1, :3] - a[x][0, :3]) + e[1] * (a[x][2, :3] - a[x][0, :3])); d = unit(along * rng.choice((-1, 1)) + np.cross(n[x], along) * rng.normal(0, .35) + n[x] * rng.uniform(.02, .35)); S.append((k, p[:3], d, n[x], p[3:], rng.uniform(5, 16)))
     rng.shuffle(S); versions = []
@@ -140,11 +143,15 @@ BARE = ['HD_THIN_BARK']
 OWN = {**{n: (heap(2.5, 10), []) for n in 'OC_SAECKE_01 OC_SAECKE_02 OC_SACK_V02 OC_SACK_V03'.split()}, 'ORC_SKULLSONFLOOR': (heap(3, 16), []),
        **{'NW_CITY_FIREPLACE_' + n: (square(3.5, 16), []) for n in ('NORMAL_01', 'LARGE_01', 'LARGE_02', 'LARGE_021')}, 'NW_MISC_GRAVESTONE_02': (square(2, 16), []), 'ADDON_DUNGEON_BROKENSTONE_03': (square(2.5, 12), []),
        **{'NW_MISC_STRAW_' + n: (straw, []) for n in ('GROUP_01', '01', '02')}, **{'NW_CITY_CARPET_0%d' % n: (carpet, []) for n in (1, 3)}, 'OW_NATURE_BUSH_01': (twigs, BARE), 'OW_LOB_BUSH_V5': (twigs, BARE)}
-LEFT = {'ITFO_HONEY'}      # its cloth is several layers with holes in one place: bent, they show through each other
+LEFT = {'ITFO_HONEY', 'ITMI_ROCKCRYSTAL', 'ITMI_QUARTZ', 'ITMI_RUNEBLANK', 'EVT_WALLMOVER_01', 'EVT_SPAWN_01', 'COLDUMMY', 'VOBBOX', 'SPHERE', 'ICELANCE', 'MFX_FEAR4', 'DEMON_DIE', 'THUNDERSTORM_DOME', 'MAGICFRONTIER_OUT'}      # the honey pot's cloth is several layers with holes in one place: bent, they show through each other
+SECRET = ('HIDDENDOOR', 'SECRETWALL', 'SECRETSTONE', 'MONASTERYWALL', 'LIFTGATEWALL', 'WHEELWALL')      # any relief would give them away
+HARD = ('_CRYSTAL_', 'SPIKE', 'METALTHORNS', 'SHIPWRECK')                    # they lose their points, and hulls their planks
+UNREAL = ('SKYDOME', 'PARTICEL', 'INVISIBLE', 'STAIRSALPHA')
+def left(n): return n in LEFT or any(w in n for w in SECRET + HARD + UNREAL)
 def kind(m):
     """whether there is anything to refine: few enough triangles, more than a flat sheet"""
-    return m.name in OWN or m.name not in LEFT and bool(m.parts) and 12 <= sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all(t + '-C.TEX' in mrm.catalog() and np.isfinite(a).all() for t, a in m.parts)
+    return not left(m.name) and bool(m.parts) and (m.name in OWN or 12 <= sum(len(a) for _, a in m.parts)) and sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all(t + '-C.TEX' in mrm.catalog() and np.isfinite(a).all() for t, a in m.parts)
 def build(m):
     import rope                                             # which needs this one
-    return rope.build(m) if m.name in rope.BUILD else (OWN.get(m.name, (auto, []))[0](m), 0)
+    return rope.build(m) if rope.known(m) else (OWN.get(m.name, (auto, []))[0](m), 0)
 def textures(n): return OWN[n][1] if n in OWN else []
