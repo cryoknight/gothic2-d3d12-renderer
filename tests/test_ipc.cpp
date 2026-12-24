@@ -66,6 +66,39 @@ static void test_renderer_dies_with_parent_job() {
     if (child) CloseHandle(child);
 }
 
+static void test_relaunch_keeps_the_section() {
+    CHECK(LinkStart(ModuleDir()));
+    CHECK(WaitFor(StateIsUp, 2000));
+    ControlBlock* c = LinkControl();
+    size_t size = 0;
+    uint8_t* blob = LinkBlob(&size);
+    if (!c || !blob) { CHECK(false); return; }
+    blob[size - 1] = 77;
+    c->worldSeq = 5; c->rtW = 3; c->upscalers = 9;
+    CHECK(LinkState() == LinkHealth::Fine);
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    ((TexRingHeader*)blob)->writePos = 640;                 // left in the ring by the old one
+    TerminateProcess(LinkProcess(), 1);
+    CHECK(WaitForSingleObject(LinkProcess(), 2000) == WAIT_OBJECT_0);
+    CHECK(LinkState() == LinkHealth::Ended && !LinkAlive());
+    LinkNextPacket(); LinkSendFrame();                      // a frame nobody answered
+    CHECK(!LinkWaitAck(50));
+    CHECK(LinkRelaunch());
+    CHECK(LinkControl() == c && LinkBlob(nullptr) == blob && blob[size - 1] == 77);
+    CHECK(c->worldSeq == 0 && c->rtW == 3 && c->upscalers == 9 && ((TexRingHeader*)blob)->writePos == 0);
+    CHECK(WaitFor(StateIsUp, 2000));
+    CHECK(LinkAlive() && LinkState() == LinkHealth::Fine && c->rendererFrameDone == c->frameSeq);
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    CHECK(LinkRelaunch());                                  // one that still runs is ended first
+    CHECK(WaitFor(StateIsUp, 2000));
+    LinkNextPacket(); LinkSendFrame();
+    CHECK(LinkWaitAck(1000));
+    LinkStop();
+    CHECK(!LinkRelaunch() && LinkState() == LinkHealth::Fine);   // no link: nothing to look after
+}
+
 static int CountInLog(const char* needle) {
     wchar_t path[MAX_PATH];
     swprintf(path, MAX_PATH, L"%sgothic_d3d12.log", ModuleDir());
@@ -98,7 +131,7 @@ static void test_version_mismatch_refused() {
     CHECK(c && c->rendererState == -1);
     CHECK(c && c->message[0] != 0);
     if (c) printf("  renderer said: %s\n", c->message);
-    CHECK(!LinkAlive());
+    CHECK(!LinkAlive() && LinkState() == LinkHealth::Refused);
     LinkStop();
 }
 
@@ -127,6 +160,7 @@ int main() {
     RUN(test_renderer_dies_with_parent_job);
     RUN(test_missing_renderer_falls_back);
     RUN(test_version_mismatch_refused);
+    RUN(test_relaunch_keeps_the_section);
     RUN(test_skin_vertex_layout);
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);
     return g_failed ? 1 : 0;

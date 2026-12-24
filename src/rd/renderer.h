@@ -136,6 +136,7 @@ bool CompositeWorld();
 // Tests: fill the world targets (ARGB colour, depth) on rd's queue / signal the shared fence from the CPU.
 void DebugFillWorld(uint32_t argb, float depth);
 void DebugSignalWorldFence(uint64_t value);
+void RenewWorldFence();           // the next CreateWorldTargets makes a new shared fence, whatever became of the old one
 bool DeviceAlive();               // false once the graphics card has dropped our device
 uint64_t WorldFenceCompleted();   // the shared fence's completed value (0 without one)
 

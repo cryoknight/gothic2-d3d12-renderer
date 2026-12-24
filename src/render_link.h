@@ -19,5 +19,8 @@ void LinkSendFrame();                   // publishes that packet: bumps frameSeq
 bool LinkWaitAck(DWORD ms);             // true once rendererFrameDone == frameSeq (within ms)
 void LinkSendBetween();                 // asks for the picture between (ControlBlock::between*)
 bool LinkWaitBetween(DWORD ms);
+enum class LinkHealth { Fine, Ended, Refused };   // Ended: the process is gone; Refused: it said why it will not run
+LinkHealth LinkState();
+bool LinkRelaunch();                    // a new g2render on the same section, whose level data stays; the old one is ended first
 HANDLE LinkProcess();                   // the renderer process handle (owned by the link); null while down
 void LinkStop();                        // closes the job (kills the renderer), unmaps and closes everything

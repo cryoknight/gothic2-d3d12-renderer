@@ -15,6 +15,28 @@ bool Fail(const char* what) {
     LinkStop();
     return false;
 }
+
+wchar_t g_dir[MAX_PATH];   // where g2render.exe is
+DWORD Launch() {           // into the job; its process id, 0 when it did not start
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+    swprintf(exe, MAX_PATH, L"%sg2render.exe", g_dir);
+    swprintf(cmd, MAX_PATH + 32, L"\"%ls\" %lu", exe, GetCurrentProcessId());
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, g_dir, &si, &pi)) return 0;
+    if (!AssignProcessToJobObject(g_job, pi.hProcess)) {
+        const DWORD why = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        SetLastError(why);
+        return 0;
+    }
+    g_proc = pi.hProcess;
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    return pi.dwProcessId;
+}
 }
 
 bool LinkStart(const wchar_t* exeDir) { return LinkStartVersion(exeDir, G2IPC_VERSION); }
@@ -60,21 +82,10 @@ bool LinkStartVersion(const wchar_t* exeDir, uint32_t version) {
     li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &li, sizeof(li))) return Fail("SetInformationJobObject");
 
-    wchar_t cmd[MAX_PATH + 32];
-    swprintf(cmd, MAX_PATH + 32, L"\"%ls\" %lu", exe, pid);
-    STARTUPINFOW si = {sizeof(si)};
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, exeDir, &si, &pi))
-        return Fail("CreateProcess g2render.exe");
-    g_proc = pi.hProcess;
-    if (!AssignProcessToJobObject(g_job, pi.hProcess)) {
-        TerminateProcess(pi.hProcess, 1);
-        CloseHandle(pi.hThread);
-        return Fail("AssignProcessToJobObject");
-    }
-    ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
-    Log("link: g2render.exe started (pid %lu, blob %d MB)", pi.dwProcessId, mb);
+    wcscpy_s(g_dir, exeDir);
+    const DWORD child = Launch();
+    if (!child) return Fail("starting g2render.exe");
+    Log("link: g2render.exe started (pid %lu, blob %d MB)", child, mb);
     return true;
 }
 
@@ -140,6 +151,43 @@ bool LinkWaitBetween(DWORD ms) {
         HANDLE hs[2] = {g_ack, g_proc};
         if (WaitForMultipleObjects(2, hs, FALSE, (DWORD)(ms - spent) + 1) == WAIT_OBJECT_0 + 1) return false;   // renderer died
     }
+}
+
+LinkHealth LinkState() {
+    if (!g_view) return LinkHealth::Fine;
+    if (((ControlBlock*)g_view)->rendererState == -1) return LinkHealth::Refused;
+    return !g_proc || WaitForSingleObject(g_proc, 0) != WAIT_TIMEOUT ? LinkHealth::Ended : LinkHealth::Fine;
+}
+
+bool LinkRelaunch() {
+    if (!g_view || !g_job) return false;
+    if (g_proc) {
+        TerminateProcess(g_proc, 1);
+        if (WaitForSingleObject(g_proc, 2000) != WAIT_OBJECT_0) {   // it may still write into the section
+            Log("link: the old g2render.exe does not end");
+            return false;
+        }
+        CloseH(g_proc);
+    }
+    wchar_t log[MAX_PATH], kept[MAX_PATH];   // a new one starts its log anew: the old one says what happened
+    swprintf(log, MAX_PATH, L"%sg2render.log", g_dir);
+    swprintf(kept, MAX_PATH, L"%sg2render-before.log", g_dir);
+    MoveFileExW(log, kept, MOVEFILE_REPLACE_EXISTING);
+    ControlBlock* c = (ControlBlock*)g_view;
+    c->worldSeq = 0;
+    c->rendererWorldSeq = 0;
+    c->rendererState = 0;
+    c->rendererFrameDone = c->frameSeq;      // nobody answers those any more
+    c->betweenDone = c->betweenSeq;
+    G2TexRingInit(g_view + kG2BlobOffset, G2TexRingRegion(g_blobSize));
+    G2TexRingInit(g_view + kG2BlobOffset + G2MeshRingOffset(g_blobSize), G2MeshRingRegion(g_blobSize));
+    ResetEvent(g_req);
+    ResetEvent(g_ack);
+    MemoryBarrier();
+    const DWORD child = Launch();
+    if (child) Log("link: g2render.exe started again (pid %lu)", child);
+    else Log("link: g2render.exe did not start again (error %lu)", GetLastError());
+    return child != 0;
 }
 
 HANDLE LinkProcess() { return g_proc; }

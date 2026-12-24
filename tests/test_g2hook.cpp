@@ -1851,6 +1851,7 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\nmode 3\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
 
@@ -2052,6 +2053,37 @@ static void test_failed_extraction_unpublishes_previous_world() {
     CHECK(!WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1));          // not retried every frame
     CHECK(c.worldSeq == 0);
     CHECK(!WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 100));        // below minPolys: not the world
+}
+
+// A new g2render: the level goes out again under a new number, from what already lies in the region.
+static void test_level_is_sent_again_without_reading_it() {
+    FakeMat a("A", 1, 0);
+    FakeMesh w1, w2;
+    w1.Add(a, 4);
+    w2.Add(a, 3); w2.Add(a, 3);
+    std::vector<uint8_t> blob(1 << 16);
+    ControlBlock c = {};
+    WorldForget();
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    const uint32_t first = c.worldSeq;
+    const size_t tracked = TextureFeedTrackedCount();
+    CHECK(first != 0 && tracked > 0);
+    WorldHeader h;
+    memcpy(&h, blob.data(), sizeof(h));
+    blob[(size_t)h.vtxOffset] ^= 0x55;                                                 // a mark that reading the level would wipe out
+    const uint8_t mark = blob[(size_t)h.vtxOffset];
+    WorldSendAgain(&c);
+    CHECK(c.worldSeq == 0 && TextureFeedTrackedCount() == 0);
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1));
+    CHECK(c.worldSeq > first && ((WorldHeader*)blob.data())->worldSeq == c.worldSeq);
+    CHECK(TextureFeedTrackedCount() == tracked && MeshFeedWorldSeq() == c.worldSeq);
+    CHECK(blob[(size_t)h.vtxOffset] == mark);
+    const uint32_t second = c.worldSeq;
+    CHECK(WorldPublish(w1.Tree(), blob.data(), blob.size(), &c, 1) && c.worldSeq == second);   // once
+    WorldSendAgain(&c);
+    CHECK(WorldPublish(w2.Tree(), blob.data(), blob.size(), &c, 1) && c.worldSeq > second);    // meanwhile another level: read
+    CHECK(((WorldHeader*)blob.data())->vtxCount == 6);
+    WorldForget();
 }
 
 // Review 1E: textures of the level left behind must not be asked for again, even when the new level is not published.
@@ -4088,6 +4120,7 @@ int main() {
     RUN(test_light_dump_writes_stream_and_feature_values);
     RUN(test_light_dump_notes_draws_with_world_vertex_count);
     RUN(test_failed_extraction_unpublishes_previous_world);
+    RUN(test_level_is_sent_again_without_reading_it);
     RUN(test_failed_extraction_forgets_old_textures);
     RUN(test_water_textures_tracked_at_publish);
     RUN(test_visual_marker_nests);

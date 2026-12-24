@@ -1270,6 +1270,8 @@ bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h) {
 
 uint32_t FrameIndex() { return g_frameIndex; }
 
+static bool g_renewFence = false;
+void RenewWorldFence() { g_renewFence = true; }
 bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
     if (!g_ready || !w || !h) return false;
     PacerWait(true);
@@ -1277,10 +1279,11 @@ bool CreateWorldTargets(UINT w, UINT h, uint32_t gen) {
     WaitIdle();
     DropWorldTargets();
     const DWORD pid = GetCurrentProcessId();
-    if (g_worldFence && g_worldFence->GetCompletedValue() == UINT64_MAX) {   // lost with its other process: anew
+    if (g_worldFence && (g_renewFence || g_worldFence->GetCompletedValue() == UINT64_MAX)) {   // lost with its other process: anew
         g_worldFence.Reset();
         if (g_worldFenceHandle) { CloseHandle(g_worldFenceHandle); g_worldFenceHandle = nullptr; }
     }
+    g_renewFence = false;
     wchar_t name[96];
     if (!g_worldFence) {
         swprintf(name, 96, L"Local\\g2r_%lu_fence", pid);

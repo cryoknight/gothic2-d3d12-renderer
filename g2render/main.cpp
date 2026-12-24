@@ -67,13 +67,20 @@ int wmain(int argc, wchar_t** argv) {
     RLog("running for pid %lu, blob %llu MB", pid, (unsigned long long)(blobSize >> 20));
     MemoryBarrier();
     c->rendererState = 1;
-    bool device = false, failed = false;
+    bool device = false;
     uint32_t openedGen = 0;
     HANDLE hs[2] = {parent, req};
+    // Without a working device this process is of no use: it ends, and the game starts another (WorldFrame's Revive).
+    auto endIfLost = [&](uint32_t seq) {
+        if (!g2r::DeviceLost()) return;
+        RLog("frame %u: the graphics card dropped our device (%08lX) - ending, so that the game starts a new g2render", seq,
+             (unsigned long)g2r::Device()->GetDeviceRemovedReason());
+        _exit(6);
+    };
     for (;;) {
         DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1000);
         if (w == WAIT_OBJECT_0) { RLog("parent exited"); break; }
-        if (w == WAIT_TIMEOUT && device && !failed && g2r::LastSignal() > g2r::SharedFenceCompleted()) {
+        if (w == WAIT_TIMEOUT && device && g2r::LastSignal() > g2r::SharedFenceCompleted()) {
             // idle for a second while our last signal is still not complete: say what the queue is stuck on
             static uint64_t reported = 0;
             if (reported != g2r::LastSignal()) {
@@ -83,10 +90,11 @@ int wmain(int argc, wchar_t** argv) {
                      (unsigned long long)g2r::SharedFenceCompleted(), (unsigned long)why);
             }
         }
+        endIfLost(c->rendererFrameDone);
         if (w != WAIT_OBJECT_0 + 1) continue;
         if (const uint32_t bs = *(volatile uint32_t*)&c->betweenSeq; bs != c->betweenDone) {   // Phase 2: ddraw.dll has a finished picture
             MemoryBarrier();
-            c->betweenMade = device && !failed && g2r::RenderBetween(c->betweenMode, c->betweenWait, c->betweenSignal) ? 1 : 0;
+            c->betweenMade = device && g2r::RenderBetween(c->betweenMode, c->betweenWait, c->betweenSignal) ? 1 : 0;
             c->upscalers = Abilities();
             MemoryBarrier();
             c->betweenDone = bs;
@@ -98,7 +106,7 @@ int wmain(int argc, wchar_t** argv) {
         FramePacket p;
         memcpy(&p, view + G2PacketOffset(seq), sizeof(p));
         const uint32_t gen = c->gen;
-        if (!failed && gen && !device) {
+        if (gen && !device) {
             const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
             device = g2r::InitDevice(luid);
             if (device) {
@@ -114,10 +122,13 @@ int wmain(int argc, wchar_t** argv) {
                 strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
                 c->upscalers = Abilities();
             }
-            if (!device || !g2r::OpenFence(pid)) { Refuse(c, "no D3D12 device or shared fence"); failed = true; }
+            if (!device || !g2r::OpenFence(pid)) {   // right after a crash of the graphics driver another try can work
+                RLog("no D3D12 device or shared fence - ending");
+                _exit(6);
+            }
         }
         uint32_t drawnWorld = 0;
-        if (device && !failed) {
+        if (device) {
             if (gen && gen != openedGen) {
                 openedGen = gen;
                 if (!g2r::OpenTargets(pid, gen, c->rtW, c->rtH)) RLog("frame %u: targets of generation %u not opened", seq, gen);
@@ -168,14 +179,9 @@ int wmain(int argc, wchar_t** argv) {
                 texSum = texMax = drawSum = drawMax = 0;
                 timed = 0;
             }
-            static bool removedLogged = false;
-            const HRESULT why = g2r::Device() ? g2r::Device()->GetDeviceRemovedReason() : S_OK;
-            if (FAILED(why) && !removedLogged) {
-                removedLogged = true;
-                RLog("frame %u: device removed (%08lX) - fence signals stop; the game draws its own world", seq, (unsigned long)why);
-            }
+            endIfLost(seq);
         }
-        if (device && !failed) c->upscalers = Abilities();   // one that stops working is known at once
+        if (device) c->upscalers = Abilities();   // one that stops working is known at once
         c->rendererWorldSeq = drawnWorld;
         MemoryBarrier();
         c->rendererFrameDone = seq;

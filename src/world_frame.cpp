@@ -4,6 +4,7 @@
 #include "ray_vobs.h"
 #include "probe1e.h"
 #include "render_link.h"
+#include "world_extract.h"
 #include "rd/renderer.h"
 #include "world_light.h"
 #include "texture_feed.h"
@@ -53,7 +54,7 @@ uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
-                               LinkPreviewSlot, LinkEffectSlot, LinkSendBetween, LinkWaitBetween};
+                               LinkPreviewSlot, LinkEffectSlot, LinkSendBetween, LinkWaitBetween, LinkState, LinkRelaunch};
 
 enum class Frame { Idle, Composited, Stream };
 const WorldLinkOps* g_ops = nullptr;
@@ -160,6 +161,56 @@ uint32_t UpscaleHere(uint32_t wanted, uint32_t available) {   // "auto": DLSS, e
     return mode ? (wanted & ~255u) | mode : 0;
 }
 
+// Looking after g2render: one that ended, or left a frame unanswered for g_patience, is replaced by a new one, which gets
+// everything again. The first at once; those that end soon after their start with growing pauses, and then no more.
+constexpr int kMaxRevivals = 6;
+constexpr double kStableMs = 60000;
+double g_patience = 20000, g_reviveClock = 500;
+double g_lookedAt = 0, g_silentFor = 0;   // counted in steps of at most 250 ms: time in which the game stood still is no silence
+double g_revivedAt = 0, g_endedAt = 0;    // 0: not yet
+int g_revivals = 0;                       // in a row
+
+bool Unanswered() {
+    if (g_outstanding) {
+        const ControlBlock* c = g_ops->control();
+        return c && *(volatile const uint32_t*)&c->rendererFrameDone != g_outSeq;
+    }
+    return g_pendingSignal && rd::WorldFenceCompleted() < g_pendingSignal;
+}
+bool Revive() {   // true: a new one was started just now
+    if (!g_ops || !g_ops->health || !WorldFrameEnabled() || !rd::DeviceAlive()) return false;
+    const double now = NowMs(), step = now - g_lookedAt;
+    g_silentFor = Unanswered() ? g_silentFor + (step < 250 ? step : 250) : 0;
+    g_lookedAt = now;
+    const LinkHealth health = g_ops->health();
+    if (health == LinkHealth::Refused) return false;
+    const bool silent = health == LinkHealth::Fine && g_silentFor > g_patience;
+    if (health == LinkHealth::Fine && !silent) { g_endedAt = 0; return false; }
+    if (!g_endedAt) {
+        g_endedAt = now;
+        if (g_revivals && now - g_revivedAt > kStableMs) g_revivals = 0;
+        Log("world: g2render %s - the game draws until a new one is ready", silent ? "does not answer any more" : "has ended");
+    }
+    if (g_revivals >= kMaxRevivals) {
+        if (g_revivals++ == kMaxRevivals) Log("world: g2render ended %d times in a row - it stays off", kMaxRevivals);
+        return false;
+    }
+    if (g_revivals && now - g_endedAt < g_reviveClock * (1 << (g_revivals - 1))) return false;
+    ++g_revivals;
+    WorldSendAgain(g_ops->control());
+    rd::RenewWorldFence();            // the old one's signals will not come
+    g_tw = g_th = 0;                  // and new targets with it
+    g_outstanding = g_frameGenSent = false;
+    g_pendingSignal = g_released = 0;
+    g_silentFor = 0;
+    g_missesInRow = g_betweenMisses = g_betweenPause = 0;
+    g_backingOff = false;
+    g_backoffLength = kBackoffMin;
+    g_endedAt = 0;
+    g_revivedAt = now;
+    return g_ops->relaunch();
+}
+
 bool StartFrame(const WorldDrawInfo& d) {
     g_frameGenSent = false;
     ControlBlock* c = g_ops->alive() ? g_ops->control() : nullptr;
@@ -170,8 +221,8 @@ bool StartFrame(const WorldDrawInfo& d) {
         said = true;
         return false;
     }
-    // Lost with an earlier g2render, which Windows may say late: all anew. The game starts g2render once and that one opens the
-    // fence once, so in the game this only keeps the state clean; it is the test program, which starts several, that needs it.
+    // Lost with an earlier g2render, which Windows may say late: all anew (Revive
+    // does so itself; this is for the test program, which starts several in its own way).
     if (rd::WorldFenceCompleted() == UINT64_MAX) {
         Log("world: the fence shared with g2render is lost - new targets");
         g_outstanding = false;
@@ -348,7 +399,12 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_backoffLength = kBackoffMin;
     g_goodFrames = 0;
     g_haveDraw = false;
+    g_silentFor = g_revivedAt = g_endedAt = 0;
+    g_lookedAt = NowMs();
+    g_revivals = 0;
 }
+void WorldFrameSetPatience(double ms) { g_patience = ms; }
+void WorldFrameSetReviveClock(double ms) { g_reviveClock = ms; }
 bool WorldFrameEnabled() { return g_ops && g_deadline > 0; }
 
 bool WorldFrameDropModelShine(const void* model) {
@@ -394,6 +450,7 @@ bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends
 }
 
 void WorldFrameBspBegin(bool publishedWorld) {
+    if (Revive()) publishedWorld = false;   // this frame is the game's; the level is published again with the next
     g_afterWorldBsp = false;
     g_lateIsWater = false;
     g_bspIsWorld = publishedWorld;

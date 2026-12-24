@@ -39,6 +39,7 @@ struct TreeKey {
     bool operator==(const TreeKey& o) const { return tree == o.tree && list == o.list && n == o.n; }
 };
 TreeKey g_tried;       // the last tree extraction was attempted for (not retried every frame when it failed)
+TreeKey g_again;       // the published level, to be sent to a new g2render from the region it still lies in
 TreeKey g_published;   // the tree whose world ControlBlock::worldSeq names
 
 template <class T> T At(const void* base, size_t off) { T v; memcpy(&v, (const uint8_t*)base + off, sizeof(T)); return v; }
@@ -424,6 +425,8 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     if (!c || !ReadTree(tree, &k.list, &k.n) || k.n < minPolys) return false;   // menus and small trees: not the world
     if (k == g_published) return true;
     if (k == g_tried) return false;            // this tree failed to extract: the stream draws it
+    const bool again = k == g_again;
+    g_again = TreeKey();
     // a new level: withdraw the old world first, so g2render's copy of it can never be composited under this camera
     c->worldSeq = 0;
     MemoryBarrier();
@@ -432,7 +435,10 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     g_tried = k;
     WorldHeader h;
     const DWORD t0 = GetTickCount();
-    if (!WorldExtract(tree, world, cap, &h)) return false;
+    if (again) {
+        ((WorldHeader*)world)->worldSeq = ++g_seq;
+        memcpy(&h, world, sizeof(h));
+    } else if (!WorldExtract(tree, world, cap, &h)) return false;
     MeshFeedReset(h.worldSeq);   // vob meshes are sent again for this world (g2render drops the old ones)
     const WorldMaterial* mats = (const WorldMaterial*)(world + h.matOffset);
     const WorldGroup* groups = (const WorldGroup*)(world + h.groupOffset);
@@ -493,4 +499,12 @@ bool IsClutterGround(const char* name) {
     for (const std::string& c : g_clutter) if (u.find(c) != std::string::npos) return true;
     return false;
 }
-void WorldForget() { g_tried = TreeKey(); g_published = TreeKey(); }
+void WorldSendAgain(ControlBlock* c) {
+    if (c) c->worldSeq = 0;
+    MemoryBarrier();
+    if (g_published.tree) { g_again = g_published; g_tried = TreeKey(); }   // else: none yet, or already waiting
+    g_published = TreeKey();
+    TextureFeedReset();
+    MeshFeedReset(0);
+}
+void WorldForget() { g_again = g_tried = TreeKey(); g_published = TreeKey(); }

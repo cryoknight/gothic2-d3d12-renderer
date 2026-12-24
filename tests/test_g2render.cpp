@@ -3932,6 +3932,14 @@ static void test_box_stays_and_a_new_mesh_has_no_old_curves() {
     CHECK(s.Late(true) == first && s.all == firstAll && s.Late(false) == first && s.all == firstAll);
 }
 
+static void test_lost_device_is_noticed() {
+    CHECK(!g2r::DeviceLost());
+    Microsoft::WRL::ComPtr<ID3D12Device5> d;
+    CHECK(SUCCEEDED(g2r::Device()->QueryInterface(IID_PPV_ARGS(&d))));
+    if (d) d->RemoveDevice();
+    CHECK(g2r::DeviceLost());
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (!g2r::InitDevice(0)) { printf("InitDevice failed\n"); return 1; }
@@ -4111,6 +4119,7 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);
+    RUN(test_lost_device_is_noticed);             // the last: nothing can be drawn after it
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
     printf(g_failed ? "FAILED (%d)\n" : "ALL PASSED\n", g_failed);

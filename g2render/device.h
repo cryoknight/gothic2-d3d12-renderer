@@ -10,6 +10,7 @@ namespace g2r {
 bool InitDevice(uint64_t luid);
 void ShutdownDevice();
 ID3D12Device* Device();
+bool DeviceLost();             // the graphics card dropped our device: nothing works any more, a new process is needed
 ID3D12CommandQueue* Queue();
 uint64_t Signal();             // local fence: signals the next value on the queue and returns it
 void WaitFor(uint64_t value);  // CPU-waits for a value from Signal
