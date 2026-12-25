@@ -3848,11 +3848,13 @@ static void test_hd_hair_grows_where_the_face_has_it() {
     g2r::HdOpen(d.c_str());
     PutNamedMesh(0x9121, 6120, 0x6124, "HUM_HEAD_T", MESH_MORPH_BASE);
     double clock = 9500;
+    uint32_t worn = 0;
     // the head itself is seen as the wall behind it is not: count what lies in front of it, by its depth
     auto draw = [&](bool on, float x, uint32_t remap, float away, int* n) {
         ModelSlotBuf m;
         m.inst()[0] = ModelAt(80 + away);
         m.inst()[0].morph = 0x9121; m.inst()[0].nodeCount = 1; m.inst()[0].morphVertCount = 4;
+        if (worn) { m.inst()[0].skin[0] = worn; m.inst()[0].skinCount = 1; }
         for (int i = 0; i < 4; ++i) { memcpy(m.morph() + 3 * i, mv[i].pos, 12); m.morph()[3 * i] += x; }
         if (remap) { m.inst()[0].texRemapCount = 1; m.inst()[0].texRemap[0][0] = 0x6124; m.inst()[0].texRemap[0][1] = remap; }
         NodeAt(m.nodes(), 0, 0, 0);
@@ -3880,6 +3882,25 @@ static void test_hd_hair_grows_where_the_face_has_it() {
     CHECK(abs(k - n) < 5 && fabsf(aside - mid - 4) < 0.6f);
     draw(true, 0, 0x6128, 0, &k); CHECK(k == 0);           // a bald man's picture on the same head
     draw(true, 0, 0x612C, 0, &k); CHECK(k == 0);           // one without a map
+    // under a helmet, which is a part of the armour that hangs on the head's bone, none grows; a collar on it is no helmet
+    auto wear = [&](uint32_t id, float up) {
+        std::vector<uint8_t> pay2;
+        for (int i = 0; i < 12; ++i) { SkinVertex v = {}; v.local[0][0] = up + (float)(i % 3); v.local[0][1] = 9000.0f + i; v.localNrm[0][2] = -1; v.weight[0] = 1; Add(pay2, v); }
+        for (uint32_t i = 0; i < 12; ++i) Add(pay2, i);
+        const MeshSub sub = {0, WORLD_OPAQUE, 0, 12, 1.0f};
+        Add(pay2, sub);
+        const MeshRecord r = {id, 6120, 12, 12, 1, (uint32_t)pay2.size(), (uint32_t)MESH_SKINNED, 0};
+        std::vector<uint8_t> ring(sizeof(TexRingHeader) + pay2.size() + 4096);
+        G2TexRingInit(ring.data(), ring.size());
+        memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
+        memcpy(ring.data() + sizeof(TexRingHeader) + sizeof(r), pay2.data(), pay2.size());
+        ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+        g2r::ConsumeMeshes(ring.data());
+    };
+    wear(0x9131, 14); wear(0x9132, 3);
+    worn = 0x9132; draw(true, 0, 0, 0, &k); draw(true, 0, 0, 0, &k); printf("  with a collar: %d\n", k); CHECK(abs(k - n) < 5);
+    worn = 0x9131; draw(true, 0, 0, 0, &k); printf("  with a helmet: %d\n", k); CHECK(k == 0);
+    worn = 0;
     draw(false, 0, 0, 0, &k); draw(false, 0, 0, 0, &k); CHECK(k == 0);
     g2r::SetClock(-1); g2r::HdClose();
 }

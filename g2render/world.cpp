@@ -209,6 +209,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     float roundMost = 0, roundSize = 0;                  // the farthest a point moves
     double roundSince = 0;
     uint32_t roundJob = 0;
+    uint32_t covers[8] = {};                             // a body: the bones it is worn on well above their joint, a bit each: a helmet, a hat, a hood
     std::vector<bool> roundFlat;                         // per sub: it was left as it is, and its neighbours fit that
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
@@ -1969,9 +1970,11 @@ void DrawHair(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c
     ID3D12PipelineState* pso = g_hairPso[g_gbuffer].Get();
     const float len = FurLength(dist);
     if (!pso || m.name.empty() || m.subs.empty() || len <= 0) return;
-    const HdGpu* h = on || m.hd ? HdOf(const_cast<Mesh&>(m)) : nullptr;
-    if (!h || !h->strands || h->share <= 0) return;
-    if (!g_hair.maps) { HdWant("HAIR_MAPS"); return; }
+    if (on && !g_hair.maps) HdWant("HAIR_MAPS");
+    HdGpu* h = on || m.hd ? HdOf(const_cast<Mesh&>(m)) : nullptr;
+    if (!h || !h->strands) return;
+    if (!g_hair.maps) h->share = 0;                           // it begins to grow when all is there
+    if (h->share <= 0) return;
     const uint32_t tex = ModelTexture(mi, m.subs[0].texId);
     auto t = g_tex.find(tex);
     if (t == g_tex.end() || t->second.face < 0) return;       // a mod's own face: its hair stays painted
@@ -2090,7 +2093,10 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
                 DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.morphNode, m, rigid, 2, &bound);
-                DrawHair(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
+                bool covered = m.morphNode > 255;
+                for (uint32_t s = 0; s < m.skinCount && s < 16 && !covered; ++s)
+                    if (const Mesh* body = find(m.skin[s], MESH_SKINNED)) covered = body->covers[m.morphNode >> 5] >> (m.morphNode & 31) & 1;
+                if (!covered) DrawHair(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
                 bound = nullptr;
             }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
@@ -2938,7 +2944,7 @@ bool HdUploadHair(HdModel& m) {
     auto vram = maps ? HdBuffer(m.hair.maps.data(), m.hair.maps.size()) : FurIndices() ? HdBuffer(m.hair.strands.data(), m.hair.strands.size() * sizeof(HdStrand)) : nullptr;
     if (!vram) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
     if (maps) {
-        g_hair.maps = vram;
+        g_hair.maps = vram; g_hair.faces.clear();
         for (uint32_t i = 0; i < m.hair.faces.size(); ++i) g_hair.faces[HdTexId(m.hair.faces[i].c_str())] = (int)i;
         for (auto& t : g_tex) t.second.face = FaceOf(t.second.nameId);
         RLog("high detail: hair for %zu faces", m.hair.faces.size());
@@ -3194,6 +3200,15 @@ void ConsumeMeshes(uint8_t* region) {
                 }
             }
             {
+                if (r.kind == MESH_SKINNED) {                 // a head's bone lies at the neck, its x goes up; collars reach 6.5 cm, helmets at least 25
+                    uint32_t high[256] = {};
+                    for (uint32_t k = 0; k < r.vtxCount; ++k) {
+                        const SkinVertex& v = ((const SkinVertex*)pay)[k];
+                        int b = 0;
+                        for (int x = 1; x < 4; ++x) if (v.weight[x] > v.weight[b]) b = x;
+                        if (v.local[b][0] > 12 && ++high[v.node[b]] == 10) m.covers[v.node[b] >> 5] |= 1u << (v.node[b] & 31);
+                    }
+                }
                 RoundJob j = {r.meshId, ++g_roundJobs, r.kind};
                 j.v.assign(pay, pay + vb);
                 j.ix.assign((const uint32_t*)(pay + vb), (const uint32_t*)(pay + vb) + r.idxCount);
