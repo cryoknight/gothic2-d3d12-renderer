@@ -143,7 +143,8 @@ struct WorldTree { float minY, maxY, wind, phase; };
 #define G2WINDOWS_MAGIC 0x4E495747u   // bytes "GWIN"
 constexpr uint32_t kG2MaxWindows = 1024;
 enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4,        // these two have curtains
-                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16 };   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
+                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16,
+                                  WINDOW_INDOORS = 8 };   // only in g2render: a painted one that is in a room, and so has no shutters. The first six: `kind & 7`   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
 constexpr uint32_t kG2PaintedMesh = 0x57494E01u;         // VobInstance::meshId of a painted window: this + 2 * its kind
 constexpr float G2PaintedHalf(uint32_t kind, int axis) { return (kind & 15) == WINDOW_PAINTED_RICH ? (axis ? 49.0f : 27.0f) : 45.0f; }   // cm: half its pane in the model
 struct WorldWindowTable { uint32_t magic, count, picture[2]; };   // picture: the wall's texture of WINDOW_PAINTED_RICH and _SHUT, 0: none

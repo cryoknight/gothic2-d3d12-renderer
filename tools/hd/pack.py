@@ -64,7 +64,7 @@ FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
 BROKEN = [n for n in broken.MODELS if able(broken.kind, n)]
 WINDOWS = [n for n in shade.INSIDE + shade.OUTSIDE if able(shade.kind, n)]           # that open and close
 PAINTED = [n for n in paint.MODELS if paint.PICTURE[paint.base(n)] + '-C.TEX' in mrm.catalog()]      # only on the level's walls
-POSED = [n + '#%d' % k for n in WINDOWS + PAINTED for k in range(1, shade.LAST + 1)]
+POSED = [n + '#%d' % k for n in WINDOWS + [p for p in PAINTED if p not in paint.BARE] for k in range(1, shade.LAST + 1)]
 CLOTHS = [n for n in cloth.MODELS if n not in WINDOWS and able(cloth.kind, n)]
 WORN = [n for n in worn.MODELS if n not in WINDOWS + GRILLES and able(lambda m: m.parts, n)]                      # what they gain was looked at when the list was made: seconds each
 GRASSES = [n for n in grass.MODELS if able(grass.kind, n)]
@@ -1036,7 +1036,9 @@ def plant_faults():
         if k is not None:
             _, v, i, s = odds.build(m)[0][0]; part = np.concatenate([np.full(c // 3, r) for r, (*_, c) in enumerate(s)]); sunk = covered(v[i].reshape(-1, 3, 8)[..., :3].astype(float), v[i].reshape(-1, 3, 8)[..., 3:6].mean(1), part == k)
             if sunk > .02: bad.append('the ribbon sinks into the lid: %d %%' % (100 * sunk))
-    if 'NW_CITY_WINDOW_WOOD_IN_01.MRM' in mrm.catalog() and (len(WINDOWS), len(PAINTED), len(POSED)) != (4, 4, 64): bad.append('windows are missing')
+    if 'NW_CITY_WINDOW_WOOD_IN_01.MRM' in mrm.catalog() and (len(WINDOWS), len(PAINTED), len(POSED)) != (4, 8, 64): bad.append('windows are missing')
+    for n in paint.BARE[:1]:                  # in a room: nothing hangs before the wall
+        if n in PAINTED and one(n)[2][0][1][:, 2].min() < -4: bad.append('a painted window for a room has shutters')
     src = os.path.join(HERE, '..', '..', 'src', 'painted_windows.cpp')
     if os.path.exists(src) and any(('%d, %d, %d, %d}' % paint.PANE[n]) not in open(src).read() for n in paint.PANE): bad.append('the panes in painted_windows.cpp are others than in paint.py')
     for n in [x for x in WINDOWS + PAINTED if x + '#8' in POSED][::3]:      # left half open; and one that is not of the open one's triangles
