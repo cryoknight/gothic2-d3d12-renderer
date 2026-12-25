@@ -382,7 +382,7 @@ std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHe
         WindowPlace& f = (*found)[i];
         const Opening& o = r[i];
         f.indoors = ends[i].roomHere; f.toRoom = ends[i].roomThere;
-        f.bare = ends[i].bare && !(kinds[i] & WINDOW_ROOM);
+        f.bare = ends[i].bare && !(kinds[i] & WINDOW_ROOM) && HdHas(WindowModel(f.toRoom ? WINDOW_IN_1 : WINDOW_WOOD_OUT));
         f.ambient = 0xFF000000u | ends[i].light * 0x10101u;
         const float a = o.halfW / 50, b = o.halfH / 50, up = f.toRoom ? 1.5f * b : 0;   // the pane of the game's window models is 1 m x 1 m
         for (int k = 0; k < 3; ++k) {
@@ -394,6 +394,12 @@ std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHe
     for (size_t i = 0; i < r.size(); ++i) if (kinds[i]) {   // its wall is where it is painted; one with a room of its own opens nothing else
         r[i].front = 0;
         if (kinds[i] & WINDOW_ROOM || r[i].depth < 0) r[i].depth = 0;
+    }
+    for (size_t i = 0; i < found->size(); ++i) if ((*found)[i].bare) {   // the one on the other side opens its half of the wall
+        Opening o = r[i];
+        for (int k = 0; k < 3; ++k) { o.at[k] += o.z[k] * (ends[i].end + 3); o.x[k] = -o.x[k]; o.z[k] = -o.z[k]; }
+        o.front = 3; o.depth = ends[i].end + 3 - r[i].front;
+        r.push_back(o);
     }
     return r;
 }

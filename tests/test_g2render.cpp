@@ -514,7 +514,15 @@ static void test_window_ends_are_known() {   // a street, a wall of 46 cm, a roo
     CHECK(s.size() == 1 && !s[0].roomHere && s[0].roomThere && s[0].bare && fabsf(s[0].end - 49) < 0.1f && s[0].light == 0x40);
     s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &in, 1);
     CHECK(s.size() == 1 && s[0].roomHere && !s[0].roomThere && s[0].bare && s[0].light == 0x80);
-    const g2r::Opening both[2] = {out, in};
+    const size_t closed = idx.size();
+    quad({{{-3000, 60, -140}, {3000, 60, -140}, {3000, 60, 0}, {-3000, 60, 0}}}, 0xFFFFFFFF);          // an upper storey hangs over the street
+    quad({{{-3000, -150, -900}, {900, -150, -900}, {900, 900, -900}, {-3000, 900, -900}}}, 0xFFFFFFFF);   // and a house stands opposite, a lane beside it
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &out, 1);
+    CHECK(s.size() == 1 && !s[0].roomHere);
+    idx.resize(closed);
+    const g2r::Opening both[2] = {out, in}, off[2] = {out, {{120, 12, 49}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}, 50, 40}};
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), off, 2);
+    CHECK(s.size() == 2 && !s[0].bare);                        // a metre to the side: the two would hang one over the other
     s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), both, 2);
     CHECK(s.size() == 2 && !s[0].bare && !s[1].bare);          // each has the other
     s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &edge, 1);
@@ -2069,7 +2077,10 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
     g2r::HdLod l = HdQuad(1e9f, 45);
     l.subs[0].texId = 0x10000; l.subs[0].indexCount = 3;
     l.subs.push_back({0x10001, WORLD_OPAQUE, 3, 3, 1.0f, 0.0f});
-    HdScene s("NW_CITY_WINDOW_WOOD_IN_01", {l});
+    const std::wstring folder = HdFolder();
+    Put(folder + L"\\meshes\\NW_CITY_WINDOW_WOOD_IN_01.g2hd", HdFile("NW_CITY_WINDOW_WOOD_IN_01", 4, 6, {l}, nullptr));
+    Put(folder + L"\\meshes\\NW_CITY_WINDOW_WOOD_OUT_01.g2hd", HdFile("NW_CITY_WINDOW_WOOD_OUT_01", 4, 6, {l}, nullptr));
+    g2r::HdOpen(folder.c_str());
     WorldHeader h = {};
     h.magic = G2WORLD_MAGIC; h.worldSeq = 6150; h.vtxCount = h.idxCount = 12; h.matCount = h.groupCount = 1;
     h.vtxOffset = 128; h.idxOffset = h.vtxOffset + 12 * sizeof(WorldVertex); h.matOffset = h.idxOffset + 48; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
@@ -2081,7 +2092,7 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
         static const float c[6][2] = {{-200, -200}, {200, 200}, {-200, 200}, {-200, -200}, {200, -200}, {200, 200}};
         WorldVertex& v = ((WorldVertex*)(w.data() + h.vtxOffset))[i];
         v.pos[0] = c[i % 6][0]; v.pos[1] = c[i % 6][1]; v.pos[2] = i < 6 ? 52.0f : 82.0f; v.nrm[2] = -1; v.color = 0xFF0000FF;
-        ((uint32_t*)(w.data() + h.idxOffset))[i] = i;
+        ((uint32_t*)(w.data() + h.idxOffset))[i] = i < 6 ? i : i / 3 * 3 + (3 - i % 3) % 3;   // the second is the street's side
     }
     const WorldMaterial mat = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
     const WorldGroup g = {0, 0, 0, 12};
@@ -2103,7 +2114,8 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
         g2r::ReadBack(32, 32, &c, &d[on]);
     }
     printf("  the wall %.5f (%.5f), the one behind it %.5f (%.5f)\n", d[0], DepthAt(52), d[1], DepthAt(85));
-    CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 1 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
+    CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 2 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
+    g2r::HdClose();
 }
 static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in
     for (int torn = 0; torn < 2; ++torn) {

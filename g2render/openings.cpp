@@ -1,6 +1,7 @@
 #include "openings.h"
 #include <math.h>
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 
 namespace g2r {
@@ -87,9 +88,9 @@ struct Places {
     std::unordered_map<uint64_t, std::vector<uint32_t>> at;
     static uint64_t Key(int x, int z) { return (uint64_t)(uint32_t)x << 32 | (uint32_t)z; }
     static int Cell(float v) { return (int)floorf(v / kCell); }
-    Places(const Opening* o, uint32_t n, float reach = kThickestWall) {
+    Places(const Opening* o, uint32_t n) {
         for (uint32_t i = 0; i < n; ++i) {
-            const float r = o[i].halfW + o[i].halfH + reach;
+            const float r = o[i].halfW + o[i].halfH + kThickestWall;
             for (int x = Cell(o[i].at[0] - r); x <= Cell(o[i].at[0] + r); ++x) for (int z = Cell(o[i].at[2] - r); z <= Cell(o[i].at[2] + r); ++z) at[Key(x, z)].push_back(i);
         }
     }
@@ -141,40 +142,92 @@ void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Ope
 }
 
 namespace {
-constexpr float kSky = 1200;             // a ray that meets nothing for so long has left the house
-constexpr int kSkyRays = 15;
-struct Eye { float at[3], dir[kSkyRays][3]; uint32_t blocked = 0; };
-Eye EyeAt(const Opening& o, float along, float way) {     // looks out of the wall and upwards
-    Eye e;
-    for (int k = 0; k < 3; ++k) e.at[k] = o.at[k] + o.z[k] * (along + 8 * way);
-    int n = 0;
-    for (float side : {-0.8f, -0.4f, 0.0f, 0.4f, 0.8f}) for (float up : {0.35f, 0.8f, 1.4f}) {
-        float* d = e.dir[n++];
+constexpr float kSky = 3000;             // a ray that meets nothing for so long has left the house
+// The level's triangles in nested boxes, for a few ten thousand rays
+struct Boxes {
+    struct Node { float lo[3], hi[3]; uint32_t first, count, right; };   // count 0: its two halves follow, the second at `right`
+    const WorldVertex* v;
+    const uint32_t* idx;
+    std::vector<uint32_t> tri;
+    std::vector<Node> node;
+    std::vector<std::array<float, 3>> mid;
+    Boxes(const WorldVertex* v_, const uint32_t* idx_, uint32_t ni) : v(v_), idx(idx_) {
+        mid.resize(ni / 3);
+        for (uint32_t t = 0; t < ni / 3; ++t) {
+            bool sane = true;
+            for (int k = 0; k < 3; ++k) { mid[t][k] = (v[idx[3 * t]].pos[k] + v[idx[3 * t + 1]].pos[k] + v[idx[3 * t + 2]].pos[k]) / 3; sane = sane && fabsf(mid[t][k]) < 1e7f; }
+            if (sane) tri.push_back(t);
+        }
+        if (!tri.empty()) Build(0, (uint32_t)tri.size());
+    }
+    void Build(uint32_t first, uint32_t count) {
+        Node n = {{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}, first, count, 0};
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (uint32_t i = first; i < first + count; ++i) for (int k = 0; k < 3; ++k) {
+            lo[k] = (std::min)(lo[k], mid[tri[i]][k]); hi[k] = (std::max)(hi[k], mid[tri[i]][k]);
+            for (int c = 0; c < 3; ++c) { const float x = v[idx[3 * tri[i] + c]].pos[k]; n.lo[k] = (std::min)(n.lo[k], x); n.hi[k] = (std::max)(n.hi[k], x); }
+        }
+        const size_t at = node.size();
+        node.push_back(n);
+        if (count <= 6) return;
+        int axis = 0;
+        for (int k = 1; k < 3; ++k) if (hi[k] - lo[k] > hi[axis] - lo[axis]) axis = k;
+        const uint32_t half = count / 2;
+        std::nth_element(tri.begin() + first, tri.begin() + first + half, tri.begin() + first + count, [&](uint32_t a, uint32_t b) { return mid[a][axis] < mid[b][axis]; });
+        node[at].count = 0;
+        Build(first, half);
+        node[at].right = (uint32_t)node.size();
+        Build(first + half, count - half);
+    }
+    float Nearest(const float* from, const float* d) const {   // from 3 cm on; kSky: nothing
+        float best = kSky;
+        uint32_t todo[64], n = 0;
+        if (!node.empty()) todo[n++] = 0;
+        while (n) {
+            const uint32_t at = todo[--n];
+            const Node& b = node[at];
+            float t0 = 0, t1 = best;
+            for (int k = 0; k < 3 && t0 <= t1; ++k) {
+                if (fabsf(d[k]) < 1e-9f) { if (from[k] < b.lo[k] || from[k] > b.hi[k]) t1 = -1; continue; }
+                float p = (b.lo[k] - from[k]) / d[k], q = (b.hi[k] - from[k]) / d[k];
+                if (p > q) std::swap(p, q);
+                t0 = (std::max)(t0, p - 0.01f); t1 = (std::min)(t1, q + 0.01f);
+            }
+            if (t0 > t1) continue;
+            if (!b.count) { todo[n++] = b.right; todo[n++] = at + 1; continue; }
+            for (uint32_t i = b.first; i < b.first + b.count; ++i) {
+                const float *a = v[idx[3 * tri[i]]].pos, *e = v[idx[3 * tri[i] + 1]].pos, *c = v[idx[3 * tri[i] + 2]].pos;
+                const float f[3] = {e[0] - a[0], e[1] - a[1], e[2] - a[2]}, g[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, s[3] = {from[0] - a[0], from[1] - a[1], from[2] - a[2]};
+                const float h[3] = {d[1] * g[2] - d[2] * g[1], d[2] * g[0] - d[0] * g[2], d[0] * g[1] - d[1] * g[0]}, det = Dot(f, h);
+                if (fabsf(det) < 1e-6f) continue;
+                const float q[3] = {s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]};
+                const float u = Dot(s, h) / det, w = Dot(d, q) / det, t = Dot(g, q) / det;
+                if (u >= 0 && w >= 0 && u + w <= 1 && t > 3 && t < best) best = t;
+            }
+        }
+        return best;
+    }
+};
+// Whether one looks into a room from there. By the level's own 216 windows: from one in a room none of the rays gets 30 m far (through an open
+// door one or two may, the rest end near); from one in the street some always do, below an overhanging storey too.
+bool Room(const Boxes& level, const Opening& o, float along, float way) {
+    float from[3];
+    for (int k = 0; k < 3; ++k) from[k] = o.at[k] + o.z[k] * (along + 8 * way);
+    std::vector<float> far_;
+    int away = 0;
+    for (float up : {0.03f, 0.35f, 0.8f, 1.4f, 3.0f}) for (float side : {-1.6f, -0.8f, -0.4f, 0.0f, 0.4f, 0.8f, 1.6f}) {
+        float d[3];
         for (int k = 0; k < 3; ++k) d[k] = o.z[k] * way + o.x[k] * side + (k == 1 ? up : 0);
         const float l = sqrtf(Dot(d, d));
         for (int k = 0; k < 3; ++k) d[k] /= l;
+        far_.push_back(level.Nearest(from, d));
+        away += far_.back() >= kSky;
+        if (away > 2) return false;
     }
-    return e;
+    if (!away) return true;
+    std::nth_element(far_.begin(), far_.begin() + 28, far_.end());
+    return far_[28] < 1000;
 }
-void Look(Eye* e, const WorldVertex& a, const WorldVertex& b, const WorldVertex& c) {
-    if (e->blocked == (1u << kSkyRays) - 1 || (std::max)({a.pos[1], b.pos[1], c.pos[1]}) < e->at[1]) return;
-    float s[3], f[3], g[3], q[3];
-    for (int k = 0; k < 3; ++k) {
-        if ((std::min)({a.pos[k], b.pos[k], c.pos[k]}) > e->at[k] + kSky || (std::max)({a.pos[k], b.pos[k], c.pos[k]}) < e->at[k] - kSky) return;
-        s[k] = e->at[k] - a.pos[k]; f[k] = b.pos[k] - a.pos[k]; g[k] = c.pos[k] - a.pos[k];
-    }
-    q[0] = s[1] * f[2] - s[2] * f[1]; q[1] = s[2] * f[0] - s[0] * f[2]; q[2] = s[0] * f[1] - s[1] * f[0];
-    const float far_ = Dot(g, q);
-    for (int i = 0; i < kSkyRays; ++i) {
-        if (e->blocked >> i & 1) continue;
-        const float* d = e->dir[i];
-        const float h[3] = {d[1] * g[2] - d[2] * g[1], d[2] * g[0] - d[0] * g[2], d[0] * g[1] - d[1] * g[0]}, det = Dot(f, h);
-        if (fabsf(det) < 1e-6f) continue;
-        const float u = Dot(s, h) / det, w = Dot(d, q) / det, t = far_ / det;
-        if (u >= 0 && w >= 0 && u + w <= 1 && t > 3 && t < kSky) e->blocked |= 1u << i;
-    }
-}
-bool Room(const Eye& e) { int n = 0; for (int i = 0; i < kSkyRays; ++i) n += e.blocked >> i & 1; return n >= kSkyRays - 1; }
 }  // namespace
 
 std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const Opening* o, uint32_t n) {
@@ -201,7 +254,6 @@ std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint3
             }
         }
     }
-    std::vector<Eye> eyes(2 * (size_t)n);
     for (uint32_t k = 0; k < n; ++k) {
         std::vector<Layer>& h = hits[k];
         std::sort(h.begin(), h.end(), [](const Layer& a, const Layer& b) { return a.z > b.z; });
@@ -218,18 +270,13 @@ std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint3
             if (j == k || Dot(o[k].z, o[j].z) > -0.9f) continue;
             float q[3];
             Local(o[k], o[j].at, q);
-            if (q[2] > -5 && q[2] < kThickestWall + 20 && q[0] * q[0] + q[1] * q[1] < 70 * 70) r[k].bare = false;
+            // its frame reaches 1.8 times as far as its pane; so would the new one's
+            if (q[2] > -5 && q[2] < kThickestWall + 20 && fabsf(q[0]) < 1.6f * (o[k].halfW + o[j].halfW) && fabsf(q[1]) < 1.6f * (o[k].halfH + o[j].halfH)) r[k].bare = false;
         }
-        eyes[2 * (size_t)k] = EyeAt(o[k], 0, -1);
-        eyes[2 * (size_t)k + 1] = EyeAt(o[k], r[k].end, 1);
     }
-    const Places far_(o, n, kSky);
-    for (uint32_t i = 0; i + 2 < ni; i += 3) {
-        const WorldVertex &a = v[idx[i]], &b = v[idx[i + 1]], &c = v[idx[i + 2]];
-        far_.Of(a, b, c, &here);
-        for (uint32_t k : here) { Look(&eyes[2 * (size_t)k], a, b, c); if (r[k].bare) Look(&eyes[2 * (size_t)k + 1], a, b, c); }
-    }
-    for (uint32_t k = 0; k < n; ++k) { r[k].roomHere = Room(eyes[2 * (size_t)k]); r[k].roomThere = r[k].bare && Room(eyes[2 * (size_t)k + 1]); }
+    if (!n) return r;
+    const Boxes level(v, idx, ni);
+    for (uint32_t k = 0; k < n; ++k) { r[k].roomHere = Room(level, o[k], 0, -1); r[k].roomThere = r[k].bare && Room(level, o[k], r[k].end, 1); }
     return r;
 }
 
