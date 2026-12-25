@@ -1,4 +1,5 @@
 """What fits no other builder: heaps, sacks, stones, straw, carpets, coiled rope, bare bushes."""
+import copy
 import numpy as np
 import fir, leafy, mrm, plants, rock, soft
 from fern import sheet
@@ -104,6 +105,46 @@ def plants_last(m):
     for k, v in enumerate(V): S.append((rock.GAME + k, f, len(v))); f += len(v)
     return np.concatenate(V).astype('<f4'), np.arange(f, dtype='<u4'), S
 
+def round_carpet(m):
+    """as carpet, of a round one: rings about its middle, fringes all around"""
+    (t, a), = m.parts; q = a.astype(float).reshape(-1, 5); n = unit(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3])).sum(0); up = np.sign(n[1]) or 1
+    lo, hi = q[:, :3].min(0), q[:, :3].max(0); r = np.full(3, np.hypot(q[:, 0], q[:, 2]).max()); c = np.array([0, hi[1], 0]); versions = []
+    if len(a) != 10 or abs(np.hypot(q[:, 0], q[:, 2]) / r[0] - .5).min() < .49: raise ValueError('a carpet of another make')
+    (u0, _), (u1, v1) = q[:, 3:].min(0), q[:, 3:].max(0); mid = q[np.hypot(q[:, 0], q[:, 2]) < 1][0, 3]
+    def uv(p):                                              # ten slices, every second one the other way round
+        s, w = np.hypot(p[:, 0], p[:, 2]) / r[0], np.arctan2(p[:, 2], p[:, 0]) / (2 * np.pi) * 10; k = abs((w + 1) % 2 - 1)
+        return np.c_[mid + (u1 + (u0 - u1) * k - mid) * s.clip(0, 1), v1 * (1 - s.clip(0, 1))]
+    for until, (rings, k) in zip(UNTIL, ((26, 100), (12, 60), (4, 30), (0, 0))):
+        if not rings: versions.append((until, *plants_last(m))); continue
+        o = Out(); s, w = np.meshgrid(np.linspace(0, 1, rings + 1), np.arange(k) / k * 2 * np.pi, indexing='ij'); x, z = c[0] + s * r[0] * np.cos(w), c[2] + s * r[2] * np.sin(w)
+        h = .6 + 1.7 * (1 - np.exp(-(1 - s) * r[0] / 7)) + (.45 * np.sin(x / 33 + 1.2 * np.sin(z / 41)) + .35 * np.sin(z / 27) + .8) * np.minimum((1 - s) * 9, 1) * .5; P = np.stack([x, hi[1] + h, z], -1)
+        f = [(i * k + j, i * k + (j + 1) % k, (i + 1) * k + j, i * k + (j + 1) % k, (i + 1) * k + (j + 1) % k, (i + 1) * k + j) for i in range(rings) for j in range(k)]; f = np.array(f).reshape(-1, 3); p = P.reshape(-1, 3)
+        g = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]]); f = f[np.linalg.norm(g, axis=1) > 1e-6]; g = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+        if g[:, 1].sum() < 0: f, g = f[:, ::-1], -g
+        nor = np.zeros_like(p); [np.add.at(nor, f[:, j], g) for j in range(3)]; nor[:k] = nor[:k].sum(0); o.put(rock.GAME, p, unit(nor), uv(p), f)
+        rng = np.random.default_rng(6); e = np.linspace(0, 2 * np.pi, (900, 420, 0)[len(versions)], endpoint=False)
+        for w in e:
+            d = np.array([np.cos(w), 0, np.sin(w)]); b = c * [1, 0, 1] + d * r * [1, 0, 1] + [0, hi[1] + .8, 0]; L = rng.uniform(4, 6.5); go = unit(d + rng.normal(0, .15, 3) * [1, 0, 1] - [0, .1, 0]); s = np.array([-d[2], 0, d[0]]) * .55
+            p = np.array([b - s, b + s, b + go * L - s * .5, b + go * L + s * .5]); i = np.array([(0, 1, 2), (1, 3, 2)]); i = i if np.cross(p[1] - p[0], p[2] - p[0])[1] > 0 else i[:, ::-1]; o.put(rock.GAME, p, np.tile([0., 1, 0], (4, 1)), uv(np.tile(c + (b - c) * .95, (4, 1))), i)
+        v, i, subs = o.joined()
+        if (np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]) * m.normals[0].sum(1)).sum() < 0: i = i.reshape(-1, 3)[:, ::-1].reshape(-1)      # as the game counts round
+        versions.append((until, v, i, subs))
+    return versions
+
+def patched(f):
+    """for models with stray triangles without a picture: they get that of the corners beside them, and f makes all of it"""
+    def g(m):
+        k = [i for i, (t, _) in enumerate(m.parts) if t]; r = copy.copy(m); r.parts, r.normals = [m.parts[i] for i in k], [m.normals[i] for i in k]; t0, a0 = r.parts[0]; q = a0.reshape(-1, 5)
+        for (t, a), n in zip(m.parts, m.normals):
+            if t: continue
+            a = a.copy()
+            for tri in a:
+                d = np.linalg.norm(q[None, :, :3] - tri[:, None, :3], axis=2); one = q[d.min(0).argmin(), 3:]      # of several places in the picture that nearest to the others of this triangle
+                for c, e in zip(tri, d): on = np.flatnonzero(e < e.min() + .01); c[3:] = q[on[np.linalg.norm(q[on, 3:] - one, axis=1).argmin()], 3:]
+            r.parts[0] = (t0, np.concatenate([r.parts[0][1], a])); r.normals[0] = np.concatenate([r.normals[0], n])
+        return [(u, v, i, [(rock.GAME + k[p - rock.GAME], a, n) for p, a, n in subs]) for u, v, i, subs in f(r)[:-1]] + [(1e9, *plants_last(m))]
+    return g
+
 def straw(m):
     """bales: the game's body, and stalks that stand out of it"""
     rng = np.random.default_rng(7); S = []
@@ -142,15 +183,15 @@ def square(deep, soft): return lambda m: relief(m, deep, soft, False)
 BARE = ['HD_THIN_BARK']
 OWN = {**{n: (heap(2.5, 10), []) for n in 'OC_SAECKE_01 OC_SAECKE_02 OC_SACK_V02 OC_SACK_V03'.split()}, 'ORC_SKULLSONFLOOR': (heap(3, 16), []),
        **{'NW_CITY_FIREPLACE_' + n: (square(3.5, 16), []) for n in ('NORMAL_01', 'LARGE_01', 'LARGE_02', 'LARGE_021')}, 'NW_MISC_GRAVESTONE_02': (square(2, 16), []), 'ADDON_DUNGEON_BROKENSTONE_03': (square(2.5, 12), []),
-       **{'NW_MISC_STRAW_' + n: (straw, []) for n in ('GROUP_01', '01', '02')}, **{'NW_CITY_CARPET_0%d' % n: (carpet, []) for n in (1, 3)}, 'OW_NATURE_BUSH_01': (twigs, BARE), 'OW_LOB_BUSH_V5': (twigs, BARE)}
-LEFT = {'ITFO_HONEY', 'ITMI_ROCKCRYSTAL', 'ITMI_QUARTZ', 'ITMI_RUNEBLANK', 'EVT_WALLMOVER_01', 'EVT_SPAWN_01', 'COLDUMMY', 'VOBBOX', 'SPHERE', 'ICELANCE', 'MFX_FEAR4', 'DEMON_DIE', 'THUNDERSTORM_DOME', 'MAGICFRONTIER_OUT'}      # the honey pot's cloth is several layers with holes in one place: bent, they show through each other
+       **{'NW_MISC_STRAW_' + n: (straw, []) for n in ('GROUP_01', '01', '02')}, **{'NW_CITY_CARPET_0%d' % n: (carpet, []) for n in (1, 3)}, 'DT_CARPET_ROUND_01': (round_carpet, []), 'OC_MOB_BRAKER': (square(.7, 12), []), **{n: (patched(auto), []) for n in ('ITFO_BEER', 'ITFOMUTTON', 'ITFO_FISHSOUP')}, 'OW_NATURE_BUSH_01': (twigs, BARE), 'OW_LOB_BUSH_V5': (twigs, BARE)}
+LEFT = {'ITFO_HONEY', 'ITMI_MOLERATLUBRIC', 'ITMI_ROCKCRYSTAL', 'ITMI_QUARTZ', 'ITMI_RUNEBLANK', 'EVT_WALLMOVER_01', 'EVT_SPAWN_01', 'COLDUMMY', 'VOBBOX', 'SPHERE', 'ICELANCE', 'MFX_FEAR4', 'DEMON_DIE', 'THUNDERSTORM_DOME', 'MAGICFRONTIER_OUT'}      # the honey pot's cloth is several layers with holes in one place: bent, they show through each other
 SECRET = ('HIDDENDOOR', 'SECRETWALL', 'SECRETSTONE', 'MONASTERYWALL', 'LIFTGATEWALL', 'WHEELWALL')      # any relief would give them away
 HARD = ('_CRYSTAL_', 'SPIKE', 'METALTHORNS', 'SHIPWRECK')                    # they lose their points, and hulls their planks
 UNREAL = ('SKYDOME', 'PARTICEL', 'INVISIBLE', 'STAIRSALPHA')
 def left(n): return n in LEFT or any(w in n for w in SECRET + HARD + UNREAL)
 def kind(m):
     """whether there is anything to refine: few enough triangles, more than a flat sheet"""
-    return not left(m.name) and bool(m.parts) and (m.name in OWN or 12 <= sum(len(a) for _, a in m.parts)) and sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all(t + '-C.TEX' in mrm.catalog() and np.isfinite(a).all() for t, a in m.parts)
+    return not left(m.name) and bool(m.parts) and (m.name in OWN or 12 <= sum(len(a) for _, a in m.parts)) and sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all((t + '-C.TEX' in mrm.catalog() or not t and m.name in OWN) and np.isfinite(a).all() for t, a in m.parts)
 def build(m):
     import rope                                             # which needs this one
     return rope.build(m) if rope.known(m) else (OWN.get(m.name, (auto, []))[0](m), 0)

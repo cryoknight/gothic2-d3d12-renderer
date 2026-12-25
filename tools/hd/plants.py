@@ -101,6 +101,50 @@ def wheat_picture():
         out[:, k * w:k * w + w, :3] = gold * (c / c.mean())[..., None]
     return np.clip(out, 0, 255)
 
+def rice_picture():
+    """as grass.picture: three green leaves and one of the ears' yellow, each in its colour of the game's picture"""
+    import grass
+    a = mrm.texture('MOWORICEPLANT01').astype(float); p = a[a[..., 3] > 200][:, :3]; green = p[p[:, 1] > 1.35 * p[:, 0]]; dry = p[(p[:, 0] > .95 * p[:, 1]) & (p.max(1) > 90)]
+    out = grass.picture('MOWORICEPLANT01'); w = out.shape[1] // grass.KINDS; light = out[..., :3].mean(2, keepdims=True); y = np.linspace(1, 0, len(out))[:, None, None]
+    for k in range(grass.KINDS):
+        c = (dry if k == 3 else green).mean(0) * (1, 1.12, .9, 1.1)[k]; l = light[:, k * w:k * w + w]; l = l / l.mean((1, 2), keepdims=True) * (.62 + .55 * y); tip = np.clip((y - .84) * 5, 0, .6) * (k < 3)
+        out[:, k * w:k * w + w, :3] = l * (c * (1 - tip) + dry.mean(0) * tip)
+    return np.clip(out, 0, 255)
+
+def rice(m):
+    """rice and swampweed: from where the game's painted triangles meet, leaves that arch outwards and stalks whose ears hang over, grain by grain; the roots stay the game's"""
+    import grass, odds
+    k = [t for t, _ in m.parts].index('MOWORICEPLANT01'); c = once(m.parts[k][1]).astype(float); foot = np.array([t[t[:, 4].argmax(), :3] for t in c]); top = np.array([t[np.argsort(t[:, 4])[:2], :3] for t in c]); left = list(range(len(c))); P = []
+    size = np.linalg.norm(top - foot[:, None], axis=2).mean()
+    while left: on = [j for j in left if np.linalg.norm(foot[j] - foot[left[0]]) < .3 * size]; left = [j for j in left if j not in on]; P.append((foot[on].mean(0), top[on].reshape(-1, 3)))
+    versions = []
+    for until, steps, leaves, ears, grains in ((700, 6, 11, 5, 14), (1800, 4, 11, 5, 6), (4000, 3, 7, 5, 0), (1e9, *((1, 6, 3) if len(P) > 3 else (3, 7, 5)), 0)):
+        o = odds.Out(); rng = np.random.default_rng(12)
+        for f, q in P:
+            mid = q.mean(0); up = mid - f; H = np.linalg.norm(up); up = up / H; R = np.linalg.norm((q - mid) - ((q - mid) @ up)[:, None] * up, axis=1).mean(); x = unit(np.cross(up, [.3, .1, .9])[None])[0]; y = np.cross(up, x); start = rng.uniform(0, 6.28)
+            draws = rng.uniform(-1, 1, (16, 6))                     # the same plant at every distance
+            for j in range(leaves + ears):
+                ear = j >= leaves; e = draws[11 + j - leaves if ear else j]; w = start + (j - leaves + .5) * 2 * np.pi / ears if ear else start + j * 2.39996; w += .25 * e[0]; out = x * np.cos(w) + y * np.sin(w); side = np.cross(up, out)
+                far, high, droop = (.52 + .1 * e[1], .93 + .1 * e[2], .5) if ear else ((.72 + .22 * e[1], .84 + .16 * e[2], .42 + .2 * e[3]) if j % 3 else (.3 + .2 * e[1], .95 + .08 * e[2], .08))
+                t = np.linspace(0, 1, steps + 1)[:, None]; line = f + out * R * far * (.25 * t + .75 * t ** 2.2) + up * H * high * (1.32 * t - .32 * t ** 2 - droop * t ** 5) + side * R * .06 * e[4] * t
+                wide = (.013 if ear else .036) * H * (1 + .2 * e[5]) * (11 / leaves) ** .6; half = side * wide * (1 - (.4 if ear else .93) * t ** 1.8) * (.75 + .5 * np.minimum(t * 4, 1) if not ear else 1)
+                v = np.stack([line - half, line + half], 1).reshape(-1, 3); g = np.gradient(line, axis=0); n = unit(unit(np.cross(g, np.broadcast_to(side, g.shape))) * .5 + UP * .7); u = ((3 if ear else j % 3) + np.array([.06, .94])) / grass.KINDS
+                bands = [v] + ([np.stack([line - unit(np.cross(side, g)) * np.linalg.norm(half, axis=1)[:, None], line + unit(np.cross(side, g)) * np.linalg.norm(half, axis=1)[:, None]], 1).reshape(-1, 3)] if ear else [])
+                for v in bands: o.put(1, v, np.repeat(n, 2, 0), np.stack(np.broadcast_arrays(u[None] if not ear else np.array([[1.06, 1.94]]) / grass.KINDS, 1 - t * .7 - .01), -1).reshape(-1, 2) if ear else np.stack(np.broadcast_arrays(u[None], 1 - t * .98 - .01), -1).reshape(-1, 2), [a for i in range(steps) for a in ((2 * i, 2 * i + 2, 2 * i + 1), (2 * i + 1, 2 * i + 2, 2 * i + 3))])
+                if not ear: continue
+                a = line[-1] - unit(g[-1:])[0] * .02 * H; d = unit((g[-1] - UP * np.linalg.norm(g[-1]) * .9)[None])[0]; L = .34 * H; h = np.cross(d, side); r = .028 * H
+                if not grains:                                       # far off: one long grain
+                    G = [(a + d * L * .45, d, L * .55, r * 1.7)]
+                else: G = [(a + d * L * z / grains + (side * np.cos(z * 2.4) + h * np.sin(z * 2.4)) * r * (.95 - .5 * z / grains), unit((d + .35 * (side * np.cos(z * 2.4) + h * np.sin(z * 2.4)))[None])[0], r * 1.45, r * .62 * (15 / grains) ** .5) for z in range(grains)]
+                for c_, l, long, thick in G:
+                    s1 = unit(np.cross(l, [.5, .7, .1])[None])[0]; s2 = np.cross(l, s1); V = np.array([c_ - l * long, c_ + s1 * thick, c_ + s2 * thick, c_ - s1 * thick, c_ - s2 * thick, c_ + l * long]); N = unit(np.array([-l, s1, s2, -s1, -s2, l]) * .7 + UP * .4)
+                    I = np.array([(0, 2, 1), (0, 3, 2), (0, 4, 3), (0, 1, 4), (5, 1, 2), (5, 2, 3), (5, 3, 4), (5, 4, 1)]); z = np.cross(V[1] - V[2], V[0] - V[2]) @ (V[[0, 1, 2]].mean(0) - c_)
+                    o.put(1, V, N, np.array([(3.5, .02), (3.3, .1), (3.6, .1), (3.7, .1), (3.4, .1), (3.5, .2)]) / [grass.KINDS, 1], I if np.cross(V[2] - V[0], V[1] - V[0]) @ (V[[0, 1, 2]].mean(0) - c_) > 0 else I[:, ::-1])
+        for r_, ((t, a), n) in enumerate(zip(m.parts, m.normals)):
+            if r_ != k: o.put(rock.GAME + r_, a[..., :3].reshape(-1, 3), n.reshape(-1, 3), a[..., 3:].reshape(-1, 2), np.arange(len(a) * 3).reshape(-1, 3))
+        versions.append((until, *o.joined()))
+    return versions
+
 def holed(t): return t.upper() + '-C.TEX' in mrm.catalog() and (mrm.texture(t)[..., 3] < 128).mean() > .05
 
 def brightness(t, a):
@@ -136,6 +180,7 @@ def curved(m):
 
 W, K = ['HD_THIN_BARK', 'HD_WHEAT'], ['HD_THIN_BARK', 'HD_SPIKES']
 MODELS = {'NW_NATURE_HANGPLANTS_01': (ivy, ['HD_THIN_BARK', 'HD_BUSH_TWIGS']), 'NW_NATURE_HANGPLANTS_02': (ivy, ['HD_THIN_BARK', 'HD_BUSH_TWIGS']), 'NW_NATURE_PLANT_03': (wheat, W), 'OW_NATURE_BUSH_02': (spikes, K), 'OW_LOB_BUSH_V8': (spikes, K)}
+MODELS.update({n: (rice, ['HD_THIN_BARK', 'HD_RICE']) for n in ('OW_LOB_RICEPLANT_ONE', 'OW_LOB_RICEPLANT_COUPLE', 'ITPL_WEED', 'ITPL_SWAMPHERB')})
 CURVED = """OW_MUSHROOM_V2 OW_LOB_TREE_V11 OW_LOB_BUSH_V7 OW_LOB_BUSH_REED_V1 ADDON_PLANTS_THINTREE_01_200P ADDON_PLANTS_JUNGLETREE_02_163P
 NW_NATURE_PLANT_02 NW_NATURE_WATERGRASS_02_100P OW_NATURE_OLDTREE_02 NW_NATURE_LIANA_01_87P NW_NATURE_DUCKWEED_72P ADDON_CANYONPLANT_BUSHES_02_240P
 ADDON_CANYONPLANT_CACTUSBIG_02_165P ADDON_PLANTS_TREE_05_239P ADDON_PLANTS_TREE_01_353P ADDON_PLANTS_PALM_SHORT_BENT_01_170P ADDON_VALLEYPLANT_TREE_01_L_357P ADDON_PLANTS_PALM_STRAIGHT_01_151P
@@ -154,6 +199,6 @@ ITPL_STRENGTH_HERB_01 NW_CITY_FLOWERPOT_01 OW_FOREST_TREE_V1 OW_FOREST_TREE_V2 O
 OW_FOREST_TREE_V5 OW_LOB_DEADTREE_06 OW_LOB_TREEGROUP_V1 OW_LOB_TREEGROUP_V2 OW_LOB_TREE_V12 OW_LOB_TREE_V13
 OW_LOB_TREE_V2 OW_LOB_TREE_V3 OW_LOB_TREE_V4 OW_NATURE_OLDTREE_01""".split()
 MODELS.update({n: (curved, []) for n in CURVED})
-LIKE = {'HD_SPIKES': 'MOWOBUSH04', 'HD_WHEAT': 'NW_NATURE_PLANT_03'}          # the game's pictures whose colours ours have
+LIKE = {'HD_SPIKES': 'MOWOBUSH04', 'HD_RICE': 'MOWORICEPLANT01', 'HD_WHEAT': 'NW_NATURE_PLANT_03'}          # the game's pictures whose colours ours have
 def kind(m): return bool(m.parts)
 def build(m): return MODELS[m.name][0](m), 0
