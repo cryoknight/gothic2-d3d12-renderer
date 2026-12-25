@@ -2,7 +2,7 @@
 #ifndef RT_SPACE
 #define RT_SPACE space0      // rt_draw.hlsli: somewhere else, beside a drawing shader's own
 #endif
-struct RtGeometry { uint vb, ib, vbByte, ibByte, tex, stride, flags, pad; };   // flags: 1 texels below the reference are holes
+struct RtGeometry { uint vb, ib, vbByte, ibByte, tex, stride, flags, pad; };   // flags: 1 texels below the reference are holes, 2 built by people (level only)
 RaytracingAccelerationStructure rtScene : register(t0, RT_SPACE);
 StructuredBuffer<RtGeometry> rtGeometry : register(t1, RT_SPACE);
 Texture2D rtTex[] : register(t0, space1);

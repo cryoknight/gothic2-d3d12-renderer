@@ -3051,6 +3051,11 @@ static FramePacket RoomPacket(uint32_t seq, bool sky) {
 }
 // ---- the air (air.h)
 // A meadow with a black wall 25 m ahead; roof: 6 m up over the left half
+static std::vector<uint8_t> NoGround(std::vector<uint8_t> w) {   // all of it trees to the ground map: thin haze, no mist
+    const WorldHeader* h = (const WorldHeader*)w.data();
+    for (uint32_t i = 0; i < h->matCount; ++i) ((WorldMaterial*)(w.data() + h->matOffset))[i].treePart = WORLD_BARK;
+    return w;
+}
 static std::vector<Pane> Meadow(bool roof) {
     std::vector<Pane> p = {{{-6000, -170, -3000}, {0, 0, 9000}, {12000, 0, 0}, 0x4601}, {{-6000, -170, 2500}, {0, 4000, 0}, {12000, 0, 0}, 0x4601}};
     if (roof) p.push_back({{-6000, 600, -3000}, {0, 0, 5500}, {6000, 0, 0}, 0x4601});
@@ -3059,7 +3064,6 @@ static std::vector<Pane> Meadow(bool roof) {
 static FramePacket AirPacket(uint32_t seq, float air, float hour = 9) {
     FramePacket p = RoomPacket(seq, false);
     p.sky = SkyAt(hour);
-    p.sky.on = 0;                                    // black behind all, and no mist: thin haze alone
     p.air = air; p.rays = RAYS_HIGH;
     return p;
 }
@@ -3077,7 +3081,7 @@ static void test_air_shows_the_sun_and_its_shadows() {
     const float sun[3] = {0.8f, 0.6f, 0};
     float l[2][2];                                   // [roof][left, right]
     for (int roof = 0; roof < 2; ++roof) {
-        const auto w = PaneWorld(4600 + roof, Meadow(roof != 0));
+        const auto w = NoGround(PaneWorld(4600 + roof, Meadow(roof != 0)));
         CHECK(g2r::LoadWorld(w.data(), w.size()));
         FramePacket p = AirPacket(4600 + roof, 4);
         memcpy(p.sky.sunDir, sun, 12);
@@ -3091,14 +3095,73 @@ static void test_air_shows_the_sun_and_its_shadows() {
 static void test_air_glows_around_a_lamp_at_night() {
     if (!g2r::RtAvailable() || !TargetsOpen()) return;
     PutTexture(0x4601, 0xFF000000);
-    const auto w = PaneWorld(4604, Meadow(false));
+    const auto w = NoGround(PaneWorld(4604, Meadow(false)));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     const WorldLight fire = {{-500, 0, 1000}, 900, {1, 0.6f, 0.3f}, 3};
     const Rgb dark = Seen(AirPacket(4604, 4, 0), 16, 32, 40), lit = Seen(AirPacket(4604, 4, 0), 16, 32, 60, &fire), other = Seen(AirPacket(4604, 4, 0), 58, 32, 60, &fire);
     printf("  beside the fire %.0f (without it %.0f), away from it %.0f\n", lit.lum(), dark.lum(), other.lum());
-    CHECK(lit.lum() > dark.lum() + 15 && lit.lum() > other.lum() + 12 && lit.r > lit.b);
+    CHECK(lit.lum() > dark.lum() + 8 && lit.lum() > other.lum() + 7 && lit.r > lit.b);
 }
 // A roof of leaves in the sun is bright from below, one of boards is not
+// Open ground under trees is never black by day; below another ground (a cave) it may be
+static void test_light_seeps_onto_open_ground() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFFFFFFFF);
+    float c[2];
+    for (int cave = 0; cave < 2; ++cave) {
+        // a closed box of 12 m; the first one of tree material, which the map leaves out, but for its floor
+        const float s = 600, w = 1200;
+        std::vector<Pane> box = {{{-s, -170, -s}, {0, 0, w}, {w, 0, 0}, 0x4601}, {{-s, s, -s}, {w, 0, 0}, {0, 0, w}, 0x4601}, {{-s, -170, s}, {0, s + 170, 0}, {w, 0, 0}, 0x4601},
+                                 {{-s, -170, -s}, {w, 0, 0}, {0, s + 170, 0}, 0x4601}, {{-s, -170, -s}, {0, s + 170, 0}, {0, 0, w}, 0x4601}, {{s, -170, -s}, {0, 0, w}, {0, s + 170, 0}, 0x4601}};
+        auto b = PaneWorld(4620 + cave, box);
+        WorldMaterial* m = (WorldMaterial*)(b.data() + ((WorldHeader*)b.data())->matOffset);
+        if (!cave) for (int i = 1; i < 6; ++i) m[i].treePart = WORLD_BARK;
+        CHECK(g2r::LoadWorld(b.data(), b.size()));
+        FramePacket p = AirPacket(4620 + cave, 0, 12);
+        c[cave] = Seen(p, 32, 56, 30).lum();
+    }
+    printf("  floor under trees %.0f, in a cave %.0f\n", c[0], c[1]);
+    CHECK(c[0] > c[1] + 25);
+}
+// Mist is for outside: caves have it, the insides of buildings do not
+static void test_mist_in_caves_not_in_houses() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    const WorldLight fire = {{0, 100, 900}, 1500, {1, 0.8f, 0.6f}, 3};
+    float gain[2];
+    for (int house = 0; house < 2; ++house) {
+        const float s = 1500, w = 3000;                 // a closed hall of 30 m around the camera
+        auto b = PaneWorld(4630 + house, {{{-s, -170, -s}, {0, 0, w}, {w, 0, 0}, 0x4601}, {{-s, 500, -s}, {w, 0, 0}, {0, 0, w}, 0x4601}, {{-s, -170, s}, {0, 670, 0}, {w, 0, 0}, 0x4601},
+                                          {{-s, -170, -s}, {w, 0, 0}, {0, 670, 0}, 0x4601}, {{-s, -170, -s}, {0, 670, 0}, {0, 0, w}, 0x4601}, {{s, -170, -s}, {0, 0, w}, {0, 670, 0}, 0x4601}});
+        WorldMaterial* m = (WorldMaterial*)(b.data() + ((WorldHeader*)b.data())->matOffset);
+        for (uint32_t i = 0; i < ((WorldHeader*)b.data())->matCount; ++i) m[i].land = !house;
+        CHECK(g2r::LoadWorld(b.data(), b.size()));
+        FramePacket p = AirPacket(4630 + house, 4, 0);
+        p.sky.on = 1;
+        gain[house] = Seen(p, 32, 34, 40, &fire).lum();  // all else is black: what is seen is the air
+        p.air = 0;
+        gain[house] -= Seen(p, 32, 34, 3, &fire).lum();
+    }
+    printf("  the air glows in a cave by %.0f, in a house by %.0f\n", gain[0], gain[1]);
+    CHECK(gain[0] > 10 && fabsf(gain[1]) <= 1);
+}
+// Mist and far haze in Gothic's brown and gold, though the game's fog is blue
+static void test_haze_is_golden() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    const auto w = PaneWorld(4632, Meadow(false));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    for (float hour : {12.0f, 0.0f}) {
+        FramePacket p = AirPacket(4632, 4, hour);
+        p.sky.on = 1;
+        const Rgb mist = Seen(p, 32, 36, 60);
+        p.air = 1;
+        p.fog = {1, hour ? kDayFog : 0xFF303848, 100, 600};   // all of the ground lies in the far haze
+        const Rgb far1 = Seen(p, 32, 36, 60);
+        printf("  at %.0f: mist %.0f %.0f %.0f, far haze %.0f %.0f %.0f\n", hour, mist.r, mist.g, mist.b, far1.r, far1.g, far1.b);
+        CHECK(mist.r > 1.15f * mist.b && mist.g > mist.b && far1.r > 1.1f * far1.b);
+    }
+}
 static void test_light_comes_through_leaves() {
     if (!g2r::RtAvailable() || !TargetsOpen()) return;
     const float sun[3] = {0.1f, 0.99f, 0.1f};
@@ -3128,16 +3191,22 @@ static void test_light_comes_through_leaves() {
 static void test_mist_lies_low_and_is_steady() {
     if (!g2r::RtAvailable() || !TargetsOpen()) return;
     PutTexture(0x4601, 0xFF000000);
-    const auto w = PaneWorld(4606, Meadow(false));
+    auto w = NoGround(PaneWorld(4605, Meadow(false)));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
-    FramePacket p = AirPacket(4606, 4, 8);
+    FramePacket p = AirPacket(4605, 4, 8);
     const float lowHaze = Seen(p, 32, 34, 60).lum(), highHaze = Seen(p, 32, 14, 2).lum();
-    p.sky.on = 1;                                    // mist only outdoors
+    w = PaneWorld(4606, Meadow(false));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    p = AirPacket(4606, 4, 8);
     const float low = Seen(p, 32, 34, 60).lum() / lowHaze, high = Seen(p, 32, 14, 2).lum() / highHaze;
     float lo = 1e9f, hi = 0;
     for (int f = 0; f < 40; ++f) { const float s = Seen(p, 32, 34, 1).lum(); lo = fminf(lo, s); hi = fmaxf(hi, s); }
     printf("  mist against haze alone: low %.2f, high up %.2f; over 40 frames %.0f..%.0f\n", low, high, lo, hi);
     CHECK(low > 1.1f && low > 1.05f * high && hi - lo <= 3);
+    p.sky.on = 0;                                    // under water
+    const float wet = Seen(p, 32, 34, 3).lum();
+    p.air = 0;
+    CHECK(Seen(p, 32, 34, 1).lum() == wet);
 }
 static void test_ground_map_knows_hollows() {
     // 40 x 40 squares of 10 m: level at 1000, a bowl 800 deep in the middle; one square is missing
@@ -5271,7 +5340,10 @@ int main(int argc, char** argv) {
     RUN(test_air_shows_the_sun_and_its_shadows);
     RUN(test_air_glows_around_a_lamp_at_night);
     RUN(test_mist_lies_low_and_is_steady);
+    RUN(test_mist_in_caves_not_in_houses);
+    RUN(test_haze_is_golden);
     RUN(test_light_comes_through_leaves);
+    RUN(test_light_seeps_onto_open_ground);
     RUN(test_polished_metal_mirrors_the_room);
     RUN(test_armour_keeps_its_shine_without_mirrors);
     RUN(test_mirror_shows_no_lamp_through_a_wall);

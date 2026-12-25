@@ -4,7 +4,6 @@
 Texture3D<float4> airOld : register(t8, space3);      // rgb: light, a: thickness per m; of the frame before
 Texture3D<float4> airNow : register(t9, space3);
 Texture3D<float4> airSum : register(t10, space3);     // rgb: light coming from up to here, a: how much of what lies behind is seen
-Texture2D<float2> airGround : register(t11, space3);
 Texture2D<float> airDepth : register(t12, space3);
 RWTexture3D<float4> outAir : register(u4, space1);
 RWTexture3D<float4> outSum : register(u5, space1);
@@ -27,17 +26,33 @@ float Noise3(float3 p) {
     }
     return s;
 }
+// In a building: what is straight above was built. Under rock or trees one is outside, and nothing is above the highest surface.
+bool Indoors(float3 p) {
+    if (airMap.z > 0 && p.y > openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).x + 400) return false;
+    RayDesc r;
+    r.Origin = p; r.Direction = float3(0, 1, 0); r.TMin = 0; r.TMax = 4000;
+    const RtFound f = RtTrace(r, 1, alphaRef, false);
+    return f.t >= 0 && (rtGeometry[f.geometry].flags & 2);
+}
 // Thickness per m. Thin haze everywhere; mist lies on the ground, most of it in hollows, in slowly drifting banks.
 float Thickness(float3 p) {
     float t = airHaze;
-    if (airMist > 0) {
-        const float2 g = airGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0);
-        const float up = (p.y - g.x) / 100;               // m above the ground; far below it: in a cave or a house
-        if (up > -4) {
-            const float hollow = lerp(0.22, 1, smoothstep(0, 900, g.y));
+    if (airMap.z > 0) {
+        const float2 g = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0);
+        float up = (p.y - g.x) / 100;                     // m above the ground
+        t *= exp(-max(up - 10, 0) / 25);                  // thin above the tree tops: the sky stays clear
+        if (airMist > 0) {
+            float hollow = lerp(0.22, 1, smoothstep(0, 900, g.y));
+            if (up < -1) {                                // under a rock: the floor is below
+                RayDesc r;
+                r.Origin = p; r.Direction = float3(0, -1, 0); r.TMin = 0; r.TMax = 1500;
+                const float t1 = RtTrace(r, 1, alphaRef, false).t;
+                up = t1 < 0 ? 15 : t1 / 100;
+                hollow = 0.5;
+            }
             const float3 q = p / float3(1400, 500, 1400) + float3(airTime * 0.020, 0, airTime * 0.013);
             const float banks = smoothstep(0.30, 0.75, 0.65 * Noise3(q) + 0.35 * Noise3(q * 2.7 + 9));
-            t += airMist * hollow * smoothstep(-4, -1, up) * exp(-max(up, 0) / lerp(2, 4.5, hollow)) * lerp(0.25, 1.6, banks);
+            t += airMist * hollow * exp(-max(up, 0) / lerp(2, 4.5, hollow)) * lerp(0.25, 1.6, banks);
         }
     }
     return t;
@@ -64,10 +79,11 @@ void CSAir(uint3 id : SV_DispatchThreadID) {
     const float3 uvw = (id + r) / kAir;
     const float z = AirZ(uvw.z);
     const float3 way = RayDir(viewport.xy + uvw.xy * viewport.zw + jitterNdc * float2(0.5, -0.5) * viewport.zw), p = cam + way * z, v = normalize(way);
+    if (Indoors(p)) { outAir[id] = float4(fresh ? 0 : was.rgb, 0); return; }   // at once: no mist drifts in
     float3 light = 0;
     const float ls = Lum(sunCol), lm = Lum(moonCol);
-    if (ls > 1e-4 && sunDir.y > -0.05 && !Blocked(p, sunDir, 1e6, 7)) light += sunCol * Turned(dot(v, sunDir));
-    if (lm > 1e-5 && moonDir.y > -0.05 && !Blocked(p, moonDir, 1e6, 7)) light += moonCol * Turned(dot(v, moonDir));
+    if (ls > 1e-4 && sunDir.y > -0.05 && !Blocked(p, sunDir, 1e6, 7)) light += 1.7 * sunCol * Turned(dot(v, sunDir));    // more than its share: shafts are what one looks for
+    if (lm > 1e-5 && moonDir.y > -0.05 && !Blocked(p, moonDir, 1e6, 7)) light += 1.3 * moonCol * Turned(dot(v, moonDir));
     const uint list = LampsAt(p), count = list & 255;      // one lamp, chosen by its light, for all
     float sum = 0;
     for (uint i = 0; i < count; ++i) { const Lamp l = LampAt(LampIndex(list, i)); sum += Lum(l.color) * Falloff(length(l.pos - p), l.range); }
@@ -83,7 +99,7 @@ void CSAir(uint3 id : SV_DispatchThreadID) {
             break;
         }
     }
-    light += 0.5 * (ProbeLight(p, float3(0, 1, 0)) + ProbeLight(p, float3(0, -1, 0)));
+    light += 0.4 * (ProbeLight(p, float3(0, 1, 0)) + ProbeLight(p, float3(0, -1, 0))) + Seeping(p, 0);
     const float4 now = float4(min(light, 12), Thickness(p));
     outAir[id] = fresh ? now : lerp(was, now, 0.12);
 }
@@ -112,9 +128,8 @@ float4 PSAir(float4 pos : SV_Position) : SV_Target0 {
     if (w < 1) a = lerp(float4(0, 0, 0, 1), a, saturate(w));
     const float gone = 1 - a.a;
     if (gone < 1e-4) return float4(0, 0, 0, 1);
-    // as a white surface in this light would look, a little of the game's own haze in its colour
-    const float3 game = fogColor.a > 0 ? fogColor.rgb / max(Lum(fogColor.rgb), 0.05) : 1;
-    const float3 c = 0.92 * pow(max(a.rgb / gone, 0), 1 / 2.2) * lerp(1, min(game, 1.6), 0.35);
+    // as a white surface in this light would look, in the brown and gold of the game's land (as AirWarm)
+    const float3 plain = 0.92 * pow(max(a.rgb / gone, 0), 1 / 2.2), c = lerp(plain, dot(plain, float3(0.30, 0.59, 0.11)) * float3(1.26, 0.97, 0.62), 0.75);
     const float grain = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) - 0.5;   // against banding
     return float4(max(c * gone + grain / 255, 0), a.a);
 }

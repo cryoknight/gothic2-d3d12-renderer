@@ -34,6 +34,7 @@ Texture2D<float> gDepth : register(t0, space3);
 Texture2D<float4> gNormal : register(t1, space3);
 Texture2D<float4> gBump : register(t7, space3);   // gbuffer.hlsli
 Texture2D<float4> gAlbedo : register(t2, space3);
+Texture2D<float2> openGround : register(t11, space3);   // air.h: height, how far below the land around
 Texture2D<float4> gLight : register(t3, space3);
 RWTexture2D<float4> outLight : register(u0, space1);
 
@@ -61,6 +62,13 @@ Surface Load(uint2 px) {
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
     s.kind = f & 3; s.room = (f & 4) != 0; const uint m = f >> 3; const bool split = shineRays > 0; s.shine = !split ? m / 31.0 : m < 16 ? m / 15.0 : 0; s.metal = split && m > 15 ? (m - 15) / 16.0 : 0;   // POLISHED
     return s;
+}
+// What seeps through the crowns of trees onto open ground: rays find nearly nothing there. Not in caves and houses, which
+// lie below what the map calls ground.
+float3 Seeping(float3 p, float3 n) {
+    if (airMap.z <= 0 || skyOn <= 0) return 0;
+    const float ground = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).x;
+    return (0.20 * skyCol + 0.020 * sunCol * float3(0.8, 1, 0.45) + 0.13 * moonCol) * smoothstep(-450, -150, p.y - ground) * (0.65 + 0.35 * n.y);
 }
 uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return (w >> 22) ^ w; }
 struct Rng { uint s; };

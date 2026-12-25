@@ -75,7 +75,7 @@ SkyLight SkyLightAt(const SkyState& s) {
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
     const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.024f, 0.041f, 0.108f}, grey[3] = {0.20f, 0.21f, 0.23f};
     const float glow[3] = {1.0f, 0.40f, 0.20f};
-    const float moon[3] = {0.135f, 0.195f, 0.33f};
+    const float moon[3] = {0.140f, 0.185f, 0.25f};
     for (int i = 0; i < 3; ++i) {
         l.sun[i] = (low[i] + (noon[i] - low[i]) * high) * day * dry;
         l.moon[i] = moon[i] * Smooth(-0.02f, 0.2f, s.moonDir[1]) * night * dry;
@@ -163,6 +163,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->SetComputeRootDescriptorTable(5, RtPassTable(0));
     cl->SetComputeRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootSignature(RtRoot());
+    AirGroundBind(cl, &c);
     ProbesUpdate(cl, &c, PutCb, p.rays);
     GpuStepDone(cl, STEP_PROBES);
     PutCb(cl, c);

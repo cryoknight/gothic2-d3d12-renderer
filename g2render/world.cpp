@@ -2217,7 +2217,11 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     if (RtWantsLevel()) {
         RtMesh m = {g_vb.Get(), g_ib.Get(), 0, 0, sizeof(WorldVertex), g_vbv.SizeInBytes / (uint32_t)sizeof(WorldVertex)};
         for (const WorldGroup& g : RaysNow())
-            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) m.parts.push_back(RayPart(g_mats[g.matIndex].texId, g_mats[g.matIndex].alphaMode, g.firstIndex, g.indexCount));
+            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) {
+                const WorldMaterial& of = g_mats[g.matIndex];
+                m.parts.push_back(RayPart(of.texId, of.alphaMode, g.firstIndex, g.indexCount));
+                m.parts.back().house = !of.land && of.treePart == WORLD_NO_TREE && of.alphaMode == WORLD_OPAQUE;
+            }
         RtLevel(m);
     }
     auto object = [&](uint32_t id, bool shut = false) {   // known to the ray scene, or made known; shut: a window through which nothing falls, as id + 1
@@ -2536,10 +2540,12 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                  const uint8_t* effectSlot) {
     uint32_t count = p.instanceCount;
     const VobInstance* dressed = DressWindows(p, instances, &count);
-    if (dressed == instances) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
+    const bool warm = p.rays && p.air > 0 && p.fog.enabled;
+    if (dressed == instances && !warm) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
     static FramePacket q;
     q = p;
     q.instanceCount = count;
+    if (warm) q.fog.color = AirWarm(p.fog.color, p.air);
     return RenderDressed(q, dressed, modelSlot, previews, effectSlot);
 }
 static bool RenderDressed(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,

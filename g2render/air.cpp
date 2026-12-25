@@ -2,6 +2,7 @@
 #include "device.h"
 #include "log.h"
 #include "rt_scene.h"
+#include "rt_denoise.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <memory>
@@ -110,8 +111,13 @@ bool Setup() {
     g_bad = false;
     return true;
 }
+void MapViews() {                       // without a map: reads give 0
+    D3D12_SHADER_RESOURCE_VIEW_DESC v = {DXGI_FORMAT_R32G32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    v.Texture2D.MipLevels = 1;
+    for (uint32_t t : {0u, kDenoisedTable, kAirTable, kAirTable + 1}) Device()->CreateShaderResourceView(g_map.Get(), &v, RtPassSrv(t, 11));
+}
 bool MapUpload(ID3D12GraphicsCommandList* cl) {
-    if (!g_mapNew) return true;
+    if (!g_mapNew) return g_map != nullptr;
     g_mapNew = false;
     g_map.Reset(); g_mapUp.Reset();
     const uint32_t w = g_ground.w ? g_ground.w : 1, h = g_ground.h ? g_ground.h : 1, pitch = (w * 8 + 255) & ~255u;
@@ -129,7 +135,7 @@ bool MapUpload(ID3D12GraphicsCommandList* cl) {
     from.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32_FLOAT, w, h, 1, pitch};
     cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     Barrier(cl, g_map.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-    for (uint32_t i = 0; i < 2; ++i) Device()->CreateShaderResourceView(g_map.Get(), nullptr, RtPassSrv(kAirTable + i, 11));
+    MapViews();
     return true;
 }
 float Smooth(float a, float b, float x) { const float t = fminf(fmaxf((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }
@@ -156,8 +162,8 @@ bool AirTargets(ID3D12Resource* depth, ID3D12Resource* waterZ) {
         Device()->CreateUnorderedAccessView(g_grid[i].Get(), nullptr, nullptr, RtPassUav(t, 4));
         Device()->CreateUnorderedAccessView(g_total.Get(), nullptr, nullptr, RtPassUav(t, 5));
         ProbesShare(t);
-        if (g_map) Device()->CreateShaderResourceView(g_map.Get(), nullptr, RtPassSrv(t, 11));
     }
+    MapViews();
     return true;
 }
 void AirReset() {
@@ -167,19 +173,31 @@ void AirReset() {
     g_bad = g_known = false;
 }
 void AirNewLevel(AirGround&& ground) { g_ground = std::move(ground); g_mapNew = true; g_known = false; }
+uint32_t AirWarm(uint32_t color, float air) {
+    const float gold[3] = {1.26f, 0.97f, 0.62f}, k = 0.75f * fminf(air, 1);   // brightness 1
+    float c[3] = {(float)(color >> 16 & 255), (float)(color >> 8 & 255), (float)(color & 255)};
+    const float lum = 0.30f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+    uint32_t r = color & 0xFF000000u;
+    for (int i = 0; i < 3; ++i) r |= (uint32_t)fminf(c[i] + (lum * gold[i] - c[i]) * k + 0.5f, 255) << (16 - 8 * i);
+    return r;
+}
 void AirForget() { g_known = false; }
 
+void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c) {
+    if (!g_total || !MapUpload(cl) || !g_ground.w) return;
+    c->airMap[0] = g_ground.at[0]; c->airMap[1] = g_ground.at[1];
+    c->airMap[2] = 1 / (g_ground.cell * g_ground.w);
+}
 bool AirLight(ID3D12GraphicsCommandList* cl, RtConstants* c, const AirFrame& f, PutConstants constants) {
     const FramePacket& p = *f.p;
-    if (!g_total || !(p.air > 0) || !MapUpload(cl) || !g_map) { g_known = false; return false; }
+    const bool underWater = !p.sky.on && (p.sky.sunDir[0] || p.sky.sunDir[1] || p.sky.sunDir[2]);   // as SkyLightAt
     const float amount = fminf(p.air, 4);
+    if (!g_total || !(p.air > 0) || underWater) { g_known = false; return false; }
     const float up = p.sky.sunDir[1], day = Smooth(0.10f, 0.60f, up);
     // mornings, evenings and nights are misty, noon is nearly clear; rain hangs in the air
-    c->airHaze = amount * (0.0035f - 0.0015f * day + 0.004f * p.sky.rain);
-    c->airMist = p.sky.on && g_ground.w ? amount * (0.040f - 0.028f * day + 0.015f * p.sky.rain) : 0;
+    c->airHaze = amount * (0.0022f + 0.0020f * Smooth(-0.2f, 0.05f, up) * (1 - day) + 0.004f * p.sky.rain);
+    c->airMist = c->airMap[2] > 0 && p.sky.on ? amount * (0.040f - 0.028f * day + 0.015f * p.sky.rain) : 0;
     c->airTime = (float)fmod(f.time, 36000);
-    c->airMap[0] = g_ground.at[0]; c->airMap[1] = g_ground.at[1];
-    c->airMap[2] = g_ground.w ? 1 / (g_ground.cell * g_ground.w) : 0;
     memcpy(c->airBack, f.prevViewProj, sizeof(c->airBack));
     c->airWater = f.water ? 1.0f : 0.0f;
     c->historyOn = g_known && f.follows ? 1.0f : 0.0f;

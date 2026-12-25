@@ -25,6 +25,10 @@ bool AirTargets(ID3D12Resource* depth, ID3D12Resource* waterZ);   // false: no a
 void AirReset();                        // the graphics card is idle, both
 void AirNewLevel(AirGround&& ground);
 void AirForget();                       // the next frame follows no other
+// The game's fog colour, as bright, in the brown and gold of its land: haze and mist are of one colour
+uint32_t AirWarm(uint32_t color, float air);
+// First in RtLightDraw: the ground map in the pass tables, and where it lies in c.
+void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c);
 // Inside RtLightDraw, everything of it bound: lights the grid. False: none in this frame.
 bool AirLight(ID3D12GraphicsCommandList* cl, RtConstants* c, const AirFrame& f, PutConstants constants);
 // Over all that is solid or water, and the sky: scene is the render target; both depths readable from pixel shaders.
