@@ -2784,11 +2784,12 @@ static std::vector<uint8_t> WallWorld(uint32_t seq, uint32_t baked) {
 }
 struct Lit { float r = 0, g = 0, b = 0; };
 static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
+static uint32_t g_quality = RAYS_MEDIUM;                // what LightAt and SmoothAt draw with
 static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48, const uint8_t* models = nullptr) {
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
     p.lightCount = count;
-    p.rays = 2;
+    p.rays = g_quality;
     std::vector<Lit> sum(px.size());
     for (int f = 0; f < frames; ++f) {
         CHECK(g2r::RenderFrame(Next(p), in, models, nullptr, slot.data()));
@@ -2805,7 +2806,7 @@ static std::vector<Lit> SmoothAt(FramePacket p, const VobInstance* in, const Wor
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
     p.lightCount = count;
-    p.rays = 2;
+    p.rays = g_quality;
     for (int f = 0; f < frames; ++f) CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
     std::vector<Lit> l(px.size());
     for (size_t i = 0; i < px.size(); ++i) {
@@ -2954,6 +2955,57 @@ static void test_room_with_a_window_gets_daylight() {
     printf("  floor %.4f, wall facing the window %.4f, wall ahead %.4f\n", Bright(l[0]), Bright(l[1]), Bright(l[2]));
     CHECK(Bright(l[0]) > 0.02f && Bright(l[1]) > 0.02f && Bright(l[2]) > 0.02f && Bright(l[1]) < 0.6f);
     CHECK(l[0].b > l[0].r);                                               // the blue of the sky
+}
+// The heavier levels follow bounced light from each pixel: something black standing on the floor darkens the floor at its foot,
+// which the probes, a metre and more apart, hardly show. The room as a whole is as bright as before.
+static void test_heavier_rays_show_where_things_touch() {
+    if (!g2r::RtAvailable()) return;
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    float dark[6] = {}, open[6] = {};
+    for (uint32_t q : {RAYS_HIGH, RAYS_VERY_HIGH, RAYS_ULTRA}) {
+        g_quality = q;
+        float foot[2];
+        for (int with = 0; with < 2; ++with) {
+            auto w = PaneWorld(4500 + q * 2 + with, Room(0, 0, true));
+            CHECK(g2r::LoadWorld(w.data(), w.size()));
+            PutTexture(0x4501, 0xFF000000);
+            PutMesh(0xA045, 4500 + q * 2 + with, 0x4501);
+            VobInstance in = InstanceAt(0xA045, 262, 0);
+            in.world[0] = 2; in.world[5] = 0.6f; in.world[13] = -270;    // 2 m wide, 60 cm high, on the floor
+            FramePacket p = RoomPacket(4500 + q * 2 + with, true);
+            p.instanceCount = with;
+            const auto l = LightAt(p, &in, nullptr, 0, {{32, 60}, {4, 32}, {32, 32}}, 300);
+            foot[with] = Bright(l[0]);
+            if (!with) open[q] = (Bright(l[0]) + Bright(l[1]) + Bright(l[2])) / 3;
+        }
+        dark[q] = foot[1] / foot[0];
+        printf("  level %u: the room %.4f, at its foot %.2f of that without it\n", q, open[q], dark[q]);
+    }
+    g_quality = RAYS_MEDIUM;
+    for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) CHECK(dark[q] < dark[RAYS_HIGH] - 0.1f && dark[q] > 0.2f && open[q] > 0.7f * open[RAYS_HIGH] && open[q] < 1.4f * open[RAYS_HIGH]);
+}
+static void test_heavier_rays_leak_nothing_and_are_steady() {
+    if (!g2r::RtAvailable()) return;
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) {
+        g_quality = q;
+        auto w = PaneWorld(4520 + q, Room(0, 0));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        for (const Lit& l : LightAt(RoomPacket(4520 + q, true), nullptr, nullptr, 0, {{32, 60}, {32, 32}, {4, 32}})) CHECK(Bright(l) < 0.004f);
+        w = PaneWorld(4530 + q, Room(0, 0, true));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        const std::vector<std::array<int, 2>> px = {{32, 60}, {4, 32}, {32, 32}, {20, 50}};
+        SmoothAt(RoomPacket(4530 + q, true), nullptr, nullptr, 0, px, 500);
+        std::vector<float> lo(px.size(), 1e9f), hi(px.size(), 0);
+        for (int f = 0; f < 64; ++f) {
+            const auto l = SmoothAt(RoomPacket(4530 + q, true), nullptr, nullptr, 0, px, 1);
+            for (size_t i = 0; i < px.size(); ++i) { lo[i] = fminf(lo[i], Bright(l[i])); hi[i] = fmaxf(hi[i], Bright(l[i])); }
+        }
+        printf("  level %u:", q);
+        for (size_t i = 0; i < px.size(); ++i) { printf(" %.4f..%.4f (%.1f %%)", lo[i], hi[i], 100 * (hi[i] / lo[i] - 1)); CHECK(lo[i] > 0.01f && hi[i] < 1.08f * lo[i]); }
+        printf("\n");
+    }
+    g_quality = RAYS_MEDIUM;
 }
 static void test_red_wall_tints_the_floor() {
     if (!g2r::RtAvailable()) return;
@@ -4804,6 +4856,8 @@ int main(int argc, char** argv) {
     RUN(test_baked_light_has_no_effect_with_ray_tracing);
     RUN(test_closed_room_is_dark_without_a_lamp);
     RUN(test_room_with_a_window_gets_daylight);
+    RUN(test_heavier_rays_show_where_things_touch);
+    RUN(test_heavier_rays_leak_nothing_and_are_steady);
     RUN(test_red_wall_tints_the_floor);
     RUN(test_probes_do_not_leak_through_a_wall);
     RUN(test_daylight_stays_when_the_camera_dives);

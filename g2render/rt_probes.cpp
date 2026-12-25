@@ -114,6 +114,6 @@ void ProbesUpdate(ID3D12GraphicsCommandList* cl, RtConstants* c, PutConstants co
     const uint32_t turn = (quality == RAYS_LOW ? c->frame >> 1 : c->frame) & 3;   // the near grid every other time
     const uint32_t wide = turn == 1 ? 1 : 2;
     if (turn & 1) Update(cl, c, constants, wide);
-    if (!(turn & 1) || quality == RAYS_HIGH) Update(cl, c, constants, 0);
+    if (!(turn & 1) || quality >= RAYS_HIGH) Update(cl, c, constants, 0);
 }
 }  // namespace g2r

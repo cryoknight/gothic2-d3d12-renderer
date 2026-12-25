@@ -1,6 +1,38 @@
 // Phase 3: the direct light of sun, moon and lamps (compute), and the picture made of light and textures (full screen).
 #include "rt_light.hlsli"
 
+// Bounced light by the pixel's own rays, more of them where more would come from. Where one lands: sun or moon, a lamp, and
+// after the last bounce the probes, which know all further ones.
+float3 Gathered(Surface s, float3 n, uint2 px) {
+    Rng still = Seed(px), rng = Seed(px, frame);
+    const float2 start = float2(Next(still), Next(still));
+    float3 sum = 0;
+    [loop] for (uint k = 0; k < (uint)gather; ++k) {
+        Surface at = s;
+        float3 up = n, part = 1, light = 0;
+        float2 u = frac(float2(Turn(start.x, 0.7548777), Turn(start.y, 0.5698403)) + k * float2(0.5, 0.5));   // the first ray evenly over time
+        if (s.kind == KIND_LEAF && Next(rng) < 0.3) up = -n;
+        [loop] for (uint b = 0; b < (uint)bounces; ++b) {
+            float3 x, y;
+            Basis(up, x, y);
+            const float2 q = DiscAt(u);
+            RayDesc r;
+            r.Direction = normalize(x * q.x + y * q.y + up * sqrt(max(1 - dot(q, q), 1e-4)));
+            r.Origin = Leave(at, r.Direction); r.TMin = 0; r.TMax = 100000;
+            const RtFound f = RtTrace(r, 7, alphaRef, false);
+            if (f.t < 0) { light += part * SkyFrom(r.Direction); break; }
+            float3 own;
+            if (!Met(r, f, 4, at, own)) break;
+            part *= own;
+            light += part * (SkyLamp(at, rng) + LampLight(at, rng, 1));
+            if (b + 1 == (uint)bounces) light += part * ProbeLight(at.pos, at.n);
+            up = at.n;
+            u = float2(Next(rng), Next(rng));
+        }
+        sum += min(light, 6);                               // one lucky ray would leave a bright speck
+    }
+    return sum / gather;
+}
 [numthreads(8, 8, 1)]
 void CSDirect(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
@@ -11,7 +43,8 @@ void CSDirect(uint3 id : SV_DispatchThreadID) {
         c = SkyLamp(s, rng);
         c += LampLight(s, rng);
         const float3 n = s.kind == KIND_GRASS ? float3(0, 1, 0) : s.n;
-        c += s.kind == KIND_LEAF ? 0.7 * ProbeLight(s.pos, n) + 0.3 * ProbeLight(s.pos, -n) : ProbeLight(s.pos, n);
+        if (gather > 0) c += Gathered(s, n, id.xy);
+        else c += s.kind == KIND_LEAF ? 0.7 * ProbeLight(s.pos, n) + 0.3 * ProbeLight(s.pos, -n) : ProbeLight(s.pos, n);
     }
     outLight[id.xy] = float4(min(c, 60), s.any);
 }
