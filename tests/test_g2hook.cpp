@@ -4041,6 +4041,10 @@ static void test_ray_tracing_quality_row() {
     SettingSet(Row("Graphics", "Mode"), "rtx");
     CHECK(WorldFrameRayQuality() == RAYS_HIGH && !SettingBlocked(q));
     SettingStep(q, 1);
+    CHECK(!strcmp(SettingText(q), "Very High") && WorldFrameRayQuality() == RAYS_VERY_HIGH);
+    SettingSet(q, "ultra");
+    CHECK(!strcmp(SettingText(q), "Ultra") && WorldFrameRayQuality() == RAYS_ULTRA);
+    SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
 static void test_changed_setting_is_written_and_nothing_else() {
