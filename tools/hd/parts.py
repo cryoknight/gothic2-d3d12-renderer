@@ -37,7 +37,7 @@ def _make(label):
 for _f in sorted(mrm.catalog()):
     if _f.endswith(('.MDM', '.MDL')):
         try: _all = parts(_f)
-        except Exception: continue                              # a mod's: the game shows it, we leave it
+        except Exception: print('%s stays as it is: it cannot be read' % _f); continue      # a mod's
         for _k, _p in enumerate(_all):
             if _p.parts and all(t + '-C.TEX' in mrm.catalog() for t, _ in _p.parts) and _p.indices >= 24: WHERE.setdefault(_p.label, (_f, _k))
 mrm.MADE.update({n: _make for n in WHERE})

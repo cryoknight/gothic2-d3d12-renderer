@@ -262,8 +262,10 @@ def one(name):
 def part_best(m):
     """the first way that comes out right"""
     for gain, build in ((worn.kind, worn.build), (lambda m: True, odds.build), (lambda m: True, worn.build)):
-        if not gain(m): continue
-        versions = build(m)[0]
+        try:
+            if not gain(m): continue
+            versions = build(m)[0]
+        except Exception: continue                          # the next one may manage it
         if len(versions) > 1 and len(versions[0][2]) > m.indices and not part_faults(m.name, m, versions): return versions
     raise parts.Plain('nothing gained')
 def part_faults(name, m, versions): return [x for x in fences(name, m, versions, .04) if not x.endswith(' triangles')] + refined(name, m, versions)      # which counts them itself
@@ -983,6 +985,13 @@ def plant_faults():
         m = mrm.Mesh(n); V = odds.build(m)[0]; bad += refined(n, m, V)
         for f in F:
             if not refined(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+    some = [n for n in PARTS if parts.WHERE[n][0].startswith(('CHESTBIG_NW_NORMAL_LOCKED', 'CHAIR_NW_NORMAL', 'GOL_BODY'))]
+    for n in [some[k] for k in sorted({0, len(some) // 2, len(some) - 1})] if some else []:
+        m = mrm.Mesh(n)
+        try: V = part_best(m)
+        except parts.Plain: continue
+        for f in every + (dark, inside_out, thinned):
+            if not part_faults(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
     if rope.COIL in ODDS:
         m = mrm.Mesh(rope.COIL); m.parts = [(t, a * [.9, 1, .9, 1, 1]) for t, a in m.parts]
         if rope.known(m): bad.append('a coil of another size is taken for the game\'s')
@@ -1019,7 +1028,7 @@ def selftest():
             if trees != (0 if want == LEAVES else 9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
     print('%d of %d parts of jointed models stay as they are' % (len(plain), len(PARTS)))
-    if len(plain) > len(PARTS) / 3: bad.append('too few parts of jointed models gain anything: %d of %d' % (len(PARTS) - len(plain), len(PARTS)))
+    if len(plain) > len(PARTS) / 20: bad.append('too few parts of jointed models gain anything: %d of %d' % (len(PARTS) - len(plain), len(PARTS)))
     with tempfile.TemporaryDirectory() as d:
         for n in MODELS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
         for n in TEXTURES: write(os.path.join(d, 'textures', n + '.g2t'), packed(TEXTURE, b'x' * 99))
