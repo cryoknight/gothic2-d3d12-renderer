@@ -31,6 +31,14 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
             if (!strcmp(w, k.word) && n - 1 == k.args && (k.kind != AutoStep::Level || a[0] == 0 || a[0] == 1 || a[0] == 2) && (k.kind != AutoStep::Mode && k.kind != AutoStep::Detail || a[0] == 0 || a[0] == 1 || a[0] == 2 && k.kind == AutoStep::Mode)) { out->steps.push_back({k.kind, {a[0], a[1], a[2]}}); ok = true; }
+        char who[32] = {};
+        if (sscanf_s(s.c_str(), " meet %31[A-Za-z_] %f", who, (unsigned)sizeof(who), &a[0]) == 2 && a[0] >= 0) {
+            for (char& c : who) if (c == '_') c = ' ';
+            AutoStep m = {AutoStep::Meet, {a[0]}};
+            strcpy_s(m.name, who);
+            out->steps.push_back(m);
+            ok = true;
+        }
         if (!ok) { *error = "line " + std::to_string(line) + ": " + s; return false; }
     }
     if (out->slot < 0) { *error = "no slot"; return false; }
@@ -158,14 +166,27 @@ void Run(const AutoStep& s) {
             }
             break;
         case AutoStep::Meet:
-            if ((size_t)s.a[0] < g_who.size()) {
-                const float* m = Where(g_who[(size_t)s.a[0]]);
+        {
+            size_t at = (size_t)s.a[0];
+            if (s.name[0]) {
+                ListNpcs();
+                size_t left = at;
+                for (at = 0; at < g_who.size(); ++at) {
+                    char name[64] = {};
+                    ReadZString(g_who[at] + g2::Npc_Name, name, sizeof(name));
+                    const float* m = Where(g_who[at]);
+                    if (!strcmp(name, s.name) && (m[3] || m[7] || m[11]) && !left--) break;
+                }
+            }
+            if (at < g_who.size()) {
+                const float* m = Where(g_who[at]);
                 const float x = m[3], y = m[7], z = m[11];
                 g_met[0] = x; g_met[1] = y + 72; g_met[2] = z;
                 Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
                 Run({AutoStep::Look, {x + 40, z + 1000}});
             }
             break;
+        }
         case AutoStep::Zoom: WorldFrameZoom(s.a[0], g_met); break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
         case AutoStep::Rain:

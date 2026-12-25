@@ -1855,6 +1855,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nlevel 2\n", &s, &e) && s.steps[0].kind == AutoStep::Level && s.steps[0].a[0] == 2);
     CHECK(!ParseAutoScript("slot 1\nlevel 3\n", &s, &e) && !ParseAutoScript("slot 1\nlevel -1\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nzoom 6\n", &s, &e) && s.steps[0].kind == AutoStep::Zoom && s.steps[0].a[0] == 6);
+    CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
     CHECK(ParseAutoScript("slot 1\nwho\nmeet 12\n", &s, &e) && s.steps.size() == 2 && s.steps[1].kind == AutoStep::Meet && s.steps[1].a[0] == 12);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
     CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);

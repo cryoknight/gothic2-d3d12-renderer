@@ -153,6 +153,7 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
             const float e = fmaxf(Dist(o[0].pos, o[1].pos), fmaxf(Dist(o[1].pos, o[2].pos), Dist(o[2].pos, o[0].pos)));
             soft = fminf(fmaxf(e * 0.15f, 4.0f), 60.0f);
         }
+        if (projected && in.dstBlend == kOne && !mark && soft == 0) d.flags |= EFFECT_STRIP;
         for (EffectVertex& v : o) { v.soft = soft; out.push_back(v); }
         d.count += 3;
     }

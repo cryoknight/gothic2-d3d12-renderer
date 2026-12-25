@@ -17,6 +17,7 @@
 //   rays <0..5>                       ray-traced light: off, low, medium, high, very high, ultra
 //   who                                log everybody in the level: number, place, name
 //   meet <number>                      beside that one, as numbered by the last "who"
+//   meet <Name_of_it> <number>         beside one of that name (0: the first) that stands somewhere; spaces as _
 //   zoom <times>                       at the head of the last one met; 1: as the game shows it
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
 //   quit
@@ -24,7 +25,7 @@
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 
