@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 26u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 27u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -173,6 +173,7 @@ struct WorldMaterial {
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
     uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
     uint32_t treePart;            // Phase 4B: WorldTreePart
+    uint32_t land;                // 1: natural ground or rock, which g2render may round (land.h)
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap

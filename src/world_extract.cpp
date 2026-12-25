@@ -89,6 +89,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     out->m.treePart = LevelTreePart(out->part, texName);
     out->m.clutter = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) &&
                      (IsClutterGround(texName) || IsClutterGround(name)) ? 1 : 0;
+    out->m.land = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) && IsNaturalGround(texName) ? 1 : 0;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
@@ -521,6 +522,16 @@ bool IsClutterGround(const char* name) {
     const std::string u = Upper(name);
     for (const char* no : {"DECAL", "SPITZEN", "TRANS"}) if (u.find(no) != std::string::npos) return false;
     for (const std::string& c : g_clutter) if (u.find(c) != std::string::npos) return true;
+    return false;
+}
+bool IsNaturalGround(const char* texture) {
+    std::string u = Upper(texture);
+    for (size_t at; (at = u.find("DARKWOOD")) != std::string::npos;) u.erase(at + 4, 4);   // the name of a forest, not wood
+    for (const char* no : {"TREE", "BARK", "BRANCH", "NEEDLE", "LEAV", "PLANT", "FARN", "BUSH", "DECAL", "CACTUS", "CRYSTAL", "PALM", "PINE", "MOSS", "LIANA", "BERRY", "FISH", "SKATE", "PILZ",
+                           "STAIRS", "SIGN", "SWAMP_A", "SWAMPWATER", "NATURE_WATER", "HITSURFACE", "STREAM_01", "CITY", "HAFENKAI", "MONASTERY", "DIELEN", "TEMPLE", "WOODBEAM", "WOODFENCE",
+                           "WOODWALL", "HOUSEWALL", "HARBOUR", "NATURE_ROOT", "FLOWER"})
+        if (u.find(no) != std::string::npos) return false;
+    for (const char* yes : {"NATURE", "GROUND", "ROCK", "MOUNTAIN", "CAVEWALL", "CANYONWALL", "OW_SURFACE", "DRAGON", "ODFL", "ODWA", "ODPA"}) if (u.find(yes) != std::string::npos) return true;
     return false;
 }
 void WorldSendAgain(ControlBlock* c) {
