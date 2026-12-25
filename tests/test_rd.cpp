@@ -1071,7 +1071,7 @@ static void test_deadline_miss_uses_stream() {
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     CHECK(g_sent == 1);
-    CHECK(LogCount("missed the 20 ms deadline") == 1);
+    CHECK(LogCount("missed the 60 ms deadline") == 1);
     FakeRender();                                         // the late frame arrives
     g_ackNow = true;
     Clear(0xFF000000);
