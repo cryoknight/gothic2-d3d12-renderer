@@ -102,11 +102,12 @@ float Metal(float2 uv) {
     }
     return (1 - smoothstep(0.14, 0.32, sat)) * smoothstep(0.14, 0.36, l) * (1 - smoothstep(0.08, 0.24, sqrt(uneven)));
 }
-float ShineOf(uint bits, float2 uv) {
-    const uint s = (bits >> 8) & 255;
-    if (s < 255) return s / 255.0;
-    const float m = Metal(uv);
-    return m > 0.03 ? 1 + m : 0;
+// The five bits of gbuffer.hlsli
+uint ShineCode(uint bits, float2 uv) {
+    const float s = ((bits >> 8) & 255) / 255.0;
+    if ((bits & 0x10000) == 0) return (uint)(s * 31 + 0.5);
+    const float m = (bits & 0x20000) != 0 ? Metal(uv) : 0;
+    return m > 0.03 ? 15 + clamp((uint)(m * 16 + 0.5), 1, 16) : (uint)(s * 15 + 0.5);
 }
 #endif
 POut PSMain(VOut i) {
@@ -116,7 +117,7 @@ POut PSMain(VOut i) {
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 plain = normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), bump = Bumped(plain, -i.toEye, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(0, t.rgb, plain, KIND, false, ShineOf(alphaTest, i.uv), i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, INSIDE(alphaTest)) : i.bent, bump, (alphaTest & 0xF8) != 0);
+    return GOut(0, t.rgb, plain, KIND, false, ShineCode(alphaTest, i.uv), i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, INSIDE(alphaTest)) : i.bent, bump, (alphaTest & 0xF8) != 0);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));

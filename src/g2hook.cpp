@@ -82,7 +82,7 @@ static void InitOnce() {
         Log("world: g2render link down - the world stays on the stream");
         engineWorld = false;
     }
-    if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 20));
+    if (engineWorld) WorldFrameInstall(nullptr, IniInt("World", "DeadlineMs", 60));
     char vobSource[16];
     IniStr("Vobs", "Source", "engine", vobSource, sizeof(vobSource));
     VobFrameEnable(engineWorld && _stricmp(vobSource, "engine") == 0);   // Phase 1C: g2render draws static-mesh objects

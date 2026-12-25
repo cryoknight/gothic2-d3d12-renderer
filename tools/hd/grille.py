@@ -13,13 +13,14 @@ BARS = {'OCODFLGATELI': ([(.211, .072), (.461, .072), (.709, .066), (.956, .062)
 
 def sheets(a):
     """[(which triangles, what turns (1, u, v) into a place, outline in (u, v), turned the way it goes round)] of the flat grilles among them (n x 3 x (x y z u v)); of two back to back the first"""
-    a = a.astype(float); n = unit(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3])); left_, out = list(range(len(a))), []
+    if not np.isfinite(a).all(): raise ValueError('its game file holds invalid numbers')
+    a = a.astype(float); size = np.linalg.norm(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3]), axis=1); n = unit(np.cross(a[:, 1, :3] - a[:, 0, :3], a[:, 2, :3] - a[:, 0, :3])); left_, out = [j for j in range(len(a)) if size[j] > 1e-3], []       # what has no area is no sheet
     one = lambda q: np.c_[np.ones(q.size // 5), q.reshape(-1, 5)[:, 3:]]
     while left_:
         i = left_[0]; uv = a[i, :, 3:]
         if abs(np.linalg.det(np.c_[np.ones(3), uv])) < 1e-3: left_.remove(i); continue                      # its rim: one colour
         M = np.linalg.solve(one(a[i]), a[i, :, :3])
-        on = [j for j in left_ if n[j] @ n[i] > .99 and abs(one(a[j]) @ M - a[j, :, :3]).max() < 1.5]; left_ = [j for j in left_ if j not in on]
+        on = [j for j in left_ if j == i or n[j] @ n[i] > .99 and abs(one(a[j]) @ M - a[j, :, :3]).max() < 1.5]; left_ = [j for j in left_ if j not in on]
         if abs(unit(M[1]) @ unit(M[2])) > .08: continue
         q = a[on][..., 3:].reshape(-1, 2); H = hull(q); area = lambda p: abs(cross2(p[1:-1] - p[0], p[2:] - p[0]).sum()) / 2
         if len(H) < 3 or area(H) > 1.05 * sum(area(t) for t in a[on][..., 3:]): continue                    # not one piece
@@ -134,25 +135,37 @@ def build(m):
 
 def faults(m, versions):
     """what is wrong with it: seen from the front each version covers what the picture does"""
-    bad = []; r, _ = rest(m); g = np.concatenate([a[..., :3] for _, a in m.parts]).reshape(-1, 3)
+    bad = []; r, at = rest(m); g = np.concatenate([a[..., :3] for _, a in m.parts]).reshape(-1, 3)
     for v, (_, x, i, subs) in enumerate(versions[:-1]):
         def say(t): bad.append('%s version %d: %s' % (m.name, v, t))
         if not np.isfinite(x).all() or abs(np.linalg.norm(x[:, 3:6], axis=1) - 1).max() > 1e-3: say('normals'); continue
         if max((g.min(0) - x[:, :3].min(0)).max(), (x[:, :3].max(0) - g.max(0)).max()) > 14: say('it bulges out')
         for k, S, _ in flat(m):
-            t = np.concatenate([x[i[f:f + n]].reshape(-1, 3, 8) for p, f, n in subs if p == rock.GAME + k]).astype(float); pic = mrm.texture(m.parts[k][0])[..., 3] > 127; h, w = pic.shape
+            t = [x[i[f:f + n]].reshape(-1, 3, 8) for p, f, n in subs if p == rock.GAME + k and n]
+            if not S: continue
+            if not t: say('shows 0 % of the picture'); continue
+            t = np.concatenate(t).astype(float); pic = mrm.texture(m.parts[k][0])[..., 3] > 127; h, w = pic.shape
             t = t[abs(cross2(t[:, 1, 6:] - t[:, 0, 6:], t[:, 2, 6:] - t[:, 0, 6:])) > 1e-7]                      # not its rim of one colour
+            if not len(t): say('shows 0 % of the picture'); continue
             f = np.cross(t[:, 1, :3] - t[:, 0, :3], t[:, 2, :3] - t[:, 0, :3])
             if ((f * t[..., 3:6].sum(1)).sum(1) < 0).mean() > .001: say('sides turned round')
             uv = (t[..., 6:].mean(1) % 1 * [w, h]).astype(int)
             if not pic[uv[:, 1].clip(0, h - 1), uv[:, 0].clip(0, w - 1)].mean() > .97: say('holes of the picture on the bars')
-            for _, M, H in S[:3]:
-                N = unit(np.cross(M[1], M[2])); q = np.random.default_rng(3).uniform(H.min(0), H.max(0), (700, 2)); q = q[[all(cross2(b - a, p - a) >= 0 for a, b in zip(H, np.roll(H, -1, 0))) or all(cross2(b - a, p - a) <= 0 for a, b in zip(H, np.roll(H, -1, 0))) for p in q]]
+            for _, M, H in S:
+                N = unit(np.cross(M[1], M[2])); q = np.random.default_rng(3).uniform(H.min(0), H.max(0), (700 if len(S) < 4 else 300, 2)); q = q[[all(cross2(b - a, p - a) >= 0 for a, b in zip(H, np.roll(H, -1, 0))) or all(cross2(b - a, p - a) <= 0 for a, b in zip(H, np.roll(H, -1, 0))) for p in q]]
                 P = np.linalg.pinv(np.c_[M[1], M[2]]); near = abs((t[..., :3] - M[0]) @ N).max(1) < 20; c = (t[near][..., :3] - M[0]) @ P.T; c = c[abs(cross2(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0])) > 1e-9]
                 d = cross2(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]); on = np.array([(((cross2(c[:, 1] - c[:, 0], p - c[:, 0]) * d >= 0) & (cross2(c[:, 2] - c[:, 1], p - c[:, 1]) * d >= 0) & (cross2(c[:, 0] - c[:, 2], p - c[:, 2]) * d >= 0))).any() for p in q])
                 p = (q % 1 * [w, h]).astype(int); want = pic[p[:, 1].clip(0, h - 1), p[:, 0].clip(0, w - 1)]
                 if (on == want).mean() < .86: say('shows %d %% of the picture' % (100 * (on == want).mean()))
+        for (t, a), k in zip(r.parts, at):                   # and what holds it is there
+            if t in BARS: continue
+            y = [x[i[f:f + n], :3].reshape(-1, 3, 3) for p, f, n in subs if p == rock.GAME + k and n]; was, now = whereabouts(a[..., :3].astype(float)), whereabouts(np.concatenate(y).astype(float)) if y else None; big = max(np.ptp(a[..., :3].reshape(-1, 3), axis=0).max(), 1)
+            if now is None or abs(now[0] - was[0]).max() > min(1.5 + .01 * big, 4) or not .75 < now[1] / max(was[1], 1e-6) < 1.6: say('%s is not where it was' % (t or 'a part without a picture'))
     return bad
+
+def whereabouts(t):
+    """the middle of these triangles and how much surface they have"""
+    w = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1); return (t.mean(1) * w[:, None]).sum(0) / max(w.sum(), 1e-9), w.sum()
 
 def damaged(m, versions):
     """[what was done to it, what is said of it, versions] for the self-test"""
@@ -160,4 +173,22 @@ def damaged(m, versions):
     def aside(v, i): v[:, :3] += 9 * unit(np.ptp(v[:, :3], axis=0) > 5); return v, i.reshape(-1)
     def picture(v, i): v[:, 6:] += .37; return v, i.reshape(-1)
     def away(v, i): v[i[::2, 1]] = v[i[::2, 0]]; return v, i.reshape(-1)
-    return [('moved', 'of the picture', but(aside)), ('turned inside out', 'sides turned', but(lambda v, i: (v, i[:, ::-1].reshape(-1)))), ('another place in the picture', 'holes', but(picture)), ('half of it gone', 'of the picture', but(away))]
+    grid = {rock.GAME + k for k, *_ in flat(m)}; k, S, _ = flat(m)[-1]; _, M, H = S[-1]; N = unit(np.cross(M[1], M[2])); P = np.linalg.pinv(np.c_[M[1], M[2]])
+    def panel(v, i, s):                                      # the last of its sheets
+        i = i.copy()
+        for p, f, n in s:
+            t = v[i[f:f + n], :3].reshape(-1, 3, 3) - M[0]; q = t.mean(1) @ P.T
+            if p == rock.GAME + k: j = i[f:f + n].reshape(-1, 3); j[(abs(t @ N).max(1) < 9) & (q > H.min(0) - .05).all(1) & (q < H.max(0) + .05).all(1)] = j[0, 0]
+        return v, i
+    def others(change):
+        def f(v, i, s):
+            v, i = v.copy(), i.copy()
+            for p, a, n in s:
+                if p not in grid: change(v, i, a, n)
+            return v, i
+        return f
+    def gone(v, i, a, n): i[a:a + n] = i[a]
+    def shifted(v, i, a, n): v[np.unique(i[a:a + n]), :3] += 6
+    part = lambda f: [(u, *f(v, i, s), s) for u, v, i, s in versions[:-1]] + versions[-1:]; more = [('one panel gone', 'of the picture', part(panel))]
+    if any(p not in grid for p, _, n in versions[0][3] if n): more += [('what holds it gone', 'not where it was', part(others(gone))), ('what holds it moved', 'not where it was', part(others(shifted)))]
+    return more + [('moved', 'of the picture', but(aside)), ('turned inside out', 'sides turned', but(lambda v, i: (v, i[:, ::-1].reshape(-1)))), ('another place in the picture', 'holes', but(picture)), ('half of it gone', 'of the picture', but(away))]

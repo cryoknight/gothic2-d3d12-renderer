@@ -3043,6 +3043,61 @@ static void test_polished_metal_mirrors_the_room() {
     CHECK(abs(red[RAYS_HIGH][0] - red[RAYS_HIGH][1]) <= 3);
     for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) CHECK(red[q][0] > red[q][1] + 15);
 }
+// Up to High armour keeps the shine its material has, like anything else: the mirror is for the levels above.
+static void test_armour_keeps_its_shine_without_mirrors() {
+    if (!g2r::RtAvailable()) return;
+    if (!TargetsOpen()) return;
+    auto w = PaneWorld(4541, Room(0, 0, true));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutNamedTexture(0x4544, "PALADIN", 0xFF606060);
+    PutNamedTexture(0x4545, "GREYCLOTH", 0xFF606060);
+    PutShinyMesh(0xA056, 4541, 0x4544, 0.5f);
+    PutShinyMesh(0xA057, 4541, 0x4545, 0.5f);
+    PutShinyMesh(0xA058, 4541, 0x4545, 0);
+    LightAt(RoomPacket(4541, true), nullptr, nullptr, 0, {{32, 32}}, 400);            // the room's light settles first
+    for (uint32_t q : {RAYS_LOW, RAYS_MEDIUM, RAYS_HIGH}) {
+        g_quality = q;
+        uint32_t c[3] = {};
+        for (int k = 0; k < 3; ++k) {
+            VobInstance in = InstanceAt(0xA056 + k, 100, 0);
+            FramePacket p = RoomPacket(4541, true);
+            p.instanceCount = 1;
+            p.fog.color = 0xFF8080FF;
+            LightAt(p, &in, nullptr, 0, {{32, 32}});
+            float d = 0;
+            CHECK(g2r::ReadBack(32, 32, &c[k], &d) && d < 1);
+        }
+        printf("  level %u armour %08X, the same shine elsewhere %08X, none %08X\n", q, c[0], c[1], c[2]);
+        for (int i = 0; i < 3; ++i) CHECK(abs(Ch(c[0], i) - Ch(c[1], i)) <= 1);
+        CHECK(Ch(c[1], 2) >= Ch(c[2], 2) + 4);                  // the sky it shows is blue
+    }
+    g_quality = RAYS_MEDIUM;
+}
+// What armour mirrors has shadows: a lamp behind a wall does not light it.
+static void test_mirror_shows_no_lamp_through_a_wall() {
+    if (!g2r::RtAvailable()) return;
+    if (!TargetsOpen()) return;
+    auto w = PaneWorld(4542, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutNamedTexture(0x4546, "PALADIN", 0xFFA0A0A0);
+    PutMesh(0xA059, 4542, 0x4546);
+    const WorldLight lamp = {{620, 0, 100}, 1500, {4, 4, 4}, 1};
+    g_quality = RAYS_VERY_HIGH;
+    int seen[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        VobInstance in = InstanceAt(0xA059, 100, 0);
+        in.world[0] = in.world[10] = 0.7071f; in.world[2] = -0.7071f; in.world[8] = 0.7071f;   // turned to the left wall, which faces the lamp
+        FramePacket p = RoomPacket(4542, false);
+        p.instanceCount = 1;
+        LightAt(p, &in, &lamp, k, {{32, 32}}, 100);
+        uint32_t c = 0; float d = 0;
+        CHECK(g2r::ReadBack(32, 32, &c, &d) && d < 1);
+        seen[k] = Ch(c, 0);
+    }
+    g_quality = RAYS_MEDIUM;
+    printf("  mirrored without the lamp %d, with it behind the wall %d\n", seen[0], seen[1]);
+    CHECK(seen[1] <= seen[0] + 3);
+}
 static void test_red_wall_tints_the_floor() {
     if (!g2r::RtAvailable()) return;
     auto w = PaneWorld(432, Room(0x4321, 0x4322));
@@ -4971,6 +5026,8 @@ int main(int argc, char** argv) {
     RUN(test_heavier_rays_show_where_things_touch);
     RUN(test_heavier_rays_leak_nothing_and_are_steady);
     RUN(test_polished_metal_mirrors_the_room);
+    RUN(test_armour_keeps_its_shine_without_mirrors);
+    RUN(test_mirror_shows_no_lamp_through_a_wall);
     RUN(test_red_wall_tints_the_floor);
     RUN(test_probes_do_not_leak_through_a_wall);
     RUN(test_daylight_stays_when_the_camera_dives);

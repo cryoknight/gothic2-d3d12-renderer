@@ -19,6 +19,7 @@ class Out:
 
 def height(t, soft):
     """-1..1: how far the picture stands out, dark is deep; without its slow changes of light"""
+    if t in LOST and t + '-C.TEX' not in mrm.catalog(): return np.zeros((2, 2))          # the game has no such picture: the shape alone
     a = mrm.texture(t).astype(float)[..., :3].mean(2); h, w = a.shape; fy, fx = np.fft.fftfreq(h)[:, None] * h, np.fft.fftfreq(w)[None] * w; r = np.hypot(fx, fy)
     f = np.real(np.fft.ifft2(np.fft.fft2(a) * (np.exp(-(r / soft) ** 2) - np.exp(-(r / 1.5) ** 2)))); s = f.std(); return np.clip(f / max(s * 2, 1e-6), -1, 1)
 
@@ -183,7 +184,8 @@ def square(deep, soft): return lambda m: relief(m, deep, soft, False)
 BARE = ['HD_THIN_BARK']
 OWN = {**{n: (heap(2.5, 10), []) for n in 'OC_SAECKE_01 OC_SAECKE_02 OC_SACK_V02 OC_SACK_V03'.split()}, 'ORC_SKULLSONFLOOR': (heap(3, 16), []),
        **{'NW_CITY_FIREPLACE_' + n: (square(3.5, 16), []) for n in ('NORMAL_01', 'LARGE_01', 'LARGE_02', 'LARGE_021')}, 'NW_MISC_GRAVESTONE_02': (square(2, 16), []), 'ADDON_DUNGEON_BROKENSTONE_03': (square(2.5, 12), []),
-       **{'NW_MISC_STRAW_' + n: (straw, []) for n in ('GROUP_01', '01', '02')}, **{'NW_CITY_CARPET_0%d' % n: (carpet, []) for n in (1, 3)}, 'DT_CARPET_ROUND_01': (round_carpet, []), 'OC_MOB_BRAKER': (square(.7, 12), []), **{n: (patched(auto), []) for n in ('ITFO_BEER', 'ITFOMUTTON', 'ITFO_FISHSOUP')}, 'OW_NATURE_BUSH_01': (twigs, BARE), 'OW_LOB_BUSH_V5': (twigs, BARE)}
+       **{'NW_MISC_STRAW_' + n: (straw, []) for n in ('GROUP_01', '01', '02')}, **{'NW_CITY_CARPET_0%d' % n: (carpet, []) for n in (1, 3)}, 'DT_CARPET_ROUND_01': (round_carpet, []), **{n: (auto, []) for n in ('NW_CITY_KNIGHT_ARMOR_01', 'ITAR_PAL_H', 'ITAR_PAL_M', 'ITAT_WARGFUR', 'NW_MISC_FIELDGRAVE_01')}, 'OC_MOB_BRAKER': (square(.7, 12), []), **{n: (patched(auto), []) for n in ('ITFO_BEER', 'ITFOMUTTON', 'ITFO_FISHSOUP')}, 'OW_NATURE_BUSH_01': (twigs, BARE), 'OW_LOB_BUSH_V5': (twigs, BARE)}
+LOST = {'HELM', 'BDOG_BODY_V0'}            # named by the game's models, but in none of its archives: drawn plain
 LEFT = {'ITFO_HONEY', 'ITMI_MOLERATLUBRIC', 'ITMI_ROCKCRYSTAL', 'ITMI_QUARTZ', 'ITMI_RUNEBLANK', 'EVT_WALLMOVER_01', 'EVT_SPAWN_01', 'COLDUMMY', 'VOBBOX', 'SPHERE', 'ICELANCE', 'MFX_FEAR4', 'DEMON_DIE', 'THUNDERSTORM_DOME', 'MAGICFRONTIER_OUT'}      # the honey pot's cloth is several layers with holes in one place: bent, they show through each other
 SECRET = ('HIDDENDOOR', 'SECRETWALL', 'SECRETSTONE', 'MONASTERYWALL', 'LIFTGATEWALL', 'WHEELWALL')      # any relief would give them away
 HARD = ('_CRYSTAL_', 'SPIKE', 'METALTHORNS', 'SHIPWRECK')                    # they lose their points, and hulls their planks
@@ -191,7 +193,7 @@ UNREAL = ('SKYDOME', 'PARTICEL', 'INVISIBLE', 'STAIRSALPHA')
 def left(n): return n in LEFT or any(w in n for w in SECRET + HARD + UNREAL)
 def kind(m):
     """whether there is anything to refine: few enough triangles, more than a flat sheet"""
-    return not left(m.name) and bool(m.parts) and (m.name in OWN or 12 <= sum(len(a) for _, a in m.parts)) and sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all((t + '-C.TEX' in mrm.catalog() or not t and m.name in OWN) and np.isfinite(a).all() for t, a in m.parts)
+    return not left(m.name) and bool(m.parts) and (m.name in OWN or 12 <= sum(len(a) for _, a in m.parts)) and sum(len(a) for _, a in m.parts) <= UNTIL[0][1] // 4 and all((t + '-C.TEX' in mrm.catalog() or not t and m.name in OWN or t in LOST and m.name in OWN) and np.isfinite(a).all() for t, a in m.parts)
 def build(m):
     import rope                                             # which needs this one
     return rope.build(m) if rope.known(m) else (OWN.get(m.name, (auto, []))[0](m), 0)

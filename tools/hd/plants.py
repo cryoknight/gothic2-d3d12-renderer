@@ -114,9 +114,10 @@ def rice_picture():
 def rice(m):
     """rice and swampweed: from where the game's painted triangles meet, leaves that arch outwards and stalks whose ears hang over, grain by grain; the roots stay the game's"""
     import grass, odds
+    if not all(np.isfinite(a).all() for _, a in m.parts): raise ValueError('its game file holds invalid numbers')
     k = [t for t, _ in m.parts].index('MOWORICEPLANT01'); c = once(m.parts[k][1]).astype(float); foot = np.array([t[t[:, 4].argmax(), :3] for t in c]); top = np.array([t[np.argsort(t[:, 4])[:2], :3] for t in c]); left = list(range(len(c))); P = []
     size = np.linalg.norm(top - foot[:, None], axis=2).mean()
-    while left: on = [j for j in left if np.linalg.norm(foot[j] - foot[left[0]]) < .3 * size]; left = [j for j in left if j not in on]; P.append((foot[on].mean(0), top[on].reshape(-1, 3)))
+    while left: on = [j for j in left if j == left[0] or np.linalg.norm(foot[j] - foot[left[0]]) < .3 * size]; left = [j for j in left if j not in on]; P.append((foot[on].mean(0), top[on].reshape(-1, 3)))
     versions = []
     for until, steps, leaves, ears, grains in ((700, 6, 11, 5, 14), (1800, 4, 11, 5, 6), (4000, 3, 7, 5, 0), (1e9, *((1, 6, 3) if len(P) > 3 else (3, 7, 5)), 0)):
         o = odds.Out(); rng = np.random.default_rng(12)

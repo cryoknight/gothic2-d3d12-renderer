@@ -26,7 +26,7 @@ float3 LampsOn(Surface s, bool allSides, uint most = 6) {   // most: rays at the
     return sum;
 }
 // What is seen along a ray, as the picture shows it; a: how far (negative: the sky)
-float4 Along(float3 from, float3 dir) {
+float4 Along(float3 from, float3 dir, uint shadows = 0) {   // shadows: how many lamps are asked for theirs, and whether the moon counts
     RayDesc r;
     r.Origin = from; r.Direction = dir; r.TMin = 0; r.TMax = 60000;
     const RtFound f = RtTrace(r, 7, alphaRef, false);
@@ -37,8 +37,10 @@ float4 Along(float3 from, float3 dir) {
     if (dot(n, dir) > 0) n = -n;
     const float3 at = from + dir * f.t, texel = rtTex[NonUniformResourceIndex(g.tex)].SampleLevel(rtWrap, RtUv(g, tri, f.bary), clamp(log2(max(f.t, 1) / 300), 0, 5) + 1).rgb;
     const Surface s = At(at, n, f.t);
-    float3 c = ProbeLight(at, n) + LampsOn(s, false, 0);   // in a wavy mirror nobody misses a lamp's shadow
+    float3 c = ProbeLight(at, n) + LampsOn(s, false, shadows);   // in wavy water nobody misses a lamp's shadow
     const float sun = saturate(dot(n, sunDir));
     if (sun > 0) c += sunCol * sun * Seen(s, sunDir, sunCol);
+    const float moon = shadows > 0 ? saturate(dot(n, moonDir)) : 0;
+    if (moon > 0) c += moonCol * moon * Seen(s, moonDir, moonCol);
     return float4(texel * Shown(c), f.t);
 }

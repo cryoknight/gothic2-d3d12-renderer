@@ -1056,6 +1056,13 @@ static void test_a_long_frame_is_waited_for() {
         WorldFrameOnPresent();
     }
     WorldFrameSetRays(RAYS_OFF);
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, 100);                    // who sets more gets more
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    CHECK(g_waitedFor == 100);
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
     WorldFrameInstall(nullptr, 0);
 }
 static void test_deadline_miss_uses_stream() {

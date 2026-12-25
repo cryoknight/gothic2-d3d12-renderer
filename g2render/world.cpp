@@ -1769,11 +1769,13 @@ HdParts HdChoose(Mesh& m, bool on, float dist, float closed = 0) {
     }
     return r;
 }
-uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 254.0f + 0.5f) << 8 : 0; }
-// as above; 255: polished metal, which only the ray-traced picture shows
+bool g_mirrors = false;               // this frame's armour and blades mirror what is around them: from RAYS_VERY_HIGH on
+uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
+// as above, for the ray-traced picture; bit 16: this frame has mirrors, bit 17: this is one (vobs.hlsl: ShineCode)
 uint32_t ShineBits(const MeshSub& s, uint32_t texId) {
-    const auto t = g_gbuffer ? g_tex.find(texId) : g_tex.end();
-    return t != g_tex.end() && t->second.metal ? 255u << 8 : ShineBits(s);
+    if (!g_gbuffer || !g_mirrors) return ShineBits(s);
+    const auto t = g_tex.find(texId);
+    return ShineBits(s) | 1u << 16 | (t != g_tex.end() && t->second.metal ? 1u << 17 : 0);
 }
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
@@ -2462,6 +2464,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         if (g_worldSeq && p.worldSeq == g_worldSeq && !g_groups.empty()) {
             g_models.in.clear();
             if (modelSlot && p.modelCount) CopyModels(p, modelSlot);
+            g_mirrors = p.rays >= RAYS_VERY_HIGH;
             g_gbuffer = (g_rays || p.rays) && g_gAlbedo && GatherRays(cl, p, instances, modelSlot, cam);
             GpuStepDone(cl, STEP_RAYSCENE);
             if (g_gbuffer) {

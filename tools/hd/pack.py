@@ -239,9 +239,28 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else bow.faults(*r[1:3]) if name in BOWS else []       # made from any shape, so looked at every time
+        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else bow.faults(*r[1:3]) if name in BOWS else grille.faults(*r[1:3]) if name in GRILLES else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
+
+def spoiled():
+    """files as a mod may bring them: the build has to end, and leave such a model alone"""
+    bad = []; mesh, picture_ = mrm.Mesh, mrm.texture
+    def after(change):
+        def f(n):
+            m = mesh(n); m.parts = [(t, a.copy()) for t, a in m.parts]; change(m); return m
+        return f
+    def flat(m): next(a for t, a in m.parts if t in grille.BARS)[0, 1, :3] = next(a for t, a in m.parts if t in grille.BARS)[0, 0, :3]
+    def nan(m): m.parts[0][1][0, 0, 0] = np.nan; [a.__setitem__((0, 0, 0), np.nan) for _, a in m.parts]
+    try:
+        for n, change in (('OC_GATE_WELL', flat), ('OC_GATE_WELL', nan), ('OW_LOB_RICEPLANT_ONE', nan)):
+            if n not in MODELS: continue
+            mrm.Mesh = after(change); r = one_or_none(n)
+            if change is nan and r[1] is not None: bad.append(n + ' with invalid numbers: made')
+        mrm.Mesh = mesh; mrm.texture = lambda t: np.roll(picture_(t), picture_(t).shape[0] // 8, (0, 1)) if t in grille.BARS else picture_(t)
+        if 'OC_LOB_GATE_SMALL' in GRILLES and one_or_none('OC_LOB_GATE_SMALL')[1] is not None: bad.append('a grille painted elsewhere: made all the same')
+    finally: mrm.Mesh, mrm.texture = mesh, picture_
+    return bad
 
 def one(name):
     m = mrm.Mesh(name)
@@ -1085,10 +1104,11 @@ def selftest():
         for what, W, b in bow.damaged(m, V):
             m.binds = b
             if not bow.faults(m, W): bad.append('%s, %s: not noticed' % (n, what))
-    for n in GRILLES[:1] + [n for n in ('OC_LOB_GATE_SMALL', 'OC_LOB_CAGE') if n in GRILLES]:
+    for n in GRILLES[:1] + [n for n in ('OC_LOB_GATE_SMALL', 'OC_LOB_CAGE', 'OW_ARENA_FENCE') if n in GRILLES]:
         _, m, V, _ = one(n)
         for what, said, W in grille.damaged(m, V):
             if not any(said in x for x in grille.faults(m, W)): bad.append('%s, %s: not noticed' % (n, what))
+    bad += spoiled()
     for n in WEEDS:
         _, m, V, _ = one(n)
         for what, W, b in weed.damaged(m, V):

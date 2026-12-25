@@ -84,7 +84,7 @@ float3 Mirrored(Surface s, float3 dir) {
     [loop] for (uint k = 0; k < (uint)shineRays; ++k) {
         float3 d = normalize(dir + (x * kAt[k].x + y * kAt[k].y) * 0.07);
         d = normalize(d + s.n * max(0.02 - dot(d, s.n), 0));      // not into the metal itself
-        const float4 c = Along(Leave(s, d), d);
+        const float4 c = Along(Leave(s, d), d, 3);
         sum += c.a < 0 ? min(pow(max(SkyFrom(d), 0), 1 / 2.2), 1.2) : min(c.rgb, 1.2);
     }
     return sum / shineRays;

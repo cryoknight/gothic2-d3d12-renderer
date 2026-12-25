@@ -10,7 +10,19 @@ Left as they are, on purpose: secret doors and walls, crystals, spikes, shipwrec
 (markers, sky domes, effect helpers), rugs whose picture the game does not have (OC_EBA_FURE_SMALL), flat cut-outs far overhead (OW_CAVEWEBS_V1, ADDON_PLANTS_BLAETTERDACH_02_6P),
 and models that are dense already (treasure, field grave).
 
-Checks: `grille.faults` compares each version from the front with the painted picture (moved, inside out, elsewhere in the picture, half of it gone: each noticed by its own check); rice by `grown`, the rest by `refined`.
+Checks: `grille.faults` compares every sheet of each version from the front with the painted picture, and the middle and surface of the parts that hold it with the game's. It runs in the self-test
+and in every pack build, so a mod that paints the grille elsewhere keeps the game's flat one. Rice goes through `grown`, the rest through `refined`; for rice and the round carpet these do not
+notice a version that is 10 % smaller or lacks a third of its triangles, and for rice not one with its normals reversed.
+
+Group 18, the same branch: the suits of armour on stands, the paladins' armour as items, warg fur and field graves are rounded. The game's archives lack the picture of their helmets and of the fur;
+those parts stay plain, as in the game. The water mage's robe (creased when rounded) and the treasure heap (3,511 triangles) stay.
+
+## Review (independent, 2026-12-25)
+
+- Fixed: up to High, paladins' armour had lost the sheen it always had (`test_armour_keeps_its_shine_without_mirrors`). Mirrors showed lamps through walls and no moonlight (`test_mirror_shows_no_lamp_through_a_wall`: 140 instead of 37).
+- Fixed: the pack build did not run the grille's check; a model with a triangle without area or with invalid numbers let it hang (`pack.spoiled`); the check looked at three sheets only and not at what holds them.
+- Fixed: the default of `DeadlineMs` is what is used, 60.
+- Stays: a g2render that steadily needs 100 to 150 ms with Ultra is waited for, which means 7 to 10 pictures a second until a lower level is chosen.
 
 ## Seen in the game
 
