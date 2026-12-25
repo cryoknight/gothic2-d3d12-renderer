@@ -2545,7 +2545,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     static FramePacket q;
     q = p;
     q.instanceCount = count;
-    if (warm) q.fog.color = AirWarm(p.fog.color, p.air);
+    if (warm) q.fog.color = AirWarm(p.fog.color, p.air, p.sky.rain);
     return RenderDressed(q, dressed, modelSlot, previews, effectSlot);
 }
 static bool RenderDressed(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,

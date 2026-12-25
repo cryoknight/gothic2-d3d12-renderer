@@ -3160,6 +3160,11 @@ static void test_haze_is_golden() {
         const Rgb far1 = Seen(p, 32, 36, 60);
         printf("  at %.0f: mist %.0f %.0f %.0f, far haze %.0f %.0f %.0f\n", hour, mist.r, mist.g, mist.b, far1.r, far1.g, far1.b);
         CHECK(mist.r > 1.15f * mist.b && mist.g > mist.b && far1.r > 1.1f * far1.b);
+        if (!hour) continue;
+        p.sky.rain = 1;
+        const Rgb wet = Seen(p, 32, 36, 60);
+        printf("  in rain %.0f %.0f %.0f\n", wet.r, wet.g, wet.b);
+        CHECK(wet.r < 1.15f * wet.b);                    // no sandstorm
     }
 }
 static void test_light_comes_through_leaves() {

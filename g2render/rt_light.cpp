@@ -73,9 +73,9 @@ SkyLight SkyLightAt(const SkyState& s) {
     const float up = s.sunDir[1], day = Smooth(-0.04f, 0.10f, up), high = Smooth(0.0f, 0.45f, up), dry = 1 - 0.8f * s.rain;
     const float dusk = Smooth(-0.25f, 0.0f, up), night = 1 - Smooth(-0.22f, 0.02f, up);
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
-    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.024f, 0.041f, 0.108f}, grey[3] = {0.20f, 0.21f, 0.23f};
+    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.040f, 0.058f, 0.112f}, grey[3] = {0.20f, 0.21f, 0.23f};
     const float glow[3] = {1.0f, 0.40f, 0.20f};
-    const float moon[3] = {0.140f, 0.185f, 0.25f};
+    const float moon[3] = {0.32f, 0.39f, 0.49f};
     for (int i = 0; i < 3; ++i) {
         l.sun[i] = (low[i] + (noon[i] - low[i]) * high) * day * dry;
         l.moon[i] = moon[i] * Smooth(-0.02f, 0.2f, s.moonDir[1]) * night * dry;

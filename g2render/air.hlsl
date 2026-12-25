@@ -129,7 +129,7 @@ float4 PSAir(float4 pos : SV_Position) : SV_Target0 {
     const float gone = 1 - a.a;
     if (gone < 1e-4) return float4(0, 0, 0, 1);
     // as a white surface in this light would look, in the brown and gold of the game's land (as AirWarm)
-    const float3 plain = 0.92 * pow(max(a.rgb / gone, 0), 1 / 2.2), c = lerp(plain, dot(plain, float3(0.30, 0.59, 0.11)) * float3(1.26, 0.97, 0.62), 0.75);
+    const float3 plain = 0.92 * pow(max(a.rgb / gone, 0), 1 / 2.2), c = lerp(plain, dot(plain, float3(0.30, 0.59, 0.11)) * float3(1.26, 0.97, 0.62), airGold);
     const float grain = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715)))) - 0.5;   // against banding
     return float4(max(c * gone + grain / 255, 0), a.a);
 }

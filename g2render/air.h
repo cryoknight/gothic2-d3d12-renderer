@@ -26,7 +26,7 @@ void AirReset();                        // the graphics card is idle, both
 void AirNewLevel(AirGround&& ground);
 void AirForget();                       // the next frame follows no other
 // The game's fog colour, as bright, in the brown and gold of its land: haze and mist are of one colour
-uint32_t AirWarm(uint32_t color, float air);
+uint32_t AirWarm(uint32_t color, float air, float rain);   // rain is grey
 // First in RtLightDraw: the ground map in the pass tables, and where it lies in c.
 void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c);
 // Inside RtLightDraw, everything of it bound: lights the grid. False: none in this frame.

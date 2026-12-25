@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <ctype.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unordered_map>
 #include <vector>
@@ -39,9 +40,16 @@ bool IsFlame(const void* fx) {
     if (!Copy(&emitter, fx, 0x54, sizeof(emitter)) || !emitter || !Copy(&texture, emitter, 0x318, sizeof(texture)) || !texture ||
         !ReadZString((const uint8_t*)texture + 0x10, name, sizeof(name))) return false;   // zCObject::objectName
     for (char* p = name; *p; ++p) *p = (char)toupper((unsigned char)*p);
-    if (strstr(name, "SMOKE")) return false;
-    for (const char* f : {"FIRE", "FLAME", "TORCH", "CANDLE"}) if (strstr(name, f)) return true;
+    if (strstr(name, "SMOKE") || strstr(name, "SMK")) return false;
+    for (const char* f : {"FIRE", "FLAME", "TORCH", "CANDLE", "BURN"}) if (strstr(name, f)) return true;
     return false;
+}
+// A camp fire, not a torch or candle: its particles start on a wide patch (shpDim_S of the effect's script class, in cm)
+bool IsBigFire(const void* fx) {
+    const void* emitter = nullptr;
+    char dim[32] = {};
+    return Copy(&emitter, fx, 0x54, sizeof(emitter)) && emitter &&
+           ReadZString((const uint8_t*)emitter + 148, dim, sizeof(dim)) && atof(dim) >= 20;
 }
 Kind KindOf(const void* visual) {
     char name[64];
@@ -163,7 +171,9 @@ uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]) {
         for (const Item& i : w->items) {
             if (!i.close || i.kind != Kind::Flame || !Place(i.vob, at) || !Within(at + 12, cam, kRayVobReach)) continue;
             const float x = at[12] - cam[0], y = at[13] - cam[1], z = at[14] - cam[2];
-            found.push_back({sqrtf(x * x + y * y + z * z), {{at[12], at[13] + 15, at[14]}, 500, {1.0f, 0.62f, 0.30f}, (uint32_t)(uintptr_t)i.vob | 1}});
+            const bool big = IsBigFire(i.visual);
+            const float k = big ? 1.3f : 1;
+            found.push_back({sqrtf(x * x + y * y + z * z), {{at[12], at[13] + (big ? 35 : 15), at[14]}, big ? 800.0f : 500.0f, {k, 0.62f * k, 0.30f * k}, (uint32_t)(uintptr_t)i.vob | 1}});
         }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second.id < b.second.id; });
     // As the lamps (DynLightsCommit): gone by the reach, or by the first one there is no room for

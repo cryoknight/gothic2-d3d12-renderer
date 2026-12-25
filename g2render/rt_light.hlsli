@@ -26,7 +26,7 @@ cbuffer RtLight : register(b0, RT_SPACE) {
     float bounces, shineRays; float2 pad6;
     row_major float4x4 airBack;      // air.hlsl: place -> where it was in the frame before
     float3 airMap; float airTime;    // x and z of the ground map, 1 / its size
-    float airHaze, airMist, airWater, pad7;
+    float airHaze, airMist, airWater, airGold;
 };
 #include "rt_common.hlsli"
 ByteAddressBuffer lightGrid : register(t2, RT_SPACE);   // lights.h

@@ -3701,6 +3701,39 @@ static void test_flame_without_light_gets_one() {
     ProbeOnDispose(kW1);
     RayVobsSetClassReader(nullptr);
 }
+// The game's own fires are pictures named HUMANBURN; their smoke (FIRESMOKE) gives no light. A camp fire (dimension 20 and more) shines
+// farther than a torch, and only warm light beside it counts as its own.
+static void test_real_fires_shine() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame camp("HUMANBURN.TGA", 1000), torch("HUMANBURN.TGA", 3000), smoke("FIRESMOKE.TGA", 5000), smoke2("SMK_FIRE.TGA", 5500);
+    static const char wide[] = "40", narrow[] = "7";
+    for (auto s : {std::make_pair(&camp, wide), std::make_pair(&torch, narrow)}) {
+        const uint32_t at = (uint32_t)(uintptr_t)s.second, len = (uint32_t)strlen(s.second);
+        memcpy(s.first->emitter + 148 + 8, &at, 4); memcpy(s.first->emitter + 148 + 12, &len, 4);
+    }
+    for (FakeFlame* f : {&camp, &torch, &smoke, &smoke2}) RayVobAdded(kW1, f->vob.b);
+    FakeObj blue(g2::ClassDef_zCVobLight), red(g2::ClassDef_zCVobLight);
+    SetLight(blue, 1100, 400, 0xFF384154u, 0x2A);
+    SetLight(red, 3100, 200, 0xFF603020u, 0x2A);
+    ProbeOnVobAdded(kW1, blue.ptr()); ProbeOnVobAdded(kW1, red.ptr());
+    WorldLight flames[8], out[8];
+    uint32_t n = 0;
+    VobInstance none[1];
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(flames, 8, cam); }
+    CHECK(n == 2);
+    DynLightsFlames(flames, n);
+    n = DynLightsCommit(out, 8, cam);
+    CHECK(n == 4);
+    if (n == 4) {
+        CHECK(out[0].pos[0] == 1000 && out[0].range >= 700 && out[0].color[0] > 1);        // the blue light takes nothing from it
+        CHECK(out[2].pos[0] == 3000 && out[2].range == 500 && out[2].color[0] > 0.6f && out[2].color[0] < 0.95f);   // the weak red one a little
+    }
+    DynLightsFlames(nullptr, 0);
+    RayVobWorldGone(kW1);
+    ProbeOnDispose(kW1);
+    RayVobsSetClassReader(nullptr);
+}
 static void test_flame_fades_with_distance() {
     const float cam[3] = {};
     RayVobsSetClassReader(FakeClass);
@@ -4409,6 +4442,7 @@ int main() {
     RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
+    RUN(test_real_fires_shine);
     RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
