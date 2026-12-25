@@ -1,12 +1,20 @@
 """Makes the high-detail pack in the game's system folder from the player's own game files. See build.bat.
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')         # each worker is one of many: threads of its own only cost memory
 import numpy as np
 import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
-WORKERS = max(1, min(20, (os.cpu_count() or 1) * 5 // 8))
+def free_memory():
+    """GB that programs can still have; without an answer: plenty"""
+    try:
+        import ctypes
+        x = (ctypes.c_uint64 * 8)(); ctypes.cast(x, ctypes.POINTER(ctypes.c_uint32))[0] = 64
+        return min(x[2], x[4]) / 2 ** 30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(x) else 99       # RAM, and what may be promised
+    except (AttributeError, OSError): return 99
+WORKERS = max(1, min(20, (os.cpu_count() or 1) * 5 // 8, int(free_memory() / .5)))
 FIRS = ['NW_NATURE_' + n for n in ('TANNE_75P', 'TANNE_100P', 'HOHETANNE_59P', 'HOHETANNE_91P', 'HOHETANNE_MIDDLE_59P',
                                    'HOHETANNE_VERYHIGH_59P', 'HOHETANNEN_01_531P', 'HOHETANNEN_02_531P')]
 TEX = ['HD_FIR_BARK', 'HD_FIR_TWIGS']
