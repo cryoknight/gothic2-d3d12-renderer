@@ -19,3 +19,21 @@ so there won't be harsh edges in the terrain?" Part of High-Detail Models; in En
 ## Known limits
 - Near the player a ridge one can walk on stays nearly as sharp as it was: feet would sink in.
 - Not looked at: the Valley of Mines, Jharkendar, caves, blood marks and other flat pictures on rounded ground, walking towards a hill.
+
+## After the review
+
+An independent review found nothing critical. Fixed, each with a test that failed first unless noted:
+
+- **Built things counted as ground** in the other levels: ODFL, ODWA and ODPA are Gothic 1's names for outdoor floors, walls and paths of any
+  material, and "DRAGON" is in every picture of Irdorath. Boards in the Valley of Mines and statues on Irdorath would have been bent. The
+  rule now asks for grass, sand, rock and the like: 337 pictures instead of 573.
+- **A window near rock:** cutting the wall could have cut a triangle of ground behind it, and that picture's ground would have been drawn plain
+  beside rounded neighbours. Ground is no longer cut; the log says how many triangles were in the way (Khorinis: none).
+- **Normals at folds** could look away from the side one sees (dark corners on cliffs). They now go by that side.
+- **Long edges underfoot:** the 4 cm limit went by the edge's ends; now by its nearest point. No test of its own; the closed-ground tests pass.
+
+Left as they are: layers of rock that lie within a few centimetres can change which one is on top; the work is also done with High-Detail
+Models off (0.5 s in the background, 23 MB); things far away can stand up to 20 cm in the ground from 45 m on; a point on a shared edge is
+summed in a different order by its two triangles, which could show as a rare single pixel (none seen).
+
+Not looked at in the game: the Valley of Mines, Jharkendar, Irdorath, caves, blood on rounded ground.

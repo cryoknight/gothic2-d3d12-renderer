@@ -1875,6 +1875,12 @@ static void test_clutter_material_flag_from_names() {
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].land == land[i]);
     for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_SEQ_CANYONWALL_03.TGA", "nw_nature_seesand_01.tga"}) CHECK(IsNaturalGround(yes));
     for (const char* no : {"NW_NATURE_BARK_04.TGA", "NW_CITY_STONEGROUND_01.TGA", "NW_NATURE_STAIRS_01.TGA", "NW_MONASTERY_GROUND_04.TGA", "NW_NATURE_TREE_04.TGA", "OW_ICEDRAGON_WOODWALL_01.TGA", "NW_MISC_SWAMPWATER_01.TGA", "", (const char*)nullptr}) CHECK(!IsNaturalGround(no));
+    // the other levels' names: ODFL, ODWA and ODPA are Gothic 1's floors, walls and paths, of boards as well as of grass
+    for (const char* yes : {"OWODFLGRASSMI.TGA", "OWODWAMOUNTAINCLOSE.TGA", "OWODPAIGRASSDA.TGA", "OWODFLWOODGROUND.TGA", "OWODFLSTRAND.TGA", "OCODFLDARKDIRTSTONE.TGA", "OW_ICEDRAGON_SNOW_01.TGA", "OW_FIREDRAGON_VOLCANO_02.TGA", "OW_ICEDRAGON_TRANS_01.TGA",
+                            "OW_STONEDRAGON_GROUND_05.TGA", "NW_DRAGONISLAND_ROCK_08_02.TGA", "NW_DRAGONISLAND_GROUND_01.TGA"}) { if (!IsNaturalGround(yes)) printf("  not ground: %s\n", yes); CHECK(IsNaturalGround(yes)); }
+    for (const char* no : {"OWODFLBRETTER.TGA", "OWODWAOLDWOOD01.TGA", "OCODWAWOODMI.TGA", "OCODWABIGWOODLI.TGA", "OCODWALATTEN.TGA", "NCODWAWANDDA.TGA", "OW_STONEDRAGON_STONEWALL_06.TGA", "OW_STONEDRAGON_TOWERWALL_01.TGA", "OCODWAWEHRGANGDA.TGA",
+                           "OCODWABRETTERWAND.TGA", "NCODWAPUTZ01.TGA", "OCODWAZIEGEL.TGA", "OCODWATOR.TGA", "OCODWAHUTROOFLI.TGA", "PCODWATRROCKHUT.TGA", "FMCODFLGROUNDDOOR.TGA", "NW_DRAGONISLAND_STATUE_01.TGA", "NW_DRAGONISLAND_ORCWALL_02.TGA",
+                           "NW_DRAGONISLAND_ALCHEMY_RED_SHRINE_01.TGA", "NW_DRAGONISLAND_BIGDOOR_01.TGA", "NW_MISC_MAYA_GROUND_01.TGA"}) { if (IsNaturalGround(no)) printf("  not built: %s\n", no); CHECK(!IsNaturalGround(no)); }
     WorldClutterMaterials("");
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(Mats(blob, h)[0].clutter == 0);

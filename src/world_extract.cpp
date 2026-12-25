@@ -529,9 +529,11 @@ bool IsNaturalGround(const char* texture) {
     for (size_t at; (at = u.find("DARKWOOD")) != std::string::npos;) u.erase(at + 4, 4);   // the name of a forest, not wood
     for (const char* no : {"TREE", "BARK", "BRANCH", "NEEDLE", "LEAV", "PLANT", "FARN", "BUSH", "DECAL", "CACTUS", "CRYSTAL", "PALM", "PINE", "MOSS", "LIANA", "BERRY", "FISH", "SKATE", "PILZ",
                            "STAIRS", "SIGN", "SWAMP_A", "SWAMPWATER", "NATURE_WATER", "HITSURFACE", "STREAM_01", "CITY", "HAFENKAI", "MONASTERY", "DIELEN", "TEMPLE", "WOODBEAM", "WOODFENCE",
-                           "WOODWALL", "HOUSEWALL", "HARBOUR", "NATURE_ROOT", "FLOWER"})
+                           "WOODWALL", "HOUSEWALL", "HARBOUR", "NATURE_ROOT", "FLOWER", "BRETT", "HUT", "ROOF", "DOOR", "MAYA"})
         if (u.find(no) != std::string::npos) return false;
-    for (const char* yes : {"NATURE", "GROUND", "ROCK", "MOUNTAIN", "CAVEWALL", "CANYONWALL", "OW_SURFACE", "DRAGON", "ODFL", "ODWA", "ODPA"}) if (u.find(yes) != std::string::npos) return true;
+    for (const char* yes : {"NATURE", "GROUND", "ROCK", "MOUNTAIN", "CAVEWALL", "CANYONWALL", "OW_SURFACE", "DRAGON_SNOW", "DRAGON_VOLCANO", "DRAGON_ICECAVE", "DRAGON_PATH", "DRAGON_TRANS"}) if (u.find(yes) != std::string::npos) return true;
+    if (u.find("ODFL") != std::string::npos || u.find("ODWA") != std::string::npos || u.find("ODPA") != std::string::npos)   // Gothic 1's outdoor floors, walls and paths: of anything
+        for (const char* yes : {"GRAS", "SAND", "STRAND", "DIRT", "MUD", "WALD", "UNDERWATER", "SWAMP", "DARKSTONE"}) if (u.find(yes) != std::string::npos) return true;
     return false;
 }
 void WorldSendAgain(ControlBlock* c) {

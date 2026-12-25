@@ -8,8 +8,11 @@ struct Bend {
     float3 at[6] : BEND;
 };
 // How much of the far shape is there: none near the camera (feet stand on the game's own ground), all of it from 45 m on
-float Far(float3 p) {
-    return smoothstep(1200, 4500, length(p - landEye.xyz));
+// By the edge's nearest point: a long edge can pass under one's feet with both ends far away. Its ends in a fixed order, so that both triangles get the same.
+float Far(float3 a, float3 b) {
+    if (a.x > b.x || (a.x == b.x && a.z > b.z)) { const float3 c = a; a = b; b = c; }
+    const float3 d = b - a, p = landEye.xyz - a;
+    return smoothstep(1200, 4500, length(p - d * saturate(dot(p, d) / max(dot(d, d), 1e-6))));
 }
 float Near(float3 p) { return landEye.w * (1 - smoothstep(11000, 15000, length(p - landEye.xyz))); }   // land.h kLandRounded: beyond it the triangles are drawn plain
 float3 Limited(float3 c, float most) { return c * min(1, most / max(length(c), 1e-6)); }
@@ -19,10 +22,10 @@ Bend Bent(InputPatch<VOut, 3> v, uint id : SV_PrimitiveID) {
     float f[3];
     [unroll] for (uint e = 0; e < 3; ++e) {
         const uint k = (e + 1) % 3;
-        const float a = Far(v[e].wpos), b = Far(v[k].wpos);
+        const float far_ = Far(v[e].wpos, v[k].wpos);
         const float near_ = asfloat(land.Load(id * 96 + 72 + e * 4));
-        o.at[e * 2] = Limited(asfloat(land.Load3(id * 96 + e * 24)), lerp(near_, 60, a)) * Near(v[e].wpos);
-        o.at[e * 2 + 1] = Limited(asfloat(land.Load3(id * 96 + e * 24 + 12)), lerp(near_, 60, b)) * Near(v[k].wpos);
+        o.at[e * 2] = Limited(asfloat(land.Load3(id * 96 + e * 24)), lerp(near_, 60, far_)) * Near(v[e].wpos);
+        o.at[e * 2 + 1] = Limited(asfloat(land.Load3(id * 96 + e * 24 + 12)), lerp(near_, 60, far_)) * Near(v[k].wpos);
         // pieces so many that none is half a pixel off the curve
         f[e] = clamp(sqrt(max(length(o.at[e * 2]), length(o.at[e * 2 + 1])) * 0.75 * zoom / max(min(v[e].pos.w, v[k].pos.w), 1) * 2), 1, 12);
     }

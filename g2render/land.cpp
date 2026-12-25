@@ -80,9 +80,9 @@ std::vector<LandTri> LandShape(const WorldVertex* v, uint32_t nv, const uint32_t
         for (int k = 0; k < 3; ++k) {
             const uint32_t i = id[t * 3 + k];
             const P3 own = {v[idx[t * 3 + k]].nrm[0], v[idx[t * 3 + k]].nrm[1], v[idx[t * 3 + k]].nrm[2]};
-            const float side = Dot(own, up[i]);
-            if (mixed[i] || fabsf(Dot(face[t], up[i])) < 0.35f || side == 0) continue;   // a sharp point: as it was
-            const P3 n = up[i] * (side < 0 ? -1.0f : 1.0f);
+            const float way = Dot(face[t], face[first[t]]) < 0 ? -1.0f : 1.0f;   // a copy that goes round the other way is seen from the other side
+            if (mixed[i] || way * Dot(face[t], up[i]) < 0.35f || Dot(own, own) == 0) continue;   // a sharp point or a fold: as it was
+            const P3 n = up[i] * -way;                       // to the side one sees, whatever the game's normal says
             out[t].nrm[k] = LandPack(&n.x);
         }
         for (int k = 0; k < 3; ++k) {

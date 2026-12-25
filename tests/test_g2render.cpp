@@ -320,6 +320,23 @@ static void test_ground_is_rounded_and_stays_closed() {
     CHECK(open == 0 && paved == 0 && pairs > 100);
     CHECK(up > 5 && up <= g2r::kLandSteep / 0.75f + 0.01f && down > 1 && down <= g2r::kLandSunk + 0.01f);
     CHECK(l[40].nrm[0] == 0 && l[41].near_[0] <= g2r::kLandSteep / 0.75f);
+    auto away = [&](const std::vector<g2r::LandTri>& a, const std::vector<uint32_t>& at, uint32_t* made) {   // new normals that look away from the side one sees
+        uint32_t bad = 0;
+        for (uint32_t t = 0; t < a.size(); ++t) {
+            const float *p = v[at[t * 3]].pos, *q = v[at[t * 3 + 1]].pos, *r = v[at[t * 3 + 2]].pos;
+            const float e[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]}, f[3] = {r[0] - p[0], r[1] - p[1], r[2] - p[2]};
+            const float n[3] = {f[1] * e[2] - f[2] * e[1], f[2] * e[0] - f[0] * e[2], f[0] * e[1] - f[1] * e[0]};
+            for (int k = 0; k < 3; ++k) if (const uint32_t w = a[t].nrm[k]) {
+                ++*made;
+                bad += n[0] * ((w & 1023) / 1023.0f * 2 - 1) + n[1] * (((w >> 10) & 1023) / 1023.0f * 2 - 1) + n[2] * (((w >> 20) & 1023) / 1023.0f * 2 - 1) <= 0;
+            }
+        }
+        return bad;
+    };
+    uint32_t made = 0;
+    const uint32_t wrong = away(l, ix, &made);
+    printf("  %u normals, %u look the wrong way\n", made, wrong);
+    CHECK(made > tris && wrong == 0);
     {   // the game's levels hold many triangles twice, in one place: they count once and get the same curves, corners in any order
         std::vector<uint32_t> two = ix;
         for (uint32_t t = 0; t < tris; ++t) for (int k = 0; k < 3; ++k) two.push_back(ix[t * 3 + (k + 1) % 3]);
@@ -364,6 +381,12 @@ static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, 
     CHECK(fabsf(o[0].front - 3) < 0.1f && fabsf(o[0].depth - 49) < 0.1f && o[1].depth < 0);
     g2r::CutLevel c;
     g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 2, &c);
+    {   // the landscape is left whole: a hill behind the wall keeps its own triangles
+        const uint8_t ground[2] = {1, 0};
+        g2r::CutLevel left;
+        g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 2, &left, false, ground);
+        CHECK(left.groups.size() == 2 && left.groups[0].indexCount == 12 && left.cut == 0 && left.spared == 4 && left.vtx.empty());
+    }
     std::vector<WorldVertex> all = v;
     all.insert(all.end(), c.vtx.begin(), c.vtx.end());
     double wall[2] = {}, lining = 0;
