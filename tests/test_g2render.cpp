@@ -3600,7 +3600,7 @@ static void test_hd_moving_item_follows_the_games_points() {   // a bow being dr
             for (int twice = 0; twice < 2; ++twice) { s.clock += 1; g2r::SetClock(s.clock); CHECK(g2r::RenderFrame(p, nullptr, b.b.data())); }
             const auto image = ReadImage(g_hdTargets, 64, 64);
             int red = 0, green = 0; float x = 0;
-            for (int i = 0; i < 64 * 64; ++i) { const bool is = Ch(image[i], 0) > 200 && Ch(image[i], 1) < 50; red += is; x += is ? i % 64 : 0; green += Ch(image[i], 1) > 200; }
+            for (int i = 0; i < 64 * 64; ++i) { const bool is = Ch(image[i], 0) > 200 && Ch(image[i], 1) < 50; red += is; x += is ? i % 64 : 0; green += Ch(image[i], 1) > 200 && Ch(image[i], 0) < 50; }
             at[step] = red ? (int)(x / red + 0.5f) : -1;
             printf("  %s, step %d: %d red around column %d, %d green\n", bound ? "bound" : "stiff", step, red, at[step], green);
             if (bound) CHECK(red == 16 && green == 0); else CHECK(red == 0 && green > 200);   // made for a still model: the game's own bends

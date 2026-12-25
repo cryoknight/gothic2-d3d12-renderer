@@ -193,7 +193,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     ComPtr<ID3D12Resource> buf;       // vertices then indices
     D3D12_VERTEX_BUFFER_VIEW vbv;
     D3D12_INDEX_BUFFER_VIEW ibv;
-    D3D12_VERTEX_BUFFER_VIEW bind;    // Phase 4F: a detailed version of a moving model: HdBind per vertex
+    D3D12_VERTEX_BUFFER_VIEW bind = {};   // Phase 4F: a detailed version of a moving model: HdBind per vertex
     std::vector<MeshSub> subs;
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
     std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
