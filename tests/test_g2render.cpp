@@ -2784,6 +2784,12 @@ static std::vector<uint8_t> WallWorld(uint32_t seq, uint32_t baked) {
 }
 struct Lit { float r = 0, g = 0, b = 0; };
 static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
+// A test run by itself opens its own picture; among the others the one that is open stays.
+static bool TargetsOpen() {
+    static Targets own;
+    if (g_only && !own.preview.h) { own = MakeTargets(611, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 611, 64, 64)); }
+    return !g_only || own.preview.h;
+}
 static uint32_t g_quality = RAYS_MEDIUM;                // what LightAt and SmoothAt draw with
 static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48, const uint8_t* models = nullptr) {
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
@@ -2960,7 +2966,7 @@ static void test_room_with_a_window_gets_daylight() {
 // which the probes, a metre and more apart, hardly show. The room as a whole is as bright as before.
 static void test_heavier_rays_show_where_things_touch() {
     if (!g2r::RtAvailable()) return;
-    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    if (!TargetsOpen()) return;
     float dark[6] = {}, open[6] = {};
     for (uint32_t q : {RAYS_HIGH, RAYS_VERY_HIGH, RAYS_ULTRA}) {
         g_quality = q;
@@ -2986,7 +2992,7 @@ static void test_heavier_rays_show_where_things_touch() {
 }
 static void test_heavier_rays_leak_nothing_and_are_steady() {
     if (!g2r::RtAvailable()) return;
-    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    if (!TargetsOpen()) return;
     for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) {
         g_quality = q;
         auto w = PaneWorld(4520 + q, Room(0, 0));
@@ -3010,7 +3016,7 @@ static void test_heavier_rays_leak_nothing_and_are_steady() {
 // Polished metal is known by its picture's name. On the heavier levels it shows what is really beside it; the others stay as they were.
 static void test_polished_metal_mirrors_the_room() {
     if (!g2r::RtAvailable()) return;
-    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    if (!TargetsOpen()) return;
     auto w = PaneWorld(4540, Room(0x4541, 0, true));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     PutTexture(0x4541, 0xFFFF0000);                         // the wall on the left is red
