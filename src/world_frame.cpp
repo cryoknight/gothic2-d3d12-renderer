@@ -331,6 +331,9 @@ bool StartFrame(const WorldDrawInfo& d) {
         DynLightsFlames(flames, g_rayFlames);
     } else DynLightsFlames(nullptr, 0);
     if (slot) WindowsDress(slot, p->instanceCount);
+    WindowsPoses(p->windowClosed, kG2MaxWindows);
+    WindowsBoth(c->windowBoth);
+    RayVobWindowModels();
     p->clutterDensity = g_clutterDensity;
     p->clutterRadius = g_clutterRadius;
     if (g_clutterDensity > 0) VobFrameClutterMeshes(p->clutterMesh);

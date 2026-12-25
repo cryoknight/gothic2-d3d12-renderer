@@ -12,7 +12,7 @@ textures flicker; windows outside have none inside; shutters hang in rooms.
 - **Brown patch in the tavern's attic.** The small room behind a painted window is 87 cm deep; the attic's own wall lies at 85-88 cm: both in one
   place. The room is now made up to a fifth flatter where a wall is that near, and is not drawn at all for a camera behind the window's wall.
 - **Windows.** `EndsOf` (openings.cpp) looks at both ends of every opening: is a wall there that carries a window (7 of 9 places of the pane), does one
-  hang there already, and is it a room (14 of 15 rays upwards meet something within 12 m)? A bare end in a room gets the game's inner window with
+  hang there already, and is it a room (none of 35 rays gets 30 m far; one or two may, through a door, if the rest end within 10 m)? A bare end in a room gets the game's inner window with
   curtains, a bare end in the street one with shutters; both move with the window they belong to. A window with shutters that is in a room is drawn as an
   inner one, a painted one without shutters (`..._BARE` in the pack).
 
@@ -20,4 +20,7 @@ textures flicker; windows outside have none inside; shutters hang in rooms.
 - The anvil: not seen to flicker while standing still; its versions changed at 5-6 m, the usual viewing distance, which is taken for the cause.
 - Two or more windows' ends that only half lie on a wall get nothing: a frame would hang in the air.
 - Windows with a small made-up room keep a closed wall inside the house: no second wall is within 1.5 m, so there is no matching place.
-- Nothing is added in a level where the game has not sent an inner (or outer) window model yet.
+- A window is added, and the wall opened there, only in a level that has such a model itself. The game's side has it sent at once, whether one is near or not.
+- The added ones are drawn by the level's table alone: `FramePacket::windowClosed` has every window's position, `ControlBlock::windowBoth` tells the
+  game's side which can be opened and closed by hand from both sides.
+- With only a part of the pack's window models there, a window could be added over the game's own simple one: the pack is made as a whole.

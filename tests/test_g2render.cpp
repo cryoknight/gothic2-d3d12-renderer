@@ -2086,7 +2086,7 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
     h.vtxOffset = 128; h.idxOffset = h.vtxOffset + 12 * sizeof(WorldVertex); h.matOffset = h.idxOffset + 48; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
     h.treeOffset = (h.groupOffset + sizeof(WorldGroup) + 15) & ~(size_t)15;
     const size_t at = (size_t)G2WindowsOffset(h);
-    std::vector<uint8_t> w(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
+    std::vector<uint8_t> w(at + sizeof(WorldWindowTable) + 2 * sizeof(WorldWindow), 0);
     memcpy(w.data(), &h, sizeof(h));
     for (int i = 0; i < 12; ++i) {
         static const float c[6][2] = {{-200, -200}, {200, 200}, {-200, 200}, {-200, -200}, {200, -200}, {200, 200}};
@@ -2097,24 +2097,27 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
     const WorldMaterial mat = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
     const WorldGroup g = {0, 0, 0, 12};
     memcpy(w.data() + h.matOffset, &mat, sizeof(mat)); memcpy(w.data() + h.groupOffset, &g, sizeof(g));
-    const WorldWindowTable t = {G2WINDOWS_MAGIC, 1, {}};
+    const WorldWindowTable t = {G2WINDOWS_MAGIC, 2, {}};        // the second: the level has such a model
+    const WorldWindow far_ = {WINDOW_WOOD_OUT, 3, {1, 0, 0, 0, 1, 0, 0, 0, 1, 90000, 0, 0}};
+    memcpy(w.data() + at + sizeof(t) + sizeof(WorldWindow), &far_, sizeof(far_));
     const WorldWindow win = {WINDOW_IN_1, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 50}};
     memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     PutNamedMesh(0x8111, 6150, 0x6104, "NW_CITY_WINDOW_WOOD_IN_01");
     PutNamedMesh(0x8112, 6150, 0x6104, "NW_CITY_WINDOW_WOOD_OUT_01");
-    VobInstance in = InstanceAt(0x8111, 50, 0xFFFFFFFF);
-    in.flags = VOB_RAYS_ONLY;                                   // the game left it out of the picture, as it does with what is on a wall's other side
-    FramePacket p = VobPacket(6150, 1);
+    uint8_t both[kG2MaxWindows / 8];
+    g2r::WindowsBoth(both);
+    CHECK(both[0] == 1 && both[1] == 0);
+    FramePacket p = VobPacket(6150, 0);                         // the game left the inner one out, as it does with what is on a wall's other side
     float d[2] = {};
     for (int on = 0; on < 2; ++on) {
         p.highDetail = on;
-        for (int i = 0; i < 3; ++i) CHECK(g2r::RenderFrame(p, &in));
+        for (int i = 0; i < 3; ++i) CHECK(g2r::RenderFrame(p, nullptr));
         uint32_t c = 0;
         g2r::ReadBack(32, 32, &c, &d[on]);
     }
     printf("  the wall %.5f (%.5f), the one behind it %.5f (%.5f)\n", d[0], DepthAt(52), d[1], DepthAt(85));
-    CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 2 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
+    CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 3 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
     g2r::HdClose();
 }
 static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in

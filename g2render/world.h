@@ -36,6 +36,7 @@ bool HasMesh(uint32_t id);
 void ModelConstants(const ModelInstance& m, uint32_t morphEnd, uint32_t out[4]);
 // Then the models (p.modelCount of them in modelSlot: ModelInstance[kG2MaxModels], node matrices, morph positions).
 // Then (Phase 1E) the previews (p.previewCount of them) into their cells of the preview atlas, when it is open.
+void WindowsBoth(uint8_t* bits);         // ControlBlock::windowBoth, kG2MaxWindows bits
 uint32_t OpeningsNow();                  // windows the level is open at in the last frame (tests)
 bool RenderFrame(const FramePacket& p, const VobInstance* instances = nullptr, const uint8_t* modelSlot = nullptr,
                  const PreviewInstance* previews = nullptr, const uint8_t* effectSlot = nullptr);

@@ -330,7 +330,7 @@ const char* WindowModel(uint32_t kind) {
 }
 // The level's windows, by their place: one that is in a room gets no shutters, and where a window opens into a room or a street and none hangs
 // on that side, one is put there (EndsOf).
-struct WindowPlace { float at[3]; uint32_t kind; bool indoors, bare, toRoom; float world[16]; uint32_t ambient; };
+struct WindowPlace { float at[3]; uint32_t kind; bool indoors, bare, toRoom; float world[16]; uint32_t light, index, other; };   // index: in the level's table; other: which of the two inner models
 std::vector<WindowPlace> g_windowPlaces;
 std::vector<VobInstance> g_dressed;                     // this frame's objects with them
 bool g_cutNow = false;                                  // what the rays and the picture have at present
@@ -350,9 +350,12 @@ std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHe
     if (at > cap || cap - at < sizeof(t)) return r;
     memcpy(&t, region + at, sizeof(t));
     if (t.magic != G2WINDOWS_MAGIC || t.count > kG2MaxWindows || (cap - at - sizeof(t)) / sizeof(WorldWindow) < t.count) return r;
+    bool inner = false, outer = false;                   // whether the level has the model itself, and the pack its detailed one
     for (uint32_t i = 0; i < t.count; ++i) {
         WorldWindow w;
         memcpy(&w, region + at + sizeof(t) + i * sizeof(w), sizeof(w));
+        inner = inner || ((w.kind == WINDOW_IN_1 || w.kind == WINDOW_IN_2) && HdHas(WindowModel(w.kind)));
+        outer = outer || ((w.kind == WINDOW_STONE_OUT || w.kind == WINDOW_WOOD_OUT) && HdHas(WindowModel(w.kind)));
         bool ok = true;
         for (float f : w.world) ok = ok && fabsf(f) < 1e7f;
         if (!ok || !HdHas(WindowModel(w.kind))) continue;   // without its model in the pack the wall stays closed
@@ -373,17 +376,18 @@ std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHe
         r.push_back(o);
         kinds.push_back(painted ? w.kind : 0);
         WindowPlace f = {};
-        memcpy(f.at, w.world + 9, 12); f.kind = w.kind;
+        memcpy(f.at, w.world + 9, 12); f.kind = w.kind; f.index = i; f.other = (uint32_t)fabsf(f.at[0] + f.at[2]) & 1;
         found->push_back(f);
     }
     if (!r.empty()) MeasureOpenings((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, r.data(), (uint32_t)r.size());
+    if (r.empty()) return r;
     const std::vector<OpeningEnds> ends = EndsOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, r.data(), (uint32_t)r.size());
     for (size_t i = 0; i < r.size(); ++i) {
         WindowPlace& f = (*found)[i];
         const Opening& o = r[i];
         f.indoors = ends[i].roomHere; f.toRoom = ends[i].roomThere;
-        f.bare = ends[i].bare && !(kinds[i] & WINDOW_ROOM) && HdHas(WindowModel(f.toRoom ? WINDOW_IN_1 : WINDOW_WOOD_OUT));
-        f.ambient = 0xFF000000u | ends[i].light * 0x10101u;
+        f.bare = ends[i].bare && !(kinds[i] & WINDOW_ROOM) && (f.toRoom ? inner : outer);
+        f.light = ends[i].light;
         const float a = o.halfW / 50, b = o.halfH / 50, up = f.toRoom ? 1.5f * b : 0;   // the pane of the game's window models is 1 m x 1 m
         for (int k = 0; k < 3; ++k) {
             f.world[k] = -o.x[k] * a; f.world[4 + k] = o.y[k] * b; f.world[8 + k] = -o.z[k];
@@ -2467,49 +2471,52 @@ const Mesh* FindWindow(const char* name, uint32_t seq, uint32_t* id) {   // the 
     return nullptr;
 }
 const VobInstance* DressWindows(const FramePacket& p, const VobInstance* instances, uint32_t* count) {
-    if (!g_cutNow || !p.highDetail || g_windowPlaces.empty() || p.worldSeq != g_worldSeq || !instances || !*count) return instances;
-    uint32_t in[2] = {}, out[2] = {};
+    if (!g_cutNow || g_windowPlaces.empty() || p.worldSeq != g_worldSeq) return instances;   // as long as the walls are open
+    uint32_t in[2] = {}, out = 0, stone = 0;
     FindWindow(WindowModel(WINDOW_IN_1), p.worldSeq, &in[0]); FindWindow(WindowModel(WINDOW_IN_2), p.worldSeq, &in[1]);
-    FindWindow(WindowModel(WINDOW_WOOD_OUT), p.worldSeq, &out[0]); FindWindow(WindowModel(WINDOW_STONE_OUT), p.worldSeq, &out[1]);
+    FindWindow(WindowModel(WINDOW_WOOD_OUT), p.worldSeq, &out); FindWindow(WindowModel(WINDOW_STONE_OUT), p.worldSeq, &stone);
     if (!in[0]) in[0] = in[1];
     if (!in[1]) in[1] = in[0];
-    if (!out[0]) out[0] = out[1];
+    if (!out) out = stone;
     float cam[3];
     CameraOf(p, cam);
-    g_dressed.assign(instances, instances + (std::min)(*count, kG2MaxInstances));
-    const size_t n = g_dressed.size();
+    g_dressed.assign(instances, instances ? instances + (std::min)(*count, kG2MaxInstances) : instances);
     static std::vector<uint8_t> done;
     done.assign(g_windowPlaces.size(), 0);
-    for (size_t i = 0; i < n; ++i) {
-        const bool painted = IsPainted(g_dressed[i].meshId);
+    for (VobInstance& v : g_dressed) {
+        const bool painted = IsPainted(v.meshId);
         if (!painted) {
-            const auto m = g_meshes.find(g_dressed[i].meshId);
+            const auto m = g_meshes.find(v.meshId);
             if (m == g_meshes.end() || !IsWindow(m->second.name)) continue;
         }
         for (size_t k = 0; k < g_windowPlaces.size(); ++k) {
             const WindowPlace& f = g_windowPlaces[k];
-            VobInstance& v = g_dressed[i];
             if (done[k] || fabsf(v.world[12] - f.at[0]) > 4 || fabsf(v.world[13] - f.at[1]) > 4 || fabsf(v.world[14] - f.at[2]) > 4) continue;
             if (painted != ((f.kind & 7) >= WINDOW_PAINTED_RICH)) continue;
             done[k] = 1;
-            const uint32_t other = (uint32_t)fabsf(f.at[0] + f.at[2]) & 1;
-            if (f.bare && g_dressed.size() < kG2MaxInstances) {
-                const uint32_t id = f.toRoom ? in[other] : out[0];
-                const float d[3] = {f.world[12] - cam[0], f.world[13] - cam[1], f.world[14] - cam[2]}, away = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                if (id && away < 6000.0f * 6000) {
-                    VobInstance x = v;                       // its shutters or curtains move with those on this side
-                    x.meshId = id;
-                    x.flags &= ~(uint32_t)VOB_RAYS_ONLY;     // the game leaves out what is on the wall's other side
-                    x.ambient = f.ambient; x.numLights = 0; x.wind = 0;
-                    memcpy(x.world, f.world, sizeof(x.world));
-                    g_dressed.push_back(x);
-                }
-            }
-            VobInstance& own = g_dressed[i];
-            if (f.indoors && painted && HdHas(WindowModel(f.kind | WINDOW_INDOORS)) && g_meshes.count(own.meshId + 2 * WINDOW_INDOORS)) own.meshId += 2 * WINDOW_INDOORS;
-            else if (f.indoors && !painted && (f.kind == WINDOW_STONE_OUT || f.kind == WINDOW_WOOD_OUT) && in[other]) own.meshId = in[other];
+            if (f.indoors && painted && HdHas(WindowModel(f.kind | WINDOW_INDOORS)) && g_meshes.count(v.meshId + 2 * WINDOW_INDOORS)) {
+                v.meshId += 2 * WINDOW_INDOORS;
+                v.flags &= ~0xFF00u;                     // it has nothing that closes
+            } else if (f.indoors && !painted && (f.kind == WINDOW_STONE_OUT || f.kind == WINDOW_WOOD_OUT) && in[f.other]) v.meshId = in[f.other];
             break;
         }
+    }
+    // The added ones do not depend on what the game shows: it leaves out what is on a wall's other side, and the wall is open there
+    for (const WindowPlace& f : g_windowPlaces) {
+        const uint32_t id = !f.bare ? 0 : f.toRoom ? in[f.other] : out;
+        if (!id) continue;
+        if (g_dressed.size() >= kG2MaxInstances) break;
+        const float d[3] = {f.world[12] - cam[0], f.world[13] - cam[1], f.world[14] - cam[2]}, away = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const float ahead = d[0] * p.view[2] + d[1] * p.view[6] + d[2] * p.view[10], back = -(d[0] * f.world[8] + d[1] * f.world[9] + d[2] * f.world[10]);   // back: so far behind its wall is the camera
+        const bool seen = (away < 500 || ahead > -300) && (back < 0 || away < 6000);
+        if (!seen && away > 6000) continue;
+        VobInstance x = {};
+        x.meshId = id;                                   // key 0: it never moves
+        x.flags = G2VobPose(p.windowClosed[f.index] / 255.0f) | (seen ? 0u : (uint32_t)VOB_RAYS_ONLY);
+        const uint32_t day = p.lightLut[0][f.light & 255];
+        x.ambient = day >> 24 ? day : 0xFF000000u | (f.light & 255) * 0x10101u;
+        memcpy(x.world, f.world, sizeof(x.world));
+        g_dressed.push_back(x);
     }
     *count = (uint32_t)g_dressed.size();
     return g_dressed.data();
@@ -3252,6 +3259,10 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         }
         at += kv.second.size();
     }
+}
+void WindowsBoth(uint8_t* bits) {
+    memset(bits, 0, kG2MaxWindows / 8);
+    for (const WindowPlace& f : g_windowPlaces) if (f.bare) bits[f.index / 8] |= 1u << (f.index % 8);
 }
 uint32_t OpeningsNow() { return g_cutNow ? (uint32_t)g_openings.size() : 0; }
 bool HdNext();

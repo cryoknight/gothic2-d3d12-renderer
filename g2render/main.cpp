@@ -136,7 +136,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (!g2r::OpenTargets(pid, gen, c->rtW, c->rtH)) RLog("frame %u: targets of generation %u not opened", seq, gen);
             }
             const uint32_t ws = *(volatile uint32_t*)&c->worldSeq;
-            if (ws && ws != g2r::LoadedWorldSeq()) g2r::LoadWorld(worldRegion, worldCap);
+            if (ws && ws != g2r::LoadedWorldSeq() && g2r::LoadWorld(worldRegion, worldCap)) g2r::WindowsBoth(c->windowBoth);
             LARGE_INTEGER q0, q1, q2, qf;
             QueryPerformanceCounter(&q0);
             g2r::ConsumeTextures(blob);
