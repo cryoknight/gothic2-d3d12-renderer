@@ -1898,7 +1898,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
     g_seeThrough.clear();
 }
 
-void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
+void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound, uint32_t bits = 0) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
     if (what == 2 && m.bind.SizeInBytes) { cl->IASetVertexBuffers(1, 1, &m.bind); plain = g_boundPso[g_gbuffer].Get(); }
     cl->IASetIndexBuffer(&m.ibv);
@@ -1912,7 +1912,7 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
         const HdTexDraw td = DrawTex(texId, away);
         const UINT slot = td.slot;
         const uint32_t bend = RoundSub(m, sb, what) ? round : 0;
-        c.alphaTest |= td.bits | bend << 3;
+        c.alphaTest |= td.bits | bend << 3 | bits;
         cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
         if (texId && !slot) NoteMissing(texId, "model mesh");
         cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
@@ -1920,11 +1920,13 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
     }
 }
 // One model, whole: what is carried and what lies in the inventory. No blending between its versions, so what is carried
-// has only two, and they change 15 m away
-const Mesh& HdWhole(const Mesh& simple, bool on, float dist) {
+// has only two, and they change 15 m away. `bits`: hd_draw.h
+const Mesh& HdWhole(const Mesh& simple, bool on, float dist, uint32_t* bits = nullptr) {
     Mesh& m = const_cast<Mesh&>(simple);
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
-    return h && h->share >= 0.5f ? h->lods[HdPickLod(h->until, dist).lod] : simple;
+    if (!h || h->share < 0.5f) return simple;
+    if (bits) *bits = h->bits;
+    return h->lods[HdPickLod(h->until, dist).lod];
 }
 // What grows on a body: after it, in the same place
 void DrawFur(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c, const ModelInstance& mi, float dist) {
@@ -2038,7 +2040,14 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
-                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.rigid[r][1], m, rigid, 1, &bound);
+                    if (!mesh->name.compare(0, 5, "PART_")) {   // of a chest or a golem: as still things
+                        const HdParts parts = HdChoose(const_cast<Mesh&>(*mesh), p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz) / (m.scale > 0 ? m.scale : 1));
+                        for (int k = 0; k < parts.n; ++k) DrawModelMesh(cl, *parts.mesh[k], c, m.rigid[r][1], m, rigid, 1, &bound, parts.bits[k]);
+                        continue;
+                    }
+                    uint32_t bits = 0;
+                    const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
+                    DrawModelMesh(cl, whole, c, m.rigid[r][1], m, rigid, 1, &bound, bits);
                 }
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
@@ -3103,6 +3112,7 @@ void ConsumeMeshes(uint8_t* region) {
             if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
+                if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
                 m.minY = m.maxY = mv[0].pos[1];
                 for (uint32_t k = 1; k < r.vtxCount; ++k) {
                     m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;

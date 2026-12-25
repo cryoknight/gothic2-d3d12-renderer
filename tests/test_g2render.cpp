@@ -2033,6 +2033,20 @@ static void test_hd_object_drawn_and_back() {
     s.Count(g_hdTargets, &red2, &green2);
     CHECK(red2 == 0 && green2 == red);
 }
+static void test_hd_part_of_a_jointed_model() {      // a chest's lid comes without a name: called after its corners, as tools/hd/parts.py calls it
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }   // on its own
+    MeshVertex v[2] = {};
+    const float a[2][5] = {{1, 2, 3, 0.25f, 0.5f}, {-4, 0, 6, 1, 0}};
+    for (int i = 0; i < 2; ++i) { memcpy(v[i].pos, a[i], 12); memcpy(v[i].uv, a[i] + 3, 8); v[i].nrm[0] = (float)i; }
+    CHECK(g2r::HdPartName(v, 2) == "PART_0A1AC6A6");       // zlib.crc32 of the same ten numbers
+    MeshRecord r;
+    const auto pay = MeshPayload(0x6104, WORLD_OPAQUE, &r, 0x8102, 6100);
+    HdScene s(g2r::HdPartName((const MeshVertex*)pay.data(), r.vtxCount).c_str(), {HdQuad(1e9f, 50)}, r.vtxCount, r.idxCount);
+    PutMesh(0x8102, 6100, 0x6104);
+    s.in = InstanceAt(0x8102, 80, 0xFFFFFFFF);
+    CHECK(Ch(s.Draw(false), 1) == 255);
+    CHECK(s.Settle(true, 1));
+}
 static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
     HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
@@ -2717,14 +2731,14 @@ static std::vector<uint8_t> WallWorld(uint32_t seq, uint32_t baked) {
 }
 struct Lit { float r = 0, g = 0, b = 0; };
 static float Bright(const Lit& l) { return (l.r + l.g + l.b) / 3; }
-static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48) {
+static std::vector<Lit> LightAt(FramePacket p, const VobInstance* in, const WorldLight* lights, uint32_t count, const std::vector<std::array<int, 2>>& px, int frames = 48, const uint8_t* models = nullptr) {
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
     if (count) memcpy(G2SlotLights(slot.data()), lights, count * sizeof(WorldLight));
     p.lightCount = count;
     p.rays = 2;
     std::vector<Lit> sum(px.size());
     for (int f = 0; f < frames; ++f) {
-        CHECK(g2r::RenderFrame(Next(p), in, nullptr, nullptr, slot.data()));
+        CHECK(g2r::RenderFrame(Next(p), in, models, nullptr, slot.data()));
         for (size_t i = 0; i < px.size(); ++i) {
             float c[3] = {};
             CHECK(g2r::ReadBackLight(px[i][0], px[i][1], c));
@@ -3660,6 +3674,46 @@ static void test_hd_carried_item() {
         CHECK(on ? red == 16 && green == 0 : red == 0 && green > 500);
     }
 }
+static FramePacket AsPart(HdScene& s, ModelSlotBuf& b, float z) {   // the scene's quad as the only part of a jointed model
+    b.inst()[0] = ModelAt(z);
+    b.inst()[0].rigidCount = 1; b.inst()[0].rigid[0][0] = 0x8101; b.inst()[0].rigid[0][1] = 0; b.inst()[0].nodeCount = 1;
+    NodeAt(b.nodes(), 0, 0, 0);
+    s.Draw(true, 1); s.Draw(true, 1);
+    FramePacket p = VobPacket(6100, 0);
+    p.modelCount = 1; p.highDetail = 1;
+    return p;
+}
+static void test_hd_parts_versions_dissolve() {   // of a chest or a golem: as still things, not all at once
+    HdScene s("PART_0000000B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    CHECK(s.Settle(true, 1));
+    ModelSlotBuf b;
+    const FramePacket p = AsPart(s, b, 88);
+    CHECK(g2r::RenderFrame(p, nullptr, b.b.data()));
+    const auto px = ReadImage(g_hdTargets, 64, 64);
+    int ring = 0, n = 0;
+    for (int y = 16; y < 48; ++y) for (int x = 16; x < 48; ++x)
+        if (x < 24 || x >= 40 || y < 24 || y >= 40) { const uint32_t c = px[(size_t)y * 64 + x]; ring += Ch(c, 0) > 200 && Ch(c, 1) < 50; ++n; }
+    printf("  ring %d of %d\n", ring, n);
+    CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
+}
+static void test_hd_part_inside_the_simple_one_is_lit() {
+    if (!g2r::RtAvailable()) return;
+    g2r::HdLod l[2] = {HdQuad(1e5f, 50, 5), HdQuad(1e9f, 50)};
+    for (auto& x : l) x.subs[0].texId = 0x10000;
+    HdScene s("PART_0000000C", {l[0], l[1]});
+    for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+    WorldLight lamp = {{-60, 0, 0}, 900, {1, 1, 1}, 7};
+    float r[2];
+    for (int on = 0; on < 2; ++on) {
+        ModelSlotBuf b;
+        FramePacket p = AsPart(s, b, 80);
+        p.highDetail = on;
+        s.Draw(on, 1); s.Draw(on, 1);
+        r[on] = LightAt(p, nullptr, &lamp, 1, {{37, 20}}, 48, b.b.data())[0].r;
+    }
+    printf("  the game's own %.3f, the sunken one %.3f\n", r[0], r[1]);
+    CHECK(r[0] > 0.02f && r[1] > 0.7f * r[0]);
+}
 static void test_hd_fur_follows_the_bones() {
     if (!g_hdTargets.preview.h) {                          // on its own; else the tests before and after it share them
         g_hdTargets = MakeTargets(610, 64, 64);
@@ -4569,6 +4623,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
     RUN(test_painted_window_without_its_model);
+    RUN(test_hd_part_of_a_jointed_model);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);
@@ -4579,6 +4634,8 @@ int main(int argc, char** argv) {
     RUN(test_hd_item_in_the_inventory);
     RUN(test_hd_bow_in_a_small_square);
     RUN(test_hd_carried_item);
+    RUN(test_hd_parts_versions_dissolve);
+    RUN(test_hd_part_inside_the_simple_one_is_lit);
     RUN(test_hd_moving_item_follows_the_games_points);
     RUN(test_hd_fur_follows_the_bones);
     RUN(test_hd_leaves_thin_out_before_the_camera);
