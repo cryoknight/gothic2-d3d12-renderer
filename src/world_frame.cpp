@@ -52,6 +52,7 @@ bool g_highDetail = false;         // [HighDetail] Models
 float g_glow = 1.0f;                // [Effects] Glow
 static uint32_t g_previews = 0;                 // items the last frame showed in an inventory, a chest or a trade
 uint32_t g_rayObjects = 0, g_rayFlames = 0;   // the last packet's, for the log
+float g_zoom = 1, g_zoomAt[3] = {};
 uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
@@ -275,6 +276,14 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->worldSeq = c->worldSeq;
     memcpy(p->view, d.worldView, sizeof(p->view));
     memcpy(p->proj, d.proj, sizeof(p->proj));
+    if (g_zoom > 1) {
+        float c[4];
+        for (int i = 0; i < 3; ++i) c[i] = g_zoomAt[0] * p->view[i] + g_zoomAt[1] * p->view[4 + i] + g_zoomAt[2] * p->view[8 + i] + p->view[12 + i];
+        if (c[2] > 1) {
+            p->proj[8] = -g_zoom * p->proj[0] * c[0] / c[2]; p->proj[9] = -g_zoom * p->proj[5] * c[1] / c[2];
+            p->proj[0] *= g_zoom; p->proj[5] *= g_zoom;
+        }
+    }
     p->viewport[0] = d.viewport[0]; p->viewport[1] = d.viewport[1];
     p->viewport[2] = d.viewport[2] > 0 ? d.viewport[2] : (float)g_tw;
     p->viewport[3] = d.viewport[3] > 0 ? d.viewport[3] : (float)g_th;
@@ -584,6 +593,7 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
+void WorldFrameZoom(float times, const float at[3]) { g_zoom = times; memcpy(g_zoomAt, at, sizeof(g_zoomAt)); }
 void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
 uint32_t WorldFrameRayQuality() { return g_rays; }
 void WorldFrameSetWater(bool on) { g_water = on; }

@@ -49,6 +49,7 @@
 #include "models_rigid_vs.h"
 #include "models_bound_vs.h"
 #include "models_fur_vs.h"
+#include "models_hair_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
 #include "average_ps.h"
@@ -91,7 +92,7 @@ struct SkyConstants {   // see sky.hlsl
     float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; };   // cutout: some texel has alpha < 0.5
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; uint32_t nameId = 0; int face = -1; };   // cutout: some texel has alpha < 0.5. face: its map in g_hair
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
@@ -151,7 +152,7 @@ struct ModelGpu {
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
 constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
 constexpr uint32_t kModelSlots = kG2MaxModels * kModelSlotsPer;
-ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso, g_boundPso[2], g_furPso[2];   // [1]: with rays
+ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso, g_boundPso[2], g_furPso[2], g_hairPso[2];   // [1]: with rays
 ComPtr<ID3D12Resource> g_furIb;       // five corners, three triangles a blade: for any fur
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
@@ -208,6 +209,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     float roundMost = 0, roundSize = 0;                  // the farthest a point moves
     double roundSince = 0;
     uint32_t roundJob = 0;
+    uint32_t covers[8] = {};                             // a body: the bones it is worn on well above their joint, a bit each: a helmet, a hat, a hood
     std::vector<bool> roundFlat;                         // per sub: it was left as it is, and its neighbours fit that
 };
 std::unordered_map<uint32_t, Mesh> g_meshes;
@@ -219,11 +221,13 @@ struct HdGpu {
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
     uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
     float reach = 0;                  // from its trunk, for the view test
-    ComPtr<ID3D12Resource> fur;       // bones, blades
+    uint32_t strands = 0;             // it is hair
+    ComPtr<ID3D12Resource> fur;       // bones, blades; or the strands of a head's hair
     std::vector<std::vector<MeshVertex>> corners;   // of a window (shade.py): it moves from one position's to the next's
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
 std::map<std::string, HdGpu> g_hd;
+struct { ComPtr<ID3D12Resource> maps; std::map<uint32_t, int> faces; } g_hair;   // the maps of all face pictures, 64 KB each; by HdTexId
 struct { bool has = false; HdModel m; std::vector<HdTexture> tex; double clock = 0; } g_hdNext;   // on its way
 constexpr float kHdFadeTime = 0.5f;
 // The level's own firs, found on a worker once the pack's models are there. Until then, and for the rays, the level stays as it is.
@@ -489,7 +493,7 @@ bool Setup() {
         params[4 + i].Descriptor.ShaderRegister = 2 + i;
         params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     }
-    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter)
+    params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter), a face's map (models.hlsl VSHair)
     params[6].Descriptor.ShaderRegister = 2;
     params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t4: the point lights (lights.hlsli)
@@ -689,6 +693,9 @@ bool Setup() {
     pd.InputLayout = {};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_furPso[0])))) RLog("fur PSO failed");
     gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_furPso[1]);
+    pd.VS = {g_hairVS, sizeof(g_hairVS)};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_hairPso[0])))) RLog("hair PSO failed");
+    gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_hairPso[1]);
 
     {   // the sky: root constants only (SkyConstants), behind everything solid
         D3D12_ROOT_PARAMETER sp = {};
@@ -918,6 +925,10 @@ bool TexCutout(uint32_t id) {
 }
 
 // Creates the texture of one record, recording its upload into g_cl. The upload buffer goes to `keep`.
+int FaceOf(uint32_t nameId) {
+    auto f = g_hair.faces.find(nameId);
+    return f == g_hair.faces.end() ? -1 : f->second;
+}
 bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<ID3D12Resource>>& keep) {
     UINT bb = 0;
     const DXGI_FORMAT f = DxgiOf(r.fmt, &bb);
@@ -971,7 +982,9 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     if (it == g_tex.end() || it->second.cutout != cutout) RtTexturesChanged();
     char name[65] = {};
     memcpy(name, r.name, 64);
-    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w};
+    for (char& c : name) if (c >= 'a' && c <= 'z') c -= 32;
+    const uint32_t nameId = HdTexId(name);
+    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w, nameId, FaceOf(nameId)};
     return true;
 }
 }  // namespace
@@ -1558,7 +1571,7 @@ HdGpu* HdOf(Mesh& m) {
         return nullptr;
     }
     HdGpu& h = it->second;
-    if ((m.kind == MESH_SKINNED) != h.lods.empty()) {
+    if (h.strands ? m.kind != MESH_MORPH_BASE : (m.kind == MESH_SKINNED) != h.lods.empty()) {
         RLog("high detail: %s was made for another kind of model: not used", m.name.c_str());
         m.name.clear();
         return nullptr;
@@ -1924,7 +1937,7 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
 const Mesh& HdWhole(const Mesh& simple, bool on, float dist, uint32_t* bits = nullptr) {
     Mesh& m = const_cast<Mesh&>(simple);
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
-    if (!h || h->share < 0.5f) return simple;
+    if (!h || h->share < 0.5f || h->lods.empty()) return simple;
     if (bits) *bits = h->bits;
     return h->lods[HdPickLod(h->until, dist).lod];
 }
@@ -1951,6 +1964,33 @@ void DrawFur(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c,
         cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
         cl->DrawIndexedInstanced(n * 9, 1, s.first * 9, 0, 0);
     }
+}
+// The hair of a head, after it, in the same place; where it grows says the map of the face this one has
+void DrawHair(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c, const ModelInstance& mi, float dist) {
+    ID3D12PipelineState* pso = g_hairPso[g_gbuffer].Get();
+    const float len = FurLength(dist);
+    if (!pso || m.name.empty() || m.subs.empty() || len <= 0) return;
+    if (on && !g_hair.maps) HdWant("HAIR_MAPS");
+    HdGpu* h = on || m.hd ? HdOf(const_cast<Mesh&>(m)) : nullptr;
+    if (!h || !h->strands) return;
+    if (!g_hair.maps) h->share = 0;                           // it begins to grow when all is there
+    if (h->share <= 0) return;
+    const uint32_t tex = ModelTexture(mi, m.subs[0].texId);
+    auto t = g_tex.find(tex);
+    if (t == g_tex.end() || t->second.face < 0) return;       // a mod's own face: its hair stays painted
+    const float share = FurShare(dist);
+    const uint32_t n = (std::min)(h->strands, (uint32_t)(h->strands * share * 1.125f) + 1);
+    c.hasLightmap = (std::min)(mi.morphNode, 255u) | (uint32_t)(len * h->share * 4095) << 8 | (uint32_t)(share * 4095) << 20;   // models.hlsl: drawNode
+    c.alphaTest = 0;
+    cl->SetPipelineState(pso);
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_INDEX_BUFFER_VIEW ib = {g_furIb->GetGPUVirtualAddress(), (UINT)g_furIb->GetDesc().Width, DXGI_FORMAT_R32_UINT};
+    cl->IASetIndexBuffer(&ib);
+    cl->SetGraphicsRootShaderResourceView(9, h->fur->GetGPUVirtualAddress());
+    cl->SetGraphicsRootConstantBufferView(6, g_hair.maps->GetGPUVirtualAddress() + (uint64_t)t->second.face * kHdFaceMap);
+    cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+    cl->SetGraphicsRootDescriptorTable(1, SrvGpu(t->second.slot));
+    cl->DrawIndexedInstanced(n * 9, 1, 0, 0, 0);
 }
 struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
 void CopyModels(const FramePacket& p, const uint8_t* slot) {
@@ -2053,6 +2093,11 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
                 DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.morphNode, m, rigid, 2, &bound);
+                bool covered = m.morphNode > 255;
+                for (uint32_t s = 0; s < m.skinCount && s < 16 && !covered; ++s)
+                    if (const Mesh* body = find(m.skin[s], MESH_SKINNED)) covered = body->covers[m.morphNode >> 5] >> (m.morphNode & 31) & 1;
+                if (!covered) DrawHair(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
+                bound = nullptr;
             }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
             const uint32_t* xm = m.extraMorph[x];
@@ -2803,7 +2848,7 @@ void ShutdownWorld() {
     if (Device()) WaitIdle();
     HdTexClose(); HdTexForgetSlots();
     FirsStop();
-    g_hd.clear(); g_hdNext = {};
+    g_hd.clear(); g_hdNext = {}; g_hair = {};
     g_tsHeap.Reset(); g_tsRead.Reset();
     for (bool& b : g_tsPending) b = false;
     g_tex.clear();
@@ -2835,7 +2880,7 @@ void ShutdownWorld() {
     g_posed.clear(); g_poseUsed = 0;
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
-    g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset(); g_furPso[0].Reset(); g_furPso[1].Reset(); g_furIb.Reset();
+    g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset(); g_furPso[0].Reset(); g_furPso[1].Reset(); g_hairPso[0].Reset(); g_hairPso[1].Reset(); g_furIb.Reset();
     g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
@@ -2882,8 +2927,42 @@ bool HdUploadFur(HdModel& m) {
     g_hd.emplace(name, std::move(g));
     return true;
 }
+ComPtr<ID3D12Resource> HdBuffer(const void* data, uint64_t size) {
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_STATE_COMMON);
+    uint8_t* p = nullptr;
+    if (!up || !vram || FAILED(up->Map(0, nullptr, (void**)&p))) return nullptr;
+    memcpy(p, data, (size_t)size);
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(vram.Get(), 0, up.Get(), 0, size);
+    Submit();
+    WaitIdle();
+    return vram;
+}
+bool HdUploadHair(HdModel& m) {
+    const bool maps = !m.hair.maps.empty();
+    auto vram = maps ? HdBuffer(m.hair.maps.data(), m.hair.maps.size()) : FurIndices() ? HdBuffer(m.hair.strands.data(), m.hair.strands.size() * sizeof(HdStrand)) : nullptr;
+    if (!vram) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
+    if (maps) {
+        g_hair.maps = vram; g_hair.faces.clear();
+        for (uint32_t i = 0; i < m.hair.faces.size(); ++i) g_hair.faces[HdTexId(m.hair.faces[i].c_str())] = (int)i;
+        for (auto& t : g_tex) t.second.face = FaceOf(t.second.nameId);
+        RLog("high detail: hair for %zu faces", m.hair.faces.size());
+        return true;
+    }
+    HdGpu g;
+    g.fur = vram;
+    g.strands = (uint32_t)m.hair.strands.size();
+    RLog("high detail: %s: %u strands", m.name.c_str(), g.strands);
+    m.hair.strands = {};
+    g.info = std::move(m);
+    const std::string name = g.info.name;
+    g_hd.emplace(name, std::move(g));
+    return true;
+}
 bool HdUpload(HdModel& m) {
     if (!m.fur.blades.empty()) return HdUploadFur(m);
+    if (!m.hair.strands.empty() || !m.hair.maps.empty()) return HdUploadHair(m);
     HdGpu g;
     uint64_t all = 0;
     for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4 + l.bind.size() * sizeof(HdBind);
@@ -3110,6 +3189,7 @@ void ConsumeMeshes(uint8_t* region) {
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
             if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
+            if (r.kind == MESH_MORPH_BASE && !m.name.compare(0, 9, "HUM_HEAD_")) m.name = "HAIR_" + m.name;   // the pack has nothing else for them
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
@@ -3120,6 +3200,15 @@ void ConsumeMeshes(uint8_t* region) {
                 }
             }
             {
+                if (r.kind == MESH_SKINNED) {                 // a head's bone lies at the neck, its x goes up; collars reach 6.5 cm, helmets at least 25
+                    uint32_t high[256] = {};
+                    for (uint32_t k = 0; k < r.vtxCount; ++k) {
+                        const SkinVertex& v = ((const SkinVertex*)pay)[k];
+                        int b = 0;
+                        for (int x = 1; x < 4; ++x) if (v.weight[x] > v.weight[b]) b = x;
+                        if (v.local[b][0] > 12 && ++high[v.node[b]] == 10) m.covers[v.node[b] >> 5] |= 1u << (v.node[b] & 31);
+                    }
+                }
                 RoundJob j = {r.meshId, ++g_roundJobs, r.kind};
                 j.v.assign(pay, pay + vb);
                 j.ix.assign((const uint32_t*)(pay + vb), (const uint32_t*)(pay + vb) + r.idxCount);

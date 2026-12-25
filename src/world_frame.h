@@ -83,6 +83,7 @@ bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
 uint32_t WorldFrameRayQuality();
+void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2render's picture, not the game's
 void WorldFrameSetRays(uint32_t quality);      // [RayTracing] Enable: ray-traced light where the card can (Phase 3)
 void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
 void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level

@@ -157,6 +157,51 @@ VOut VSFur(uint id : SV_VertexID) {
     return Finish(Corner(now, k, len, wide), normalize(now.up + 0.35 * now.along + lean * cross(now.up, now.along)), uv, Corner(was, k, len, wide));
 }
 
+// Hair (hd_pack.h: HdStrand), five corners a strand like a blade of fur. Where and how it grows says the map of the head's picture.
+// drawNode: the head's node (8 bits), the strands' length, the share of them that is drawn (12 bits each)
+cbuffer Face : register(b2) { uint4 face[4096]; };   // 128 x 128: length, the painted line's angle, how sure that is, beard
+float3 OnHead(uint first, uint count, uint3 at, float3 w, float3 rest, float3 up) {
+    if (!count) return rest + up;
+    const uint n = count - 1;
+    return w.x * morphPos[first + min(at.x, n)] + w.y * morphPos[first + min(at.y, n)] + w.z * morphPos[first + min(at.z, n)] + up;
+}
+float3 Lying(float3 v, float3 n) { v -= n * dot(v, n); return v / (length(v) + 1e-6); }
+VOut VSHair(uint id : SV_VertexID) {
+    const uint a = id / 5 * 52, k = id % 5, node = drawNode & 255;
+    const float3 rest = asfloat(fur.Load3(a));
+    const uint4 p = fur.Load4(a + 12), q = fur.Load4(a + 28);
+    const uint2 r = fur.Load2(a + 44);
+    const float3 n = float3(Signed(p.z).y, Signed(p.w)) / 32767.0;
+    const float2 uv = f16tof32(uint2(q.w & 65535, q.w >> 16));
+    const float3 tu = f16tof32(uint3(q.x & 65535, q.x >> 16, q.y & 65535)), tv = f16tof32(uint3(q.y >> 16, q.z & 65535, q.z >> 16));
+    const float most = f16tof32(r.x & 65535), rank = (r.x >> 16) / 65535.0, bulge = f16tof32(r.y & 65535);
+    float3 w = float3(p.y >> 16, p.z & 65535, 0) / 65535.0;
+    w.z = saturate(1 - w.x - w.y);
+    const uint2 spot = min(uint2(saturate(uv) * 128), 127);
+    const uint cell = spot.y * 128 + spot.x, word = face[cell / 4][cell % 4];
+    const float4 t = float4(word & 255, word >> 8 & 255, word >> 16 & 255, word >> 24) / 255.0;
+    const float3 c = frac(rank * float3(91.7, 417.3, 1733.1));
+
+    float turn, turned;
+    sincos(t.y * 3.14159265, turn, turned);
+    float3 d = Lying(tu * turned + tv * turn, n);           // along the painted line, the way it is combed: x is up, z to the front
+    const float3 comb = Lying(t.w > 0.5 ? float3(-1, 0.35 * sign(rest.y), 0) : float3(-0.8, 0, -0.8), n);
+    if (dot(d, comb) < 0) d = -d;
+    d = Lying(d * t.z + comb * (1 - t.z) + (c - 0.5) * 0.4, n);
+    const float3 side = cross(n, d);
+    const float share = (drawNode >> 20) / 4095.0, grown = saturate((share * 1.125 - rank) * 8) * step(0.1 * (1 + c.x), t.x);
+    const float len = min(5.5 * (0.35 + 0.65 * t.x) * min(t.x * 1.6, 1) * (0.55 + 0.55 * c.y), most) * grown * ((drawNode >> 8 & 4095) / 4095.0);
+    const float wide = len > 0 ? 0.32 * (0.7 + 0.6 * c.z) * (t.w > 0.5 ? 0.8 : 1) * min(1 / max(share, 0.01), 5) * min(1, grown * 2) : 0;
+    const float s = k & 1 ? 0.5 : -0.5;
+    float3 up = n * (bulge + c.x * 0.4 - 0.1);
+    if (k < 2) up += side * (s * wide);
+    else if (k < 4) up += d * (0.42 * len) + n * (0.10 * len) + side * (s * 0.72 * wide);
+    else up += d * (0.95 * len) + n * (0.02 * len);
+    const uint3 at = uint3(p.x & 65535, p.x >> 16, p.y & 65535);
+    const float3 now = OnHead(model.y, model.z, at, w, rest, up), was = prevModel.z ? OnHead(prevModel.y, prevModel.z, at, w, rest, up) : now;
+    return Finish(NodeXform(node, now, 1), NodeXform(node, normalize(n + 0.35 * d + (c.x * 0.7 - 0.35) * side), 0), uv, NodeOf(prevModel.x, node, was, 1));
+}
+
 struct RigidIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;

@@ -2,7 +2,7 @@
 import glob, os, re, struct
 import numpy as np
 
-GAME = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
+GAME = os.environ.get('GOTHIC2_DIR') or os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
 _cat = {}
 
 def catalog():

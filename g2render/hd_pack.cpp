@@ -218,8 +218,22 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         }
         m.lods.push_back(std::move(l));
     }
-    if (ok && !lods) {
-        ok = r.Get<uint32_t>() == kHdFurMagic && !m.trees && !tex && !m.name.compare(0, 4, "FUR_");   // nothing else may be without a version to draw
+    const uint32_t grows = ok && !lods ? r.Get<uint32_t>() : 0;   // on top of what the game draws
+    if (grows == kHdHairMagic) {
+        const uint32_t n = r.Get<uint32_t>();
+        ok = !m.trees && !tex && !m.name.compare(0, 5, "HAIR_") && n && n <= kHdMostBlades;
+        if (ok) r.Many(&m.hair.strands, n);
+        for (const HdStrand& s : m.hair.strands) {
+            ok = ok && s.at[0] < m.origVtx && s.at[1] < m.origVtx && s.at[2] < m.origVtx && s.share[0] + s.share[1] <= 65536 && std::isfinite(s.rest[0] + s.rest[1] + s.rest[2]);
+            for (uint16_t h : {s.tu[0], s.tu[1], s.tu[2], s.tv[0], s.tv[1], s.tv[2], s.uv[0], s.uv[1], s.most, s.bulge}) ok = ok && (h & 0x7C00) != 0x7C00;   // infinite or no number
+        }
+    } else if (grows == kHdMapsMagic) {
+        const uint32_t n = r.Get<uint32_t>();
+        ok = !m.trees && !tex && m.name == "HAIR_MAPS" && n && n <= kHdMostFaces;
+        for (uint32_t i = 0; ok && r.ok && i < n; ++i) m.hair.faces.push_back(r.Name());
+        if (ok) r.Many(&m.hair.maps, (uint64_t)n * kHdFaceMap);
+    } else if (ok && !lods) {
+        ok = grows == kHdFurMagic && !m.trees && !tex && !m.name.compare(0, 4, "FUR_");   // nothing else may be without a version to draw
         const uint32_t bones = r.Get<uint32_t>(), subs = r.Get<uint32_t>(), blades = r.Get<uint32_t>();
         ok = ok && bones && bones <= 256 && subs && subs <= 64 && blades && blades <= kHdMostBlades;
         if (ok) { r.Many(&m.fur.bones, (uint64_t)bones * 12); r.Many(&m.fur.subs, subs); r.Many(&m.fur.blades, blades); }

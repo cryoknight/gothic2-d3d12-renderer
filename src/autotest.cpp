@@ -26,7 +26,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -42,6 +42,7 @@ AutoScript g_script;
 int g_active = -1;
 size_t g_step = 0;
 double g_until = 0;
+float g_met[3] = {};
 bool g_loaded = false, g_shot = false;
 int g_key = 0, g_keySent = 0;   // held by the script; what the game has been told
 
@@ -145,10 +146,12 @@ void Run(const AutoStep& s) {
             if ((size_t)s.a[0] < g_who.size()) {
                 const float* m = Where(g_who[(size_t)s.a[0]]);
                 const float x = m[3], y = m[7], z = m[11];
+                g_met[0] = x; g_met[1] = y + 72; g_met[2] = z;
                 Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
                 Run({AutoStep::Look, {x + 40, z + 1000}});
             }
             break;
+        case AutoStep::Zoom: WorldFrameZoom(s.a[0], g_met); break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
         case AutoStep::Rain:
         case AutoStep::Snow: {   // moves today's shower to now

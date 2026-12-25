@@ -290,3 +290,4 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Each window opens its own side of the wall only; characters and arrows still meet the closed wall.
 - Stained glass stays stained; windows cut off by a wall's edge stay painted.
 - Stiff parts of jointed models are named after a checksum of their corners, because the game sends them without a name; a mod's changed part simply keeps its own look.
+- Hair (group 15): strands per head shape and a map per face picture, joined on the graphics card, instead of strands for each pair of the two.
