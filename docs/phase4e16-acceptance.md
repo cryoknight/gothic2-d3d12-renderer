@@ -17,3 +17,12 @@
   over a wide faint strip that is white. Strips that lean (trails, lightning) now glow by the square of their own brightness (`EFFECT_STRIP`).
 - Not seen: golems up close (they stood in the dark or were not placed yet), fish and rays in this build.
 - Test script: `meet <Name_of_it> <number>`, as numbers change with every load.
+
+## Independent review (2026-12-25): nothing critical
+
+- Fixed: morphed things made in detail (water plant, bows, heads) did not tell the shader how far they lie inside the game's shape; with ray tracing the plant's leaves were black where a strip lay before them (test: 0.000 instead of 1.47).
+- Fixed: a single sheet bent away from the viewer lay in its own shadow (test: 0.01 instead of 2.16).
+- Fixed: glow of strips drawn ONE/ONE ignores alpha; the orc eye check and the check for missing directions now can fail.
+- Ruling: `EFFECT_STRIP` is set for a whole draw - the game draws trails, bolts and sparks separately - if wrong, sparks in a mixed draw glow less.
+- Ruling: the self-test takes any complaint as noticed; each damage was looked at by hand and is caught by its own check - if wrong, one check could go dead unseen.
+- Left: the plant changes its version at 14 m and 40 m at once, as everything drawn whole.

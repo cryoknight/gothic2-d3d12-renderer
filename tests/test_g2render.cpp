@@ -3937,6 +3937,34 @@ static void test_hd_moving_item_follows_the_games_points() {   // a bow being dr
         if (bound) CHECK(at[0] == at[1] && at[2] == at[1] + 8);
     }
 }
+// Rays meet the game's strips of a water plant, not the leaves 5 cm behind them: those must not lie in the shadow of what is not drawn.
+static void test_hd_moving_item_inside_the_simple_one_is_lit() {
+    if (!g2r::RtAvailable()) return;
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    g2r::HdLod l[2] = {HdQuad(1e5f, 50, 5), HdQuad(1e9f, 50)};
+    for (auto& x : l) { x.subs[0].texId = 0x10000; Bind(&x); }
+    HdScene s("SUNKWEED", {l[0], l[1]});
+    PutNamedMesh(0x8103, 6100, 0x6104, "SUNKWEED", MESH_MORPH_BASE);
+    for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+    WorldLight lamp = {{-60, 0, 0}, 900, {1, 1, 1}, 7};
+    for (int extra = 0; extra < 2; ++extra) {              // a head, and another morphed thing
+        float r[2];
+        for (int on = 0; on < 2; ++on) {
+            ModelSlotBuf b;
+            b.inst()[0] = ModelAt(80);
+            b.inst()[0].nodeCount = 1;
+            if (extra) { b.inst()[0].extraMorphCount = 1; b.inst()[0].extraMorph[0][0] = 0x8103; }
+            else b.inst()[0].morph = 0x8103;
+            NodeAt(b.nodes(), 0, 0, 0);
+            FramePacket p = VobPacket(6100, 0);
+            p.modelCount = 1; p.highDetail = on;
+            for (int k = 0; k < 2; ++k) { s.clock += 1; g2r::SetClock(s.clock); CHECK(g2r::RenderFrame(Next(p), nullptr, b.b.data())); }
+            r[on] = LightAt(p, nullptr, &lamp, 1, {{37, 20}}, 48, b.b.data())[0].r;
+        }
+        printf("  %s: the game's own %.3f, the sunken one %.3f\n", extra ? "another part" : "head", r[0], r[1]);
+        CHECK(r[0] > 0.02f && r[1] > 0.7f * r[0]);
+    }
+}
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -4646,6 +4674,41 @@ static void test_round_cloth_of_two_sides() {
     for (uint32_t x : g2r::SoftEdges(v.data(), (uint32_t)v.size(), both.data(), (uint32_t)both.size(), {})) for (int e = 0; e < 3; ++e) one += x >> e & 1;
     CHECK(one == 40);
 }
+// A standard seen from its hollow side: what is drawn round lies up to 7 cm behind the flat one that the rays meet.
+static void test_round_cloth_is_lit_on_its_hollow_side() {
+    if (!g2r::RtAvailable()) return;
+    for (int sides = 1; sides <= 2; ++sides) {
+        RoundM m;
+        for (int side = 0; side < sides; ++side) {
+            const uint32_t first = (uint32_t)m.v.size();
+            for (int k = 0; k < 4; ++k) for (int y = 0; y < 2; ++y) {
+                const float a = -1.2f + k * 0.8f, s = side ? -1.0f : 1.0f;      // the first side's normals point away from the camera
+                MeshVertex v = {};
+                v.pos[0] = 90 * sinf(a); v.pos[1] = y * 80.0f; v.pos[2] = 90 * cosf(a) - 90;
+                v.nrm[0] = s * sinf(a); v.nrm[2] = s * cosf(a);
+                m.v.push_back(v);
+            }
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t q = first + k * 2, t[6] = {q, q + 1, q + 3, q, q + 3, q + 2};
+                for (int j = 0; j < 6; ++j) m.i.push_back(t[side ? j : 5 - j]);
+            }
+        }
+        RoundScene s(m, 0);
+        for (int k = 0; k < 3; ++k) s.Draw(true, 1);
+        WorldLight lamp = {{-20, 0, 0}, 900, {1, 1, 1}, 7};
+        VobInstance in = InstanceAt(0x8501, 80, 0xFFFFFFFF);
+        in.world[13] = -40;
+        std::vector<Lit> l[2];
+        for (int on = 0; on < 2; ++on) {
+            FramePacket p = VobPacket(6500, 1);
+            p.highDetail = on;
+            for (int k = 0; k < 2; ++k) s.Draw(on != 0, 1);
+            l[on] = LightAt(p, &in, &lamp, 1, {{32, 32}, {29, 32}, {35, 32}, {32, 28}, {32, 36}, {30, 35}, {34, 29}});
+        }
+        for (size_t i = 0; i < l[0].size(); ++i) { printf(" %.3f/%.3f", l[1][i].r, l[0][i].r); CHECK(l[0][i].r > 0.02f && l[1][i].r > 0.7f * l[0][i].r); }
+        printf("  %d side(s), round / flat\n", sides);
+    }
+}
 static void test_round_things_drawn_round() {
     for (int kind = 0; kind < 4; ++kind) {
         static const char* const names[4] = {"object", "skin", "part on a bone", "head"};
@@ -4879,6 +4942,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_parts_versions_dissolve);
     RUN(test_hd_part_inside_the_simple_one_is_lit);
     RUN(test_hd_moving_item_follows_the_games_points);
+    RUN(test_hd_moving_item_inside_the_simple_one_is_lit);
     RUN(test_hd_fur_follows_the_bones);
     RUN(test_hd_hair_grows_where_the_face_has_it);
     RUN(test_hd_leaves_thin_out_before_the_camera);
@@ -4889,6 +4953,7 @@ int main(int argc, char** argv) {
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
     RUN(test_round_cloth_of_two_sides);
+    RUN(test_round_cloth_is_lit_on_its_hollow_side);
     RUN(test_round_things_drawn_round);
     RUN(test_rims_of_a_body_are_bent);
     RUN(test_a_bodys_rim_is_as_round_as_a_things);
