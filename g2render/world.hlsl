@@ -195,7 +195,11 @@ POut PSMain(VOut i) {
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
     const float3 bump = Bumped(i.nrm, i.wpos, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent, bump);
+    return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent, bump
+#ifdef LAND
+        , true
+#endif
+        );
 #else
     float3 c;
     if (hasLightmap != 0) {   // two stages, each sampling the material texture or the lightmap (FramePacket::texSrc)

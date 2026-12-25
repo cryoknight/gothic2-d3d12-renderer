@@ -16,6 +16,12 @@
 #include <chrono>
 #include <future>
 #include "world_vs.h"
+#include "land_hs.h"
+#include "land_ds.h"
+#include "land_g_hs.h"
+#include "land_g_ds.h"
+#include "land_g_ps.h"
+#include "land.h"
 #include "clutter_vs.h"
 #include "fir_vs.h"
 #include "fir_g_vs.h"
@@ -282,6 +288,18 @@ std::vector<WorldGroup> g_groups;
 // Windows: the same groups with openings cut into the walls (openings.h), in the same buffers behind the level's own indices. Empty: no windows.
 std::vector<WorldGroup> g_cutGroups, g_rayGroups;        // for the picture, each window opens its own side of the wall; for the rays both
 std::vector<Opening> g_openings;
+// The natural ground, rounded (land.h). Found on another thread; until it is there the ground stays as it was
+struct LandJob { LandCells c; std::vector<std::pair<uint32_t, uint32_t>> at; uint32_t bent = 0, worldSeq = 0; double ms = 0; };
+struct Land {
+    std::future<LandJob> work;
+    ComPtr<ID3D12Resource> up, buf;      // the bent triangles, then the indices
+    D3D12_INDEX_BUFFER_VIEW ibv = {};
+    std::vector<LandCell> cells;
+    std::vector<std::pair<uint32_t, uint32_t>> at;   // per group: its cells, from and to; none: not ground
+    float share = 0;
+} g_land;
+ComPtr<ID3D12PipelineState> g_landPso[2];      // [G-buffer]
+float g_landStep = 0;                         // seconds since the frame before
 bool IsPainted(uint32_t meshId) { return (meshId & ~63u) == (kG2PaintedMesh & ~63u); }
 const char* WindowModel(uint32_t kind) {
     switch (kind) {
@@ -549,6 +567,15 @@ bool Setup() {
     };
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso)))) { RLog("world PSO failed"); return false; }
     gvariant({g_worldGVS, sizeof(g_worldGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_psoG);
+    {   // the ground, its triangles bent
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC was = pd;
+        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+        pd.HS = {g_landHS, sizeof(g_landHS)}; pd.DS = {g_landDS, sizeof(g_landDS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_landPso[0])))) RLog("landscape: PSO failed");
+        pd.HS = {g_landGHS, sizeof(g_landGHS)}; pd.DS = {g_landGDS, sizeof(g_landGDS)};
+        gvariant({g_worldGVS, sizeof(g_worldGVS)}, {g_landGPS, sizeof(g_landGPS)}, &g_landPso[1]);
+        pd = was;
+    }
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     D3D12_INPUT_ELEMENT_DESC vil[] = {   // MeshVertex
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -1085,6 +1112,57 @@ bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
 constexpr float kCube = 1000;
+void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni) {   // with the graphics card idle
+    if (g_land.work.valid()) g_land.work.wait();
+    g_land = {};
+    std::vector<bool> land(ni / 3, false);
+    bool any = false;
+    for (const WorldGroup& g : g_groups) {
+        const WorldMaterial& m = g_mats[g.matIndex];
+        if (!m.land || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
+        for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
+    }
+    if (!any) return;
+    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups = g_groups, seq = g_worldSeq] {
+        LandJob j;
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<LandTri> all = LandShape(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), land, &j.bent);
+        j.worldSeq = seq;
+        j.at.assign(groups.size(), {0, 0});
+        for (size_t g = 0; g < groups.size() && !all.empty(); ++g) {
+            const uint32_t a = groups[g].firstIndex / 3, b = a + groups[g].indexCount / 3;
+            if (b > all.size() || a >= b || groups[g].firstIndex % 3 || !land[a]) continue;
+            j.at[g].first = (uint32_t)j.c.cells.size();
+            LandSplit(v.data(), ix.data(), groups[g].firstIndex, groups[g].indexCount, all, 3000, &j.c);
+            j.at[g].second = (uint32_t)j.c.cells.size();
+        }
+        j.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return j;
+    });
+}
+void LandFrame(ID3D12GraphicsCommandList* cl, bool on, float dt) {
+    if (g_land.work.valid() && g_land.work.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        LandJob j = g_land.work.get();
+        const uint64_t triBytes = j.c.tris.size() * sizeof(LandTri), bytes = triBytes + j.c.idx.size() * 4;
+        uint8_t* p = nullptr;
+        if (triBytes && j.worldSeq == g_worldSeq) {
+            g_land.up = Buffer(D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+            g_land.buf = Buffer(D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (g_land.up && g_land.buf && SUCCEEDED(g_land.up->Map(0, nullptr, (void**)&p))) {
+                memcpy(p, j.c.tris.data(), (size_t)triBytes);
+                memcpy(p + triBytes, j.c.idx.data(), j.c.idx.size() * 4);
+                g_land.up->Unmap(0, nullptr);
+                cl->CopyBufferRegion(g_land.buf.Get(), 0, g_land.up.Get(), 0, bytes);
+                Barrier(g_land.buf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDEX_BUFFER);
+                g_land.ibv = {g_land.buf->GetGPUVirtualAddress() + triBytes, (UINT)(j.c.idx.size() * 4), DXGI_FORMAT_R32_UINT};
+                g_land.at = std::move(j.at);
+                g_land.cells = std::move(j.c.cells);
+                RLog("landscape: %zu triangles of ground in %zu cells, %zu of them bent, %u edges rounded, found in %.0f ms (%llu MB)", j.c.idx.size() / 3, g_land.cells.size(), j.c.tris.size(), j.bent, j.ms, (unsigned long long)(bytes >> 20));
+            } else g_land.buf.Reset();
+        }
+    }
+    g_land.share = on && g_land.buf ? (std::min)(1.0f, g_land.share + dt) : (std::max)(0.0f, g_land.share - dt);
+}
 void GroupsNewLevel(const WorldVertex* v, const uint32_t* ix) {
     g_groupAt.assign(g_groups.size(), {});
     g_groupAway.assign(g_groups.size(), -1);
@@ -1236,8 +1314,11 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     CutLevel cut, rays;
     if (!openings.empty()) {
         PairOpenings(openings.data(), (uint32_t)openings.size());
-        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true);
-        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays);
+        std::vector<uint8_t> ground(groups.size(), 0);
+        for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land ? 1 : 0;
+        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true, ground.data());
+        CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays, false, ground.data());
+        if (cut.spared || rays.spared) RLog("windows: %u and %u triangles of ground behind them were left whole", cut.spared, rays.spared);
         for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
         for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
         for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
@@ -1313,6 +1394,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         all.insert(all.end(), cut.idx.begin(), cut.idx.end());
         FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, all.data(), (uint32_t)all.size());
     }
+    LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
@@ -2214,6 +2296,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
         RtNewLevel();
     }
     RoundFrame(p.highDetail != 0, (float)(std::max)(0.0, hdStep));
+    g_landStep = (float)(std::max)(0.0, hdStep);
     ID3D12GraphicsCommandList* cl = Begin();
     HdTexFrame(cl, p.highDetail != 0, (float)hdStep, {[]() -> UINT { if (g_nextSlot + 2 > kSrvSlots - 6) return 0; g_nextSlot += 2; return g_nextSlot - 2; }, SrvCpu});
     GpuTimerBegin(cl);
@@ -2274,6 +2357,9 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
             memcpy(mc.jitter, g_jitter, sizeof(mc.jitter));
             mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
             mc.treeWind = p.treeWind;
+            LandFrame(cl, p.highDetail != 0, g_landStep);
+            memcpy(mc.landEye, cam, 12);
+            mc.landEye[3] = g_land.share;
             mc.cutoutBias = log2f((float)g_rw / g_w);
             mc.mipBias = mc.cutoutBias - (mode == UpscaleMode::Off ? 0 : 0.5f);
             const float jitterNdc[2] = {2 * g_jitter[0] / vp.Width, -2 * g_jitter[1] / vp.Height};
@@ -2325,7 +2411,38 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 const uint32_t kept = firs ? g_firs.kept[gi] : g.indexCount;
-                if (kept) cl->DrawIndexedInstanced(kept, 1, g.firstIndex, 0, 0);
+                if (gi < g_land.at.size() && g_land.at[gi].second > g_land.at[gi].first && g_land.share > 0 && kept == g_groups[gi].indexCount && g_landPso[g_gbuffer]) {
+                    cl->IASetIndexBuffer(&g_land.ibv);
+                    static std::vector<const LandCell*> bent;
+                    bent.clear();
+                    uint32_t from = 0, n = 0;                // neighbours that are drawn plain go together
+                    auto plain = [&](uint32_t at, uint32_t many) {
+                        if (n && from + n == at) { n += many; return; }
+                        if (n) cl->DrawIndexedInstanced(n, 1, from, 0, 0);
+                        from = at; n = many;
+                    };
+                    for (uint32_t ci = g_land.at[gi].first; ci < g_land.at[gi].second; ++ci) {
+                        const LandCell& cell = g_land.cells[ci];
+                        if (!LandSeen(cell, c.viewProj)) continue;
+                        const float d[3] = {cell.at[0] - cam[0], cell.at[1] - cam[1], cell.at[2] - cam[2]};
+                        const bool round = cell.bent && sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - cell.radius < kLandRounded;
+                        if (round) bent.push_back(&cell);
+                        const uint32_t skip = round ? cell.bent * 3 : 0;
+                        if (const uint32_t many = (cell.bent + cell.plain) * 3 - skip) plain(cell.firstIndex + skip, many);
+                    }
+                    plain(~0u, 0);
+                    if (!bent.empty()) {
+                        cl->SetPipelineState(g_landPso[g_gbuffer].Get());
+                        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+                        for (const LandCell* cell : bent) {
+                            cl->SetGraphicsRootShaderResourceView(9, g_land.buf->GetGPUVirtualAddress() + (uint64_t)cell->firstTri * sizeof(LandTri));
+                            cl->DrawIndexedInstanced(cell->bent * 3, 1, cell->firstIndex, 0, 0);
+                        }
+                        cl->SetPipelineState((g_gbuffer ? g_psoG : g_pso).Get());
+                        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    }
+                    cl->IASetIndexBuffer(firs ? &g_firs.ibv : &g_ibv);
+                } else if (kept) cl->DrawIndexedInstanced(kept, 1, g.firstIndex, 0, 0);
                 if (kept < g.indexCount && g_firs.share < 1) {   // the firs of the level itself, going or coming back
                     c.alphaTest |= HdDither(g_firs.share, true);
                     cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
@@ -2633,6 +2750,9 @@ void ShutdownWorld() {
     if (g_roundWork.valid()) g_roundWork.get();
     g_roundWaiting.clear();
     for (auto& g : g_roundPso) for (auto& q : g) q.Reset();
+    if (g_land.work.valid()) g_land.work.wait();
+    g_land = {};
+    for (auto& q : g_landPso) q.Reset();
     g_vobPso.Reset(); g_previewPso.Reset(); g_previewSolidPso.Reset(); g_averagePso.Reset(); g_preview.Reset(); g_previewFine.Reset(); g_previewDsv.Reset();
     if (g_previewCB) { g_previewCB->Unmap(0, nullptr); g_previewCpu = nullptr; g_previewCB.Reset(); }
     if (g_modelCB) { g_modelCB->Unmap(0, nullptr); g_modelCpu = nullptr; g_modelCB.Reset(); }

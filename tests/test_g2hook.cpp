@@ -1860,6 +1860,7 @@ static void test_autotest_script_parsed() {
 static void test_clutter_material_flag_from_names() {
     FakeMat grass("NW_GROUND_GRASS_01", 1, 0), wall("NW_CITY_WALL", 1, 0), decal("NW_NATURE_GRASS_DECAL_01", 1, 0),
             path("NW_NATURE_TRANS_KIES_WALDBODEN_01", 1, 0), blades("NW_GRASS_BLADES", 1, 1 /* has alpha */);
+    for (FakeMat* m : {&grass, &wall, &decal, &path, &blades}) memcpy(m->tex + 0x10, &m->name, sizeof(m->name));   // the picture named as the material
     FakeMesh mesh;
     mesh.Add(grass, 4); mesh.Add(wall, 4); mesh.Add(decal, 4); mesh.Add(path, 4); mesh.Add(blades, 4);
     std::vector<uint8_t> blob(1 << 16);
@@ -1870,6 +1871,16 @@ static void test_clutter_material_flag_from_names() {
     CHECK(h.matCount == 5);
     const uint32_t want[5] = {1, 0, 0, 0, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
+    const uint32_t land[5] = {1, 0, 0, 1, 0};
+    for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].land == land[i]);
+    for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_SEQ_CANYONWALL_03.TGA", "nw_nature_seesand_01.tga"}) CHECK(IsNaturalGround(yes));
+    for (const char* no : {"NW_NATURE_BARK_04.TGA", "NW_CITY_STONEGROUND_01.TGA", "NW_NATURE_STAIRS_01.TGA", "NW_MONASTERY_GROUND_04.TGA", "NW_NATURE_TREE_04.TGA", "OW_ICEDRAGON_WOODWALL_01.TGA", "NW_MISC_SWAMPWATER_01.TGA", "", (const char*)nullptr}) CHECK(!IsNaturalGround(no));
+    // the other levels' names: ODFL, ODWA and ODPA are Gothic 1's floors, walls and paths, of boards as well as of grass
+    for (const char* yes : {"OWODFLGRASSMI.TGA", "OWODWAMOUNTAINCLOSE.TGA", "OWODPAIGRASSDA.TGA", "OWODFLWOODGROUND.TGA", "OWODFLSTRAND.TGA", "OCODFLDARKDIRTSTONE.TGA", "OW_ICEDRAGON_SNOW_01.TGA", "OW_FIREDRAGON_VOLCANO_02.TGA", "OW_ICEDRAGON_TRANS_01.TGA",
+                            "OW_STONEDRAGON_GROUND_05.TGA", "NW_DRAGONISLAND_ROCK_08_02.TGA", "NW_DRAGONISLAND_GROUND_01.TGA"}) { if (!IsNaturalGround(yes)) printf("  not ground: %s\n", yes); CHECK(IsNaturalGround(yes)); }
+    for (const char* no : {"OWODFLBRETTER.TGA", "OWODWAOLDWOOD01.TGA", "OCODWAWOODMI.TGA", "OCODWABIGWOODLI.TGA", "OCODWALATTEN.TGA", "NCODWAWANDDA.TGA", "OW_STONEDRAGON_STONEWALL_06.TGA", "OW_STONEDRAGON_TOWERWALL_01.TGA", "OCODWAWEHRGANGDA.TGA",
+                           "OCODWABRETTERWAND.TGA", "NCODWAPUTZ01.TGA", "OCODWAZIEGEL.TGA", "OCODWATOR.TGA", "OCODWAHUTROOFLI.TGA", "PCODWATRROCKHUT.TGA", "FMCODFLGROUNDDOOR.TGA", "NW_DRAGONISLAND_STATUE_01.TGA", "NW_DRAGONISLAND_ORCWALL_02.TGA",
+                           "NW_DRAGONISLAND_ALCHEMY_RED_SHRINE_01.TGA", "NW_DRAGONISLAND_BIGDOOR_01.TGA", "NW_MISC_MAYA_GROUND_01.TGA"}) { if (IsNaturalGround(no)) printf("  not built: %s\n", no); CHECK(!IsNaturalGround(no)); }
     WorldClutterMaterials("");
     CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
     CHECK(Mats(blob, h)[0].clutter == 0);

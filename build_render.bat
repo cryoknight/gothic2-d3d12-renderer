@@ -23,6 +23,11 @@ fxc /nologo /T vs_5_0 /E VSSplash /O3 /Fh rain_splash_vs.h /Vn g_rainSplashVS "%
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh rain_ps.h /Vn g_rainPS "%ROOT%g2render\rain.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh vobs_vs.h /Vn g_vobVS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh vobs_ps.h /Vn g_vobPS "%ROOT%g2render\vobs.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T hs_5_0 /E HSMain /O3 /Fh land_hs.h /Vn g_landHS "%ROOT%g2render\land.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ds_5_0 /E DSMain /O3 /Fh land_ds.h /Vn g_landDS "%ROOT%g2render\land.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T hs_5_0 /E HSMain /DGBUFFER /O3 /Fh land_g_hs.h /Vn g_landGHS "%ROOT%g2render\land.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ds_5_0 /E DSMain /DGBUFFER /O3 /Fh land_g_ds.h /Vn g_landGDS "%ROOT%g2render\land.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T ps_5_0 /E PSMain /DGBUFFER /DLAND /O3 /Fh land_g_ps.h /Vn g_landGPS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T hs_5_0 /E HSMain /DGIVEN /O3 /Fh shape_given_hs.h /Vn g_shapeGivenHS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T hs_5_0 /E HSMain /O3 /Fh shape_soft_hs.h /Vn g_shapeSoftHS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ds_5_0 /E DSMain /O3 /Fh shape_ds.h /Vn g_shapeDS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
@@ -66,7 +71,7 @@ dxc /nologo /T vs_6_5 /E VSSpray /DRAYS /O3 /Fh spray_r_vs.h /Vn g_sprayRVS "%RO
 dxc /nologo /T ps_6_5 /E PSSpray /DRAYS /O3 /Fh spray_r_ps.h /Vn g_sprayRPS "%ROOT%g2render\water.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_debug_cs.h /Vn g_rtDebugCS "%ROOT%g2render\rt_debug.hlsl" >nul || ( popd & exit /b 1 )
 dxc /nologo /T cs_6_5 /E CSMain /O3 /Fh rt_skin_cs.h /Vn g_rtSkinCS "%ROOT%g2render\rt_skin.hlsl" >nul || ( popd & exit /b 1 )
-set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\hd_pack.cpp" "%ROOT%g2render\hd_textures.cpp" "%ROOT%g2render\tree_match.cpp" "%ROOT%g2render\openings.cpp" "%ROOT%g2render\shape.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\rt_light.cpp" "%ROOT%g2render\rt_probes.cpp" "%ROOT%g2render\rt_denoise.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
+set SRC="%ROOT%g2render\device.cpp" "%ROOT%g2render\hd_pack.cpp" "%ROOT%g2render\hd_textures.cpp" "%ROOT%g2render\tree_match.cpp" "%ROOT%g2render\openings.cpp" "%ROOT%g2render\land.cpp" "%ROOT%g2render\shape.cpp" "%ROOT%g2render\world.cpp" "%ROOT%g2render\models.cpp" "%ROOT%g2render\rt_scene.cpp" "%ROOT%g2render\rt_light.cpp" "%ROOT%g2render\rt_probes.cpp" "%ROOT%g2render\rt_denoise.cpp" "%ROOT%g2render\clutter.cpp" "%ROOT%g2render\rain.cpp" "%ROOT%g2render\effects.cpp" "%ROOT%g2render\lights.cpp" "%ROOT%g2render\water.cpp" "%ROOT%g2render\motion.cpp" "%ROOT%g2render\upscale.cpp" "%ROOT%g2render\framegen.cpp" "%ROOT%g2render\log.cpp"
 set LIBS=user32.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib
 rem DLSS and FSR: built in when their headers are in third_party\ (README: Upscaling), left out otherwise
 set UP=

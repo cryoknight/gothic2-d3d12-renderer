@@ -29,6 +29,8 @@
 #include "../g2render/hd_textures.h"
 #include "../g2render/hd_draw.h"
 #include "../g2render/openings.h"
+#include "../g2render/land.h"
+#include <map>
 #include "../g2render/tree_match.h"
 
 using Microsoft::WRL::ComPtr;
@@ -277,6 +279,90 @@ static void test_hd_what_is_seen_comes_first() {   // the trees, which the level
     CHECK(n == 42 && yew >= 0 && yew <= 1 && zed >= 0 && zed < 30);   // some may be read before it is asked for; by the alphabet it would be the last
     g2r::HdClose();
 }
+// A grid of ground, 4 m a square, with a round hill in the middle; the triangles do not share their corners' records, as in the game's levels
+static void Hill(std::vector<WorldVertex>* v, std::vector<uint32_t>* ix, float height, int n = 8) {
+    auto at = [&](int x, int z) {
+        WorldVertex w = {};
+        w.pos[0] = (x - n / 2) * 400.0f; w.pos[2] = (z - n / 2) * 400.0f;
+        w.pos[1] = height * expf(-(w.pos[0] * w.pos[0] + w.pos[2] * w.pos[2]) / 6e5f);
+        w.nrm[1] = 1; w.color = 0xFFFFFFFF;
+        ix->push_back((uint32_t)v->size()); v->push_back(w);
+    };
+    for (int x = 0; x < n; ++x) for (int z = 0; z < n; ++z) { at(x, z); at(x + 1, z + 1); at(x, z + 1); at(x, z); at(x + 1, z); at(x + 1, z + 1); }
+}
+static void test_ground_is_rounded_and_stays_closed() {
+    std::vector<WorldVertex> v; std::vector<uint32_t> ix;
+    Hill(&v, &ix, 300);
+    for (size_t i = 0; i < v.size(); ++i) { v[i].nrm[0] = 0.9f * sinf((float)i * 2.4f); v[i].nrm[1] = i % 5 ? 0.3f : -0.3f; v[i].nrm[2] = 0.9f * cosf((float)i * 2.4f); }   // the game shades some corners oddly
+    const uint32_t tris = (uint32_t)ix.size() / 3;
+    std::vector<bool> land(tris, true);
+    land[40] = false;                                        // a paved triangle in it
+    uint32_t bent = 0;
+    const std::vector<g2r::LandTri> l = g2r::LandShape(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), land, &bent);
+    CHECK(l.size() == tris && bent > 20);
+    float up = 0, down = 0;
+    uint32_t pairs = 0, open = 0, paved = 0;
+    std::map<std::array<float, 6>, std::pair<uint32_t, int>> seen;
+    for (uint32_t t = 0; t < tris; ++t) for (int e = 0; e < 3; ++e) {
+        const float *a = v[ix[t * 3 + e]].pos, *b = v[ix[t * 3 + (e + 1) % 3]].pos;
+        const auto other = seen.find({b[0], b[1], b[2], a[0], a[1], a[2]});
+        if (other != seen.end()) {                           // the same curve from the other side, the other way round
+            const auto [q, f] = other->second;
+            ++pairs;
+            float off = fabsf(l[t].near_[e] - l[q].near_[f]);
+            for (int k = 0; k < 3; ++k) off += fabsf(l[t].c[e * 2][k] - l[q].c[f * 2 + 1][k]) + fabsf(l[t].c[e * 2 + 1][k] - l[q].c[f * 2][k]);
+            open += off > 1e-3f;
+            if (t == 40 || q == 40) for (int k = 0; k < 6; ++k) paved += l[t].c[e * 2 + k / 3][k % 3] != 0;
+        } else seen[{a[0], a[1], a[2], b[0], b[1], b[2]}] = {t, e};
+        for (int k = 0; k < 2; ++k) { up = (std::max)(up, l[t].c[e * 2 + k][1]); down = (std::max)(down, -l[t].c[e * 2 + k][1]); }
+    }
+    printf("  %u of %u edges bent, up %.1f, down %.1f, open %u\n", bent, pairs, up, down, open);
+    CHECK(open == 0 && paved == 0 && pairs > 100);
+    CHECK(up > 5 && up <= g2r::kLandSteep / 0.75f + 0.01f && down > 1 && down <= g2r::kLandSunk + 0.01f);
+    CHECK(l[40].nrm[0] == 0 && l[41].near_[0] <= g2r::kLandSteep / 0.75f);
+    auto away = [&](const std::vector<g2r::LandTri>& a, const std::vector<uint32_t>& at, uint32_t* made) {   // new normals that look away from the side one sees
+        uint32_t bad = 0;
+        for (uint32_t t = 0; t < a.size(); ++t) {
+            const float *p = v[at[t * 3]].pos, *q = v[at[t * 3 + 1]].pos, *r = v[at[t * 3 + 2]].pos;
+            const float e[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]}, f[3] = {r[0] - p[0], r[1] - p[1], r[2] - p[2]};
+            const float n[3] = {f[1] * e[2] - f[2] * e[1], f[2] * e[0] - f[0] * e[2], f[0] * e[1] - f[1] * e[0]};
+            for (int k = 0; k < 3; ++k) if (const uint32_t w = a[t].nrm[k]) {
+                ++*made;
+                bad += n[0] * ((w & 1023) / 1023.0f * 2 - 1) + n[1] * (((w >> 10) & 1023) / 1023.0f * 2 - 1) + n[2] * (((w >> 20) & 1023) / 1023.0f * 2 - 1) <= 0;
+            }
+        }
+        return bad;
+    };
+    uint32_t made = 0;
+    const uint32_t wrong = away(l, ix, &made);
+    printf("  %u normals, %u look the wrong way\n", made, wrong);
+    CHECK(made > tris && wrong == 0);
+    {   // the game's levels hold many triangles twice, in one place: they count once and get the same curves, corners in any order
+        std::vector<uint32_t> two = ix;
+        for (uint32_t t = 0; t < tris; ++t) for (int k = 0; k < 3; ++k) two.push_back(ix[t * 3 + (k + 1) % 3]);
+        std::vector<bool> both = land;
+        both.insert(both.end(), land.begin(), land.end());
+        uint32_t bent2 = 0;
+        const std::vector<g2r::LandTri> l2 = g2r::LandShape(v.data(), (uint32_t)v.size(), two.data(), (uint32_t)two.size(), both, &bent2);
+        CHECK(l2.size() == 2 * tris && bent2 == bent);
+        float off = 0;
+        for (uint32_t t = 0; t < tris; ++t) for (int k = 0; k < 18; ++k) off = (std::max)(off, fabsf(l2[t].c[k / 3][k % 3] - l[t].c[k / 3][k % 3]) + fabsf(l2[tris + t].c[k / 3][k % 3] - l[t].c[(k / 3 + 2) % 6][k % 3]));
+        CHECK(off < 1e-3f);
+        both[tris + 60] = false;                             // but a picture that lies on the ground there keeps it as it is
+        g2r::LandShape(v.data(), (uint32_t)v.size(), two.data(), (uint32_t)two.size(), both, &bent2);
+        CHECK(bent2 < bent);
+    }
+    CHECK(g2r::LandShape(v.data(), 5, ix.data(), (uint32_t)ix.size(), land, &bent).empty());   // indices that lead nowhere
+    CHECK(g2r::LandShape(nullptr, 0, nullptr, 0, {}, nullptr).empty());
+    g2r::LandCells c;
+    g2r::LandSplit(v.data(), ix.data(), 6, (uint32_t)ix.size() - 6, l, 1000, &c);      // a group that begins at the third triangle
+    uint32_t sum = 0;
+    for (const g2r::LandCell& x : c.cells) sum += x.bent + x.plain;
+    CHECK(c.cells.size() > 4 && sum == tris - 2 && c.idx.size() == ix.size() - 6 && c.tris.size() <= sum && c.tris.size() > 60);
+    const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0};              // at the origin, looking along z, 90 degrees wide
+    CHECK(g2r::LandSeen({0, 0, 0, 0, {0, 0, 500}, 10}, m) && !g2r::LandSeen({0, 0, 0, 0, {0, 0, -500}, 10}, m) && !g2r::LandSeen({0, 0, 0, 0, {600, 0, 500}, 10}, m));
+    CHECK(g2r::LandSeen({0, 0, 0, 0, {600, 0, 500}, 80}, m) && !g2r::LandSeen({0, 0, 0, 0, {0, -600, 500}, 10}, m) && g2r::LandSeen({0, 0, 0, 0, {0, 0, -50}, 60}, m));
+}
 static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it
     std::vector<WorldVertex> v;
     std::vector<uint32_t> idx;
@@ -295,6 +381,12 @@ static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, 
     CHECK(fabsf(o[0].front - 3) < 0.1f && fabsf(o[0].depth - 49) < 0.1f && o[1].depth < 0);
     g2r::CutLevel c;
     g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 2, &c);
+    {   // the landscape is left whole: a hill behind the wall keeps its own triangles
+        const uint8_t ground[2] = {1, 0};
+        g2r::CutLevel left;
+        g2r::CutOpenings(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, o, 2, &left, false, ground);
+        CHECK(left.groups.size() == 2 && left.groups[0].indexCount == 12 && left.cut == 0 && left.spared == 4 && left.vtx.empty());
+    }
     std::vector<WorldVertex> all = v;
     all.insert(all.end(), c.vtx.begin(), c.vtx.end());
     double wall[2] = {}, lining = 0;
@@ -1742,6 +1834,42 @@ static void test_level_change_while_matching() {
     s.Load(6230);
     for (int i = 0; i < 20; ++i) s.Draw(true);
     CHECK(s.Settle(true));               // the models are in memory already
+}
+static void test_ground_is_drawn_rounded() {   // seen from above and aside: no hole anywhere, another shape than the flat one, and back again
+    std::vector<WorldVertex> v; std::vector<uint32_t> ix;
+    Hill(&v, &ix, 600, 40);
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = 6300;
+    h.vtxCount = (uint32_t)v.size(); h.idxCount = (uint32_t)ix.size(); h.matCount = h.groupCount = 1;
+    h.vtxOffset = 128; h.idxOffset = h.vtxOffset + v.size() * sizeof(WorldVertex);
+    h.matOffset = h.idxOffset + ix.size() * 4; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
+    std::vector<uint8_t> w((size_t)h.groupOffset + sizeof(WorldGroup), 0);
+    memcpy(w.data(), &h, sizeof(h));
+    memcpy(w.data() + h.vtxOffset, v.data(), v.size() * sizeof(WorldVertex));
+    memcpy(w.data() + h.idxOffset, ix.data(), ix.size() * 4);
+    WorldMaterial m = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
+    m.land = 1;
+    memcpy(w.data() + h.matOffset, &m, sizeof(m));
+    const WorldGroup g = {0, 0, 0, h.idxCount};
+    memcpy(w.data() + h.groupOffset, &g, sizeof(g));
+    Targets t = MakeTargets(6300, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6300, 128, 128));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(6300);
+    p.water = 0;
+    p.view[13] = -2500 * 0.8660254f + 5000 * 0.5f; p.view[14] = 2500 * 0.5f + 5000 * 0.8660254f;   // 25 m up, 50 m away from the hill
+    p.proj[0] *= 8; p.proj[5] *= 8;                          // through a telescope: the pieces are as fine as the picture needs
+    std::vector<float> z[3];
+    for (int on = 0; on < 3; ++on) {
+        p.highDetail = on == 1;
+        for (int i = 0; i < 160; ++i) { CHECK(g2r::RenderFrame(p)); Sleep(10); }
+        for (int y = 4; y < 124; y += 4) for (int x = 4; x < 124; x += 4) { uint32_t c = 0; float d = 0; CHECK(g2r::ReadBack(x, y, &c, &d)); z[on].push_back(d); }
+    }
+    uint32_t holes = 0, other = 0, left = 0;
+    for (size_t i = 0; i < z[0].size(); ++i) { holes += z[1][i] >= 1 && z[0][i] < 1; other += z[1][i] != z[0][i]; left += z[2][i] != z[0][i]; }
+    const size_t seen = z[0].size() - std::count(z[0].begin(), z[0].end(), 1.0f);
+    printf("  %zu points, %zu on the ground: %u holes, %u moved, %u left behind\n", z[0].size(), seen, holes, other, left);
+    CHECK(seen > 800 && holes == 0 && other > 50 && left == 0);
 }
 static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind a pane: with detail the wall is open there and the pane is glass
     g2r::HdLod l = HdQuad(1e9f, 45);
@@ -4137,6 +4265,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
     RUN(test_hd_what_is_seen_comes_first);
+    RUN(test_ground_is_rounded_and_stays_closed);
     RUN(test_openings_are_cut);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
@@ -4230,6 +4359,7 @@ int main(int argc, char** argv) {
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
+    RUN(test_ground_is_drawn_rounded);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
     RUN(test_painted_window_without_its_model);

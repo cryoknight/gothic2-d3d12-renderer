@@ -9,6 +9,7 @@ cbuffer Motion : register(b3) {
     float treeWind;                    // how far the level's own trees sway
     float2 motionUnused;
     float4 keyLight;                   // Phase 4C: where most light comes from outdoors; w: how much of it
+    float4 landEye;                    // land.hlsl: xyz the camera; w: how much the ground is rounded
 };
 float2 PixelMotion(float2 at, float4 prevClip) {
     if (prevClip.w < 0.001) return 0;

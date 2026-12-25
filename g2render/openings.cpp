@@ -153,7 +153,7 @@ void PairOpenings(Opening* o, uint32_t n) {
     }
 }
 
-void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out, bool ownSide) {
+void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out, bool ownSide, const uint8_t* leave) {
     *out = CutLevel();
     out->idx.reserve(ni + 4096);
     std::vector<uint8_t> lined(n, 0);
@@ -175,6 +175,13 @@ void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_
             places.Of(a, b, c, &here);
             for (uint32_t j : here) {
                 if (o[j].depth < o[j].front || a.tree || !Near(o[j], a, b, c) || !Facing(o[j], a, b, c) || (ownSide && !Seen(o[j], a, b, c))) continue;
+                if (leave && leave[k]) {
+                    std::vector<Poly> rest;
+                    Poly hole;
+                    if (!Outside(o[j], {a, b, c}, &rest, &hole)) continue;
+                    ++out->spared;
+                    break;
+                }
                 if (whole) { parts.push_back({a, b, c}); }
                 std::vector<Poly> left;
                 bool any = false;

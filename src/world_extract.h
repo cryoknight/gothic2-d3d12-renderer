@@ -31,6 +31,7 @@ void WorldTreesEnable(bool on, float scale);
 // blades and transition strips (DECAL, SPITZEN, TRANS) never match.
 void WorldClutterMaterials(const char* list);
 bool IsClutterGround(const char* name);
+bool IsNaturalGround(const char* texture);   // earth, grass, sand, rock, caves; not what is built, grows or flows
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };

@@ -15,6 +15,7 @@ struct MotionConstants {   // motion.hlsli
     float jitter[2];       // pixels, right and down
     float prevTime, mipBias, cutoutBias, treeWind, pad[2];
     float keyLight[4];
+    float landEye[4];      // land.hlsl: the camera; w: how much the ground is rounded
 };
 // The frames before are of no use to this one: another level, a jump, a turn of more than 45 degrees, a long gap.
 bool HistoryCut(const FramePacket& prev, const FramePacket& cur);
