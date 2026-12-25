@@ -12,6 +12,7 @@ struct Pane { const char* texture; uint32_t kind; float u0, v0, u1, v1; };   // 
 const Pane kPanes[] = {{"NW_CITY_RICH_WINDOW_01", WINDOW_PAINTED_RICH, 185, 112, 320, 305}, {"NW_CITY_WINDOW_03", WINDOW_PAINTED_SHUT, 120, 94, 383, 322}};
 constexpr int kGrid = 8;                   // a pane is looked at in 8 x 8 places
 constexpr float kBehind = 150;
+constexpr float kRoomEnd = 87, kRoomLeast = 70;      // cm: tools/hd/paint.py, room(); a wall nearer than kRoomLeast is not made room for
 struct Tri { const WorldVertex* c[3]; };
 struct Found { uint64_t seen = 0; float at[3], x[3], y[3], n[3]; uint32_t light; const Pane* pane; };
 float Dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -90,6 +91,7 @@ uint32_t PaintedFind(const WorldVertex* v, const uint32_t* idx, const PaintedGro
     std::vector<Found> whole;
     for (auto& k : all) if (k.second.seen == ~0ull) whole.push_back(k.second);
     std::vector<uint8_t> wall(whole.size(), 0);
+    std::vector<float> free_(whole.size(), kRoomEnd + 3);     // how far in the small room meets nothing
     // by squares of the ground: a level has hundreds of thousands of triangles
     auto cell = [](float v) { return (int)floorf(v / 1000); };
     std::map<std::pair<int, int>, std::vector<size_t>> near;
@@ -112,7 +114,14 @@ uint32_t PaintedFind(const WorldVertex* v, const uint32_t* idx, const PaintedGro
                 bool near_ = true;
                 for (int m = 0; m < 3; ++m) near_ = near_ && (std::min)({t.c[0]->pos[m], t.c[1]->pos[m], t.c[2]->pos[m]}) < f.at[m] + kBehind && (std::max)({t.c[0]->pos[m], t.c[1]->pos[m], t.c[2]->pos[m]}) > f.at[m] - kBehind;
                 const float in[3] = {-f.n[0], -f.n[1], -f.n[2]};
-                if (near_ && Hit(t, f.at, in, 3, kBehind)) wall[j] = 1;
+                if (!near_) continue;
+                if (Hit(t, f.at, in, 3, kBehind)) { wall[j] = 1; continue; }
+                const float rx = (G2PaintedHalf(f.pane->kind, 0) + 8) / G2PaintedHalf(f.pane->kind, 0) * 0.98f, ry = (G2PaintedHalf(f.pane->kind, 1) + 8) / G2PaintedHalf(f.pane->kind, 1) * 0.98f;
+                for (int q = 0; q < 25; ++q) {
+                    float from[3];
+                    for (int m = 0; m < 3; ++m) from[m] = f.at[m] + f.x[m] * rx * (q % 5 - 2) / 2 + f.y[m] * ry * (q / 5 - 2) / 2;
+                    while (free_[j] > kRoomLeast && Hit(t, from, in, kRoomLeast, free_[j])) free_[j] -= 1;
+                }
                 }
             }
         }
@@ -125,6 +134,7 @@ uint32_t PaintedFind(const WorldVertex* v, const uint32_t* idx, const PaintedGro
         w.id = count++ << 1 | 1;                                  // odd: no object of the game has such an address
         w.light = f.light;
         for (int m = 0; m < 3; ++m) { w.world[m] = f.x[m] / half[0]; w.world[3 + m] = f.y[m] / half[1]; w.world[6 + m] = -f.n[m]; w.world[9 + m] = f.at[m]; }
+        if (!wall[j] && free_[j] < kRoomEnd + 3) for (int m = 0; m < 3; ++m) w.world[6 + m] *= (free_[j] - 3) / kRoomEnd;   // flatter by a little: else the inner wall and the room's flicker through each other
     }
     return count;
 }

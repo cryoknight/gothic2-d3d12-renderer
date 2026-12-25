@@ -6,8 +6,11 @@
 
 namespace g2r {
 struct HdPick { int lod; float in; int other; };       // `lod` fills the share `in`, `other` (-1: none) the rest
-constexpr float kHdZone = 0.15f;                       // the last part of a version's distance dissolves into the next
+constexpr float kHdZone = 0.25f;                       // the last part of a version's distance dissolves into the next
 
+// How far a version is really used, `until` being what the pack says: the camera is 3 m behind the player, so 12 m is a few steps away.
+// The more triangles it has, the less it is stretched.
+inline float HdReach(float until, size_t tris) { return until >= 1e6f ? until : until * (tris <= 15000 ? 2.5f : tris <= 45000 ? 2.0f : 1.5f); }
 inline HdPick HdPickLod(const std::vector<float>& until, float dist) {
     int k = 0;
     const int last = (int)until.size() - 1;

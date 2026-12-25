@@ -3607,6 +3607,15 @@ static void test_painted_windows_are_found() {   // a wall of 2 x 1 pictures, 24
     CHECK(fabsf(a.world[9] - 252.5f / 512 * 240) < 0.1f && fabsf(a.world[10] - (1 - 208.5f / 512) * 240) < 0.1f && fabsf(b.world[9] - a.world[9] - 240) < 0.1f);
     CHECK(fabsf(a.world[0] * 27 - 135 / 1024.0f * 240) < 0.1f && fabsf(a.world[4] * 49 - 193 / 1024.0f * 240) < 0.1f && fabsf(a.world[8] - 1) < 1e-3f);
     CHECK((a.id & 1) && a.id != b.id && a.light == 0x50);
+    CHECK(fabsf(b.world[8] - 1) < 1e-3f);
+    const size_t vs = v.size();
+    quad(300, 340, 85, 0, 0.1f);                                           // an inner wall behind one side of the second: its small room would show in it
+    const PaintedGroup g3[2] = {{WINDOW_PAINTED_RICH, 0, 12}, {0, 12, 12}};
+    CHECK(PaintedFind(v.data(), idx.data(), g3, 2, w, 8) == 2);
+    const WorldWindow& c = w[0].world[9] < w[1].world[9] ? w[1] : w[0];
+    printf("  the room is %.1f cm deep\n", 87 * c.world[8]);
+    CHECK((c.kind & WINDOW_ROOM) && 87 * c.world[8] < 84 && 87 * c.world[8] > 78);
+    v.resize(vs); idx.resize(18);
     for (WorldVertex& x : v) x.uv[1] = 1 - x.uv[1];                       // upside down: a painter's mistake, not a window
     CHECK(PaintedFind(v.data(), idx.data(), g, 2, w, 8) == 0);
 }

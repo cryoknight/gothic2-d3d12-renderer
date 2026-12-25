@@ -1388,6 +1388,7 @@ static void test_hd_pick_is_continuous() {
         was = now;
     }
     CHECK(whole && jump < 0.02f);
+    CHECK(g2r::HdPickLod({1000, 1e9f}, 800).other == 1);   // the last quarter: slow enough not to be noticed
     CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
 }
 // ---- finding the level's firs. A made-up one: 32 needle triangles around a trunk of 8, 1000 high, 500 wide
@@ -1616,6 +1617,10 @@ struct HdScene {                         // world 6100: blue far behind; a green
         for (uint32_t c : ReadImage(t, 64, 64)) { *red += Ch(c, 0) > 200 && Ch(c, 1) < 50; *green += Ch(c, 1) > 200 && Ch(c, 0) < 50; }
     }
 };
+static void test_hd_versions_change_far_away() {   // the user sees the change at 3-6 m: the pack's distances are stretched, heavy versions less
+    CHECK(g2r::HdReach(1200, 12000) == 3000 && g2r::HdReach(1200, 30000) == 2400 && g2r::HdReach(1200, 60000) == 1800);
+    CHECK(g2r::HdReach(1e7f, 100) == 1e7f);
+}
 static Targets g_hdTargets;
 // ---- Phase 4C: enlarged textures
 static void PutNamedTexture(uint32_t id, const char* name, uint32_t argb) {
@@ -2065,6 +2070,14 @@ static void test_painted_window_without_its_model() {   // the pack lacks it: th
         printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
         CHECK(g2r::OpeningsNow() == (uint32_t)torn);
         CHECK(z[0] < 1 && fabsf(z[1] - z[0]) < 2e-4f);           // no hole
+        if (torn) {                                                // from behind, in the house: the small room is only for those in front of it
+            in.world[10] = -1;
+            CHECK(g2r::RenderFrame(p, &in));
+            uint32_t c = 0; float d = 0;
+            g2r::ReadBack(32, 32, &c, &d);
+            printf("  from behind %.4f\n", d);
+            CHECK(d == 1);
+        }
         g2r::HdClose();
     }
 }
@@ -2101,9 +2114,9 @@ static void test_hd_part_of_a_jointed_model() {      // a chest's lid comes with
     CHECK(s.Settle(true, 1));
 }
 static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
-    HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    HdScene s("QUAD_B", {HdQuad(40, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
-    s.in.world[14] = 88;                 // the last 15 before 100 dissolve: 12 / 15 of the first are left
+    s.in.world[14] = 80;                 // 40 in the pack is 100 here; the last quarter dissolves: 20 / 25 of the first are left
     s.Draw(true);
     const auto px = ReadImage(g_hdTargets, 64, 64);
     int holes = 0, ring = 0, n = 0;
@@ -3795,6 +3808,29 @@ static void test_morph_positions_drawn_as_given() {
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
 }
 
+static void test_camera_inside_the_head() {   // first person: the camera is 13 cm behind the middle of the head, and the game draws nothing of the player
+    static const Targets own = MakeTargets(977, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 977, 64, 64));
+    PutTexture(0x6101, 0xFFFFFFFF);
+    auto w = MakeWorld(71, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutSkinQuad(0x9101, 71, 0x6101, {{1, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(10);
+    s.inst()[0].skin[0] = 0x9101; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 2;
+    s.inst()[0].morph = 0x9104; s.inst()[0].morphNode = 0;
+    NodeAt(s.nodes(), 0, 0, 3);
+    NodeAt(s.nodes() + 12, 0, 0, 70);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);
+    NodeAt(s.nodes(), 0, 0, 40);                   // half a metre in front: somebody else, seen
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+    NodeAt(s.nodes(), 0, 0, 3);
+    s.inst()[0].morph = 0;                         // an animal without such a head
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+}
+
 static void test_extra_morph_drawn_with_its_positions() {
     // a skull: MESH_MORPH_BASE quad far off screen at base; its positions (after nothing for the head) put it centre
     MeshRecord r;
@@ -3880,10 +3916,10 @@ static FramePacket AsPart(HdScene& s, ModelSlotBuf& b, float z) {   // the scene
     return p;
 }
 static void test_hd_parts_versions_dissolve() {   // of a chest or a golem: as still things, not all at once
-    HdScene s("PART_0000000B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    HdScene s("PART_0000000B", {HdQuad(40, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
     ModelSlotBuf b;
-    const FramePacket p = AsPart(s, b, 88);
+    const FramePacket p = AsPart(s, b, 80);
     CHECK(g2r::RenderFrame(p, nullptr, b.b.data()));
     const auto px = ReadImage(g_hdTargets, 64, 64);
     int ring = 0, n = 0;
@@ -5072,6 +5108,7 @@ int main(int argc, char** argv) {
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
+    RUN(test_hd_versions_change_far_away);
     RUN(test_ground_is_drawn_rounded);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
@@ -5142,6 +5179,7 @@ int main(int argc, char** argv) {
     RUN(test_skin_blend_of_two_nodes);
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);
+    RUN(test_camera_inside_the_head);
     RUN(test_rigid_node_mesh_follows_its_node);
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);

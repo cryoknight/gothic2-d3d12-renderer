@@ -217,7 +217,7 @@ std::unordered_map<uint32_t, Mesh> g_meshes;
 // Phase 4B: the pack's models in the graphics card's memory; the rays meet the simple Mesh.
 struct HdGpu {
     HdModel info;                     // without the vertices
-    std::vector<float> until;
+    std::vector<float> until, whole;      // where its versions change; whole: as the pack says, for HdWhole
     std::vector<Mesh> lods;
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
     uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
@@ -1800,6 +1800,8 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
         const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
+        if (IsPainted(in.meshId) && ((in.meshId - kG2PaintedMesh) / 2 & WINDOW_ROOM)   // its small room is for those in front of it: in the house it would stand in the way
+            && in.world[8] * away[0] + in.world[9] * away[1] + in.world[10] * away[2] < 0) continue;
         if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
         StaticGpu sg = {};
         VobGpu& g = sg.v;
@@ -1957,7 +1959,7 @@ const Mesh& HdWhole(const Mesh& simple, bool on, float dist, uint32_t* bits = nu
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
     if (!h || h->share < 0.5f || h->lods.empty()) return simple;
     if (bits) *bits = h->bits;
-    return h->lods[HdPickLod(h->until, dist).lod];
+    return h->lods[HdPickLod(h->whole, dist).lod];
 }
 // What grows on a body: after it, in the same place
 void DrawFur(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c, const ModelInstance& mi, float dist) {
@@ -2010,7 +2012,8 @@ void DrawHair(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c
     cl->SetGraphicsRootDescriptorTable(1, SrvGpu(t->second.slot));
     cl->DrawIndexedInstanced(n * 9, 1, 0, 0, 0);
 }
-struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
+struct { std::vector<ModelInstance> in; std::vector<uint8_t> inside; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
+constexpr float kInHead = 25;                             // cm from the middle of a head: the camera is in it
 void CopyModels(const FramePacket& p, const uint8_t* slot) {
     const ModelInstance* models = (const ModelInstance*)slot;
     const float* nodes = (const float*)(slot + (size_t)kG2MaxModels * sizeof(ModelInstance));
@@ -2027,6 +2030,21 @@ void CopyModels(const FramePacket& p, const uint8_t* slot) {
             const uint32_t e = m.extraMorph[x][2] + m.extraMorph[x][3];
             if (e <= kG2MaxMorphVerts && e > morphEnd) morphEnd = e;
         }
+    }
+    // First person: the camera is in the player's head, 13 cm behind its middle. The game draws nothing of them then.
+    float cam[3];
+    CameraOf(p, cam);
+    g_models.inside.assign(in.size(), 0);
+    for (size_t i = 0; i < in.size(); ++i) {
+        const ModelInstance& m = in[i];
+        if (!m.morph || m.morphNode >= m.nodeCount || m.firstNode + m.nodeCount > nodeEnd) continue;
+        const float* h = nodes + (size_t)(m.firstNode + m.morphNode) * 12;
+        float away = 0;
+        for (int k = 0; k < 3; ++k) {
+            const float d = m.world[k] * h[3] + m.world[4 + k] * h[7] + m.world[8 + k] * h[11] + m.world[12 + k] - cam[k];
+            away += d * d;
+        }
+        g_models.inside[i] = away < kInHead * kInHead;
     }
     memcpy(g_nodeCpu + (size_t)g_fi * 48 * kG2MaxNodes, nodes, (size_t)nodeEnd * 48);
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
@@ -2065,7 +2083,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             else memcpy(was.world, old->second.world, sizeof(was.world));
         }
         if (m.modelId) g_histNext.models[m.modelId] = here;
-        if (!(m.flags & MODEL_DRAWN)) continue;
+        if (!(m.flags & MODEL_DRAWN) || g_models.inside[i]) continue;
         ModelGpu g = {};
         memcpy(g.v.world, m.world, sizeof(g.v.world));
         FillLights(g.v, m.ambient, m.numLights, m.lights, p.alphaRef);
@@ -3008,7 +3026,8 @@ bool HdUpload(HdModel& m) {
         k.subs = l.subs;
         g.game.push_back(l.game);
         g.lods.push_back(std::move(k));
-        g.until.push_back(l.until);
+        g.until.push_back((std::max)(HdReach(l.until, l.i.size() / 3), g.until.empty() ? 0.0f : g.until.back()));
+        g.whole.push_back(l.until);
         at += vb + ib + bb;
     }
     up->Unmap(0, nullptr);
