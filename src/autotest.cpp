@@ -26,11 +26,19 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
-            if (!strcmp(w, k.word) && n - 1 == k.args && (k.kind != AutoStep::Mode && k.kind != AutoStep::Detail || a[0] == 0 || a[0] == 1 || a[0] == 2 && k.kind == AutoStep::Mode)) { out->steps.push_back({k.kind, {a[0], a[1], a[2]}}); ok = true; }
+            if (!strcmp(w, k.word) && n - 1 == k.args && (k.kind != AutoStep::Level || a[0] == 0 || a[0] == 1 || a[0] == 2) && (k.kind != AutoStep::Mode && k.kind != AutoStep::Detail || a[0] == 0 || a[0] == 1 || a[0] == 2 && k.kind == AutoStep::Mode)) { out->steps.push_back({k.kind, {a[0], a[1], a[2]}}); ok = true; }
+        char who[32] = {};
+        if (sscanf_s(s.c_str(), " meet %31[A-Za-z_] %f", who, (unsigned)sizeof(who), &a[0]) == 2 && a[0] >= 0) {
+            for (char& c : who) if (c == '_') c = ' ';
+            AutoStep m = {AutoStep::Meet, {a[0]}};
+            strcpy_s(m.name, who);
+            out->steps.push_back(m);
+            ok = true;
+        }
         if (!ok) { *error = "line " + std::to_string(line) + ": " + s; return false; }
     }
     if (out->slot < 0) { *error = "no slot"; return false; }
@@ -53,6 +61,20 @@ void __fastcall D_Menu(void* self, void* edx, int arg) {
     g_loaded = true;
     Log("autotest: loading savegame %d instead of the menu", g_script.slot);
     ((void(__fastcall*)(void*, void*, int))g2::CGameManager_Read_Savegame)(self, nullptr, g_script.slot);
+}
+// The game's string; a counter of 255 before the text means: copy it, do not share it.
+struct GameString {
+    void* vtable = nullptr; uint32_t allocator = 0; char* text; uint32_t length, capacity;
+    char room[64];
+    explicit GameString(const char* s) { room[0] = (char)0xFF; strcpy_s(room + 1, sizeof(room) - 1, s); text = room + 1; length = capacity = (uint32_t)strlen(s); }
+};
+void ChangeLevel(int which) {
+    static const char* const kLevels[] = {"NEWWORLD\\NEWWORLD.ZEN", "OLDWORLD\\OLDWORLD.ZEN", "ADDON\\ADDONWORLD.ZEN"};
+    void* const game = *(void**)g2::Var_Game;
+    if (!game || memcmp((const void*)g2::oCGame_TriggerChangeLevel, g2::oCGame_TriggerChangeLevel_prologue, sizeof(g2::oCGame_TriggerChangeLevel_prologue))) { Log("autotest: no change of level in this game"); return; }
+    const GameString level(kLevels[which]), at("START");
+    Log("autotest: going to %s", kLevels[which]);
+    ((void(__fastcall*)(void*, void*, const GameString*, const GameString*))g2::oCGame_TriggerChangeLevel)(game, nullptr, &level, &at);
 }
 int g_load = -1;   // the savegame the main loop loads next; the script waits for it
 void __cdecl D_RunFrame() {
@@ -126,6 +148,7 @@ void Run(const AutoStep& s) {
             break;
         }
         case AutoStep::Load: g_load = (int)s.a[0]; break;
+        case AutoStep::Level: ChangeLevel((int)s.a[0]); break;
         case AutoStep::Scale: WorldFrameSetRenderScale(s.a[0]); break;
         case AutoStep::Mode: SettingSet(SettingFind("Graphics", "Mode"), s.a[0] == 0 ? "vanilla" : s.a[0] == 1 ? "enhanced" : "rtx"); break;   // not into the ini
         case AutoStep::Detail: SettingSet(SettingFind("HighDetail", "Models"), s.a[0] ? "1" : "0"); break;
@@ -143,14 +166,27 @@ void Run(const AutoStep& s) {
             }
             break;
         case AutoStep::Meet:
-            if ((size_t)s.a[0] < g_who.size()) {
-                const float* m = Where(g_who[(size_t)s.a[0]]);
+        {
+            size_t at = (size_t)s.a[0];
+            if (s.name[0]) {
+                ListNpcs();
+                size_t left = at;
+                for (at = 0; at < g_who.size(); ++at) {
+                    char name[64] = {};
+                    ReadZString(g_who[at] + g2::Npc_Name, name, sizeof(name));
+                    const float* m = Where(g_who[at]);
+                    if (!strcmp(name, s.name) && (m[3] || m[7] || m[11]) && !left--) break;
+                }
+            }
+            if (at < g_who.size()) {
+                const float* m = Where(g_who[at]);
                 const float x = m[3], y = m[7], z = m[11];
                 g_met[0] = x; g_met[1] = y + 72; g_met[2] = z;
                 Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
                 Run({AutoStep::Look, {x + 40, z + 1000}});
             }
             break;
+        }
         case AutoStep::Zoom: WorldFrameZoom(s.a[0], g_met); break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
         case AutoStep::Rain:

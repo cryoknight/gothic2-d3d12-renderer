@@ -1798,7 +1798,17 @@ static void test_effect_corners_return_to_the_world() {
     v[2] = Projected(c, w[2]);
     EffectFrameNote(SmokeDraw(v, 3), c);
     s = CommitEffects(&nd, &nv);
-    CHECK(nd == 1 && SlotVerts(s)[0].soft == 0);
+    CHECK(nd == 1 && SlotVerts(s)[0].soft == 0 && !(SlotDraws(s)[0].flags & EFFECT_STRIP));
+    EffectInput trail = SmokeDraw(v, 3);   // the same shape adding light: a weapon's trail
+    trail.dstBlend = 2;
+    EffectFrameNote(trail, c);
+    s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && (SlotDraws(s)[0].flags & EFFECT_STRIP));
+    v[2] = v[1]; v[2].y += 30;             // a spark faces the camera
+    v[0].rhw = v[2].rhw = v[1].rhw;
+    EffectFrameNote(trail, c);
+    s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && SlotVerts(s)[0].soft > 0 && !(SlotDraws(s)[0].flags & EFFECT_STRIP));
     EffectFrameEnable(false);
 }
 static void test_effect_colour_sources_and_states() {

@@ -40,6 +40,7 @@
 #include "models_g_ps.h"
 #include "vobs_vs.h"
 #include "shape_ds.h"
+#include "shape_skin_hs.h"
 #include "shape_given_hs.h"
 #include "shape_soft_hs.h"
 #include "vobs_ps.h"
@@ -491,7 +492,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {   // Phase 1D: t2 node matrices, t3 morph positions (models.hlsl)
         params[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         params[4 + i].Descriptor.ShaderRegister = 2 + i;
-        params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+        params[4 + i].ShaderVisibility = i ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_ALL;   // shape.hlsl: a rim follows its bone
     }
     params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter), a face's map (models.hlsl VSHair)
     params[6].Descriptor.ShaderRegister = 2;
@@ -568,7 +569,8 @@ bool Setup() {
     auto round = [&](int what, bool given, const D3D12_SHADER_BYTECODE& gps) {   // as pd, its triangles bent; without them things stay as they are
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC was = pd;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
-        if (given) pd.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)}; else pd.HS = {g_shapeSoftHS, sizeof(g_shapeSoftHS)};
+        if (what == 3) pd.HS = {g_shapeSkinHS, sizeof(g_shapeSkinHS)};
+        else if (given) pd.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)}; else pd.HS = {g_shapeSoftHS, sizeof(g_shapeSoftHS)};
         pd.DS = {g_shapeDS, sizeof(g_shapeDS)};
         if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_roundPso[0][what])))) RLog("rounded shapes: PSO %d failed", what);
         gvariant(pd.VS, gps, &g_roundPso[1][what]);
@@ -1615,10 +1617,12 @@ void RoundFind(RoundJob& j) {
         const MeshVertex* v = (const MeshVertex*)j.v.data();
         std::vector<ShapeTri> s = RoundShape(v, (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
         if (!s.empty()) { ToFrame(s, v, j.ix.data(), &j.most); keep(s.data(), s.size() * sizeof(ShapeTri)); }
+    } else if (j.kind == MESH_SKINNED) {
+        const std::vector<SkinTri> s = RoundSkin((const SkinVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(SkinVertex)), j.ix.data(), ni, j.flat);
+        j.most = 3;
+        if (!s.empty()) keep(s.data(), s.size() * sizeof(SkinTri));
     } else {
-        const std::vector<uint32_t> s = j.kind == MESH_SKINNED
-            ? SoftEdges((const SkinVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(SkinVertex)), j.ix.data(), ni, j.flat)
-            : SoftEdges((const MeshVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
+        const std::vector<uint32_t> s = SoftEdges((const MeshVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
         j.most = 3;                                      // about what a body's outline moves
         if (!s.empty()) keep(s.data(), s.size() * 4);
     }
@@ -1654,7 +1658,7 @@ void RoundFrame(bool on, float dt) {
             if (now.size() < 64 && RoundReady(j)) {
                 j.flat.assign(j.ix.size() / 3, false);
                 for (const MeshSub& sb : j.subs) {
-                    const bool flat = sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId) || sb.firstIndex % 3;
+                    const bool flat = (j.kind == MESH_MORPH_BASE ? sb.alphaMode == WORLD_BLEND : sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId)) || sb.firstIndex % 3;   // what moves by itself and has holes is a flag or a fin, not leaves
                     j.subFlat.push_back(flat);
                     if (flat) for (uint32_t t = sb.firstIndex / 3; t < (sb.firstIndex + sb.indexCount + 2) / 3 && t < j.flat.size(); ++t) j.flat[t] = true;
                 }
@@ -1680,7 +1684,7 @@ uint32_t RoundOf(const Mesh& m, float viewZ, float scale) {
 void DrawMeshSub(ID3D12GraphicsCommandList* cl, const Mesh& m, const MeshSub& sb, uint32_t round, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
     ID3D12PipelineState* const pso = round ? g_roundPso[g_gbuffer][what].Get() : plain;
     if (pso != *bound) { cl->SetPipelineState(pso); cl->IASetPrimitiveTopology(round ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); *bound = pso; }
-    if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : 4));
+    if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : m.kind == MESH_SKINNED ? sizeof(SkinTri) : 4));
     cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
 }
 // As it was when the shape was worked out, whatever its texture has become: its neighbours are bent or straight to fit.
@@ -2092,7 +2096,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
-                DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.morphNode, m, rigid, 2, &bound);
+                uint32_t bits = 0;
+                const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
+                DrawModelMesh(cl, whole, c, m.morphNode, m, rigid, 2, &bound, bits);
                 bool covered = m.morphNode > 255;
                 for (uint32_t s = 0; s < m.skinCount && s < 16 && !covered; ++s)
                     if (const Mesh* body = find(m.skin[s], MESH_SKINNED)) covered = body->covers[m.morphNode >> 5] >> (m.morphNode & 31) & 1;
@@ -2110,7 +2116,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
-            DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, xm[1], m, rigid, 2, &bound);
+            uint32_t bits = 0;
+            const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
+            DrawModelMesh(cl, whole, c, xm[1], m, rigid, 2, &bound, bits);
         }
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3189,7 +3197,7 @@ void ConsumeMeshes(uint8_t* region) {
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
             if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
-            if (r.kind == MESH_MORPH_BASE && !m.name.compare(0, 9, "HUM_HEAD_")) m.name = "HAIR_" + m.name;   // the pack has nothing else for them
+            if (r.kind == MESH_MORPH_BASE && (!m.name.compare(0, 9, "HUM_HEAD_") || !m.name.compare(0, 8, "ORC_HEAD"))) m.name = "HAIR_" + m.name;   // the pack has nothing else for them
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);

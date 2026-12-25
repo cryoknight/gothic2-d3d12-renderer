@@ -53,6 +53,10 @@ POut PSMain(VOut i) {
     POut o;
     o.color = c;
     o.glow = float4(kind == 0 ? float3(0, 0, 0) : c.rgb, c.a);
+    if (flags & 32) {   // 64: added whatever its alpha. EFFECT_STRIP: lightning glows, the wide faint trail of a weapon does not
+        const float bright = saturate((flags & 64 ? 1 : c.a) * max(c.r, max(c.g, c.b)));
+        o.glow.rgb *= bright * bright;
+    }
     // Phase 2: the older frames know nothing of this pixel's particle (up to 0.9: fully reactive pixels shimmer)
     o.reactive = min(0.9, kind == 1 ? c.a * max(c.r, max(c.g, c.b)) : c.a);
     return o;

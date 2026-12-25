@@ -39,16 +39,22 @@ LOW = {4: .67, 17: .67, 130: .53, 131: .72, 132: .74, 133: .56, 134: .74}    # b
 NECK = (24, 48, 54, 56, 71, 73, 81, 93, 109, 117)           # shaded, as the hair is
 ORNAMENTS = range(137, 143)
 
+# Orcs: a side view, a head's own picture. -> its head, outlines of the hair, what lies on it (feathers), where the eye is
+MANE = [[(0, .5), (0, .1), (.12, .02), (.33, 0), (.52, .04), (.68, .10), (.74, .14), (.5, .125), (.51, .2), (.56, .32), (.52, .42), (.40, .53), (.2, .54)],
+        [(.37, .56), (.52, .44), (.6, .55), (.6, .76), (.73, .82), (.9, .9), (.9, 1), (.55, 1), (.5, .86), (.41, .73)]]
+OWN = {'ORC_HEADWARRIOR_V0': ('ORC_HEADWARRIOR', MANE, [], (.78, .42)),
+       'ORC_HEADSHAMAN_V0': ('ORC_HEADSHAMAN', MANE, [[(.02, .19), (.1, .07), (.4, .1), (.54, .24), (.5, .31), (.16, .37)]], (.78, .42))}
 LADY_LIKE = tuple(range(144, 157))
 
 def drawn(outlines):
     p = np.c_[X.ravel(), Y.ravel()] + .5 / S
     return blur(np.max([fur.inside(o, p).reshape(S, S) for o in outlines], 0).astype(float), 1) if outlines else np.zeros((S, S))
 
-def faces(): return sorted((n[:-6] for n in mrm.catalog() if re.match(r'HUM_HEAD_V\d+_C0-C\.TEX$', n)), key=number)[:512]      # g2r::kHdMostFaces
+def faces(): return sorted((n[:-6] for n in mrm.catalog() if re.match(r'HUM_HEAD_V\d+_C0-C\.TEX$', n)), key=number)[:500] + [f for f in OWN if f + '-C.TEX' in mrm.catalog()]      # g2r::kHdMostFaces: 512
 def number(face): return int(re.search(r'_V(\d+)_', face)[1])
 # the musicians' heads have pictures of their own, without a map
-def heads(): return sorted(n[:-4] for n in mrm.catalog() if re.match(r'HUM_HEAD_(?!FLAIL|FLEX|LUTTER|PFEIFFER|PYMONTE|THOMAS|UNICORN)\w+\.MMB$', n))
+def heads(): return sorted(n[:-4] for n in mrm.catalog() if re.match(r'HUM_HEAD_(?!FLAIL|FLEX|LUTTER|PFEIFFER|PYMONTE|THOMAS|UNICORN)\w+\.MMB$', n) or (n.endswith('.MMB') and n[:-4] in [o[0] for o in OWN.values()]))
+def eye_of(head): return np.array(next((o[3] for o in OWN.values() if o[0] == head), (.43, .53)))
 
 def blur(a, r):
     for ax in (0, 1):
@@ -114,8 +120,20 @@ def cropped(face):
     side = (Y > .05) & (Y < .45) & (abs(X - .5) > .38)
     return .28 if np.corrcoef(g[side], np.roll(g, 1, 0)[side])[0, 1] < .15 else 1.
 
+def lines_of(face):
+    """which way the painted lines run, 0..1 for 0..pi, and how sure that is"""
+    lines, sure = fur.flow(face)
+    h, w = sure.shape
+    i, j = ((np.arange(S) + .5) / S * h).astype(int), ((np.arange(S) + .5) / S * w).astype(int)
+    lines, sure = lines[i][:, j] / [w, h], sure[i][:, j]    # in parts of the picture, which need not be square
+    return np.arctan2(lines[..., 1], lines[..., 0]) % np.pi / np.pi, sure
+
 def face_map(face):
     """S x S x 4 bytes: length, angle of the painted line (0..pi), how sure, beard"""
+    if face in OWN:
+        m = drawn(OWN[face][1]) * (drawn(OWN[face][2]) < .1)
+        angle, sure = lines_of(face)
+        return np.round(np.stack([m, angle, np.clip(sure * 1.5, 0, .85), m * 0], -1) * 255).astype(np.uint8)
     m, tex = mask(face), small(face)
     log = lambda c: np.log(c + 12)
     f = log(tex) - np.median(log(tex)[SKIN], 0)
@@ -124,13 +142,9 @@ def face_map(face):
     beard = BEARD & (n not in WOMEN)
     if n in DRAWN: beard &= drawn(DRAWN[n][1]) > 0
     else: m = np.where(beard, m * np.clip(((f * hair).sum(-1) / ((hair ** 2).sum() + 1e-9) - .3) / .25, 0, 1), m)
-    lines, sure = fur.flow(face)
-    h, w = sure.shape
-    i, j = ((np.arange(S) + .5) / S * h).astype(int), ((np.arange(S) + .5) / S * w).astype(int)
-    lines, sure = lines[i][:, j] / [w, h], sure[i][:, j]    # in parts of the picture, which need not be square
+    angle, sure = lines_of(face)
     long_ = np.where(beard, np.where(ell(.5, .80, .17, .12), .38, .62) if n not in DRAWN else DRAWN[n][2], cropped(face))
     long_ *= np.where((abs(X - .5) < .2) & (Y < .5), np.clip((.40 - Y) / .22, .25, 1), 1)      # the nearer to the eyes the shorter
-    angle = np.arctan2(lines[..., 1], lines[..., 0]) % np.pi / np.pi
     return np.round(np.stack([m * long_, angle, np.clip(sure * 1.5, 0, .85), beard], -1) * 255).astype(np.uint8)
 
 def spot(P, U, u):
@@ -172,9 +186,10 @@ def grow(m, ever=None):
     o['bulge'] = ((x - flat) * nn).sum(1)
     o['rest'], o['at'], o['share'], o['nrm'] = flat, ids[r], np.floor(b[:, :2] * 65535), np.round(nn * 32767)
     lim = lambda v: v * np.minimum(1, 6e4 / (abs(v).max(1) + 1e-9))[:, None]
-    o['tu'], o['tv'] = lim((e * dv[:, 1:] - f * du[:, 1:]) / det), lim((f * du[:, :1] - e * dv[:, :1]) / det)
+    ok = abs(det) > 2e-7                                    # a triangle that is a line in the picture shows no way: combed back
+    o['tu'], o['tv'] = lim((e * dv[:, 1:] - f * du[:, 1:]) / det) * ok, lim((f * du[:, :1] - e * dv[:, :1]) / det) * ok
     o['uv'], o['most'] = uv % 1, 60
-    eye = spot(P, U, np.array([.43, .53]))
+    eye = spot(P, U, eye_of(m.name))
     if eye is not None:
         front = (x[:, 2] > eye[2] - 6) & (abs(x[:, 1]) < 8.5) & (x[:, 0] > eye[0] - 3)
         o['most'] = np.where(front, np.clip((x[:, 0] - eye[0] - 1.8) / .8, .5, 60), 60)
@@ -203,15 +218,19 @@ def faults(m, o):
     normal = np.zeros((m.vertices, 3)); normal[ids] = unit(m.normals[0].astype(float))
     if ((normal[o['at']] * s[..., None]).sum(1) * n).sum(1).min() <= 0: out.append('strands that grow inwards')
     e, f, u, v = w[:, 1] - w[:, 0], w[:, 2] - w[:, 0], picture[o['at'][:, 1]] - picture[o['at'][:, 0]], picture[o['at'][:, 2]] - picture[o['at'][:, 0]]
+    wide = abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]) > 2e-7
+    if wide.mean() < .7: out.append('a picture that is mostly lines')
     for x, y in ((e, u), (f, v)):                           # the picture's ways lead from corner to corner
         z = o['tu'] * y[:, :1] + o['tv'] * y[:, 1:]
-        if (np.linalg.norm(z - x, axis=1) > .05 * np.linalg.norm(x, axis=1) + .05).mean() > .02: out.append('ways that do not fit the picture'); break
+        if (np.linalg.norm(z - x, axis=1) > .05 * np.linalg.norm(x, axis=1) + .05)[wide].mean() > .02: out.append('ways that do not fit the picture'); break
     if (np.diff(o['rank'].astype(int)) < 0).any() or o['rank'][0] > 99 or o['rank'][-1] < 65400: out.append('not in the order of their ranks')
     if np.linalg.norm(o['rest'][:len(o) // 8].mean(0) - o['rest'].mean(0)) > .06 * np.linalg.norm(np.ptp(o['rest'], axis=0)): out.append('thins out from one side')
-    if abs(o['bulge']).max() > 2.5: out.append('strands above the head')
+    if abs(o['bulge']).max() > max(2.5, .13 * np.linalg.norm(e, axis=1).max()): out.append('strands above the head')
     if o['most'].min() < .4 or o['most'].max() > 60: out.append('invalid lengths')
-    eye = spot(a[..., :3], a[..., 3:5], np.array([.43, .53]))
-    if eye is not None:
+    eye = spot(a[..., :3], a[..., 3:5], eye_of(m.name))
+    if eye is not None and m.name in [q[0] for q in OWN.values()]:   # an orc's eyes look sideways and nothing grows near them
+        if np.linalg.norm(o['rest'] * [1, 0, 1] + abs(o['rest']) * [0, 1, 0] - eye * [1, 0, 1] - abs(eye) * [0, 1, 0], axis=1).min() < 7: out.append('strands beside the eyes')
+    elif eye is not None:
         low = (o['rest'][:, 2] > eye[2] - 5) & (abs(o['rest'][:, 1]) < 6.5) & (o['rest'][:, 0] > eye[0] + 1) & (o['rest'][:, 0] < eye[0] + 6)
         if (o['most'][low] > np.maximum((o['rest'][:, 0] + o['bulge'] * n[:, 0])[low] - eye[0], .5) + .1).any(): out.append('strands that hang over the eyes')
     return out
@@ -220,7 +239,13 @@ def map_faults(maps):
     out = []
     for f in faces():
         if f not in maps: out.append(f + ' has no map'); continue
-        t, n = maps[f], number(f)
+        t = maps[f]
+        if f in OWN and t.shape == (S, S, 4):
+            grown = t[..., 0] > 60
+            if (grown & (drawn(OWN[f][1]) == 0)).any() or (grown & (drawn(OWN[f][2]) > .5)).any(): out.append(f + ': hair where none is painted')
+            if grown.sum() < 1500: out.append(f + ': no mane')
+            continue
+        n = 0 if f in OWN else number(f)
         if t.shape != (S, S, 4): out.append(f + ': a map of the wrong size'); continue
         grown = t[..., 0] > 60
         if n in BALD + BONNET and (grown & ~BEARD).any(): out.append(f + ': hair on a bald head')
@@ -235,7 +260,7 @@ def map_faults(maps):
 
 def damaged(name, maps):
     """made-up damages, each with what is found"""
-    m = bow.Morph(name); o = grow(m, union(maps)); out = [('as it is', faults(m, o) + map_faults(maps))]
+    m = bow.Morph(name); o = grow(m, union(maps, name)); out = [('as it is', faults(m, o) + map_faults(maps))]
     def off(o): o['rest'][::3] += 2
     def corner(o): o['at'][7, 1] = 60000
     def picture(o): o['uv'][:] = np.roll(o['uv'], 99, 0)
@@ -244,9 +269,11 @@ def damaged(name, maps):
     def order(o): o['rank'][:] = o['rank'][::-1].copy()
     def side(o): r = o['rank'].copy(); o[:] = o[np.argsort(o['rest'][:, 0])]; o['rank'] = r
     def fringe(o): o['most'] = 60
+    def eyes(o): (_, a), = m.parts; o['rest'][9] = spot(a[..., :3], a[..., 3:5], eye_of(name)) + [0, 0, 3]
     def nothing(o): o['most'][3] = np.nan
     def shares(o): o['share'][5] = 65535
-    for how in (off, corner, picture, inwards, ways, order, side, fringe, nothing, shares):
+    for how in (off, corner, picture, inwards, ways, order, side, fringe, eyes, nothing, shares):
+        if how is (fringe if name in [q[0] for q in OWN.values()] else eyes): continue      # nothing grows above an orc's eyes
         x = o.copy(); how(x); out.append((how.__name__, faults(m, x)))
     def with_(f, t): x = dict(maps); x[f] = t; return x
     full = np.full((S, S, 4), 200, np.uint8); f = list(maps)
@@ -260,10 +287,16 @@ def damaged(name, maps):
             if n == 150: x[:12, ::2] = 0
             else: x[..., 0] = np.where(BEARD if n == 28 else SCALP | (Y < .3), 200, x[..., 0]); x[..., 3] = np.where(BEARD, 255, 0)
             out.append(('drawn wrongly, %d' % n, map_faults(with_(k, x))))
+    for k in OWN:
+        if k in maps: out.append(('hair everywhere, ' + k, map_faults(with_(k, full))))
     out.append(('no hair at all', map_faults({k: maps[k] * 0 for k in f})))
     return out
 
-def union(maps): return np.max([t[..., 0] for t in maps.values()], 0) if maps else None
+def union(maps, head):
+    """where any picture that this head can have has hair"""
+    own = [f for f, o in OWN.items() if o[0] == head]
+    t = [t[..., 0] for f, t in maps.items() if (f in own if own else f not in OWN)]
+    return np.max(t, 0) if t else None
 def a_map(face):
     try: return face, face_map(face)
     except Exception as e: return face, repr(e)             # a mod's picture

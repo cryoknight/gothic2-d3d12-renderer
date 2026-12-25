@@ -3937,6 +3937,34 @@ static void test_hd_moving_item_follows_the_games_points() {   // a bow being dr
         if (bound) CHECK(at[0] == at[1] && at[2] == at[1] + 8);
     }
 }
+// Rays meet the game's strips of a water plant, not the leaves 5 cm behind them: those must not lie in the shadow of what is not drawn.
+static void test_hd_moving_item_inside_the_simple_one_is_lit() {
+    if (!g2r::RtAvailable()) return;
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    g2r::HdLod l[2] = {HdQuad(1e5f, 50, 5), HdQuad(1e9f, 50)};
+    for (auto& x : l) { x.subs[0].texId = 0x10000; Bind(&x); }
+    HdScene s("SUNKWEED", {l[0], l[1]});
+    PutNamedMesh(0x8103, 6100, 0x6104, "SUNKWEED", MESH_MORPH_BASE);
+    for (int i = 0; i < 100; ++i, Sleep(5)) s.Draw(true);
+    WorldLight lamp = {{-60, 0, 0}, 900, {1, 1, 1}, 7};
+    for (int extra = 0; extra < 2; ++extra) {              // a head, and another morphed thing
+        float r[2];
+        for (int on = 0; on < 2; ++on) {
+            ModelSlotBuf b;
+            b.inst()[0] = ModelAt(80);
+            b.inst()[0].nodeCount = 1;
+            if (extra) { b.inst()[0].extraMorphCount = 1; b.inst()[0].extraMorph[0][0] = 0x8103; }
+            else b.inst()[0].morph = 0x8103;
+            NodeAt(b.nodes(), 0, 0, 0);
+            FramePacket p = VobPacket(6100, 0);
+            p.modelCount = 1; p.highDetail = on;
+            for (int k = 0; k < 2; ++k) { s.clock += 1; g2r::SetClock(s.clock); CHECK(g2r::RenderFrame(Next(p), nullptr, b.b.data())); }
+            r[on] = LightAt(p, nullptr, &lamp, 1, {{37, 20}}, 48, b.b.data())[0].r;
+        }
+        printf("  %s: the game's own %.3f, the sunken one %.3f\n", extra ? "another part" : "head", r[0], r[1]);
+        CHECK(r[0] > 0.02f && r[1] > 0.7f * r[0]);
+    }
+}
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -4403,6 +4431,19 @@ static void test_bright_effects_glow() {
     printf("  reactive: flame %.2f, beside %.2f\n", here, beside);
     CHECK(here > 0.5f && beside == 0);
 }
+// The trail of an orc's axe fills a third of the screen with a faint light. The glow around flames, twice what they add, made it white.
+static void test_faint_trail_stays_faint() {
+    FramePacket p = EffectPacket(94, 0xFF202020);
+    EffectScene none, trail, bolt;
+    trail.Quad(0, 0, 20, 12, 0x40FFFFFF, 5, 2, 0, 0, EFFECT_STRIP);
+    bolt.Quad(0, 0, 20, 2.5f, 0xFFFFFFFF, 5, 2, 0, 0, EFFECT_STRIP);
+    const uint32_t base = EffectPixel(p, none), plain = EffectPixel(p, trail);
+    p.glow = 1;
+    const uint32_t lit = EffectPixel(p, trail), beside = EffectPixel(p, bolt, 80, 64);
+    printf("  nothing %08X, a trail %08X, glowing %08X; beside lightning %08X\n", base, plain, lit, beside);
+    CHECK(Ch(plain, 0) > Ch(base, 0) + 40 && Ch(lit, 0) >= Ch(plain, 0) && Ch(lit, 0) < Ch(plain, 0) + 30);
+    CHECK(Ch(beside, 0) > Ch(base, 0) + 8);
+}
 // ---- Phase 4D: rounded shapes
 struct RoundM { std::vector<MeshVertex> v; std::vector<uint32_t> i; };
 // every triangle has its own three points, with the normal given or its own
@@ -4485,6 +4526,47 @@ static void test_a_string_does_not_swell() {   // four sides, 1 cm thick, 60 lon
     const RoundM b = Barrel(8, 30, 80, true);   // a barrel's staves are not thin
     CHECK(!g2r::SoftEdges(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), {}).empty());
 }
+// A body's hard rims (a hem, a boot's top) are bent along themselves, by the bones their points hang on
+static std::vector<SkinVertex> OnBones(const RoundM& m, bool two) {   // two: the upper points on a second one, which lies 7 further along x
+    std::vector<SkinVertex> v(m.v.size());
+    for (size_t k = 0; k < v.size(); ++k) {
+        v[k] = {}; const int b = two && m.v[k].pos[1] > 20;
+        memcpy(v[k].local[0], m.v[k].pos, 12); memcpy(v[k].localNrm[0], m.v[k].nrm, 12);
+        if (b) v[k].local[0][0] -= 7;
+        v[k].node[0] = (uint8_t)(b ? 5 : 2); v[k].weight[0] = 1;
+    }
+    return v;
+}
+static void test_rims_of_a_body_are_bent() {
+    for (bool two : {false, true}) {
+        const RoundM b = Barrel(8, 30, 80, true);
+        const std::vector<SkinVertex> v = OnBones(b, two);
+        const std::vector<g2r::SkinTri> s = g2r::RoundSkin(v.data(), (uint32_t)v.size(), b.i.data(), (uint32_t)b.i.size(), {});
+        CHECK(s.size() == b.i.size() / 3);
+        int rims = 0, apart = 0, wrong = 0; float worst = 0;
+        for (size_t t = 0; t < s.size(); ++t) for (int e = 0; e < 3; ++e) {
+            const float *p = b.v[b.i[t*3+e]].pos, *q = b.v[b.i[t*3+(e+1)%3]].pos;
+            const int16_t *c = s[t].c[e*2], *d = s[t].c[e*2+1];
+            const bool rim = p[1] == q[1] && fabsf(p[0]*p[0]+p[2]*p[2]-900) < 1 && fabsf(q[0]*q[0]+q[2]*q[2]-900) < 1;
+            if (!rim) { if (c[0] || c[1] || c[2] || d[0] || d[1] || d[2]) ++wrong; continue; }
+            ++rims;
+            const float x = (p[0]+q[0])/2 + 0.375f*(c[0]+d[0])/256, z = (p[2]+q[2])/2 + 0.375f*(c[2]+d[2])/256;
+            worst = fmaxf(worst, fabsf(sqrtf(x*x+z*z) - 30));
+            const int bone = two && p[1] > 20 ? 5 : 2;
+            if (c[3] != bone || d[3] != bone || s[t].soft >> e & 1) ++wrong;
+            for (size_t t2 = 0; t2 < s.size(); ++t2) for (int e2 = 0; e2 < 3; ++e2)
+                if (!memcmp(p, b.v[b.i[t2*3+(e2+1)%3]].pos, 12) && !memcmp(q, b.v[b.i[t2*3+e2]].pos, 12) && (memcmp(c, s[t2].c[e2*2+1], 8) || memcmp(d, s[t2].c[e2*2], 8))) ++apart;
+        }
+        printf("  %d rim edges, off the circle by %.2f, %d apart, %d wrong\n", rims, worst, apart, wrong);
+        CHECK(rims == 32); CHECK(worst < 0.4f); CHECK(apart == 0); CHECK(wrong == 0);
+    }
+    const RoundM b = Box(50);                       // corners stay corners
+    const std::vector<SkinVertex> v = OnBones(b, false);
+    for (const g2r::SkinTri& t : g2r::RoundSkin(v.data(), (uint32_t)v.size(), b.i.data(), (uint32_t)b.i.size(), {}))
+        for (const int16_t* c : t.c) CHECK(!c[0] && !c[1] && !c[2]);
+    std::vector<uint32_t> bad = b.i; bad[4] = 9999;
+    CHECK(g2r::RoundSkin(v.data(), (uint32_t)v.size(), bad.data(), (uint32_t)bad.size(), {}).empty());
+}
 static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, int kind, uint32_t secondTex = 0, uint32_t secondAt = 0) {
     const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
     std::vector<uint8_t> pay;
@@ -4511,6 +4593,7 @@ struct RoundScene {                      // something standing before a far wall
     double clock = 12000;
     int all = 0, holes = 0;
     int kind;                            // 0 object, 1 skin, 2 a part on a bone, 3 head
+    float tilt = 0;                      // towards the camera, radians
     RoundScene(const RoundM& m, int k) : kind(k) {
         static const Targets own = MakeTargets(650, 64, 64);
         CHECK(g2r::OpenTargets(GetCurrentProcessId(), 650, 64, 64));
@@ -4534,6 +4617,7 @@ struct RoundScene {                      // something standing before a far wall
         if (kind == 3) s.inst()[0].morph = 0x8501;
         NodeAt(s.nodes(), 0, 0, 0);
         if (kind) p.modelCount = 1;
+        if (tilt) for (float* w : {in.world, s.inst()[0].world}) { w[5] = w[10] = cosf(tilt); w[6] = -sinf(tilt); w[9] = sinf(tilt); w[13] = -10; }
         CHECK(g2r::RenderFrame(p, &in, kind ? s.b.data() : nullptr));
     }
     int Width(bool on, double step = 1.0 / 60, bool more = false) {   // reading a pixel back takes a while
@@ -4550,6 +4634,81 @@ struct RoundScene {                      // something standing before a far wall
     }
     int Late(bool on) { for (int i = 0; i < 40; ++i) { Draw(on, 0.05); Sleep(3); } return Width(on, 0.05, true); }
 };
+// The game draws cloth twice, once for each side: both must bend, and alike.
+static void test_round_cloth_of_two_sides() {
+    std::vector<MeshVertex> v; std::vector<uint32_t> ix;
+    for (int side = 0; side < 2; ++side)
+        for (int k = 0; k <= 6; ++k)
+            for (int y = 0; y < 2; ++y) {
+                const float a = k * 0.4f, s = side ? -1.0f : 1.0f;
+                MeshVertex m = {};
+                m.pos[0] = 50 * cosf(a); m.pos[1] = y * 60.0f; m.pos[2] = 50 * sinf(a);
+                m.nrm[0] = s * cosf(a); m.nrm[2] = s * sinf(a);
+                v.push_back(m);
+            }
+    for (uint32_t side = 0; side < 2; ++side)
+        for (uint32_t k = 0; k < 6; ++k) {
+            const uint32_t q = side * 14 + k * 2;
+            const uint32_t t[6] = {q, q + 1, q + 3, q, q + 3, q + 2};
+            for (int j = 0; j < 6; ++j) ix.push_back(t[side ? 5 - j : j]);
+        }
+    const std::vector<uint32_t> soft = g2r::SoftEdges(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), {});
+    CHECK(soft.size() == 24);
+    if (soft.size() != 24) return;
+    int bent[2] = {0, 0};
+    for (int t = 0; t < 24; ++t) for (int e = 0; e < 3; ++e) bent[t / 12] += soft[t] >> e & 1;
+    printf("  bent sides of triangles: %d and %d\n", bent[0], bent[1]);
+    CHECK(bent[0] == 22 && bent[1] == 22);              // 6 diagonals and 5 joints, from both their triangles
+    // something that is not doubled, on the same edge: that edge stays, or a gap would open beside it
+    std::vector<uint32_t> three(ix.begin(), ix.begin() + 36);
+    MeshVertex fin = v[6]; fin.pos[0] *= 2; fin.pos[2] *= 2;
+    v.push_back(fin);
+    three.push_back(6); three.push_back(7); three.push_back((uint32_t)v.size() - 1);
+    const std::vector<uint32_t> f = g2r::SoftEdges(v.data(), (uint32_t)v.size(), three.data(), (uint32_t)three.size(), {});
+    int one = 0;
+    for (uint32_t x : f) for (int e = 0; e < 3; ++e) one += x >> e & 1;
+    CHECK(one == 20);
+    std::vector<uint32_t> both = ix;                    // and on the cloth of two sides
+    both.insert(both.end(), three.end() - 3, three.end());
+    one = 0;
+    for (uint32_t x : g2r::SoftEdges(v.data(), (uint32_t)v.size(), both.data(), (uint32_t)both.size(), {})) for (int e = 0; e < 3; ++e) one += x >> e & 1;
+    CHECK(one == 40);
+}
+// A standard seen from its hollow side: what is drawn round lies up to 7 cm behind the flat one that the rays meet.
+static void test_round_cloth_is_lit_on_its_hollow_side() {
+    if (!g2r::RtAvailable()) return;
+    for (int sides = 1; sides <= 2; ++sides) {
+        RoundM m;
+        for (int side = 0; side < sides; ++side) {
+            const uint32_t first = (uint32_t)m.v.size();
+            for (int k = 0; k < 4; ++k) for (int y = 0; y < 2; ++y) {
+                const float a = -1.2f + k * 0.8f, s = side ? -1.0f : 1.0f;      // the first side's normals point away from the camera
+                MeshVertex v = {};
+                v.pos[0] = 90 * sinf(a); v.pos[1] = y * 80.0f; v.pos[2] = 90 * cosf(a) - 90;
+                v.nrm[0] = s * sinf(a); v.nrm[2] = s * cosf(a);
+                m.v.push_back(v);
+            }
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t q = first + k * 2, t[6] = {q, q + 1, q + 3, q, q + 3, q + 2};
+                for (int j = 0; j < 6; ++j) m.i.push_back(t[side ? j : 5 - j]);
+            }
+        }
+        RoundScene s(m, 0);
+        for (int k = 0; k < 3; ++k) s.Draw(true, 1);
+        WorldLight lamp = {{-20, 0, 0}, 900, {1, 1, 1}, 7};
+        VobInstance in = InstanceAt(0x8501, 80, 0xFFFFFFFF);
+        in.world[13] = -40;
+        std::vector<Lit> l[2];
+        for (int on = 0; on < 2; ++on) {
+            FramePacket p = VobPacket(6500, 1);
+            p.highDetail = on;
+            for (int k = 0; k < 2; ++k) s.Draw(on != 0, 1);
+            l[on] = LightAt(p, &in, &lamp, 1, {{32, 32}, {29, 32}, {35, 32}, {32, 28}, {32, 36}, {30, 35}, {34, 29}});
+        }
+        for (size_t i = 0; i < l[0].size(); ++i) { printf(" %.3f/%.3f", l[1][i].r, l[0][i].r); CHECK(l[0][i].r > 0.02f && l[1][i].r > 0.7f * l[0][i].r); }
+        printf("  %d side(s), round / flat\n", sides);
+    }
+}
 static void test_round_things_drawn_round() {
     for (int kind = 0; kind < 4; ++kind) {
         static const char* const names[4] = {"object", "skin", "part on a bone", "head"};
@@ -4562,6 +4721,18 @@ static void test_round_things_drawn_round() {
         CHECK(on >= off + 3 && jump <= 2 && onAll > offAll && holes == 0);
         CHECK(s.Late(false) == off && s.all == offAll);
     }
+}
+static void test_a_bodys_rim_is_as_round_as_a_things() {   // a low barrel, looked into from above
+    int all[3] = {}, was[3] = {};
+    for (int kind : {0, 1}) {
+        RoundScene s(Barrel(6, 30, 20, true), kind);
+        s.tilt = 0.7f;
+        s.Late(false); was[kind] = s.all;
+        s.Late(true); all[kind] = s.all;
+        printf("  %s: %d pixels, %d when round, %d holes\n", kind ? "skin" : "object", was[kind], all[kind], s.holes);
+        CHECK(s.holes == 0);
+    }
+    CHECK(was[0] == was[1] && all[0] > was[0] + 8 && abs(all[1] - all[0]) <= 3);
 }
 static void test_a_lid_with_a_bevel_stays_flat() {   // 100 x 60, a 6 cm bevel of 30 degrees around it, sides of 40
     for (bool smooth : {false, true}) {
@@ -4771,6 +4942,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_parts_versions_dissolve);
     RUN(test_hd_part_inside_the_simple_one_is_lit);
     RUN(test_hd_moving_item_follows_the_games_points);
+    RUN(test_hd_moving_item_inside_the_simple_one_is_lit);
     RUN(test_hd_fur_follows_the_bones);
     RUN(test_hd_hair_grows_where_the_face_has_it);
     RUN(test_hd_leaves_thin_out_before_the_camera);
@@ -4780,7 +4952,11 @@ int main(int argc, char** argv) {
     RUN(test_hd_rays_meet_original);
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
+    RUN(test_round_cloth_of_two_sides);
+    RUN(test_round_cloth_is_lit_on_its_hollow_side);
     RUN(test_round_things_drawn_round);
+    RUN(test_rims_of_a_body_are_bent);
+    RUN(test_a_bodys_rim_is_as_round_as_a_things);
     RUN(test_a_lid_with_a_bevel_stays_flat);
     RUN(test_no_crack_beside_a_late_cutout);
     RUN(test_item_in_the_inventory_drawn_round);
@@ -4845,6 +5021,7 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);
+    RUN(test_faint_trail_stays_faint);
     RUN(test_lost_device_is_noticed);             // the last: nothing can be drawn after it
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();

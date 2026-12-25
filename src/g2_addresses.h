@@ -28,6 +28,8 @@ constexpr uintptr_t CGameManager_Menu = 0x004292D0;           // void CGameManag
 constexpr uint8_t CGameManager_Menu_prologue[7] = {0x6A, 0xFF, 0x68, 0x35, 0x9A, 0x7E, 0x00};
 constexpr uintptr_t CGameManager_RunFrameCall = 0x00425E35;    // in the main loop, once a frame before the game's update:
 constexpr uintptr_t CGameManager_RunFrameTarget = 0x005053E0;  // "call 5053E0" (void, no arguments)
+constexpr uintptr_t oCGame_TriggerChangeLevel = 0x006C7AF0;  // void oCGame::TriggerChangeLevel(const zSTRING& level, const zSTRING& waypoint) (thiscall): notes it, the main loop changes the level
+constexpr uint8_t oCGame_TriggerChangeLevel_prologue[8] = {0x51, 0x53, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x14};
 constexpr uintptr_t CGameManager_Read_Savegame = 0x0042A040;  // void CGameManager::Read_Savegame(int slot) (thiscall)
 constexpr uintptr_t zCResourceManager_CacheIn = 0x005DD040;   // int CacheIn(zCResource*, float priority) (thiscall); priority >= 0 queues it for the loader thread, < 0 loads it at once
 constexpr uint8_t zCResourceManager_CacheIn_head[13] = {0x64, 0xA1, 0, 0, 0, 0, 0x6A, 0xFF, 0x68, 0x08, 0x7E, 0x80, 0x00};

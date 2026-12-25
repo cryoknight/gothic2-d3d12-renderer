@@ -30,6 +30,7 @@ fxc /nologo /T ds_5_0 /E DSMain /DGBUFFER /O3 /Fh land_g_ds.h /Vn g_landGDS "%RO
 fxc /nologo /T ps_5_0 /E PSMain /DGBUFFER /DLAND /O3 /Fh land_g_ps.h /Vn g_landGPS "%ROOT%g2render\world.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T hs_5_0 /E HSMain /DGIVEN /O3 /Fh shape_given_hs.h /Vn g_shapeGivenHS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T hs_5_0 /E HSMain /O3 /Fh shape_soft_hs.h /Vn g_shapeSoftHS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T hs_5_0 /E HSMain /DSKIN /O3 /Fh shape_skin_hs.h /Vn g_shapeSkinHS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ds_5_0 /E DSMain /O3 /Fh shape_ds.h /Vn g_shapeDS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSSkin /O3 /Fh models_skin_vs.h /Vn g_skinVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSFur /O3 /Fh models_fur_vs.h /Vn g_furVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
