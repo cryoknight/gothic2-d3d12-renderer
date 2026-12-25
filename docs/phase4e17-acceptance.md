@@ -27,4 +27,5 @@ those parts stay plain, as in the game. The water mage's robe (creased when roun
 ## Seen in the game
 
 2026-12-25, Khorinis and the Valley of Mines, by unattended tours: castle gate, cage and well gate have bars with depth and rivets; the round carpet lies round in the library, in the
-Valley's castle and in its upper room. Not seen in the game: rice, swampweed, beer, mutton, fish soup, the lever's post, the other grilles.
+Valley's castle and in its upper room. The suits of armour on stands and a field grave look right too.
+Not seen in the game: the armour items, warg fur, rice, swampweed, beer, mutton, fish soup, the lever's post, the other grilles.
