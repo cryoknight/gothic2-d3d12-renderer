@@ -229,6 +229,7 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
             }
         }
         if (strcmp(name, ".?AVzCMorphMesh@@") == 0) {   // the head: drawn when sent, else the stream keeps it (not "all")
+            VobProbeHookMorphRender((const void*)visual);
             if (const void* mesh = MorphProgMesh((const void*)visual)) {
                 if (!out->morphMesh) {
                     out->morph = MeshFeedRequestMorph(mesh, (const void*)visual);

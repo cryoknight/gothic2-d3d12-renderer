@@ -7,7 +7,7 @@ so there won't be harsh edges in the terrain?" Part of High-Detail Models; in En
 - **What:** natural ground only, told by the picture's name (`IsNaturalGround`: earth, grass, sand, rock, caves). Towns, walls, stairs,
   the monastery, trees and water stay as they are. An edge is bent only where exactly two natural triangles meet at less than a right angle.
   The game's levels hold about half of the ground triangles twice in one place; those count once.
-- **How far** (`land.h`): 4 cm near the camera where one can walk, up to 20 cm from 45 m on, 35 cm on cliffs, inwards never more than 12 cm.
+- **How far** (`land.h`): 1 cm (first 4: a bow and bones lying flat on a rock went under) near the camera where one can walk, up to 20 cm from 45 m on, 35 cm on cliffs, inwards never more than 12 cm.
   The player, creatures, objects and rays keep meeting the game's own ground. Beyond 150 m nothing is bent; it fades from 110 m on.
 - **How** (`land.cpp`, `land.hlsl`): each edge is a curve with two control points, the same for both triangles; the graphics card divides
   the triangles as finely as half a pixel asks for. The ground's direction at a corner is that of the triangles around it.

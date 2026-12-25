@@ -8,6 +8,7 @@
 #include <vector>
 #include "common.h"
 #include "world_dump.h"
+#include "model_frame.h"
 
 namespace {
 template <class T> T At(const void* base, size_t off) { T v; memcpy(&v, (const uint8_t*)base + off, sizeof(T)); return v; }
@@ -18,6 +19,7 @@ std::vector<Mark> g_marks;
 // hook state
 constexpr int kRenderSlot = 4;     // zCVisual::Render(zTRenderContext&) - hypothesis, confirmed by the session
 void* g_origRender = nullptr;
+void* g_origMorphRender = nullptr;
 constexpr int kCtxVob = 1;          // zTRenderContext dword 1 = the vob (Phase 1C Task 1 session)
 bool g_diag = false;                // [Debug] VobProbe: context logs, mesh dump, draw counts
 std::unordered_map<uint32_t, uint64_t> g_drawCounts;   // (fvf << 1 | blend) -> draws inside the marker
@@ -44,6 +46,15 @@ int __fastcall D_ProgMeshRender(void* self, void*, void* ctx) {
     const int r = ((int(__fastcall*)(void*, void*, void*))g_origRender)(self, nullptr, ctx);
     VisualMarkerPop();
     if (g_diag && !g_dumped && g_seen.size() >= kDumpMeshes) VobProbeDumpMeshes();
+    return r;
+}
+
+int __fastcall D_MorphRender(void* self, void*, void* ctx) {
+    uint32_t vob = 0;
+    const bool mark = !CurrentModel() && MorphIsStill(self) && SafeRead32((const uint8_t*)ctx + 4 * kCtxVob, &vob);
+    if (mark) VisualMarkerPush((const void*)(uintptr_t)vob, self);
+    const int r = ((int(__fastcall*)(void*, void*, void*))g_origMorphRender)(self, nullptr, ctx);
+    if (mark) VisualMarkerPop();
     return r;
 }
 
@@ -186,6 +197,26 @@ void VobProbeHookRenderOf(const void* visual) {
     char rtti[64] = "";
     VtableRttiName((const void*)vt, rtti, sizeof(rtti));
     Log("vobprobe: render slot of vtable %08X ('%s') hooked too", (unsigned)vt, rtti);
+}
+
+bool MorphIsStill(const void* morphMesh) {
+    uint32_t moving = 1;   // zCMorphMesh's active movements: an array at +0x6C, its count the third dword
+    return morphMesh && SafeRead32((const uint8_t*)morphMesh + 0x6C + 8, &moving) && !moving;
+}
+
+void VobProbeHookMorphRender(const void* morphMesh) {
+    uint32_t vt = 0;
+    char rtti[64] = "";
+    if (!g_origRender || g_origMorphRender || !SafeRead32(morphMesh, &vt) || !VtableRttiName((const void*)(uintptr_t)vt, rtti, sizeof(rtti)) ||
+        strcmp(rtti, ".?AVzCMorphMesh@@") != 0) return;
+    void** slot = (void**)(uintptr_t)vt + kRenderSlot;
+    void* cur = nullptr;
+    DWORD old;
+    if (!SafeCopy(&cur, slot, sizeof(cur)) || !cur || !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return;
+    g_origMorphRender = cur;
+    *slot = (void*)&D_MorphRender;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    Log("vobprobe: zCMorphMesh vtable %08X, render slot %d (%p) hooked", vt, kRenderSlot, cur);
 }
 
 void VobProbeNoteDraw(uint32_t fvf, bool blend) {

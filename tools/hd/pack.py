@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
+import board, bow, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -38,7 +38,7 @@ ROCKS = (['NW_NATURE_STONE_' + n for n in ('BIGFLAT_01', 'BIGFLAT_02', 'BIGHIGH_
          + ['OW_LOB_TREE_ROOT_V2'])                          # V1: sheets folded both ways, there is no outside
 def able(kind, n):
     """what a generator makes of a model; a file that cannot be read: nothing, it stays as it is"""
-    if n + '.MRM' not in mrm.catalog(): return None
+    if n + '.MRM' not in mrm.catalog() and n not in bow.MODELS: return None
     try: return kind(mrm.Mesh(n))
     except Exception as e: print('%s stays as it is: %s' % (n, e), file=sys.stderr)
 ITEMS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITRU_', 'ITSC_', 'ITWR_', 'FAKESCROLL')) and able(item.kind, n[:-4])]   # runes, scrolls, books
@@ -47,6 +47,7 @@ WOOD = [n for n in ('NW_HARBOUR_BARREL_01', 'NW_HARBOUR_BARRELGROUP_01', 'NW_HAR
 LOGS = [logs.MODEL] if able(logs.kind, logs.MODEL) else []
 STALLS = [n for n in stall.STALLS if able(stall.kind, n) is not None]
 WEAPONS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n.startswith(('ITMW_', 'ITRW_')) and able(weapon.kind, n[:-4])]
+BOWS = [n for n in bow.MODELS if able(bow.kind, n)]                                      # they bend: .MMB
 FENCES = [n for n in board.FENCES if able(board.kind, n)]
 BOARDS = FENCES + [n for n in board.BOARDS + board.MIXED if able(board.kind, n)]
 FITTED = [n for n in fit.MODELS if able(fit.kind, n)]
@@ -63,11 +64,11 @@ def legible(names):
     return [n for n in names if n + '.MRM' not in mrm.catalog() or able(lambda m: m.parts, n)]
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
-PLAIN = set(WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
+PLAIN = set(WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 _known = set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
 PLAIN |= {n for n in ODDS if not odds.textures(n)}
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED
 def textures_of(name): return odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -91,7 +92,7 @@ def without(lacking):
     need = {t for n in models for t in textures_of(n)}
     return models, [t for t in TEXTURES if t in need], gone
 MODELS, TEXTURES, GONE = without(lambda f: f not in mrm.catalog())
-MESH, TEXTURE = 0x44483247, 0x54483247
+MESH, TEXTURE, BIND = 0x44483247, 0x54483247, 0x444E4942
 VERSION = {MESH: 2, TEXTURE: 1}       # g2render/hd_pack.h
 
 def name64(n): return n.encode('ascii').ljust(64, b'\0')
@@ -109,6 +110,7 @@ def mesh_file(mesh, versions, trees, tex=TEX):
     for until, v, i, subs in versions:
         p += struct.pack('<f3I', until, len(v), len(i), len(subs)) + v.tobytes() + i.tobytes()
         p += b''.join(struct.pack('<4I2f', part if part >= rock.GAME else part % 2 + 1, 0 < part < rock.GAME, first, n, 1, 0) for part, first, n in subs)   # 1: with holes, fades near the camera
+    if hasattr(mesh, 'binds'): p += struct.pack('<I', BIND) + b''.join(b.tobytes() for b in mesh.binds)      # it moves: what each corner follows
     return packed(MESH, p)
 
 def read_mesh_file(b):
@@ -128,7 +130,7 @@ def read_mesh_file(b):
         q += 16
         out.append((until, np.frombuffer(p, '<f4', v * 8, q).reshape(-1, 8), np.frombuffer(p, '<u4', i, q + v * 32), [struct.unpack_from('<4I2f', p, q + v * 32 + i * 4 + 24 * k) for k in range(s)]))
         q += v * 32 + i * 4 + s * 24
-    assert q == size
+    if q < size: assert struct.unpack_from('<I', p, q)[0] == BIND and q + 4 + 48 * sum(len(v) for _, v, _, _ in out) == size
     return name, ov, oi, trees, tex, orig, out, kind, carried
 
 def png(path):
@@ -240,6 +242,7 @@ def one(name):
     elif name in STALLS: versions, trees = stall.build(m)
     elif name in LOGS: versions, trees = logs.build(m)
     elif name in WEAPONS: versions, trees = weapon.build(m)
+    elif name in BOWS: versions, trees = bow.build(m)
     elif name in BOARDS: versions, trees = board.build(m)
     elif name in FITTED: versions, trees = fit.build(m)
     elif shade.split(name)[0] in PAINTED: versions, trees = paint.build(m)
@@ -863,6 +866,7 @@ def outline(name, m, versions):
     if name in STALLS: return stalls(name, m, versions)
     if name in LOGS: return stacks(name, m, versions)
     if name in WEAPONS: return arms(name, m, versions)
+    if name in BOWS: return bow.faults(m, versions)
     if name in BOARDS + CLOTHS + BROKEN + WORN: return fences(name, m, versions)
     if name in FITTED: return fittings(name, m, versions)
     if name in GRASSES: return turfs(name, m, versions)
@@ -992,7 +996,7 @@ def selftest():
         for name, m, versions, trees, complaints in ex.map(checked, MODELS):
             bad += complaints
             n, ov, oi, t, tex, orig, back, kind, carried = read_mesh_file(mesh_file(m, versions, trees, textures_of(name)))
-            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS + ODDS and len(back) > 1)
+            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS + ODDS + BOWS and len(back) > 1)
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             pics = {t for t, a in m.parts if 'BARK' not in t}
@@ -1031,6 +1035,11 @@ def selftest():
     for n in ROOTS:
         r = one(n)
         if not rooted(n, r[1], [(u, v, i.reshape(-1, 3)[:, ::-1].reshape(-1), s) for u, v, i, s in r[2]]): bad.append(n + ': turned inside out is not noticed')
+    for n in BOWS[:1] + BOWS[-3:-2]:
+        _, m, V, _ = one(n)
+        for what, W, b in bow.damaged(m, V):
+            m.binds = b
+            if not bow.faults(m, W): bad.append('%s, %s: not noticed' % (n, what))
     if finite([(1e9, np.array([[0, np.nan]]), None, None)]): bad.append('invalid numbers are not noticed')
     if WORN:
         n = 'NW_CITY_SIGN_SMITH_01' if 'NW_CITY_SIGN_SMITH_01' in WORN else WORN[0]; m = mrm.Mesh(n); V = worn.build(m)[0]
@@ -1056,7 +1065,7 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS:
-        if n not in POSED + PAINTED: h.update(mrm.read(n + '.MRM'))
+        if n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS else '.MRM')))
     for n in sorted({p for n in MODELS for p in pictures_of(n)}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 

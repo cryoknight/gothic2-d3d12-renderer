@@ -8,6 +8,7 @@
 #include "vob_probe.h"
 #include "probe1e.h"
 #include "vob_frame.h"
+#include "vob_mesh.h"
 #include "preview_frame.h"
 #include <set>
 #include "model_frame.h"
@@ -574,6 +575,11 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             vd.surface = tex[0] ? (const void*)tex[0]->S7() : nullptr;
             vd.transparency = blends ? 1.0f - (rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 24) / 255.0f : 0.0f;
             memcpy(vd.world, &world, sizeof(vd.world));
+            float place[16];
+            if (!vd.worldPass && MeshIsMorph(vd.visual)) {   // an item picture of a bow: its place is in its corners (in the world: VobFrameNote); unknown, the game's drawing stays
+                if (MorphPlace(vd.visual, v, 32, nv, place)) memcpy(vd.world, place, sizeof(vd.world));
+                else vd.visual = nullptr;
+            }
             vd.ambient = rs[D3DRENDERSTATE_AMBIENT];
             for (size_t i = 0; i < lights.size() && vd.numLights < kG2MaxVobLights; ++i) {
                 if (!lights[i].on) continue;
