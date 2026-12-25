@@ -111,6 +111,52 @@ VOut VSBound(BoundIn i) {
     return Finish(NodeXform(drawNode, p, 1), NodeXform(drawNode, i.nrm, 0), i.uv, NodeOf(prevModel.x, drawNode, q, 1));
 }
 
+// Fur (hd_pack.h: HdBlade): five corners a blade, three triangles; drawNode: the share of the blades that is drawn, their length (16 bits each)
+ByteAddressBuffer fur : register(t8);
+#define FUR_BONES 256
+struct Blade { float3 root, up, along; };
+Blade Grown(uint first, uint4 bone, float4 w, float3 p, float3 n, float3 d) {
+    Blade b = (Blade)0;
+    [unroll] for (uint k = 0; k < 4; ++k) {
+        const uint at = bone[k] * 48;
+        const float4 x = asfloat(fur.Load4(at)), y = asfloat(fur.Load4(at + 16)), z = asfloat(fur.Load4(at + 32));
+        const float4 q = float4(p, 1);
+        b.root += w[k] * NodeOf(first, bone[k], float3(dot(x, q), dot(y, q), dot(z, q)), 1);
+        b.up += w[k] * NodeOf(first, bone[k], float3(dot(x.xyz, n), dot(y.xyz, n), dot(z.xyz, n)), 0);
+        b.along += w[k] * NodeOf(first, bone[k], float3(dot(x.xyz, d), dot(y.xyz, d), dot(z.xyz, d)), 0);
+    }
+    b.up = normalize(b.up + 1e-6);
+    b.along = normalize(b.along - b.up * dot(b.along, b.up) + 1e-6);
+    return b;
+}
+float3 Corner(Blade b, uint k, float len, float wide) {
+    const float3 side = cross(b.up, b.along);
+    const float s = k & 1 ? 0.5 : -0.5;
+    const float3 root = b.root + b.up * (shape.x * FATNESS_SCALE - 0.15);
+    if (k < 2) return root + side * (s * wide);
+    if (k < 4) return root + b.along * (0.42 * len) + b.up * (0.24 * len) + side * (s * 0.72 * wide);
+    return root + b.along * (0.95 * len) + b.up * (0.22 * len);
+}
+int2 Signed(uint v) { return int2(v << 16, v) >> 16; }
+VOut VSFur(uint id : SV_VertexID) {
+    const uint at = FUR_BONES * 48 + id / 5 * 48, k = id % 5;
+    const float3 p = asfloat(fur.Load3(at));
+    const uint4 a = fur.Load4(at + 12);              // normal, direction
+    const uint4 c = fur.Load4(at + 28);              // shares and rank, bones, uv
+    const float3 n = float3(Signed(a.x), Signed(a.y).x) / 32767.0, d = float3(Signed(a.y).y, Signed(a.z)) / 32767.0;
+    float4 w = float4(a.w & 65535, a.w >> 16, c.x & 65535, 0) / 65535.0;
+    w.w = saturate(1 - w.x - w.y - w.z);
+    const float rank = (c.x >> 16) / 65535.0;
+    const uint4 bone = uint4(c.y & 255, c.y >> 8 & 255, c.y >> 16 & 255, c.y >> 24);
+    const uint run = fur.Load(at + 44);
+    const float2 uv = f16tof32(uint2(c.z & 65535, c.z >> 16)) + (k < 2 ? 0 : k < 4 ? 0.45 : 1) * f16tof32(uint2(run & 65535, run >> 16)), size = f16tof32(uint2(c.w & 65535, c.w >> 16));
+    const float share = (drawNode & 65535) / 65535.0, grown = saturate((share * 1.125 - rank) * 8);   // the last ones to be drawn are short
+    const float len = size.x * grown * ((drawNode >> 16) / 65535.0), wide = size.y * min(1 / max(share, 0.01), 5) * min(1, grown * 2);
+    const Blade now = Grown(model.x, bone, w, p, n, d), was = Grown(prevModel.x, bone, w, p, n, d);
+    const float lean = frac(rank * 91.7) * 0.7 - 0.35;   // no two shine alike
+    return Finish(Corner(now, k, len, wide), normalize(now.up + 0.35 * now.along + lean * cross(now.up, now.along)), uv, Corner(was, k, len, wide));
+}
+
 struct RigidIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;

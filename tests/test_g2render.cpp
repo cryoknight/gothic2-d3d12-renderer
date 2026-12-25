@@ -241,6 +241,59 @@ static void test_hd_file_of_a_moving_model() {   // which of the game's points e
     Put(p, HdFile("BOW", 53, 180, {a, b}, "BARK"));
     CHECK(!g2r::HdRead(p.c_str(), &m, &why));
 }
+// Fur: one bone table entry per node, one part of the game's model, blades of 48 bytes
+static g2r::HdBlade Blade(float x, float y, float z, uint8_t bone, float rank) {   // on a surface that faces -z, lying along +y
+    g2r::HdBlade b = {};
+    b.pos[0] = x; b.pos[1] = y; b.pos[2] = z;
+    b.nrm[2] = -32767; b.dir[1] = 32767;
+    b.w[0] = 65535; b.bone[0] = b.bone[1] = b.bone[2] = b.bone[3] = bone;
+    b.rank = (uint16_t)(rank * 65535);
+    b.size[0] = 0x4900; b.size[1] = 0x4200;                // half floats: 10 long, 3 wide
+    return b;
+}
+static std::vector<uint8_t> FurFile(const char* name, uint32_t vtx, uint32_t idx, uint32_t part, const std::vector<g2r::HdBlade>& blades, uint32_t bones = 2, float at = 0) {
+    std::vector<uint8_t> p;
+    AddName(p, name);
+    Add(p, vtx); Add(p, idx); Add(p, 0u); Add(p, 0u); Add(p, 0u); Add(p, 0u); Add(p, 0u); Add(p, 0u);
+    Add(p, g2r::kHdFurMagic); Add(p, bones); Add(p, 1u); Add(p, (uint32_t)blades.size());
+    for (uint32_t b = 0; b < bones; ++b) { const float m[12] = {1, 0, 0, b * at, 0, 1, 0, 0, 0, 0, 1, 0}; Add(p, m); }   // at rest into the bone's space
+    Add(p, part); Add(p, 0u); Add(p, (uint32_t)blades.size());
+    for (const auto& b : blades) Add(p, b);
+    return Packed(g2r::kHdMeshMagic, p);
+}
+static void test_hd_file_of_fur() {
+    const std::wstring p = HdFolder() + L"\\meshes\\FUR_1.g2hd";
+    std::vector<g2r::HdBlade> b = {Blade(1, 2, 3, 1, 0), Blade(4, 5, 6, 0, 0.5f)};
+    g2r::HdModel m;
+    std::string why;
+    Put(p, FurFile("FUR_1", 90, 270, 0, b));
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && m.origVtx == 90 && m.lods.empty() && m.fur.blades.size() == 2 && m.fur.bones.size() == 24 && m.fur.blades[1].pos[2] == 6);
+    CHECK(m.fur.subs.size() == 1 && m.fur.subs[0].count == 2);
+    b[1].bone[0] = 2;                                      // a bone it has no place for
+    Put(p, FurFile("FUR_1", 90, 270, 0, b));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
+    b[1].bone[0] = 0;
+    Put(p, FurFile("FUR_1", 90, 270, 64, b));              // of a part no model has
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, FurFile("FUR_1", 90, 270, 0, {}));              // nothing in it
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, FurFile("CHEST", 90, 270, 0, b));              // fur under a still model's name: that has nothing to draw
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    b[1].pos[1] = NAN;
+    Put(p, FurFile("FUR_1", 90, 270, 0, b));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    b[1].pos[1] = 5;
+    const auto good = FurFile("FUR_1", 90, 270, 0, b);
+    for (size_t n = 0; n < good.size(); n += 7) { Put(p, good, n); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); }
+}
+static void test_fur_thins_out_without_a_jump() {
+    CHECK(g2r::FurShare(100) == 1 && g2r::FurLength(100) == 1 && g2r::FurLength(2500) == 0 && g2r::FurLength(9000) == 0);
+    for (float d = 100; d < 2600; d += 10) {
+        const float a = g2r::FurShare(d), b = g2r::FurShare(d + 10), k = g2r::FurLength(d), l = g2r::FurLength(d + 10);
+        CHECK(b <= a && a - b < 0.04f && l <= k && k - l < 0.02f);
+    }
+    CHECK(g2r::FurShare(1200) > 0.3f && g2r::FurShare(1200) < 0.4f);
+}
 static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an index past the end: an answer, never a crash
     const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
     const auto good = HdFile("FIR", 86, 297, {HdQuad(1200, 3)}, "BARK");
@@ -3607,6 +3660,63 @@ static void test_hd_carried_item() {
         CHECK(on ? red == 16 && green == 0 : red == 0 && green > 500);
     }
 }
+static void test_hd_fur_follows_the_bones() {
+    if (!g_hdTargets.preview.h) {                          // on its own; else the tests before and after it share them
+        g_hdTargets = MakeTargets(610, 64, 64);
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    }
+    auto w = MakeWorld(6110, 200, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6114, 0xFF00FF00); PutTexture(0x6115, 0xFFFF0000);
+    // the game's skin: a quad behind the wall, so that only what grows on it is seen
+    SkinVertex v[4] = {};
+    for (int i = 0; i < 4; ++i) { v[i].uv[0] = (float)(i >= 2); v[i].uv[1] = (float)(i == 1 || i == 2); }
+    const std::string name = g2r::HdFurName(v, 4);
+    v[2].weight[1] = 0.5f; v[2].node[1] = 3;
+    CHECK(g2r::HdFurName(v, 4) != name);                   // other bones
+    const std::wstring d = HdFolder();
+    std::vector<g2r::HdBlade> b;
+    for (int i = 0; i < 400; ++i) b.push_back(Blade((float)(i % 20) - 10, (float)(i / 20) - 10, 0, 1, i / 400.0f));
+    Put(d + L"\\meshes\\" + std::wstring(name.begin(), name.end()) + L".g2hd", FurFile(name.c_str(), 4, 6, 0, b, 2, 7));   // bone 1 rests at x = -7
+    g2r::HdOpen(d.c_str());
+    PutSkinQuad(0x9111, 6110, 0x6114, {{0, 1.0f}});
+    double clock = 9000;
+    auto draw = [&](bool on, float x, float far_, uint32_t remap, int* green, int* red) {
+        ModelSlotBuf s;
+        s.inst()[0] = ModelAt(80 + far_);
+        s.inst()[0].skin[0] = 0x9111; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 2;
+        if (remap) { s.inst()[0].texRemapCount = 1; s.inst()[0].texRemap[0][0] = 0x6114; s.inst()[0].texRemap[0][1] = remap; }
+        NodeAt(s.nodes(), 0, 0, 5000);                     // the skin itself is out of the picture
+        NodeAt(s.nodes() + 12, x - 7, 0, 0);
+        FramePacket p = VobPacket(6110, 0);
+        p.modelCount = 1; p.highDetail = on;
+        g2r::SetClock(clock += 1);
+        CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+        *green = *red = 0;
+        float mid = 0;
+        const auto im = ReadImage(g_hdTargets, 64, 64);
+        for (int i = 0; i < 64 * 64; ++i) {
+            const bool g = Ch(im[i], 1) > 100 && Ch(im[i], 0) < 50, r = Ch(im[i], 0) > 100 && Ch(im[i], 1) < 50;
+            *green += g; *red += r; if (g || r) mid += i % 64;
+        }
+        return *green + *red ? mid / (*green + *red) : -1.0f;
+    };
+    int g = 0, r = 0;
+    for (int i = 0; i < 200 && !g; ++i, Sleep(5)) draw(true, 0, 0, 0, &g, &r);
+    draw(true, 0, 0, 0, &g, &r);
+    const float mid = draw(true, 0, 0, 0, &g, &r);
+    printf("  fur: %d green, middle %.1f\n", g, mid);
+    CHECK(g > 60 && r == 0 && fabsf(mid - 31.5f) < 1.5f);  // where the skin rests, though the bone's own place is 7 to the side
+    int g2 = 0;
+    const float aside = draw(true, 20, 0, 0, &g2, &r);
+    printf("  its bone 20 to the side: %d green, middle %.1f\n", g2, aside);
+    CHECK(abs(g2 - g) < g / 4 && fabsf(aside - mid - 8) < 1.5f);
+    draw(true, 0, 0, 0x6115, &g2, &r);                     // this one's picture is another
+    CHECK(g2 == 0 && r > 60);
+    draw(false, 0, 0, 0, &g2, &r); draw(false, 0, 0, 0, &g2, &r);
+    CHECK(g2 == 0 && r == 0);                              // switched off
+    g2r::SetClock(-1); g2r::HdClose();
+}
 static void test_hd_moving_item_follows_the_games_points() {   // a bow being drawn
     for (int bound = 0; bound < 2; ++bound) {
         g2r::HdLod q = HdQuad(1e9f, 5);
@@ -4356,6 +4466,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "only") == 0) g_only = argv[2];
     RUN(test_hd_file_round_trip);
     RUN(test_hd_file_of_a_moving_model);
+    RUN(test_hd_file_of_fur);
+    RUN(test_fur_thins_out_without_a_jump);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
     RUN(test_hd_what_is_seen_comes_first);
@@ -4468,6 +4580,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_bow_in_a_small_square);
     RUN(test_hd_carried_item);
     RUN(test_hd_moving_item_follows_the_games_points);
+    RUN(test_hd_fur_follows_the_bones);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);

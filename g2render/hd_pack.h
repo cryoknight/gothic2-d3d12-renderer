@@ -11,6 +11,15 @@ namespace g2r {
 // model, which come every frame. The shares are 1 together. The more the corner lies on what they span, the less `rest` is left.
 struct HdBind { uint16_t at[8]; int16_t w[8]; float rest[3]; uint32_t unused; };   // w: 8192 = 1
 struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; std::vector<uint32_t> game; std::vector<HdBind> bind; };   // until: cm; game, per sub: 0, or 1 + the part of the game's model whose material it has
+// Fur (docs/2026-12-24-fur-design.md): blades on the game's own body, at rest; models.hlsl's VSFur reads them as they are here.
+struct HdBlade { float pos[3]; int16_t nrm[3], dir[3]; uint16_t w[3], rank; uint8_t bone[4]; uint16_t uv[2], size[2], run[2]; };   // w: 65535 = 1, bone[3] has the rest; uv, size (cm long, wide), run (uv from root to tip): half floats
+static_assert(sizeof(HdBlade) == 48, "as in models.hlsl");
+struct HdFur {
+    struct Sub { uint32_t part, first, count; };   // part: of the game's model, whose picture it has. Their blades by rank, 0 .. 65535
+    std::vector<float> bones;                      // 3 x 4 each, by node: from the body at rest into that bone's space
+    std::vector<Sub> subs;
+    std::vector<HdBlade> blades;
+};
 struct HdModel {
     std::string name;
     uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
@@ -20,16 +29,19 @@ struct HdModel {
     std::vector<float> orig;             // that mesh's triangles: 3 x (x y z u v) each
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
+    HdFur fur;                           // then there are no lods: it comes on top of the game's
     float inside = 0;                    // cm: how far its surface lies inside the game's simple shape, which the rays meet. At most 12
 };
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
 // File: magic, version, payload size, payload, CRC32 of the payload. A moving model's payload ends with kHdBindMagic and all versions' HdBinds.
-constexpr uint32_t kHdBindMagic = 0x444E4942u;   // "BIND"
+constexpr uint32_t kHdBindMagic = 0x444E4942u, kHdFurMagic = 0x53525546u;   // "BIND", "FURS"
 constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1, kHdGamePart = 0x10000;   // a sub's texture from there on: the game's part
 // "G2HD", "G2HT"
+constexpr uint32_t kHdMostBlades = 65536;
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
+std::string HdFurName(const SkinVertex* v, uint32_t vtx);   // skinned meshes come without a name: their fur is called after them
 uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTexture (aligned) nor an effect's surface (odd)
 
 void HdOpen(const wchar_t* folder);      // lists its files; no thread without any

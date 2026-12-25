@@ -48,6 +48,7 @@
 #include "models_skin_vs.h"
 #include "models_rigid_vs.h"
 #include "models_bound_vs.h"
+#include "models_fur_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
 #include "average_ps.h"
@@ -150,7 +151,8 @@ struct ModelGpu {
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
 constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
 constexpr uint32_t kModelSlots = kG2MaxModels * kModelSlotsPer;
-ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso, g_boundPso[2];   // [1]: with rays
+ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso, g_boundPso[2], g_furPso[2];   // [1]: with rays
+ComPtr<ID3D12Resource> g_furIb;       // five corners, three triangles a blade: for any fur
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
 ComPtr<ID3D12DescriptorHeap> g_srvHeap, g_rtvHeap, g_dsvHeap;
@@ -217,6 +219,7 @@ struct HdGpu {
     std::vector<std::vector<uint32_t>> game;   // HdLod::game
     uint32_t bits = kHdDetailed;      // 0: all in the game's materials, a stone. Rays start 1 cm out anyway (Leave); farther if it lies deeper inside the simple shape: HdInside
     float reach = 0;                  // from its trunk, for the view test
+    ComPtr<ID3D12Resource> fur;       // bones, blades
     std::vector<std::vector<MeshVertex>> corners;   // of a window (shade.py): it moves from one position's to the next's
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -496,7 +499,7 @@ bool Setup() {
     params[8].Descriptor.ShaderRegister = 3;
     params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // t8: Phase 4D, shape.hlsl
     params[9].Descriptor.ShaderRegister = 8;
-    params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_HULL;
+    params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;   // and models.hlsl: fur
     D3D12_STATIC_SAMPLER_DESC samp[3] = {};
     samp[2] = RtDrawSampler();
     samp[0].Filter = D3D12_FILTER_ANISOTROPIC; samp[0].MaxAnisotropy = 8;
@@ -682,6 +685,10 @@ bool Setup() {
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_skinPso)))) { RLog("skin PSO failed"); return false; }
     gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_skinPsoG);
     round(3, false, {g_modelGPS, sizeof(g_modelGPS)});
+    pd.VS = {g_furVS, sizeof(g_furVS)};
+    pd.InputLayout = {};
+    if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_furPso[0])))) RLog("fur PSO failed");
+    gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_furPso[1]);
 
     {   // the sky: root constants only (SkyConstants), behind everything solid
         D3D12_ROOT_PARAMETER sp = {};
@@ -1551,6 +1558,11 @@ HdGpu* HdOf(Mesh& m) {
         return nullptr;
     }
     HdGpu& h = it->second;
+    if ((m.kind == MESH_SKINNED) != h.lods.empty()) {
+        RLog("high detail: %s was made for another kind of model: not used", m.name.c_str());
+        m.name.clear();
+        return nullptr;
+    }
     if (m.kind == MESH_MORPH_BASE && std::any_of(h.lods.begin(), h.lods.end(), [](const Mesh& l) { return !l.bind.SizeInBytes; })) {
         RLog("high detail: %s was made for a still model: not used", m.name.c_str());
         m.name.clear();
@@ -1914,6 +1926,30 @@ const Mesh& HdWhole(const Mesh& simple, bool on, float dist) {
     HdGpu* h = on || m.hd ? HdOf(m) : nullptr;
     return h && h->share >= 0.5f ? h->lods[HdPickLod(h->until, dist).lod] : simple;
 }
+// What grows on a body: after it, in the same place
+void DrawFur(ID3D12GraphicsCommandList* cl, const Mesh& m, bool on, Constants c, const ModelInstance& mi, float dist) {
+    ID3D12PipelineState* pso = g_furPso[g_gbuffer].Get();
+    const float len = FurLength(dist);
+    if (!pso || m.name.empty() || len <= 0) return;
+    const HdGpu* h = on || m.hd ? HdOf(const_cast<Mesh&>(m)) : nullptr;
+    if (!h || !h->fur || h->share <= 0) return;
+    const float share = FurShare(dist);
+    c.hasLightmap = (uint32_t)(share * 65535) | (uint32_t)(len * h->share * 65535) << 16;   // models.hlsl: drawNode
+    cl->SetPipelineState(pso);
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_INDEX_BUFFER_VIEW ib = {g_furIb->GetGPUVirtualAddress(), (UINT)g_furIb->GetDesc().Width, DXGI_FORMAT_R32_UINT};
+    cl->IASetIndexBuffer(&ib);
+    cl->SetGraphicsRootShaderResourceView(9, h->fur->GetGPUVirtualAddress());
+    for (const HdFur::Sub& s : h->info.fur.subs) {
+        if (s.part >= m.subs.size()) continue;
+        const UINT slot = SlotOf(ModelTexture(mi, m.subs[s.part].texId));   // the game's own picture: one spot of it a blade
+        const uint32_t n = (std::min)(s.count, (uint32_t)(s.count * share * 1.125f) + 1);
+        c.alphaTest = 0;
+        cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+        cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+        cl->DrawIndexedInstanced(n * 9, 1, s.first * 9, 0, 0);
+    }
+}
 struct { std::vector<ModelInstance> in; uint32_t nodeEnd = 0, morphEnd = 0; } g_models;   // this frame's, copied once
 void CopyModels(const FramePacket& p, const uint8_t* slot) {
     const ModelInstance* models = (const ModelInstance*)slot;
@@ -1994,7 +2030,11 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
         const float dx = m.world[12] - g.camera[0], dy = m.world[13] - g.camera[1], dz = m.world[14] - g.camera[2];
         const float near_ = dx * dx + dy * dy + dz * dz < 1500.0f * 1500 ? 0.0f : 1500.0f;   // HdWhole: what it carries changes once
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
-            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
+            if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) {
+                DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
+                DrawFur(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
+                bound = nullptr;
+            }
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
@@ -2786,7 +2826,7 @@ void ShutdownWorld() {
     g_posed.clear(); g_poseUsed = 0;
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
-    g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset();
+    g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset(); g_furPso[0].Reset(); g_furPso[1].Reset(); g_furIb.Reset();
     g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
@@ -2795,7 +2835,46 @@ void ShutdownWorld() {
     g_freeSlots.clear();
 }
 // Some textures and models a frame go to the graphics card; and the shares move on. Not inside Begin .. Submit.
+bool FurIndices() {
+    if (g_furIb) return true;
+    const uint64_t size = (uint64_t)kHdMostBlades * 36;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_STATE_COMMON);
+    uint32_t* p = nullptr;
+    if (!up || !vram || FAILED(up->Map(0, nullptr, (void**)&p))) return false;
+    for (uint32_t b = 0; b < kHdMostBlades; ++b) for (uint32_t k : {0u, 1u, 3u, 0u, 3u, 2u, 2u, 3u, 4u}) *p++ = b * 5 + k;
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(vram.Get(), 0, up.Get(), 0, size);
+    Submit();
+    WaitIdle();
+    g_furIb = vram;
+    return true;
+}
+bool HdUploadFur(HdModel& m) {
+    constexpr uint64_t kBones = 256 * 48;
+    const uint64_t blades = m.fur.blades.size() * sizeof(HdBlade), all = kBones + blades;
+    auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, all, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, all, D3D12_RESOURCE_STATE_COMMON);
+    uint8_t* p = nullptr;
+    if (!up || !vram || !FurIndices() || FAILED(up->Map(0, nullptr, (void**)&p))) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
+    memset(p, 0, (size_t)kBones);
+    memcpy(p, m.fur.bones.data(), m.fur.bones.size() * 4);
+    memcpy(p + kBones, m.fur.blades.data(), (size_t)blades);
+    up->Unmap(0, nullptr);
+    Begin();
+    g_cl->CopyBufferRegion(vram.Get(), 0, up.Get(), 0, all);
+    Submit();
+    WaitIdle();
+    RLog("high detail: %s: %zu blades, %llu KB", m.name.c_str(), m.fur.blades.size(), (unsigned long long)(all >> 10));
+    HdGpu g;
+    g.fur = vram;
+    m.fur.blades = {}; m.fur.bones = {};
+    g.info = std::move(m);
+    const std::string name = g.info.name;
+    g_hd.emplace(name, std::move(g));
+    return true;
+}
 bool HdUpload(HdModel& m) {
+    if (!m.fur.blades.empty()) return HdUploadFur(m);
     HdGpu g;
     uint64_t all = 0;
     for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4 + l.bind.size() * sizeof(HdBind);
@@ -3021,7 +3100,7 @@ void ConsumeMeshes(uint8_t* region) {
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
-            if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
+            if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 m.minY = m.maxY = mv[0].pos[1];

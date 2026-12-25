@@ -280,6 +280,10 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Secrets, crystals, spikes and wrecks keep the game's shape. This is the exception to "leave no model unchanged".
 - Trees are as full as the game's, measured (`cover.py`), even where a looser crown would be more natural.
 
+## Fur
+- Hair is real geometry on the game's bodies, coloured by the game's own pictures; claws, horns and buckles stay bare.
+- It thins out from 4.5 m and is gone at 25 m. It throws no shadow of its own.
+
 ## Windows
 - The action key opens and closes shutters and curtains (no new key): only when the game has nothing in focus.
 - A window opened or closed by hand goes back to the clock at the next morning or evening, and is not saved.

@@ -5,6 +5,7 @@
 #include "settings.h"
 #include "world_frame.h"
 #include "render_link.h"
+#include "world_dump.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +26,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -75,6 +76,31 @@ bool PatchRunFrame() {
     return true;
 }
 uint8_t* Hero() { return *(uint8_t**)g2::Var_Player; }
+std::vector<uint8_t*> g_who;
+// A sorted list of the engine's {compare, data, next}: its characters, if the hero is one of them. Only for tests.
+int Characters(uint8_t** head, uint8_t** out, int most) {
+    int n = 0;
+    bool hero = false;
+    __try {
+        uint8_t* node = *head;
+        for (int i = 0; node && !((uintptr_t)node & 3) && i < most; ++i, node = *(uint8_t**)(node + 8)) {
+            uint8_t* const vob = *(uint8_t**)(node + 4);
+            if (!vob || *(uintptr_t*)vob != *(uintptr_t*)Hero()) continue;
+            hero = hero || vob == Hero();
+            out[n++] = vob;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return hero ? n : 0;
+}
+void ListNpcs() {
+    uint8_t* const world = *(uint8_t**)(Hero() + g2::Vob_HomeWorld);
+    g_who.assign(8192, nullptr);
+    int n = 0;
+    for (size_t at = 0x6200; world && at < 0x6300 && n < 2; at += 4) n = Characters((uint8_t**)(world + at), g_who.data(), 8192);
+    g_who.resize(n);
+    Log("autotest: %d characters", n);
+}
+const float* Where(const uint8_t* vob) { return (const float*)(vob + g2::Vob_TrafoObjToWorld); }
 void Run(const AutoStep& s) {
     uint8_t* hero = Hero();
     switch (s.kind) {
@@ -106,6 +132,23 @@ void Run(const AutoStep& s) {
         case AutoStep::Rays: WorldFrameSetRays((uint32_t)s.a[0]); break;
         case AutoStep::FrameGen: WorldFrameSetFrameGen((uint32_t)s.a[0]); break;
         case AutoStep::Upscale: WorldFrameSetUpscale(G2Upscale((uint32_t)s.a[0], (uint32_t)s.a[1], (uint32_t)s.a[2])); break;
+        case AutoStep::Who:
+            ListNpcs();
+            for (size_t i = 0; i < g_who.size(); ++i) {
+                char name[64] = {};
+                ReadZString(g_who[i] + g2::Npc_Name, name, sizeof(name));
+                const float* m = Where(g_who[i]);
+                Log("autotest: who %zu at %.0f %.0f %.0f %s", i, m[3], m[7], m[11], name);
+            }
+            break;
+        case AutoStep::Meet:
+            if ((size_t)s.a[0] < g_who.size()) {
+                const float* m = Where(g_who[(size_t)s.a[0]]);
+                const float x = m[3], y = m[7], z = m[11];
+                Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
+                Run({AutoStep::Look, {x + 40, z + 1000}});
+            }
+            break;
         case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
         case AutoStep::Rain:
         case AutoStep::Snow: {   // moves today's shower to now

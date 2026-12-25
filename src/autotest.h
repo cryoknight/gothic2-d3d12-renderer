@@ -14,13 +14,15 @@
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
 //   detail <0|1>                      high-detail models
 //   rays <0..3>                       ray-traced light: off, low, medium, high
+//   who                                log everybody in the level: number, place, name
+//   meet <number>                      beside that one, as numbered by the last "who"
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
 //   quit
 #pragma once
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Quit } kind; float a[3]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 
