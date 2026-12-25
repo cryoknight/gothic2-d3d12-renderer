@@ -13,6 +13,7 @@ void RayVobWorldGone(void* world);
 uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]);
 // The level's window models, all of them at once: when the level is sent
 uint32_t RayVobWindows(WorldWindow* out, uint32_t max);
+void RayVobWindowModels();   // once a frame: has the window models of the level RayVobWindows looked through last sent, whether one is near or not
 // The flames found so far within the reach, as lights
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]);
 // The class name of a visual's vtable (RTTI); tests put their own

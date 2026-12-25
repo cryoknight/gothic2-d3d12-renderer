@@ -22,6 +22,7 @@ struct World { std::vector<Item> items; std::unordered_map<void*, size_t> at; si
 std::unordered_map<void*, World> g_worlds;
 VisualClassReader g_reader = nullptr;
 constexpr float kNearer = kRayVobReach + 1000;   // looked at again every few frames: a little more than the reach
+const void* g_windowModels[5] = {};              // by WorldWindowKind; 0: sent, or the level has none
 constexpr size_t kShown = 1;                     // zCVob's first flag: showVisual
 
 bool Copy(void* to, const void* base, size_t off, size_t n) {
@@ -98,7 +99,10 @@ void RayVobRemoved(void* world, void* vob) {
     if (at + 1 < w.items.size()) { w.items[at] = w.items.back(); w.at[w.items[at].vob] = at; }
     w.items.pop_back();
 }
-void RayVobWorldGone(void* world) { g_worlds.erase(world); }
+void RayVobWorldGone(void* world) {
+    if (Level() && g_worlds.count(world) && &g_worlds[world] == Level()) for (const void*& m : g_windowModels) m = nullptr;
+    g_worlds.erase(world);
+}
 
 uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
     World* w = Level();
@@ -119,7 +123,11 @@ uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
     }
     return n;
 }
+void RayVobWindowModels() {
+    for (const void*& m : g_windowModels) if (m && MeshFeedRequest(m)) m = nullptr;
+}
 uint32_t RayVobWindows(WorldWindow* out, uint32_t max) {
+    for (const void*& m : g_windowModels) m = nullptr;
     static const struct { const char* name; uint32_t kind; } kinds[] = {{"NW_CITY_WINDOW_STONE_OUT_01", WINDOW_STONE_OUT}, {"NW_CITY_WINDOW_WOOD_OUT_01", WINDOW_WOOD_OUT},
                                                                         {"NW_CITY_WINDOW_WOOD_IN_01", WINDOW_IN_1}, {"NW_CITY_WINDOW_WOOD_IN_02", WINDOW_IN_2}};
     World* w = Level();
@@ -140,6 +148,7 @@ uint32_t RayVobWindows(WorldWindow* out, uint32_t max) {
         if (!k->second || !Place(i.vob, m)) continue;
         if (n == max) { LOG_ONCE("windows: more than there is room for"); break; }
         WorldWindow& o = out[n++];
+        g_windowModels[k->second] = visual;
         o.kind = k->second; o.id = (uint32_t)(uintptr_t)i.vob;
         for (int r = 0; r < 4; ++r) memcpy(o.world + 3 * r, m + 4 * r, 12);
     }

@@ -12,6 +12,8 @@ float WindowClosed(uint32_t id);                               // 0 open .. 1 cl
 void WindowsDress(VobInstance* in, uint32_t n);                // writes it into the flags (G2VobPose) of the instances that stand where a window is
 // The painted ones as instances of g2render's own models; those behind the camera only for the rays, those far away not at all. lut: lightStat -> colour
 uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], const float ahead[3], const uint32_t* lut);
+void WindowsPoses(uint8_t* out, uint32_t n);                   // FramePacket::windowClosed: as they were given to WindowsSet
+void WindowsBoth(const uint8_t* bits);                         // ControlBlock::windowBoth: these can be reached from the wall's other side too
 bool WindowsScheduledShut(uint32_t id, float hour);
 void WindowsHandFrom(bool (*source)(WindowHand*));             // who tells about the player (draw_origin.cpp); none in tests
 void WindowsFrame(float dayTime, double seconds, bool busy);   // WindowsStep with that; busy: the player looks at their things, a chest or a trader's: no hand

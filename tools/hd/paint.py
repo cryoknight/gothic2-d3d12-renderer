@@ -5,7 +5,8 @@ import numpy as np
 import mrm, rock, shade
 
 RICH, SHUT = 'NW_CITY_WINDOW_PAINTED_RICH', 'NW_CITY_WINDOW_PAINTED_SHUT'
-MODELS = [RICH, RICH + '_ROOM', SHUT, SHUT + '_ROOM']
+BARE = [n + r + '_BARE' for n in (RICH, SHUT) for r in ('', '_ROOM')]  # in a room: no shutters (g2render: WINDOW_INDOORS)
+MODELS = [RICH, RICH + '_ROOM', SHUT, SHUT + '_ROOM'] + BARE
 PICTURE = {RICH: 'NW_CITY_RICH_WINDOW_01', SHUT: 'NW_CITY_WINDOW_03'}
 PANE = {RICH: (185, 112, 320, 305), SHUT: (120, 94, 383, 322)}    # in 512ths of the picture; the same numbers as in painted_windows.cpp
 HALF = {RICH: (27., 49.), SHUT: (45., 45.)}                      # cm; G2PaintedHalf in g2ipc.h
@@ -15,7 +16,8 @@ SHUTTER = {RICH: [(341, 93, 491, 317)], SHUT: [(121, 95, 250, 321), (253, 95, 38
 DEEP = 80                                                        # cm: the small room
 UNTIL = shade.UNTIL
 
-def base(name): return name[:-5] if name.endswith('_ROOM') else name
+def base(name): return name.replace('_BARE', '').replace('_ROOM', '')
+def has_room(name): return '_ROOM' in name
 
 def at(name, u, v):
     """where a place of the picture lies"""
@@ -92,15 +94,15 @@ class Mesh:
     """what stands for it in g2render and for the rays: the pane as it is painted, and the room (world.cpp: PaintedMeshes)"""
     def __init__(self, name):
         full = name.partition('#')[0]; n = base(full); w, h = HALF[n]; u0, v0, u1, v1 = [x / 512 for x in PANE[n]]
-        pane = quad([(-w, -h, -.2), (w, -h, -.2), (w, h, -.2), (-w, h, -.2)], (0, 0, -1), [(u0, v1), (u1, v1), (u1, v0), (u0, v0)]); inner = room(n) if full != n else pane[:0]
+        pane = quad([(-w, -h, -.2), (w, -h, -.2), (w, h, -.2), (-w, h, -.2)], (0, 0, -1), [(u0, v1), (u1, v1), (u1, v0), (u0, v0)]); inner = room(n) if has_room(full) else pane[:0]
         wall = inner if len(inner) else quad([(w, -h, 6), (w + .5, -h, 6), (w + .5, h, 6), (w, h, 6)], (0, 0, -1), [(.02, .9), (.03, .9), (.03, .1), (.02, .1)])
         self.name = name; self.parts = [(PICTURE[n], np.concatenate([t[..., :3], t[..., 6:]], 2)) for t in (wall, pane)]; self.normals = [t[..., 3:6] for t in (wall, pane)]; self.indices = 3 * (len(wall) + 2); self.vertices = self.indices
 
 def build(m):
     full, k = shade.split(m.name); n = base(full); versions = []
     for level, until in enumerate(UNTIL):
-        solid = [frame(n, level), patch(n)] + ([room(n)] if full != n else []); first, here = shutters(n, level, 0.), shutters(n, level, k / shade.LAST); vs, ix, subs, b, at_ = [], [], [], 0, 0
-        for p, blocks in enumerate(([(x, x) for x in solid if len(x)] + [(here, first)], [(glass(n), glass(n))])):
+        solid = [frame(n, level), patch(n)] + ([room(n)] if has_room(full) else []); first, here = (shutters(n, level, 0.), shutters(n, level, k / shade.LAST)) if full not in BARE else (solid[0][:0],) * 2; vs, ix, subs, b, at_ = [], [], [], 0, 0
+        for p, blocks in enumerate(([(x, x) for x in solid if len(x)] + [(here, first)] * (len(here) > 0), [(glass(n), glass(n))])):
             c = 0
             for x, f in blocks: v, i = shade.same(x, f); vs.append(v); ix.append(i + b); b += len(v); c += len(i)
             subs.append((rock.GAME + p, at_, c)); at_ += c

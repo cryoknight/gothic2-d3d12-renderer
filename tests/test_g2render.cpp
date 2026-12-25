@@ -496,6 +496,49 @@ static void test_ground_is_rounded_and_stays_closed() {
     CHECK(g2r::LandSeen({0, 0, 0, 0, {0, 0, 500}, 10}, m) && !g2r::LandSeen({0, 0, 0, 0, {0, 0, -500}, 10}, m) && !g2r::LandSeen({0, 0, 0, 0, {600, 0, 500}, 10}, m));
     CHECK(g2r::LandSeen({0, 0, 0, 0, {600, 0, 500}, 80}, m) && !g2r::LandSeen({0, 0, 0, 0, {0, -600, 500}, 10}, m) && g2r::LandSeen({0, 0, 0, 0, {0, 0, -50}, 60}, m));
 }
+static void test_window_ends_are_known() {   // a street, a wall of 46 cm, a room behind it
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    auto quad = [&](std::array<std::array<float, 3>, 4> p, uint32_t color) {
+        const uint32_t at = (uint32_t)v.size();
+        for (auto& c : p) { WorldVertex w = {}; memcpy(w.pos, c.data(), 12); w.color = color; v.push_back(w); }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(at + i);
+    };
+    quad({{{-200, -150, 0}, {-200, 150, 0}, {200, 150, 0}, {200, -150, 0}}}, 0xFF808080);
+    quad({{{-200, -150, 46}, {200, -150, 46}, {200, 150, 46}, {-200, 150, 46}}}, 0xFF404040);
+    quad({{{-200, 150, 46}, {200, 150, 46}, {200, 150, 600}, {-200, 150, 600}}}, 0xFF404040);
+    quad({{{-200, -150, 600}, {200, -150, 600}, {200, 150, 600}, {-200, 150, 600}}}, 0xFF404040);
+    for (float x : {-200.0f, 200.0f}) quad({{{x, -150, 46}, {x, 150, 46}, {x, 150, 600}, {x, -150, 600}}}, 0xFF404040);
+    const g2r::Opening out = {{20, 10, -3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 50, 40}, in = {{25, 12, 49}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}, 50, 40}, edge = {{180, 10, -3}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 50, 40};
+    auto s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &out, 1);
+    CHECK(s.size() == 1 && !s[0].roomHere && s[0].roomThere && s[0].bare && fabsf(s[0].end - 49) < 0.1f && s[0].light == 0x40);
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &in, 1);
+    CHECK(s.size() == 1 && s[0].roomHere && !s[0].roomThere && s[0].bare && s[0].light == 0x80);
+    const size_t closed = idx.size();
+    quad({{{-3000, 60, -140}, {3000, 60, -140}, {3000, 60, 0}, {-3000, 60, 0}}}, 0xFFFFFFFF);          // an upper storey hangs over the street
+    quad({{{-3000, -150, -900}, {900, -150, -900}, {900, 900, -900}, {-3000, 900, -900}}}, 0xFFFFFFFF);   // and a house stands opposite, a lane beside it
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &out, 1);
+    CHECK(s.size() == 1 && !s[0].roomHere);
+    idx.resize(closed);
+    const g2r::Opening both[2] = {out, in}, off[2] = {out, {{120, 12, 49}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}, 50, 40}};
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), off, 2);
+    CHECK(s.size() == 2 && !s[0].bare);                        // a metre to the side: the two would hang one over the other
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), both, 2);
+    CHECK(s.size() == 2 && !s[0].bare && !s[1].bare);          // each has the other
+    s = g2r::EndsOf(v.data(), idx.data(), (uint32_t)idx.size(), &edge, 1);
+    CHECK(s.size() == 1 && !s[0].bare);                        // half of it would hang in the air
+    s = g2r::EndsOf(v.data(), idx.data(), 6, &out, 1);
+    CHECK(s.size() == 1 && !s[0].bare && !s[0].roomHere);      // one layer: no second wall
+}
+static void test_added_window_has_its_light() {
+    uint32_t lut[256] = {};
+    CHECK(g2r::WindowAmbient(0x70, false, lut) == 0xFF707070u);          // no table: as it is
+    lut[0x70] = 0xFF202040u; lut[0x05] = 0xFF010103u;
+    CHECK(g2r::WindowAmbient(0x70, false, lut) == 0xFF202040u);          // in the street the hour counts
+    CHECK(g2r::WindowAmbient(0x70, true, lut) == 0xFF707070u);           // not in a room
+    CHECK(g2r::WindowAmbient(0x05, true, lut) == 0xFF585858u);           // a wall whose light is in a light picture says little itself
+    CHECK(g2r::WindowAmbient(0xFF, true, lut) == 0xFF909090u);
+}
 static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it
     std::vector<WorldVertex> v;
     std::vector<uint32_t> idx;
@@ -1388,6 +1431,7 @@ static void test_hd_pick_is_continuous() {
         was = now;
     }
     CHECK(whole && jump < 0.02f);
+    CHECK(g2r::HdPickLod({1000, 1e9f}, 800).other == 1);   // the last quarter: slow enough not to be noticed
     CHECK(g2r::HdPickLod(until, 100).lod == 0 && g2r::HdPickLod(until, 19999).lod == 3 && g2r::HdPickLod({1e9f}, 5).lod == 0);
 }
 // ---- finding the level's firs. A made-up one: 32 needle triangles around a trunk of 8, 1000 high, 500 wide
@@ -1616,6 +1660,10 @@ struct HdScene {                         // world 6100: blue far behind; a green
         for (uint32_t c : ReadImage(t, 64, 64)) { *red += Ch(c, 0) > 200 && Ch(c, 1) < 50; *green += Ch(c, 1) > 200 && Ch(c, 0) < 50; }
     }
 };
+static void test_hd_versions_change_far_away() {   // the user sees the change at 3-6 m: the pack's distances are stretched, heavy versions less
+    CHECK(g2r::HdReach(1200, 12000) == 3000 && g2r::HdReach(1200, 30000) == 2400 && g2r::HdReach(1200, 60000) == 1800);
+    CHECK(g2r::HdReach(1e7f, 100) == 1e7f);
+}
 static Targets g_hdTargets;
 // ---- Phase 4C: enlarged textures
 static void PutNamedTexture(uint32_t id, const char* name, uint32_t argb) {
@@ -2034,6 +2082,53 @@ static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind
     CHECK(c[0] != c[1] && d[1] > d[0]);                         // nothing behind the opening
     CHECK(g2r::OpeningsNow() == 1);
 }
+static void test_window_gets_one_on_the_other_side() {   // an inner window, a wall of 30 cm, the street: there hangs one with shutters then
+    g2r::HdLod l = HdQuad(1e9f, 45);
+    l.subs[0].texId = 0x10000; l.subs[0].indexCount = 3;
+    l.subs.push_back({0x10001, WORLD_OPAQUE, 3, 3, 1.0f, 0.0f});
+    const std::wstring folder = HdFolder();
+    Put(folder + L"\\meshes\\NW_CITY_WINDOW_WOOD_IN_01.g2hd", HdFile("NW_CITY_WINDOW_WOOD_IN_01", 4, 6, {l}, nullptr));
+    Put(folder + L"\\meshes\\NW_CITY_WINDOW_WOOD_OUT_01.g2hd", HdFile("NW_CITY_WINDOW_WOOD_OUT_01", 4, 6, {l}, nullptr));
+    g2r::HdOpen(folder.c_str());
+    WorldHeader h = {};
+    h.magic = G2WORLD_MAGIC; h.worldSeq = 6150; h.vtxCount = h.idxCount = 12; h.matCount = h.groupCount = 1;
+    h.vtxOffset = 128; h.idxOffset = h.vtxOffset + 12 * sizeof(WorldVertex); h.matOffset = h.idxOffset + 48; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
+    h.treeOffset = (h.groupOffset + sizeof(WorldGroup) + 15) & ~(size_t)15;
+    const size_t at = (size_t)G2WindowsOffset(h);
+    std::vector<uint8_t> w(at + sizeof(WorldWindowTable) + 2 * sizeof(WorldWindow), 0);
+    memcpy(w.data(), &h, sizeof(h));
+    for (int i = 0; i < 12; ++i) {
+        static const float c[6][2] = {{-200, -200}, {200, 200}, {-200, 200}, {-200, -200}, {200, -200}, {200, 200}};
+        WorldVertex& v = ((WorldVertex*)(w.data() + h.vtxOffset))[i];
+        v.pos[0] = c[i % 6][0]; v.pos[1] = c[i % 6][1]; v.pos[2] = i < 6 ? 52.0f : 82.0f; v.nrm[2] = -1; v.color = 0xFF0000FF;
+        ((uint32_t*)(w.data() + h.idxOffset))[i] = i < 6 ? i : i / 3 * 3 + (3 - i % 3) % 3;   // the second is the street's side
+    }
+    const WorldMaterial mat = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
+    const WorldGroup g = {0, 0, 0, 12};
+    memcpy(w.data() + h.matOffset, &mat, sizeof(mat)); memcpy(w.data() + h.groupOffset, &g, sizeof(g));
+    const WorldWindowTable t = {G2WINDOWS_MAGIC, 2, {}};        // the second: the level has such a model
+    const WorldWindow far_ = {WINDOW_WOOD_OUT, 3, {1, 0, 0, 0, 1, 0, 0, 0, 1, 90000, 0, 0}};
+    memcpy(w.data() + at + sizeof(t) + sizeof(WorldWindow), &far_, sizeof(far_));
+    const WorldWindow win = {WINDOW_IN_1, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 50}};
+    memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutNamedMesh(0x8111, 6150, 0x6104, "NW_CITY_WINDOW_WOOD_IN_01");
+    PutNamedMesh(0x8112, 6150, 0x6104, "NW_CITY_WINDOW_WOOD_OUT_01");
+    uint8_t both[kG2MaxWindows / 8];
+    g2r::WindowsBoth(both);
+    CHECK(both[0] == 1 && both[1] == 0);
+    FramePacket p = VobPacket(6150, 0);                         // the game left the inner one out, as it does with what is on a wall's other side
+    float d[2] = {};
+    for (int on = 0; on < 2; ++on) {
+        p.highDetail = on;
+        for (int i = 0; i < 3; ++i) CHECK(g2r::RenderFrame(p, nullptr));
+        uint32_t c = 0;
+        g2r::ReadBack(32, 32, &c, &d[on]);
+    }
+    printf("  the wall %.5f (%.5f), the one behind it %.5f (%.5f)\n", d[0], DepthAt(52), d[1], DepthAt(85));
+    CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 3 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
+    g2r::HdClose();
+}
 static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in
     for (int torn = 0; torn < 2; ++torn) {
         const std::wstring d = HdFolder();
@@ -2065,6 +2160,14 @@ static void test_painted_window_without_its_model() {   // the pack lacks it: th
         printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
         CHECK(g2r::OpeningsNow() == (uint32_t)torn);
         CHECK(z[0] < 1 && fabsf(z[1] - z[0]) < 2e-4f);           // no hole
+        if (torn) {                                                // from behind, in the house: the small room is only for those in front of it
+            in.world[10] = -1;
+            CHECK(g2r::RenderFrame(p, &in));
+            uint32_t c = 0; float d = 0;
+            g2r::ReadBack(32, 32, &c, &d);
+            printf("  from behind %.4f\n", d);
+            CHECK(d == 1);
+        }
         g2r::HdClose();
     }
 }
@@ -2101,9 +2204,9 @@ static void test_hd_part_of_a_jointed_model() {      // a chest's lid comes with
     CHECK(s.Settle(true, 1));
 }
 static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
-    HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    HdScene s("QUAD_B", {HdQuad(40, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
-    s.in.world[14] = 88;                 // the last 15 before 100 dissolve: 12 / 15 of the first are left
+    s.in.world[14] = 80;                 // 40 in the pack is 100 here; the last quarter dissolves: 20 / 25 of the first are left
     s.Draw(true);
     const auto px = ReadImage(g_hdTargets, 64, 64);
     int holes = 0, ring = 0, n = 0;
@@ -3795,6 +3898,29 @@ static void test_morph_positions_drawn_as_given() {
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
 }
 
+static void test_camera_inside_the_head() {   // first person: the camera is 13 cm behind the middle of the head, and the game draws nothing of the player
+    static const Targets own = MakeTargets(977, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 977, 64, 64));
+    PutTexture(0x6101, 0xFFFFFFFF);
+    auto w = MakeWorld(71, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutSkinQuad(0x9101, 71, 0x6101, {{1, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(10);
+    s.inst()[0].skin[0] = 0x9101; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 2;
+    s.inst()[0].morph = 0x9104; s.inst()[0].morphNode = 0;
+    NodeAt(s.nodes(), 0, 0, 3);
+    NodeAt(s.nodes() + 12, 0, 0, 70);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(90)) < 1e-5f);
+    NodeAt(s.nodes(), 0, 0, 40);                   // half a metre in front: somebody else, seen
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+    NodeAt(s.nodes(), 0, 0, 3);
+    s.inst()[0].morph = 0;                         // an animal without such a head
+    CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
+}
+
 static void test_extra_morph_drawn_with_its_positions() {
     // a skull: MESH_MORPH_BASE quad far off screen at base; its positions (after nothing for the head) put it centre
     MeshRecord r;
@@ -3880,10 +4006,10 @@ static FramePacket AsPart(HdScene& s, ModelSlotBuf& b, float z) {   // the scene
     return p;
 }
 static void test_hd_parts_versions_dissolve() {   // of a chest or a golem: as still things, not all at once
-    HdScene s("PART_0000000B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
+    HdScene s("PART_0000000B", {HdQuad(40, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
     ModelSlotBuf b;
-    const FramePacket p = AsPart(s, b, 88);
+    const FramePacket p = AsPart(s, b, 80);
     CHECK(g2r::RenderFrame(p, nullptr, b.b.data()));
     const auto px = ReadImage(g_hdTargets, 64, 64);
     int ring = 0, n = 0;
@@ -4975,6 +5101,8 @@ int main(int argc, char** argv) {
     RUN(test_hd_what_is_seen_comes_first);
     RUN(test_ground_is_rounded_and_stays_closed);
     RUN(test_openings_are_cut);
+    RUN(test_window_ends_are_known);
+    RUN(test_added_window_has_its_light);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);
@@ -5072,9 +5200,11 @@ int main(int argc, char** argv) {
     RUN(test_match_no_firs);
     RUN(test_match_many_and_stop);
     RUN(test_hd_pick_is_continuous);
+    RUN(test_hd_versions_change_far_away);
     RUN(test_ground_is_drawn_rounded);
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
+    RUN(test_window_gets_one_on_the_other_side);
     RUN(test_painted_window_without_its_model);
     RUN(test_hd_part_of_a_jointed_model);
     RUN(test_hd_distance_versions_dissolve);
@@ -5142,6 +5272,7 @@ int main(int argc, char** argv) {
     RUN(test_skin_blend_of_two_nodes);
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);
+    RUN(test_camera_inside_the_head);
     RUN(test_rigid_node_mesh_follows_its_node);
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);

@@ -7,13 +7,14 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 27u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 28u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
 
 #pragma pack(push, 8)
 
+constexpr uint32_t kG2MaxWindows = 1024;
 struct ControlBlock {
     uint32_t magic;
     uint32_t version;
@@ -38,6 +39,7 @@ struct ControlBlock {
     uint32_t betweenMade;               // the answer: 1 = the "between" target holds a picture (once betweenSignal is reached)
     uint64_t betweenWait, betweenSignal;
     char frameGenNote[96];              // why DLSS frame generation is missing
+    uint8_t windowBoth[kG2MaxWindows / 8];   // of the level g2render has: the windows (by their place in the level's table) that got another one on the wall's other side
 };
 
 // mode: 0 off, 1 DLSS, 2 FSR; quality: 0 native, 1 quality, 2 balanced, 3 performance, 4 ultra performance;
@@ -101,6 +103,7 @@ struct FramePacket {
     float treeWind;               // [Wind] Amplitude for the WorldTree table (0: still)
     uint32_t rays;                // Phase 3: RayQuality: ray-traced light instead of the baked one, where the card can (0: the present light)
     uint32_t highDetail;          // Phase 4B: 1: detailed models from the pack where there are some
+    uint8_t windowClosed[kG2MaxWindows];   // 0 open .. 255 closed, by the windows' places in the level's table
 };
 
 // ---- static blob. The first G2TexRingRegion(blobSize) bytes are the texture ring (TexRingHeader + data), the next
@@ -141,9 +144,9 @@ struct WorldTree { float minY, maxY, wind, phase; };
 // The level's window models, stuck onto closed walls (docs/2026-12-24-windows-design.md): WorldWindowTable, then `count` WorldWindows,
 // behind the WorldTree table at G2WindowsOffset. Always written: what an earlier level left there must not be read.
 #define G2WINDOWS_MAGIC 0x4E495747u   // bytes "GWIN"
-constexpr uint32_t kG2MaxWindows = 1024;
 enum WorldWindowKind : uint32_t { WINDOW_STONE_OUT = 1, WINDOW_WOOD_OUT = 2, WINDOW_IN_1 = 3, WINDOW_IN_2 = 4,        // these two have curtains
-                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16 };   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
+                                  WINDOW_PAINTED_RICH = 5, WINDOW_PAINTED_SHUT = 6, WINDOW_ROOM = 16,
+                                  WINDOW_INDOORS = 8 };   // only in g2render: a painted one that is in a room, and so has no shutters. The first six: `kind & 7`   // painted on a wall: one shutter, two; + 16: nothing behind, it brings a small room
 constexpr uint32_t kG2PaintedMesh = 0x57494E01u;         // VobInstance::meshId of a painted window: this + 2 * its kind
 constexpr float G2PaintedHalf(uint32_t kind, int axis) { return (kind & 15) == WINDOW_PAINTED_RICH ? (axis ? 49.0f : 27.0f) : 45.0f; }   // cm: half its pane in the model
 struct WorldWindowTable { uint32_t magic, count, picture[2]; };   // picture: the wall's texture of WINDOW_PAINTED_RICH and _SHUT, 0: none
@@ -407,7 +410,7 @@ static const size_t kG2BlobOffset = 65536;
 static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
-static_assert(sizeof(ControlBlock) == 320 + 40 + 128, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8, "layout differs between builds");
+static_assert(sizeof(ControlBlock) == 320 + 40 + 128 + kG2MaxWindows / 8, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8 + kG2MaxWindows, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

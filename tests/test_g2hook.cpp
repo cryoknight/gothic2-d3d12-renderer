@@ -3531,6 +3531,10 @@ static void test_windows_are_listed() {
     WorldWindow w[4] = {};
     CHECK(RayVobWindows(w, 4) == 1);
     CHECK(w[0].kind == WINDOW_IN_2 && w[0].id == (uint32_t)(uintptr_t)window.b && w[0].world[9] == 100 && w[0].world[10] == 20 && w[0].world[11] == 50 && w[0].world[0] == 1 && w[0].world[4] == 1 && w[0].world[8] == 1);
+    MeshFeedReset(MeshFeedWorldSeq() + 1);
+    const size_t meshes = MeshFeedCount();
+    RayVobWindowModels();                                              // its model goes out though nothing of it was seen
+    CHECK(MeshFeedCount() > meshes);
     CHECK(RayVobWindows(w, 0) == 0);
     RayVobWorldGone(kW1);
     CHECK(RayVobWindows(w, 4) == 0);
@@ -3560,6 +3564,15 @@ static void test_windows_open_and_close() {
     // by hand: from the room, looking at it; not from behind the wall, not looking away, not from afar
     WindowsStep(noon, 0.016, nullptr);
     auto press = [&](float x, float z, float az) { WindowHand a = {{x, 90, z}, {0, 0, az}, true}; WindowsStep(noon, 0.016, &a); a.pressed = false; for (int i = 0; i < 120; ++i) WindowsStep(noon, 0.016, &a); return WindowClosed(11); };
+    CHECK(press(0, 150, -1) == 0);
+    const uint8_t both[kG2MaxWindows / 8] = {1};                        // the first has another one there: then it is reached from there too
+    WindowsBoth(both);
+    CHECK(press(0, 150, -1) == 1);
+    uint8_t poses[4] = {7, 7, 7, 7};
+    WindowsPoses(poses, 4);
+    CHECK(poses[0] == 255 && poses[1] == 0 && poses[2] == 0 && poses[3] == 0);
+    CHECK(press(0, 150, -1) == 0);
+    WindowsBoth(std::vector<uint8_t>(kG2MaxWindows / 8).data());
     CHECK(press(0, 150, -1) == 0);
     CHECK(press(0, -150, -1) == 0);
     CHECK(press(0, -400, 1) == 0);
@@ -3607,6 +3620,15 @@ static void test_painted_windows_are_found() {   // a wall of 2 x 1 pictures, 24
     CHECK(fabsf(a.world[9] - 252.5f / 512 * 240) < 0.1f && fabsf(a.world[10] - (1 - 208.5f / 512) * 240) < 0.1f && fabsf(b.world[9] - a.world[9] - 240) < 0.1f);
     CHECK(fabsf(a.world[0] * 27 - 135 / 1024.0f * 240) < 0.1f && fabsf(a.world[4] * 49 - 193 / 1024.0f * 240) < 0.1f && fabsf(a.world[8] - 1) < 1e-3f);
     CHECK((a.id & 1) && a.id != b.id && a.light == 0x50);
+    CHECK(fabsf(b.world[8] - 1) < 1e-3f);
+    const size_t vs = v.size();
+    quad(300, 340, 85, 0, 0.1f);                                           // an inner wall behind one side of the second: its small room would show in it
+    const PaintedGroup g3[2] = {{WINDOW_PAINTED_RICH, 0, 12}, {0, 12, 12}};
+    CHECK(PaintedFind(v.data(), idx.data(), g3, 2, w, 8) == 2);
+    const WorldWindow& c = w[0].world[9] < w[1].world[9] ? w[1] : w[0];
+    printf("  the room is %.1f cm deep\n", 87 * c.world[8]);
+    CHECK((c.kind & WINDOW_ROOM) && 87 * c.world[8] < 84 && 87 * c.world[8] > 78);
+    v.resize(vs); idx.resize(18);
     for (WorldVertex& x : v) x.uv[1] = 1 - x.uv[1];                       // upside down: a painter's mistake, not a window
     CHECK(PaintedFind(v.data(), idx.data(), g, 2, w, 8) == 0);
 }

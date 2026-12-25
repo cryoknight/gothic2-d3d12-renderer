@@ -5,8 +5,9 @@
 #include "window_state.h"
 
 namespace {
-struct Window { WorldWindow w; float closed = 0; bool shut = false, clock = false; };
+struct Window { WorldWindow w; float closed = 0; bool shut = false, clock = false, both = false; };
 std::unordered_map<uint32_t, Window> g_windows;
+std::vector<uint32_t> g_order;             // their ids as they were given
 bool g_fresh = true;                       // the first frame of a level: no movement, they are as the hour has them
 float g_lastHour = -1;
 bool (*g_source)(WindowHand*) = nullptr;
@@ -55,8 +56,17 @@ bool WindowsScheduledShut(uint32_t id, float hour) {
 void WindowsSet(const WorldWindow* w, uint32_t n) {
     g_windows.clear();
     g_places.clear();
+    g_order.clear();
+    for (uint32_t i = 0; i < n; ++i) g_order.push_back(w[i].id);
     for (uint32_t i = 0; i < n; ++i) { Window x; x.w = w[i]; if (g_windows.emplace(w[i].id, x).second) g_places[Square(w[i].world[9], w[i].world[11])].push_back(w[i].id); }
     g_fresh = true;
+}
+void WindowsPoses(uint8_t* out, uint32_t n) {
+    memset(out, 0, n);
+    for (uint32_t i = 0; i < n && i < g_order.size(); ++i) out[i] = (uint8_t)(WindowClosed(g_order[i]) * 255 + 0.5f);
+}
+void WindowsBoth(const uint8_t* bits) {
+    for (size_t i = 0; i < g_order.size() && i < kG2MaxWindows; ++i) g_windows[g_order[i]].both = bits[i / 8] >> (i % 8) & 1;
 }
 void WindowsStep(float dayTime, double seconds, const WindowHand* hand) {
     const float hour = HourOf(dayTime);
@@ -72,7 +82,7 @@ void WindowsStep(float dayTime, double seconds, const WindowHand* hand) {
             const float d[3] = {m[9] - hand->at[0], m[10] - hand->at[1], m[11] - hand->at[2]};
             const float flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
             if (flat >= best || fabsf(d[1]) > 200) continue;
-            if (d[0] * m[6] + d[1] * m[7] + d[2] * m[8] < -30) continue;                       // it is on the wall's other side
+            if (d[0] * m[6] + d[1] * m[7] + d[2] * m[8] < -30 && !k.second.both) continue;     // it is on the wall's other side
             if (flat > 60 && d[0] * hand->ahead[0] + d[2] * hand->ahead[2] < 0.6f * flat) continue;   // not looked at
             best = flat; touched = &k.second;
         }

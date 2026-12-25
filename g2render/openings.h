@@ -19,6 +19,14 @@ struct CutLevel {
 };
 constexpr float kThickestWall = 150;
 void MeasureOpenings(const WorldVertex* v, const uint32_t* idx, uint32_t ni, Opening* o, uint32_t n);
+struct OpeningEnds {
+    bool roomHere, roomThere;            // its own side, the wall's other side: in a room, not under the open sky
+    bool bare;                           // a wall is on the other side, wide enough for a window, and none is there
+    float end;                           // where, along z
+    uint32_t light;                      // that wall's own light, 0..255
+};
+uint32_t WindowAmbient(uint32_t light, bool room, const uint32_t* lut);   // the colour an added window stands in; lut: FramePacket::lightLut[0]
+std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const Opening* o, uint32_t n);
 void PairOpenings(Opening* o, uint32_t n);   // two windows back to back share the wall: each opens its half
 void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out, bool ownSide = false, const uint8_t* leave = nullptr);
 // ownSide: only the surfaces one sees from the window's side. A wall's other side is a surface of its own and is not seen from behind, so one
