@@ -86,6 +86,29 @@ VOut VSMain(VIn i) {
 
 #include "detail.hlsli"
 #include "relief.hlsli"
+#ifdef GBUFFER
+// Pictures of armour and blades (world.cpp: PolishedMetal): grey, bright and even places are the metal; mail, cloth, leather and
+// ornaments are not. Judged on a picture about 64 texels wide.
+float Metal(float2 uv) {
+    float w, h, levels;
+    tex.GetDimensions(0, w, h, levels);
+    const float m = min(max(log2(max(w, 1) / 64), 0), levels - 1), fine = max(m - 2, 0);
+    const float3 c = tex.SampleLevel(texSampler, uv, m).rgb, lum = float3(0.2126, 0.7152, 0.0722);
+    const float most = max(c.r, max(c.g, c.b)), sat = (most - min(c.r, min(c.g, c.b))) / max(most, 1e-3), l = dot(c, lum);
+    float uneven = 0;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const float d = dot(tex.SampleLevel(texSampler, uv + float2(k & 1 ? 0.3 : -0.3, k & 2 ? 0.3 : -0.3) / 64, fine).rgb, lum) - l;
+        uneven += d * d / 4;
+    }
+    return (1 - smoothstep(0.14, 0.32, sat)) * smoothstep(0.14, 0.36, l) * (1 - smoothstep(0.08, 0.24, sqrt(uneven)));
+}
+float ShineOf(uint bits, float2 uv) {
+    const uint s = (bits >> 8) & 255;
+    if (s < 255) return s / 255.0;
+    const float m = Metal(uv);
+    return m > 0.03 ? 1 + m : 0;
+}
+#endif
 POut PSMain(VOut i) {
     Dissolve(alphaTest, i.pos.xy);
     ThinNear(alphaTest, alphaTest & 1, (wind.y - wind.x) * length(world[1].xyz), i.viewZ, i.pos.xy);
@@ -93,7 +116,7 @@ POut PSMain(VOut i) {
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (info.z != 0 ? (float)info.z : 128.0) - 0.5) discard;
     const float3 plain = normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), bump = Bumped(plain, -i.toEye, i.uv, alphaTest);
 #ifdef GBUFFER
-    return GOut(0, t.rgb, plain, KIND, false, ((alphaTest >> 8) & 255) / 255.0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, INSIDE(alphaTest)) : i.bent, bump, (alphaTest & 0xF8) != 0);
+    return GOut(0, t.rgb, plain, KIND, false, ShineOf(alphaTest, i.uv), i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(alphaTest) ? max(i.bent, INSIDE(alphaTest)) : i.bent, bump, (alphaTest & 0xF8) != 0);
 #else
 #ifdef RAYS   // seen through or fading: drawn after the picture was lit
     const float3 light = rt::Shown(rt::LightOn(rt_cam - i.toEye, normalize(dot(i.nrm, i.toEye) < 0 ? -i.nrm : i.nrm), i.viewZ));

@@ -38,7 +38,7 @@ RWTexture2D<float4> outLight : register(u0, space1);
 #define KIND_LEAF 1
 #define KIND_GRASS 2
 #define KIND_CHARACTER 3
-struct Surface { float3 pos, n; float z; uint kind; bool room; float shine; bool any; float bent; };   // bent: gbuffer.hlsli
+struct Surface { float3 pos, n; float z; uint kind; bool room; float shine, metal; bool any; float bent; };   // bent: gbuffer.hlsli
 
 float3 RayDir(float2 px) {
     const float2 ndc = (px - viewport.xy) / viewport.zw * float2(2, -2) + float2(-1, 1) - jitterNdc;
@@ -56,7 +56,7 @@ Surface Load(uint2 px) {
     s.bent = n.a > 0.8 ? 100 : n.a > 0.5 ? 30 : n.a > 0.2 ? 10 : 0;
     if (((uint)(gBump[px].a * 3 + 0.5) & 1) != 0) s.bent = n.a > 0.8 ? 12 : n.a > 0.5 ? 5 : n.a > 0.2 ? 2 : 0;
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
-    s.kind = f & 3; s.room = (f & 4) != 0; s.shine = (f >> 3) / 31.0;
+    s.kind = f & 3; s.room = (f & 4) != 0; const uint m = f >> 3; s.shine = m < 16 ? m / 15.0 : 0; s.metal = m < 16 ? 0 : (m - 15) / 16.0;   // POLISHED
     return s;
 }
 uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return (w >> 22) ^ w; }

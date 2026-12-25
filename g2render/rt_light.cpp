@@ -168,6 +168,8 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     const uint32_t table = Denoise(cl, c, f.viewZ, f.follows, PutCb);
     GpuStepDone(cl, STEP_SMOOTH);
     cl->SetPipelineState(g_compose.Get());
+    cl->SetGraphicsRootShaderResourceView(1, RtTlas());          // for what polished metal mirrors
+    cl->SetGraphicsRootShaderResourceView(2, RtGeometryTable());
     cl->SetGraphicsRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
     cl->SetGraphicsRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootDescriptorTable(5, RtPassTable(table));

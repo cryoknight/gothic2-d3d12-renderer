@@ -3007,6 +3007,36 @@ static void test_heavier_rays_leak_nothing_and_are_steady() {
     }
     g_quality = RAYS_MEDIUM;
 }
+// Polished metal is known by its picture's name. On the heavier levels it shows what is really beside it; the others stay as they were.
+static void test_polished_metal_mirrors_the_room() {
+    if (!g2r::RtAvailable()) return;
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }
+    auto w = PaneWorld(4540, Room(0x4541, 0, true));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x4541, 0xFFFF0000);                         // the wall on the left is red
+    PutNamedTexture(0x4542, "PALADIN", 0xFFA0A0A0);
+    PutNamedTexture(0x4543, "GREYCLOTH", 0xFFA0A0A0);
+    PutMesh(0xA054, 4540, 0x4542);
+    PutMesh(0xA055, 4540, 0x4543);
+    int red[6][2] = {};
+    for (uint32_t q : {RAYS_HIGH, RAYS_VERY_HIGH, RAYS_ULTRA}) {
+        g_quality = q;
+        for (int cloth = 0; cloth < 2; ++cloth) {
+            VobInstance in = InstanceAt(0xA054 + cloth, 100, 0);
+            in.world[0] = in.world[10] = 0.7071f; in.world[2] = -0.7071f; in.world[8] = 0.7071f;   // turned to the left wall
+            FramePacket p = RoomPacket(4540, true);
+            p.instanceCount = 1;
+            LightAt(p, &in, nullptr, 0, {{32, 32}}, 200);
+            uint32_t c = 0; float d = 0;
+            CHECK(g2r::ReadBack(32, 32, &c, &d) && d < 1);
+            red[q][cloth] = (int)Ch(c, 0) - (int)Ch(c, 2);
+            printf("  level %u %s %08X\n", q, cloth ? "cloth" : "metal", c);
+        }
+    }
+    g_quality = RAYS_MEDIUM;
+    CHECK(abs(red[RAYS_HIGH][0] - red[RAYS_HIGH][1]) <= 3);
+    for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) CHECK(red[q][0] > red[q][1] + 15);
+}
 static void test_red_wall_tints_the_floor() {
     if (!g2r::RtAvailable()) return;
     auto w = PaneWorld(432, Room(0x4321, 0x4322));
@@ -4858,6 +4888,7 @@ int main(int argc, char** argv) {
     RUN(test_room_with_a_window_gets_daylight);
     RUN(test_heavier_rays_show_where_things_touch);
     RUN(test_heavier_rays_leak_nothing_and_are_steady);
+    RUN(test_polished_metal_mirrors_the_room);
     RUN(test_red_wall_tints_the_floor);
     RUN(test_probes_do_not_leak_through_a_wall);
     RUN(test_daylight_stays_when_the_camera_dives);

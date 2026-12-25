@@ -1,5 +1,6 @@
 // Phase 3: the direct light of sun, moon and lamps (compute), and the picture made of light and textures (full screen).
 #include "rt_light.hlsli"
+#include "rt_see.hlsli"
 
 // Bounced light by the pixel's own rays, more of them where more would come from. Where one lands: sun or moon, a lamp, and
 // after the last bounce the probes, which know all further ones.
@@ -75,6 +76,19 @@ float3 OnBump(Surface s, float3 has, float3 b) {
     const float3 more = (lampBump - lamp) * Arrives(direct, byLamp, Lum(lampBump)) + (skyBump - sky) * Arrives(max(direct - byLamp - 0.02, 0), Lum(sky), Lum(skyBump));
     return max(has + more + aroundBump - around, has * 0.25);
 }
+// What polished metal mirrors: a few fixed directions close together, as it is never quite flat. No chance, as nothing smooths it.
+float3 Mirrored(Surface s, float3 dir) {
+    static const float2 kAt[4] = {float2(0.5, 0.2), float2(-0.5, -0.2), float2(-0.2, 0.5), float2(0.2, -0.5)};
+    float3 x, y, sum = 0;
+    Basis(dir, x, y);
+    [loop] for (uint k = 0; k < (uint)shineRays; ++k) {
+        float3 d = normalize(dir + (x * kAt[k].x + y * kAt[k].y) * 0.07);
+        d = normalize(d + s.n * max(0.02 - dot(d, s.n), 0));      // not into the metal itself
+        const float4 c = Along(Leave(s, d), d);
+        sum += c.a < 0 ? min(pow(max(SkyFrom(d), 0), 1 / 2.2), 1.2) : min(c.rgb, 1.2);
+    }
+    return sum / shineRays;
+}
 float4 PSCompose(float4 pos : SV_Position) : SV_Target0 {
     const uint2 px = (uint2)pos.xy;
     const Surface s = Load(px);
@@ -83,6 +97,11 @@ float4 PSCompose(float4 pos : SV_Position) : SV_Target0 {
     const float3 b = normalize(bump.xyz * 2 - 1), has = gLight[px].rgb;
     const float3 light = pow(max((bump.a > 0.5 ? OnBump(s, has, b) : has) + ambient, 0), 1 / 2.2);
     float3 c = gAlbedo[px].rgb * light;
+    if (s.metal > 0 && shineRays > 0) {   // the picture's own shading stays to be seen in what it mirrors
+        const float3 v = -normalize(RayDir(pos.xy)), n = normalize(bump.a > 0.5 ? s.n + 0.5 * b : s.n), own = gAlbedo[px].rgb;
+        const float3 tint = lerp(1, own / max(max(own.r, max(own.g, own.b)), 0.05), 0.6) * saturate(0.35 + 1.2 * Lum(own));
+        c = lerp(c, Mirrored(s, reflect(-v, n)) * tint, s.metal * (0.5 + 0.4 * pow(1 - saturate(dot(n, v)), 4)));
+    }
     if (s.shine > 0) {   // as vobs.hlsl
         const float3 v = -normalize(RayDir(pos.xy));
         const float up = reflect(-v, s.n).y;

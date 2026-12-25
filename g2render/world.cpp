@@ -93,7 +93,7 @@ struct SkyConstants {   // see sky.hlsl
     float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; uint32_t nameId = 0; int face = -1; };   // cutout: some texel has alpha < 0.5. face: its map in g_hair
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; uint32_t nameId = 0; int face = -1; bool metal = false; };   // cutout: some texel has alpha < 0.5. face: its map in g_hair
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
@@ -931,6 +931,13 @@ int FaceOf(uint32_t nameId) {
     auto f = g_hair.faces.find(nameId);
     return f == g_hair.faces.end() ? -1 : f->second;
 }
+// Pictures that show plate or blades: g2render looks for the metal in them (vobs.hlsl). Not the ones with pale cloth beside it.
+bool PolishedMetal(const char* name) {
+    static const char* const k[] = {"ITMELEEBLADES", "ITMELEEORCWEAPONS", "ITFLAMEDBLADE", "PAL-HELM", "PAL-KETHELM", "PALADIN", "KETPALADIN", "ARMOR_SLD_H", "ARMOR_SLD_M",
+                                    "DRGH_V1", "DRGH_V2", "HELMDRGH_V1", "DRAGENHUNTER_LOW", "ARMOR_THORUS", "ARMOR_CHAOS"};
+    for (const char* n : k) if (!strcmp(n, name)) return true;
+    return false;
+}
 bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<ID3D12Resource>>& keep) {
     UINT bb = 0;
     const DXGI_FORMAT f = DxgiOf(r.fmt, &bb);
@@ -986,7 +993,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     memcpy(name, r.name, 64);
     for (char& c : name) if (c >= 'a' && c <= 'z') c -= 32;
     const uint32_t nameId = HdTexId(name);
-    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w, nameId, FaceOf(nameId)};
+    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w, nameId, FaceOf(nameId), PolishedMetal(name)};
     return true;
 }
 }  // namespace
@@ -1762,7 +1769,12 @@ HdParts HdChoose(Mesh& m, bool on, float dist, float closed = 0) {
     }
     return r;
 }
-uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
+uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 254.0f + 0.5f) << 8 : 0; }
+// as above; 255: polished metal, which only the ray-traced picture shows
+uint32_t ShineBits(const MeshSub& s, uint32_t texId) {
+    const auto t = g_gbuffer ? g_tex.find(texId) : g_tex.end();
+    return t != g_tex.end() && t->second.metal ? 255u << 8 : ShineBits(s);
+}
 
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
@@ -1831,7 +1843,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         cl->IASetIndexBuffer(&parts.mesh[k]->ibv);
         for (const MeshSub& sb : parts.mesh[k]->subs) {
             if (sb.alphaMode == WORLD_BLEND) continue;
-            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb) | parts.bits[k];
+            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb, sb.texId) | parts.bits[k];
             c.hasLightmap = 0;
             const HdTexDraw td = DrawTex(sb.texId, fabsf(depth));
             const UINT slot = td.slot;
@@ -1924,7 +1936,7 @@ void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, ui
     for (const MeshSub& sb : m.subs) {
         if (sb.alphaMode == WORLD_BLEND) continue;   // glass of a held item: the stream draws it
         const uint32_t texId = ModelTexture(mi, sb.texId);
-        c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb);
+        c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(texId) ? 1 : 0) | ShineBits(sb, texId);
         c.hasLightmap = node;   // models.hlsl: drawNode
         const HdTexDraw td = DrawTex(texId, away);
         const UINT slot = td.slot;
