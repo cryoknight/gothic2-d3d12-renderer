@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, bow, broken, cloth, fern, fir, fit, fur, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
+import board, bow, broken, cloth, fern, fir, fit, fur, hair, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -1075,6 +1075,11 @@ def selftest():
         except Exception as e: print('%s cannot be tried: %r' % (f, e)); continue       # a mod's
         for what, found in r:
             if bool(found) == (what == 'as it is'): bad.append('fur of %s, %s: %s' % (f, what, found[0] if found else 'not noticed'))
+    maps = dict(hair.a_map(f) for f in hair.faces())
+    bad += ['hair of %s: %s' % x for x in maps.items() if isinstance(x[1], str)]; maps = {k: v for k, v in maps.items() if not isinstance(v, str)}
+    for n in [n for n in ('HUM_HEAD_PONY', 'HUM_HEAD_BABE1') if n in hair.heads()] if maps else []:
+        for what, found in hair.damaged(n, maps):
+            if bool(found) == (what == 'as it is'): bad.append('hair of %s, %s: %s' % (n, what, found[0] if found else 'not noticed'))
     if finite([(1e9, np.array([[0, np.nan]]), None, None)]): bad.append('invalid numbers are not noticed')
     if WORN:
         n = 'NW_CITY_SIGN_SMITH_01' if 'NW_CITY_SIGN_SMITH_01' in WORN else WORN[0]; m = mrm.Mesh(n); V = worn.build(m)[0]
@@ -1102,15 +1107,16 @@ def stamp(out):
     for n in MODELS:
         if n in PARTS: h.update(n.encode() + mrm.Mesh(n).pay)
         elif n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS else '.MRM')))
-    for f in fur.files(): h.update(mrm.read(f))
+    for f in fur.files() + [n + '.MMB' for n in hair.heads()] + [n + '-C.TEX' for n in hair.faces()]: h.update(mrm.read(f))
     for n in sorted({p for n in MODELS for p in pictures_of(n)} | {t for t in fur.FUR if t + '-C.TEX' in mrm.catalog()}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 
+GROWN = ('FUR_', 'HAIR_')                                   # on top of what the game draws
 def up_to_date(out):
     try:
         with open(os.path.join(out, 'made-from.txt')) as f:
             was, *rest = f.read().split('\n')
-        failed, furry = [n for n in rest if not n.startswith('FUR_')], [n for n in rest if n.startswith('FUR_')]
+        failed, furry = [n for n in rest if not n.startswith(GROWN)], [n for n in rest if n.startswith(GROWN)]
         if was != stamp(out): return False
         for p in [('meshes', n + '.g2hd') for n in [n for n in MODELS if n not in failed] + furry] + [('textures', n + '.g2t') for n in TEXTURES if any(n in textures_of(m) for m in MODELS if m not in failed)]:
             with open(os.path.join(out, *p), 'rb') as f: b = f.read()
@@ -1143,7 +1149,7 @@ def main():
         return not up_to_date(a.out)
     old = os.path.join(a.out, 'meshes')
     for f in os.listdir(old) if os.path.isdir(old) else []:   # of something this game has no longer, or in another shape
-        if f.endswith('.g2hd') and f[:-5] not in MODELS and not f.startswith('FUR_'): os.remove(os.path.join(old, f))
+        if f.endswith('.g2hd') and f[:-5] not in MODELS and not f.startswith(GROWN): os.remove(os.path.join(old, f))
     for n in GONE:
         print('Your game does not have all the files for %s: it stays as it is.' % n)
     if os.path.exists(mark): os.remove(mark)
@@ -1163,9 +1169,17 @@ def main():
             for label, pay, n in r:
                 grown[label] = pay
                 print('%s: %d blades on %s' % (label, n, f))
+        maps = {}
+        for f, t in ex.map(hair.a_map, hair.faces()):
+            if isinstance(t, str): print('%s keeps its painted hair: %s' % (f, t))
+            else: maps[f] = t
+        for n, r in ex.map(hair.make, [(n, hair.union(maps)) for n in hair.heads()]) if maps else []:
+            if isinstance(r, str): print('%s stays without hair: %s' % (n, r)); continue
+            grown[r[0]] = r[1]; print('%s: %d strands' % (r[0], r[2]))
+        if maps: grown['HAIR_MAPS'] = hair.map_payload(maps); print('HAIR_MAPS: %d faces' % len(maps))
         for label, pay in grown.items(): write(os.path.join(old, label + '.g2hd'), packed(MESH, pay))
         for f in os.listdir(old):
-            if f.startswith('FUR_') and f[:-5] not in grown: os.remove(os.path.join(old, f))
+            if f.startswith(GROWN) and f[:-5] not in grown: os.remove(os.path.join(old, f))
     for n in failed:
         if os.path.exists(os.path.join(old, n + '.g2hd')): os.remove(os.path.join(old, n + '.g2hd'))
     if len(failed) == len(MODELS): return 1

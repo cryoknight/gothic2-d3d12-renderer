@@ -20,6 +20,21 @@ struct HdFur {
     std::vector<Sub> subs;
     std::vector<HdBlade> blades;
 };
+// Hair (docs/2026-12-24-hair-design.md): strands on a head of the game, which follow its corners; how long each is and which way it
+// lies says the map of the face picture that this head has. models.hlsl's VSHair reads both as they are here.
+struct HdStrand {
+    float rest[3];                                 // where it stands on the head at rest
+    uint16_t at[3], share[2];                      // the corners around it, the first two's shares (65535 = 1)
+    int16_t nrm[3];
+    uint16_t tu[3], tv[3], uv[2], most, rank, bulge, unused;   // half floats but rank: cm per picture width and height, its spot there, the longest it may be, how far above the flat triangle
+};
+static_assert(sizeof(HdStrand) == 52, "as in models.hlsl");
+constexpr uint32_t kHdFaceMap = 128 * 128 * 4;     // a face's: length, angle of the painted line, how sure, beard
+struct HdHair {
+    std::vector<HdStrand> strands;                 // by rank
+    std::vector<std::string> faces;                // the file HAIR_MAPS
+    std::vector<uint8_t> maps;
+};
 struct HdModel {
     std::string name;
     uint32_t origVtx = 0, origIdx = 0;   // the mesh it was made from: another one is not replaced
@@ -30,15 +45,16 @@ struct HdModel {
     std::vector<HdLod> lods;             // the most detailed first
     std::vector<std::string> tex;
     HdFur fur;                           // then there are no lods: it comes on top of the game's
+    HdHair hair;                         // so it is here
     float inside = 0;                    // cm: how far its surface lies inside the game's simple shape, which the rays meet. At most 12
 };
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
 // File: magic, version, payload size, payload, CRC32 of the payload. A moving model's payload ends with kHdBindMagic and all versions' HdBinds.
-constexpr uint32_t kHdBindMagic = 0x444E4942u, kHdFurMagic = 0x53525546u;   // "BIND", "FURS"
+constexpr uint32_t kHdBindMagic = 0x444E4942u, kHdFurMagic = 0x53525546u, kHdHairMagic = 0x52494148u, kHdMapsMagic = 0x5350414Du;   // "BIND", "FURS", "HAIR", "MAPS"
 constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1, kHdGamePart = 0x10000;   // a sub's texture from there on: the game's part
 // "G2HD", "G2HT"
-constexpr uint32_t kHdMostBlades = 65536;
+constexpr uint32_t kHdMostBlades = 65536, kHdMostFaces = 512;
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
 std::string HdPartName(const MeshVertex* v, uint32_t vtx);  // so do the parts of jointed models

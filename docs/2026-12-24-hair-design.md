@@ -1,0 +1,14 @@
+# Real hair and beards
+
+Intent: people's hair is painted on angular heads. Strands grow where it is painted, in its colour, along its painted lines.
+
+- **Strands per head shape** (`HAIR_<head>.g2hd`, 28 heads, at most 24,000 each): three corner numbers of the game's head mesh and the
+  spot between them, so that a strand follows a talking face; the way of the picture's u and v there; the longest it may be (nothing hangs over the eyes).
+- **A map per face picture** (`<face>.g2h`, 128 x 128, four bytes): length (0: no hair), the painted line's angle, how sure that is, beard.
+  Found automatically: a spot is hair if it is nearer to the scalp's look than to the cheeks'. Short lists name the bald, headscarves and the bonnet.
+- Any head goes with any face, as in the game; a mod's own picture has no map and keeps its painted hair.
+- `VSHair` puts a strand together from both; the strands get fewer, broader and shorter with distance, as fur does (FurShare, FurLength).
+- Approaches not taken: strands for each pair of head and face (3,500 pairs); growing them on the graphics card without a map (needs the
+  scalp's look each frame).
+- Limits: no shadow of their own in the rays, no wind, no hair on helmets (their heads are other meshes).
+- Checks: every face has a map or stands on a list; bald faces have none; no strand over the eyes; made-up damage must be noticed.

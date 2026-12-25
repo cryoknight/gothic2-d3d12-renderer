@@ -286,6 +286,59 @@ static void test_hd_file_of_fur() {
     const auto good = FurFile("FUR_1", 90, 270, 0, b);
     for (size_t n = 0; n < good.size(); n += 7) { Put(p, good, n); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); }
 }
+static std::vector<uint8_t> HairFile(const char* name, uint32_t vtx, uint32_t idx, const std::vector<g2r::HdStrand>& strands) {
+    std::vector<uint8_t> p;
+    AddName(p, name);
+    Add(p, vtx); Add(p, idx); for (int i = 0; i < 6; ++i) Add(p, 0u);
+    Add(p, g2r::kHdHairMagic); Add(p, (uint32_t)strands.size());
+    for (const auto& s : strands) Add(p, s);
+    return Packed(g2r::kHdMeshMagic, p);
+}
+struct FaceMap { const char* face; uint8_t length, angle, sure, beard; };   // the same everywhere
+static std::vector<uint8_t> MapsFile(const std::vector<FaceMap>& maps, uint32_t count = 0) {
+    std::vector<uint8_t> p;
+    AddName(p, "HAIR_MAPS");
+    for (int i = 0; i < 8; ++i) Add(p, 0u);
+    Add(p, g2r::kHdMapsMagic); Add(p, count ? count : (uint32_t)maps.size());
+    for (const auto& m : maps) AddName(p, m.face);
+    for (const auto& m : maps) for (uint32_t i = 0; i < g2r::kHdFaceMap / 4; ++i) { Add(p, m.length); Add(p, m.angle); Add(p, m.sure); Add(p, m.beard); }
+    return Packed(g2r::kHdMeshMagic, p);
+}
+static g2r::HdStrand Strand(float x, float y, uint16_t a, uint16_t b, uint16_t c, float sa, float sb, float rank) {   // on a quad that faces -z
+    g2r::HdStrand s = {};
+    s.rest[0] = x; s.rest[1] = y;
+    s.at[0] = a; s.at[1] = b; s.at[2] = c;
+    s.share[0] = (uint16_t)(sa * 65535); s.share[1] = (uint16_t)(sb * 65535);
+    s.nrm[2] = -32767;
+    s.tu[0] = 0x4900; s.tv[1] = 0x4900;                    // half floats: 10 cm a picture
+    s.uv[0] = s.uv[1] = 0x3800; s.most = 0x5380;           // 0.5; 60
+    s.rank = (uint16_t)(rank * 65535);
+    return s;
+}
+static void test_hd_file_of_hair() {
+    const std::wstring p = HdFolder() + L"\\meshes\\HAIR_X.g2hd";
+    std::vector<g2r::HdStrand> s = {Strand(1, 2, 0, 1, 2, 0.5f, 0.2f, 0), Strand(3, 4, 0, 1, 89, 0.5f, 0.2f, 1)};
+    g2r::HdModel m;
+    std::string why;
+    Put(p, HairFile("HAIR_X", 90, 270, s));
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && m.origVtx == 90 && m.lods.empty() && m.hair.strands.size() == 2 && m.hair.strands[1].rest[1] == 4 && m.hair.maps.empty());
+    const auto good = HairFile("HAIR_X", 90, 270, s);
+    for (size_t n = 0; n < good.size(); n += 7) { Put(p, good, n); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); }
+    s[1].at[2] = 90;                                       // a corner the head does not have
+    Put(p, HairFile("HAIR_X", 90, 270, s)); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); s[1].at[2] = 89;
+    s[0].rest[1] = NAN;
+    Put(p, HairFile("HAIR_X", 90, 270, s)); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); s[0].rest[1] = 2;
+    s[0].tv[1] = 0x7E00;                                   // a half float that is no number
+    Put(p, HairFile("HAIR_X", 90, 270, s)); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); s[0].tv[1] = 0;
+    s[0].share[0] = s[0].share[1] = 40000;                 // more than all of it
+    Put(p, HairFile("HAIR_X", 90, 270, s)); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); s[0].share[1] = 0;
+    Put(p, HairFile("HAIR_X", 90, 270, {})); CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, HairFile("FUR_X", 90, 270, s)); CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, MapsFile({{"A", 1, 2, 3, 4}, {"B", 5, 6, 7, 8}}));
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && m.hair.faces.size() == 2 && m.hair.faces[1] == "B" && m.hair.maps.size() == 2 * g2r::kHdFaceMap && m.hair.maps[g2r::kHdFaceMap + 1] == 6);
+    Put(p, MapsFile({{"A", 1, 2, 3, 4}}, 2)); CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, MapsFile({{"A", 1, 2, 3, 4}}, 0x20000001)); CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+}
 static void test_fur_thins_out_without_a_jump() {
     CHECK(g2r::FurShare(100) == 1 && g2r::FurLength(100) == 1 && g2r::FurLength(2500) == 0 && g2r::FurLength(9000) == 0);
     for (float d = 100; d < 2600; d += 10) {
@@ -3771,6 +3824,65 @@ static void test_hd_fur_follows_the_bones() {
     CHECK(g2 == 0 && r == 0);                              // switched off
     g2r::SetClock(-1); g2r::HdClose();
 }
+static void test_hd_hair_grows_where_the_face_has_it() {
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }   // on its own
+    auto w = MakeWorld(6120, 200, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutNamedTexture(0x6124, "FACE_HAIRY", 0xFF00FF00); PutNamedTexture(0x6128, "FACE_BALD", 0xFFFF0000); PutNamedTexture(0x612C, "FACE_OF_A_MOD", 0xFFFF0000);
+    MeshRecord rec;
+    auto pay = MeshPayload(0x6124, WORLD_OPAQUE, &rec, 0x9121, 6120);
+    const MeshVertex* mv = (const MeshVertex*)pay.data();
+    std::vector<g2r::HdStrand> s;                          // 20 x 20 of them within 10 cm of the middle, by the corners 0, 1, 2 (its axes' ways)
+    const float *o = mv[0].pos, *a = mv[1].pos, *b = mv[2].pos;
+    for (int i = 0; i < 400; ++i) {
+        const float x = (float)(i % 20) - 10, y = (float)(i / 20) - 10, ax = a[0] - o[0], ay = a[1] - o[1], bx = b[0] - o[0], by = b[1] - o[1], d = ax * by - ay * bx;
+        const float u = ((x - o[0]) * by - (y - o[1]) * bx) / d, v = (ax * (y - o[1]) - ay * (x - o[0])) / d;
+        const float s0 = 1 - u - v;
+        if (s0 < 0 || u < 0 || v < 0) continue;            // the quad's other half
+        s.push_back(Strand(x, y, 0, 1, 2, s0, u, s.size() / 400.0f));
+    }
+    CHECK(s.size() > 150);
+    const std::wstring d = HdFolder();
+    Put(d + L"\\meshes\\HAIR_HUM_HEAD_T.g2hd", HairFile("HAIR_HUM_HEAD_T", rec.vtxCount, rec.idxCount, s));
+    Put(d + L"\\meshes\\HAIR_MAPS.g2hd", MapsFile({{"FACE_BALD", 0, 0, 0, 0}, {"FACE_HAIRY", 255, 0, 217, 0}}));
+    g2r::HdOpen(d.c_str());
+    PutNamedMesh(0x9121, 6120, 0x6124, "HUM_HEAD_T", MESH_MORPH_BASE);
+    double clock = 9500;
+    // the head itself is seen as the wall behind it is not: count what lies in front of it, by its depth
+    auto draw = [&](bool on, float x, uint32_t remap, float away, int* n) {
+        ModelSlotBuf m;
+        m.inst()[0] = ModelAt(80 + away);
+        m.inst()[0].morph = 0x9121; m.inst()[0].nodeCount = 1; m.inst()[0].morphVertCount = 4;
+        for (int i = 0; i < 4; ++i) { memcpy(m.morph() + 3 * i, mv[i].pos, 12); m.morph()[3 * i] += x; }
+        if (remap) { m.inst()[0].texRemapCount = 1; m.inst()[0].texRemap[0][0] = 0x6124; m.inst()[0].texRemap[0][1] = remap; }
+        NodeAt(m.nodes(), 0, 0, 0);
+        FramePacket p = VobPacket(6120, 0);
+        p.modelCount = 1; p.highDetail = on;
+        g2r::SetClock(clock += 1);
+        CHECK(g2r::RenderFrame(p, nullptr, m.b.data()));
+        *n = 0;
+        float mid = 0;
+        for (int k = 0; k < 64 * 64; ++k) {
+            uint32_t c; float z;
+            g2r::ReadBack(k % 64, k / 64, &c, &z);
+            if (z < DepthAt(80 + away) - 1e-5f) { ++*n; mid += k % 64; }
+        }
+        return *n ? mid / *n : -1.0f;
+    };
+    int n = 0, k = 0;
+    for (int i = 0; i < 60 && !n; ++i, Sleep(5)) draw(true, 0, 0, 0, &n);
+    draw(true, 0, 0, 0, &n);
+    const float mid = draw(true, 0, 0, 0, &n);
+    printf("  hair: %d pixels, middle %.1f\n", n, mid);
+    CHECK(n > 8);                                          // each is a third of a cm wide
+    const float aside = draw(true, 10, 0, 0, &k);          // the face moves, so does its hair
+    printf("  10 to the side: %d, middle %.1f\n", k, aside);
+    CHECK(abs(k - n) < 5 && fabsf(aside - mid - 4) < 0.6f);
+    draw(true, 0, 0x6128, 0, &k); CHECK(k == 0);           // a bald man's picture on the same head
+    draw(true, 0, 0x612C, 0, &k); CHECK(k == 0);           // one without a map
+    draw(false, 0, 0, 0, &k); draw(false, 0, 0, 0, &k); CHECK(k == 0);
+    g2r::SetClock(-1); g2r::HdClose();
+}
 static void test_hd_moving_item_follows_the_games_points() {   // a bow being drawn
     for (int bound = 0; bound < 2; ++bound) {
         g2r::HdLod q = HdQuad(1e9f, 5);
@@ -4521,6 +4633,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_file_round_trip);
     RUN(test_hd_file_of_a_moving_model);
     RUN(test_hd_file_of_fur);
+    RUN(test_hd_file_of_hair);
     RUN(test_fur_thins_out_without_a_jump);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
@@ -4638,6 +4751,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_part_inside_the_simple_one_is_lit);
     RUN(test_hd_moving_item_follows_the_games_points);
     RUN(test_hd_fur_follows_the_bones);
+    RUN(test_hd_hair_grows_where_the_face_has_it);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);
