@@ -139,7 +139,10 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     memcpy(c.skyCol, s.sky, 12); memcpy(c.skyGlow, s.glow, 12);
     const float floor[3] = {0.022f, 0.024f, 0.030f};   // nowhere is quite black
     memcpy(c.ambient, floor, 12);
-    c.picks = p.rays == RAYS_LOW ? 1.0f : p.rays == RAYS_HIGH ? 4.0f : 2.0f;
+    c.picks = p.rays == RAYS_LOW ? 1.0f : p.rays >= RAYS_ULTRA ? 6.0f : p.rays >= RAYS_HIGH ? 4.0f : 2.0f;
+    c.gather = p.rays >= RAYS_ULTRA ? 2.0f : p.rays == RAYS_VERY_HIGH ? 1.0f : 0.0f;
+    c.bounces = p.rays >= RAYS_ULTRA ? 2.0f : 1.0f;
+    c.shineRays = p.rays >= RAYS_ULTRA ? 4.0f : p.rays == RAYS_VERY_HIGH ? 2.0f : 0.0f;
     c.mirrors = p.rays == RAYS_LOW ? 0.0f : 1.0f;
     c.discSize = 0.0087f;               // half a degree: twice the real sun, softer
     c.fogRange[0] = p.fog.start; c.fogRange[1] = p.fog.end;
@@ -165,6 +168,8 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     const uint32_t table = Denoise(cl, c, f.viewZ, f.follows, PutCb);
     GpuStepDone(cl, STEP_SMOOTH);
     cl->SetPipelineState(g_compose.Get());
+    cl->SetGraphicsRootShaderResourceView(1, RtTlas());          // for what polished metal mirrors
+    cl->SetGraphicsRootShaderResourceView(2, RtGeometryTable());
     cl->SetGraphicsRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
     cl->SetGraphicsRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootDescriptorTable(5, RtPassTable(table));

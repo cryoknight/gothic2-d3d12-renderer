@@ -8,14 +8,15 @@ struct RtConstants {                    // rt_light.hlsli
     float dirX[3], alphaRef, dirY[3], skyOn, dir0[3], roomFog, viewport[4], jitterNdc[2], depthToZ[2];
     float sunDir[3], discSize, sunCol[3], shineOn, moonDir[3], historyOn, moonCol[3], passStep, ambient[3], picks, fogColor[4], fogRange[2];
     uint32_t size[2];
-    float skyCol[3], mirrors, skyGlow[3], pad5;
+    float skyCol[3], mirrors, skyGlow[3], gather;   // gather: rays per pixel for bounced light; 0: the probes alone
     int32_t probeNow[3][4];             // first cell of each grid; w: it holds light
     int32_t probeOld[4], probeNext[4];  // where the grid being updated was, and goes
     float probeStep[3]; uint32_t probeLevel;
     float probeTurn[4];
     float prevViewZ[4];                 // place -> how far it was from the camera a frame ago (rt_denoise.hlsl)
+    float bounces, shineRays, pad6[2];  // how often such a ray goes on by itself; rays per pixel of polished metal
 };
-static_assert(sizeof(RtConstants) == 23 * 16, "rt_light.hlsli packs it so");
+static_assert(sizeof(RtConstants) == 24 * 16, "rt_light.hlsli packs it so");
 bool ProbesTargets();                   // the grids and their views in pass table 0
 void ProbesShare(uint32_t table);       // the same views in another pass table
 void ProbesReset();

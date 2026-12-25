@@ -400,7 +400,8 @@ static void FakeRender() {
     g_fc.rendererFrameDone = g_fc.frameSeq;
 }
 static int g_waits = 0;
-static bool FWaitAck(DWORD) { ++g_waits; if (!g_ackNow) return false; FakeRender(); return true; }
+static DWORD g_waitedFor = 0;
+static bool FWaitAck(DWORD ms) { ++g_waits; g_waitedFor = ms; if (!g_ackNow) return false; FakeRender(); return true; }
 static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
 
 static bool g_betweenNow = true;
@@ -1042,6 +1043,28 @@ static void test_no_composite_without_current_world() {
     WorldFrameOnPresent();
 }
 
+// A frame that takes long is better than the game's own picture in its place: after loading many take 30 ms. Ultra gets more yet.
+static void test_a_long_frame_is_waited_for() {
+    WorldFrameInstall(&kFakeOps, 20);
+    for (uint32_t q : {(uint32_t)RAYS_OFF, (uint32_t)RAYS_HIGH, (uint32_t)RAYS_VERY_HIGH, (uint32_t)RAYS_ULTRA}) {
+        ResetFake(7, 7);
+        WorldFrameSetRays(q);
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        CHECK(g_waitedFor == (q == RAYS_ULTRA ? 150u : 60u));
+        WorldFrameBspEnd();
+        WorldFrameOnPresent();
+    }
+    WorldFrameSetRays(RAYS_OFF);
+    ResetFake(7, 7);
+    WorldFrameInstall(&kFakeOps, 100);                    // who sets more gets more
+    WorldFrameBspBegin();
+    WorldFrameOnDraw(WorldDraw());
+    CHECK(g_waitedFor == 100);
+    WorldFrameBspEnd();
+    WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_deadline_miss_uses_stream() {
     ResetFake(9, 9);
     g_ackNow = false;
@@ -1055,7 +1078,7 @@ static void test_deadline_miss_uses_stream() {
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     CHECK(g_sent == 1);
-    CHECK(LogCount("missed the 20 ms deadline") == 1);
+    CHECK(LogCount("missed the 60 ms deadline") == 1);
     FakeRender();                                         // the late frame arrives
     g_ackNow = true;
     Clear(0xFF000000);
@@ -2029,6 +2052,7 @@ int main() {
     RUN(test_lost_fence_is_made_anew);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
+    RUN(test_a_long_frame_is_waited_for);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_vanilla_with_a_packet_under_way);
     RUN(test_fence_wait_after_a_late_frame);

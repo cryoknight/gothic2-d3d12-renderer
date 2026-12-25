@@ -61,7 +61,7 @@ struct SkyState {                 // Phase 1G: the outdoor sky, from the game's 
     float clouds;                 // 0 none, 1 the usual amount
 };
 
-enum RayQuality : uint32_t { RAYS_OFF = 0, RAYS_LOW = 1, RAYS_MEDIUM = 2, RAYS_HIGH = 3 };
+enum RayQuality : uint32_t { RAYS_OFF = 0, RAYS_LOW = 1, RAYS_MEDIUM = 2, RAYS_HIGH = 3, RAYS_VERY_HIGH = 4, RAYS_ULTRA = 5 };
 struct FramePacket {
     uint32_t frameSeq;
     uint32_t worldSeq;

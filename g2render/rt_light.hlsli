@@ -17,12 +17,13 @@ cbuffer RtLight : register(b0, RT_SPACE) {
     float4 fogColor;                 // a: on
     float2 fogRange; uint2 size;
     float3 skyCol; float mirrors;    // the water traces what the screen does not show
-    float3 skyGlow; float pad5;      // more around the sun, morning and evening
+    float3 skyGlow; float gather;    // more around the sun, morning and evening; rays per pixel for bounced light
     int4 probeNow[3];                // rt_probes.hlsli
     int4 probeOld, probeNext;
     float3 probeStep; uint probeLevel;
     float4 probeTurn;
     float4 prevViewZ;                // rt_denoise.hlsl
+    float bounces, shineRays; float2 pad6;
 };
 #include "rt_common.hlsli"
 ByteAddressBuffer lightGrid : register(t2, RT_SPACE);   // lights.h
@@ -37,7 +38,7 @@ RWTexture2D<float4> outLight : register(u0, space1);
 #define KIND_LEAF 1
 #define KIND_GRASS 2
 #define KIND_CHARACTER 3
-struct Surface { float3 pos, n; float z; uint kind; bool room; float shine; bool any; float bent; };   // bent: gbuffer.hlsli
+struct Surface { float3 pos, n; float z; uint kind; bool room; float shine, metal; bool any; float bent; };   // bent: gbuffer.hlsli
 
 float3 RayDir(float2 px) {
     const float2 ndc = (px - viewport.xy) / viewport.zw * float2(2, -2) + float2(-1, 1) - jitterNdc;
@@ -55,7 +56,7 @@ Surface Load(uint2 px) {
     s.bent = n.a > 0.8 ? 100 : n.a > 0.5 ? 30 : n.a > 0.2 ? 10 : 0;
     if (((uint)(gBump[px].a * 3 + 0.5) & 1) != 0) s.bent = n.a > 0.8 ? 12 : n.a > 0.5 ? 5 : n.a > 0.2 ? 2 : 0;
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
-    s.kind = f & 3; s.room = (f & 4) != 0; s.shine = (f >> 3) / 31.0;
+    s.kind = f & 3; s.room = (f & 4) != 0; const uint m = f >> 3; const bool split = shineRays > 0; s.shine = !split ? m / 31.0 : m < 16 ? m / 15.0 : 0; s.metal = split && m > 15 ? (m - 15) / 16.0 : 0;   // POLISHED
     return s;
 }
 uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return (w >> 22) ^ w; }
@@ -132,7 +133,7 @@ bool LampSeen(Surface s, float3 lamp, float2 spot) {
     return !Blocked(from, dir, d - 2, 1) && !Blocked(from, dir, d - 35, 6);   // its own fixture does not shade a lamp
 }
 // Lamps chosen by how much light they would give, evenly through the choice, their shadows traced: right on average.
-float3 LampLight(Surface s, inout Rng rng) {
+float3 LampLight(Surface s, inout Rng rng, uint asked) {
     const uint list = LampsAt(s.pos), count = list & 255;
     float sum = 0, w;
     for (uint i = 0; i < count; ++i) { LampFrom(s, LampIndex(list, i), w); sum += w; }
@@ -140,19 +141,20 @@ float3 LampLight(Surface s, inout Rng rng) {
     const float2 r = float2(Next(rng), Next(rng));
     if (sum <= 0) return 0;
     float3 total = 0;
-    [loop] for (uint k = 0; k < (uint)picks; ++k) {
-        float left = (u + k) / picks * sum;
+    [loop] for (uint k = 0; k < asked; ++k) {
+        float left = (u + k) / asked * sum;
         for (uint n = 0; n < count; ++n) {
             const uint at = LampIndex(list, n);
             const float3 c = LampFrom(s, at, w);
             left -= w;
             if (w <= 0 || (left > 0 && n + 1 < count)) continue;
-            if (LampSeen(s, LampAt(at).pos, DiscAt(float2(Turn(frac(r.x + k / picks), 0.7548777), Turn(r.y, 0.5698403))))) total += c / w;
+            if (LampSeen(s, LampAt(at).pos, DiscAt(float2(Turn(frac(r.x + k / (float)asked), 0.7548777), Turn(r.y, 0.5698403))))) total += c / w;
             break;
         }
     }
-    return sum / picks * total;
+    return sum / asked * total;
 }
+float3 LampLight(Surface s, inout Rng rng) { return LampLight(s, rng, (uint)picks); }
 // Sun or moon, whichever chance picks by strength
 float3 SkyLamp(Surface s, inout Rng rng) {
     const float3 sun = sunCol * Takes(s.n, s.kind, sunDir), moon = moonCol * Takes(s.n, s.kind, moonDir);
@@ -169,4 +171,19 @@ float3 SkyLamp(Surface s, inout Rng rng) {
 }
 #ifndef DENOISE
 #include "rt_probes.hlsli"
+// What a ray met: its place and side, and the part of the light it gives back. False: a side that the game does not show.
+bool Met(RayDesc r, RtFound f, float mip, out Surface s, out float3 own) {
+    s = (Surface)0; own = 0;
+    const RtGeometry g = rtGeometry[f.geometry];
+    const uint3 tri = RtTriangle(g, f.prim);
+    const float3 n = RtFacing(g, tri, f);
+    const bool behind = dot(n, r.Direction) > 0;
+    if (behind && f.mask == 1 && !(g.flags & 1)) return false;
+    s.pos = r.Origin + r.Direction * f.t;
+    s.n = behind ? -n : n;
+    s.kind = KIND_SOLID; s.any = true; s.z = 100;
+    const float3 texel = rtTex[NonUniformResourceIndex(g.tex)].SampleLevel(rtWrap, RtUv(g, tri, f.bary), mip).rgb;
+    own = min(pow(texel, 1.8), 0.85);
+    return true;
+}
 #endif

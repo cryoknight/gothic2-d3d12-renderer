@@ -19,19 +19,9 @@ void CSProbeRays(uint3 id : SV_DispatchThreadID) {
     r.TMin = 0; r.TMax = 100000;
     const RtFound f = RtTrace(r, 7, alphaRef, false);
     if (f.t < 0) { outRays[id.xy] = float4(SkyFrom(r.Direction), r.TMax); return; }
-    const RtGeometry g = rtGeometry[f.geometry];
-    const uint3 tri = RtTriangle(g, f.prim);
-    float3 n = RtFacing(g, tri, f);
-    const bool behind = dot(n, r.Direction) > 0;
-    if (behind && f.mask == 1 && !(g.flags & 1)) { outRays[id.xy] = float4(0, 0, 0, -f.t); return; }   // the game does not show this side
-    Surface s = (Surface)0;
-    s.pos = r.Origin + r.Direction * f.t;
-    s.n = behind ? -n : n;
-    s.kind = KIND_SOLID;
-    s.any = true;
-    s.z = 100;
-    const float3 texel = rtTex[NonUniformResourceIndex(g.tex)].SampleLevel(rtWrap, RtUv(g, tri, f.bary), 5).rgb;
-    const float3 own = min(pow(texel, 1.8), 0.85);
+    Surface s;
+    float3 own;
+    if (!Met(r, f, 5, s, own)) { outRays[id.xy] = float4(0, 0, 0, -f.t); return; }
     Rng rng = Seed(id.xy + uint2(probeLevel * 977, 0), frame);
     const float3 light = SkyLamp(s, rng) + LampLight(s, rng) + ProbeLight(s.pos, s.n);
     outRays[id.xy] = float4(min(own * light, 20), f.t);

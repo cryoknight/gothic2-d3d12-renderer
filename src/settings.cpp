@@ -28,7 +28,7 @@ const Setting kTable[kCount] = {
     {"Look", "Tonemap", "Tonemapping", "Filmic keeps detail in bright places.", C, "filmic|off", "Filmic|Off", 0, 0, 0, nullptr, "filmic"},
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
     {"Water", "Source", "Water", "Waves, reflections and foam, or the original water.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
-    {"RayTracing", "Quality", "Ray Tracing Quality", "How many rays look for light. Water reflects things off the screen from Medium up.", C, "low|medium|high", "Low|Medium|High", 0, 0, 0, nullptr, "medium"},
+    {"RayTracing", "Quality", "Ray Tracing Quality", "Very High: soft shading where things touch, real reflections in armour. Ultra: more of it, for the strongest cards.", C, "low|medium|high|veryhigh|ultra", "Low|Medium|High|Very High|Ultra", 0, 0, 0, nullptr, "medium"},
 };
 constexpr const char* kNoRays = "This graphics card or its driver has no ray tracing (DXR 1.1).";
 SettingsHost g_host = {};
@@ -77,7 +77,7 @@ void Apply(int i) {
     case kGlow: WorldFrameSetGlow(UsedNumber(kGlow)); break;
     case kTonemap: case kExposure: WorldFrameSetLook(!Uses(kTonemap, "off"), Number(kExposure)); break;
     case kRayQuality:
-        WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : RAYS_MEDIUM);
+        WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : Is(kRayQuality, "veryhigh") ? RAYS_VERY_HIGH : Is(kRayQuality, "ultra") ? RAYS_ULTRA : RAYS_MEDIUM);
         break;
     case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;
     }

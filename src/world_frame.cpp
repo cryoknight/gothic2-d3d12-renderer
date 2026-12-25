@@ -18,6 +18,7 @@ static uint32_t g_modelMax = 0;
 #include "frame_profile.h"
 #include "common.h"
 #include "g2_addresses.h"
+#include <algorithm>
 #include <math.h>
 #include <string.h>
 
@@ -106,7 +107,9 @@ void NoteMiss() {
 }
 double g_sentAt = 0;                // the packet under way
 // the game alone may draw several frames in the time g2render has for one
-void StillBusy() { if (NowMs() - g_sentAt > g_deadline) g_answers = 0; }
+// How long a frame waits for g2render, in ms: a long frame is better than the game's own picture in its place, which is for a g2render that hangs.
+int Deadline() { return (std::max)(g_deadline, g_rays >= RAYS_ULTRA ? 150 : 60); }
+void StillBusy() { if (NowMs() - g_sentAt > Deadline()) g_answers = 0; }
 bool g_vanilla = false, g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
 bool g_lateIsWater = false;   // the last late polygons drawn through once (the shine passes that follow belong to them)
@@ -368,18 +371,18 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_outSignal = g_released + 1;
     g_released = 0;
     if (g_backingOff) return false;
-    if (!g_ops->waitAck((DWORD)g_deadline)) {
+    if (!g_ops->waitAck((DWORD)Deadline())) {
         ++g_misses;
         NoteMiss();
-        LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", g_deadline);
+        LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", Deadline());
         return false;
     }
     g_outstanding = false;
     const double acked = NowMs() - t0;
     const uint64_t release = g_outSignal - 1;   // the game's own queue has to reach this first
-    const bool reached = rd::WaitWorldFence(release, acked < g_deadline ? (DWORD)(g_deadline - acked) + 1 : 1);
+    const bool reached = rd::WaitWorldFence(release, acked < Deadline() ? (DWORD)(Deadline() - acked) + 1 : 1);
     const double ownQueue = NowMs() - t0;
-    if (!rd::WaitWorldFence(g_outSignal, ownQueue < g_deadline ? (DWORD)(g_deadline - ownQueue) + 1 : 1)) {
+    if (!rd::WaitWorldFence(g_outSignal, ownQueue < Deadline() ? (DWORD)(Deadline() - ownQueue) + 1 : 1)) {
         if (g_lateSignals < 40)
             Log("world: late frame: asked after %.1f ms, the game's own queue %s after %.1f ms, given up after %.1f ms", acked,
                 reached ? "done" : "still busy", ownQueue, NowMs() - t0);
@@ -389,7 +392,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         ++g_lateSignals;
         NoteMiss();
         LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
-                 "the stream draws the world until it does", g_outSeq, g_deadline, (unsigned long long)rd::WorldFenceCompleted(),
+                 "the stream draws the world until it does", g_outSeq, Deadline(), (unsigned long long)rd::WorldFenceCompleted(),
                  (unsigned long long)g_outSignal);
         return false;
     }
@@ -622,7 +625,7 @@ uint64_t WorldFrameBetween() {
     c->betweenSignal = wait + 1;
     c->betweenMade = 0;
     g_ops->sendBetween();
-    if (!g_ops->waitBetween((DWORD)g_deadline)) {   // it may still read the picture: no packet until its signal
+    if (!g_ops->waitBetween((DWORD)Deadline())) {   // it may still read the picture: no packet until its signal
         g_pendingSignal = wait + 1;
         g_pendingSince = NowMs();
         g_pendingLogged = false;

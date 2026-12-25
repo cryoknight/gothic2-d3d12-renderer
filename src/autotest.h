@@ -14,7 +14,7 @@
 //   upscale <mode> <quality> <model>   G2Upscale's numbers
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
 //   detail <0|1>                      high-detail models
-//   rays <0..3>                       ray-traced light: off, low, medium, high
+//   rays <0..5>                       ray-traced light: off, low, medium, high, very high, ultra
 //   who                                log everybody in the level: number, place, name
 //   meet <number>                      beside that one, as numbered by the last "who"
 //   meet <Name_of_it> <number>         beside one of that name (0: the first) that stands somewhere; spaces as _
