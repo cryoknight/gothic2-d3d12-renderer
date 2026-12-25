@@ -9,6 +9,7 @@
 //   shot                     snapshot
 //   where                    log the hero's position and heading
 //   load <n>                 load another savegame, as the quick-load key does; the script goes on once it is loaded
+//   level <0|1|2>            go to Khorinis, the Valley of Mines or Jharkendar, as a level's exit does; wait 40 after it
 //   scale <s>                g2render draws at this part of the output size
 //   upscale <mode> <quality> <model>   G2Upscale's numbers
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
@@ -23,7 +24,7 @@
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 
