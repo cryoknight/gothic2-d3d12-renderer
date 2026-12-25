@@ -4403,6 +4403,19 @@ static void test_bright_effects_glow() {
     printf("  reactive: flame %.2f, beside %.2f\n", here, beside);
     CHECK(here > 0.5f && beside == 0);
 }
+// The trail of an orc's axe fills a third of the screen with a faint light. The glow around flames, twice what they add, made it white.
+static void test_faint_trail_stays_faint() {
+    FramePacket p = EffectPacket(94, 0xFF202020);
+    EffectScene none, trail, bolt;
+    trail.Quad(0, 0, 20, 12, 0x40FFFFFF, 5, 2, 0, 0, EFFECT_STRIP);
+    bolt.Quad(0, 0, 20, 2.5f, 0xFFFFFFFF, 5, 2, 0, 0, EFFECT_STRIP);
+    const uint32_t base = EffectPixel(p, none), plain = EffectPixel(p, trail);
+    p.glow = 1;
+    const uint32_t lit = EffectPixel(p, trail), beside = EffectPixel(p, bolt, 80, 64);
+    printf("  nothing %08X, a trail %08X, glowing %08X; beside lightning %08X\n", base, plain, lit, beside);
+    CHECK(Ch(plain, 0) > Ch(base, 0) + 40 && Ch(lit, 0) >= Ch(plain, 0) && Ch(lit, 0) < Ch(plain, 0) + 30);
+    CHECK(Ch(beside, 0) > Ch(base, 0) + 8);
+}
 // ---- Phase 4D: rounded shapes
 struct RoundM { std::vector<MeshVertex> v; std::vector<uint32_t> i; };
 // every triangle has its own three points, with the normal given or its own
@@ -4943,6 +4956,7 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_wins_the_tie_with_the_wall_it_lies_on);
     RUN(test_effect_fog_follows_the_world);
     RUN(test_bright_effects_glow);
+    RUN(test_faint_trail_stays_faint);
     RUN(test_lost_device_is_noticed);             // the last: nothing can be drawn after it
     g2r::ShutdownWorld();
     g2r::ShutdownDevice();
