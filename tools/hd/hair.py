@@ -21,9 +21,34 @@ LIPS, NOSE = ell(.5, .80, .105, .05), ell(.5, .655, .075, .055)
 FACE = ell(.5, .55, .20, .27) & (Y < .68)                   # eyes, nose
 BEARD = (Y > .62) & (abs(X - .5) < .34)
 
-def faces(): return sorted((n[:-6] for n in mrm.catalog() if re.match(r'HUM_HEAD_V\d+_C0-C\.TEX$', n)), key=number)
+# Drawn by hand where the look of the picture misleads: dark skin in its own shadow, a bald crown between grey sides, blond on
+# pale skin, ornaments. face -> outlines of the scalp's hair (None: as found), of the beard, how long the beard is
+LADY = [[(0, 0), (1, 0), (1, .97), (.94, .97), (.74, .84), (.69, .73), (.66, .5), (.66, .35), (.34, .35), (.34, .5), (.31, .73), (.26, .84), (.06, .97), (0, .97)]]
+HORNS = [[(0, 0), (1, 0), (1, .38), (.88, .4), (.88, .55), (.76, .6), (.74, .85), (.69, .85), (.67, .42), (.33, .42), (.31, .85), (.25, .85), (.22, .6), (.12, .55), (.12, .4), (0, .38)]]
+JAW = [[(.26, .74), (.34, .80), (.40, .72), (.60, .72), (.66, .80), (.74, .74), (.73, .88), (.62, 1), (.38, 1), (.27, .88)]]
+MOUTH = [[(.38, .73), (.62, .73), (.65, .85), (.60, 1), (.40, 1), (.35, .85)]]
+CHIN = [[(.44, .87), (.56, .87), (.58, 1), (.42, 1)]]
+DRAWN = {4: (None, MOUTH, .4), 11: (None, MOUTH, .4), 17: (None, MOUTH, .4), 28: (None, [], 0), 31: (None, [], 0), 129: (None, JAW, .22), 130: (None, MOUTH, .3),
+         131: (None, [[(.40, .73), (.60, .73), (.62, .79), (.38, .79)]], .16), 132: (None, CHIN, .3), 133: (None, [], 0), 134: (None, CHIN, .3), 135: (None, JAW, .16), 136: (None, JAW, .16), 159: (None, [], 0),
+         12: ([[(0, .22), (.27, .25), (.29, .62), (.2, .72), (0, .72)], [(1, .22), (.73, .25), (.71, .62), (.8, .72), (1, .72)]], [[(.22, .64), (.36, .74), (.64, .74), (.78, .64), (.76, 1), (.24, 1)]], .55),
+         50: ([[(0, 0), (1, 0), (1, .66), (.84, .66), (.74, .42), (.68, .24), (.5, .15), (.33, .24), (.27, .42), (.16, .66), (0, .66)]], [], 0),
+         108: ([[(0, .28), (.2, .28), (.32, .42), (.35, .58), (.27, .68), (.18, .88), (0, .88)], [(1, .28), (.8, .28), (.68, .42), (.65, .58), (.73, .68), (.82, .88), (1, .88)]], [], 0),
+         139: (HORNS, [], 0), 140: (HORNS, [], 0), **{n: (LADY, [], 0) for n in range(144, 157)}}
+LENGTH = {12: .4, 56: .28}
+LOW = {4: .67, 17: .67, 130: .53, 131: .72, 132: .74, 133: .56, 134: .74}    # below it their neck begins
+NECK = (24, 48, 54, 56, 71, 73, 81, 93, 109, 117)           # shaded, as the hair is
+ORNAMENTS = range(137, 143)
+
+LADY_LIKE = tuple(range(144, 157))
+
+def drawn(outlines):
+    p = np.c_[X.ravel(), Y.ravel()] + .5 / S
+    return blur(np.max([fur.inside(o, p).reshape(S, S) for o in outlines], 0).astype(float), 1) if outlines else np.zeros((S, S))
+
+def faces(): return sorted((n[:-6] for n in mrm.catalog() if re.match(r'HUM_HEAD_V\d+_C0-C\.TEX$', n)), key=number)[:512]      # g2r::kHdMostFaces
 def number(face): return int(re.search(r'_V(\d+)_', face)[1])
-def heads(): return sorted(n[:-4] for n in mrm.catalog() if re.match(r'HUM_HEAD_\w+\.MMB$', n))
+# the musicians' heads have pictures of their own, without a map
+def heads(): return sorted(n[:-4] for n in mrm.catalog() if re.match(r'HUM_HEAD_(?!FLAIL|FLEX|LUTTER|PFEIFFER|PYMONTE|THOMAS|UNICORN)\w+\.MMB$', n))
 
 def blur(a, r):
     for ax in (0, 1):
@@ -64,7 +89,13 @@ def mask(face, tex=None):
     if np.linalg.norm(h - k) >= .42 and n not in BALD and n not in SCARF:
         top = np.minimum(blur(((f - k) * (h - k)).sum(-1) / ((h - k) ** 2).sum(), 1), 1)
     beard = blur(np.maximum(k[0] - f[..., 0] - .42, 0) * 1.3 + np.clip(f[..., 4] - k[4] - .05, 0, .5) * 1.5 + np.maximum(np.linalg.norm(f[..., 1:4] - k[1:4], axis=-1) - .35, 0) * .5, 1)
-    d = np.clip((np.where(BEARD, beard, top) - .38) / .25, 0, 1) * ~EARS * ~LIPS * ~NOSE * ~FACE
+    d = np.clip((np.where(BEARD, beard, top) - .38) / .25, 0, 1) * (~EARS | (n in range(144, 159))) * ~LIPS * ~NOSE * ~FACE
+    if n in NECK: d[(abs(X - .5) > .28) & (abs(X - .5) < .42) & (Y > .58)] = 0
+    if n in ORNAMENTS: d[(abs(X - .5) > .37) & (Y > .40)] = 0
+    if n in DRAWN:
+        scalp, chin, _ = DRAWN[n]
+        d = np.where(BEARD | (Y > LOW.get(n, 1)), 0, d) if scalp is None else drawn(scalp)
+        return np.maximum(d, drawn(chin)) * (~EARS | (n in range(144, 159))) * ~LIPS * ~NOSE * ~FACE
     if n in WOMEN: return np.where((abs(X - .5) < .17) & (Y > .5), 0, d)
     lab, size = pieces(BEARD & (d > .5))                    # a beard is large; the shadow under a lip is not
     for a in np.flatnonzero(size < 170):
@@ -75,6 +106,7 @@ def mask(face, tex=None):
 def cropped(face):
     """how long the hair of the scalp is: 1; .28 if it is cropped, which is painted as speckles, no spot like the next; 0: that is skin"""
     if number(face) in WOMEN: return 1.
+    if number(face) in LENGTH: return LENGTH[number(face)]
     t = small(face); s, grey = np.log(t + 12), np.log(t.mean(-1) + 12)
     g = grey - blur(grey, 3); rough = g[SCALP].std()
     d = np.median(s[SCALP], 0) - np.median(s[SKIN], 0);
@@ -88,13 +120,15 @@ def face_map(face):
     log = lambda c: np.log(c + 12)
     f = log(tex) - np.median(log(tex)[SKIN], 0)
     hair = np.median(f[m > .8], 0) if (m > .8).any() else np.full(3, -1.)
-    beard = BEARD & (number(face) not in WOMEN)
-    m = np.where(beard, m * np.clip(((f * hair).sum(-1) / ((hair ** 2).sum() + 1e-9) - .3) / .25, 0, 1), m)
+    n = number(face)
+    beard = BEARD & (n not in WOMEN)
+    if n in DRAWN: beard &= drawn(DRAWN[n][1]) > 0
+    else: m = np.where(beard, m * np.clip(((f * hair).sum(-1) / ((hair ** 2).sum() + 1e-9) - .3) / .25, 0, 1), m)
     lines, sure = fur.flow(face)
     h, w = sure.shape
     i, j = ((np.arange(S) + .5) / S * h).astype(int), ((np.arange(S) + .5) / S * w).astype(int)
     lines, sure = lines[i][:, j] / [w, h], sure[i][:, j]    # in parts of the picture, which need not be square
-    long_ = np.where(beard, np.where(ell(.5, .80, .17, .12), .38, .62), cropped(face))
+    long_ = np.where(beard, np.where(ell(.5, .80, .17, .12), .38, .62) if n not in DRAWN else DRAWN[n][2], cropped(face))
     long_ *= np.where((abs(X - .5) < .2) & (Y < .5), np.clip((.40 - Y) / .22, .25, 1), 1)      # the nearer to the eyes the shorter
     angle = np.arctan2(lines[..., 1], lines[..., 0]) % np.pi / np.pi
     return np.round(np.stack([m * long_, angle, np.clip(sure * 1.5, 0, .85), beard], -1) * 255).astype(np.uint8)
@@ -192,6 +226,9 @@ def map_faults(maps):
         if n in BALD + BONNET and (grown & ~BEARD).any(): out.append(f + ': hair on a bald head')
         if n in SCARF and (grown & SCALP).any(): out.append(f + ': hair on a scarf')
         if (grown & (FACE | LIPS | NOSE)).sum() > 9: out.append(f + ': hair on the eyes, the nose or the lips')
+        if n in DRAWN and n not in BALD and (grown & BEARD & (t[..., 3] > 0) & (drawn(DRAWN[n][1]) == 0)).any(): out.append(f + ': a beard on bare skin')
+        if n in (12, 108) and grown[int(.05 * S):int(.18 * S), int(.3 * S):int(.7 * S)].any(): out.append(f + ': hair on a bald crown')
+        if n in LADY_LIKE and (grown & SCALP).sum() < .9 * SCALP.sum(): out.append(f + ': holes in the hair')
         if n in WOMEN and (t[..., 3] > 0).any(): out.append(f + ': a beard on a woman')
     if maps and sum((t[..., 0] > 60).sum() > 300 for t in maps.values()) < .7 * len(maps): out.append('too few faces have hair')
     return out
@@ -216,6 +253,13 @@ def damaged(name, maps):
     out.append(('a face too few', map_faults({k: maps[k] for k in f[1:]})))
     for n in (BALD[0], WOMEN[0], 10):
         if 'HUM_HEAD_V%d_C0' % n in maps: out.append(('hair everywhere, %d' % n, map_faults(with_('HUM_HEAD_V%d_C0' % n, full))))
+    for n in (12, 28, 150):                                  # a crown, a bare chin, holes
+        k = 'HUM_HEAD_V%d_C0' % n
+        if k in maps:
+            x = maps[k].copy()
+            if n == 150: x[:12, ::2] = 0
+            else: x[..., 0] = np.where(BEARD if n == 28 else SCALP | (Y < .3), 200, x[..., 0]); x[..., 3] = np.where(BEARD, 255, 0)
+            out.append(('drawn wrongly, %d' % n, map_faults(with_(k, x))))
     out.append(('no hair at all', map_faults({k: maps[k] * 0 for k in f})))
     return out
 
