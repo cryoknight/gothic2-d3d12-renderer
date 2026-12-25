@@ -26,7 +26,7 @@ float3 Gathered(Surface s, float3 n, uint2 px) {
             if (!Met(r, f, 4, at, own)) break;
             part *= own;
             light += part * (SkyLamp(at, rng) + LampLight(at, rng, 1));
-            if (b + 1 == (uint)bounces) light += part * ProbeLight(at.pos, at.n);
+            if (b + 1 == (uint)bounces) light += part * AroundOf(at);
             up = at.n;
             u = float2(Next(rng), Next(rng));
         }

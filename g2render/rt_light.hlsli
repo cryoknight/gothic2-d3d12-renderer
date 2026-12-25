@@ -24,6 +24,9 @@ cbuffer RtLight : register(b0, RT_SPACE) {
     float4 probeTurn;
     float4 prevViewZ;                // rt_denoise.hlsl
     float bounces, shineRays; float2 pad6;
+    row_major float4x4 airBack;      // air.hlsl: place -> where it was in the frame before
+    float3 airMap; float airTime;    // x and z of the ground map, 1 / its size
+    float airHaze, airMist, airWater, pad7;
 };
 #include "rt_common.hlsli"
 ByteAddressBuffer lightGrid : register(t2, RT_SPACE);   // lights.h
@@ -181,9 +184,9 @@ bool Met(RayDesc r, RtFound f, float mip, out Surface s, out float3 own) {
     if (behind && f.mask == 1 && !(g.flags & 1)) return false;
     s.pos = r.Origin + r.Direction * f.t;
     s.n = behind ? -n : n;
-    s.kind = KIND_SOLID; s.any = true; s.z = 100;
+    s.kind = g.flags & 1 ? KIND_LEAF : KIND_SOLID; s.any = true; s.z = 100;   // cards with holes: nearly all of them are leaves
     const float3 texel = rtTex[NonUniformResourceIndex(g.tex)].SampleLevel(rtWrap, RtUv(g, tri, f.bary), mip).rgb;
-    own = min(pow(texel, 1.8), 0.85);
+    own = min(pow(texel, 1.8) * (g.flags & 1 ? 2 : 1), 0.85);   // light goes to and fro among leaves
     return true;
 }
 #endif

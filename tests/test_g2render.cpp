@@ -30,6 +30,7 @@
 #include "../g2render/hd_draw.h"
 #include "../g2render/openings.h"
 #include "../g2render/land.h"
+#include "../g2render/air.h"
 #include <map>
 #include "../g2render/tree_match.h"
 
@@ -3048,6 +3049,119 @@ static FramePacket RoomPacket(uint32_t seq, bool sky) {
     }
     return p;
 }
+// ---- the air (air.h)
+// A meadow with a black wall 25 m ahead; roof: 6 m up over the left half
+static std::vector<Pane> Meadow(bool roof) {
+    std::vector<Pane> p = {{{-6000, -170, -3000}, {0, 0, 9000}, {12000, 0, 0}, 0x4601}, {{-6000, -170, 2500}, {0, 4000, 0}, {12000, 0, 0}, 0x4601}};
+    if (roof) p.push_back({{-6000, 600, -3000}, {0, 0, 5500}, {6000, 0, 0}, 0x4601});
+    return p;
+}
+static FramePacket AirPacket(uint32_t seq, float air, float hour = 9) {
+    FramePacket p = RoomPacket(seq, false);
+    p.sky = SkyAt(hour);
+    p.sky.on = 0;                                    // black behind all, and no mist: thin haze alone
+    p.air = air; p.rays = RAYS_HIGH;
+    return p;
+}
+static Rgb Seen(FramePacket p, int x, int y, int frames, const WorldLight* lamp = nullptr) {
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    if (lamp) { memcpy(G2SlotLights(slot.data()), lamp, sizeof(*lamp)); p.lightCount = 1; }
+    for (int f = 0; f < frames; ++f) CHECK(g2r::RenderFrame(Next(p), nullptr, nullptr, nullptr, slot.data()));
+    uint32_t c = 0; float d = 0;
+    CHECK(g2r::ReadBack(x, y, &c, &d));
+    return {(float)Ch(c, 0), (float)Ch(c, 1), (float)Ch(c, 2)};
+}
+static void test_air_shows_the_sun_and_its_shadows() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    const float sun[3] = {0.8f, 0.6f, 0};
+    float l[2][2];                                   // [roof][left, right]
+    for (int roof = 0; roof < 2; ++roof) {
+        const auto w = PaneWorld(4600 + roof, Meadow(roof != 0));
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = AirPacket(4600 + roof, 4);
+        memcpy(p.sky.sunDir, sun, 12);
+        for (int side = 0; side < 2; ++side) l[roof][side] = Seen(p, side ? 52 : 11, 30, 40).lum();
+        if (!roof) { p.air = 0; const float none = Seen(p, 32, 30, 4).lum(); printf("  no air %.0f;", none); CHECK(none < 4); }
+    }
+    printf(" open: left %.0f, right %.0f; a roof on the left: %.0f, %.0f\n", l[0][0], l[0][1], l[1][0], l[1][1]);
+    CHECK(l[0][0] > 30 && l[0][1] > l[0][0]);            // brighter towards the sun
+    CHECK(l[1][0] < 0.85f * l[0][0] && l[1][1] > 0.85f * l[0][1]);
+}
+static void test_air_glows_around_a_lamp_at_night() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    const auto w = PaneWorld(4604, Meadow(false));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const WorldLight fire = {{-500, 0, 1000}, 900, {1, 0.6f, 0.3f}, 3};
+    const Rgb dark = Seen(AirPacket(4604, 4, 0), 16, 32, 40), lit = Seen(AirPacket(4604, 4, 0), 16, 32, 60, &fire), other = Seen(AirPacket(4604, 4, 0), 58, 32, 60, &fire);
+    printf("  beside the fire %.0f (without it %.0f), away from it %.0f\n", lit.lum(), dark.lum(), other.lum());
+    CHECK(lit.lum() > dark.lum() + 15 && lit.lum() > other.lum() + 12 && lit.r > lit.b);
+}
+// A roof of leaves in the sun is bright from below, one of boards is not
+static void test_light_comes_through_leaves() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    const float sun[3] = {0.1f, 0.99f, 0.1f};
+    float l[2];
+    for (int leaves = 0; leaves < 2; ++leaves) {
+        std::vector<uint32_t> px(16 * 16, 0xFF60A040);
+        if (leaves) for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) if (!(x % 4) && !(y % 4)) px[y * 16 + x] = 0;   // a hole here and there
+        PutRecord(0x4611 + leaves * 16, 16, 16, G2TEX_BGRA8, px.data(), 1024);
+        PutTexture(0x4601, 0xFFFFFFFF);
+        const auto w = PaneWorld(4610 + leaves, {{{-6000, -170, -6000}, {0, 0, 12000}, {12000, 0, 0}, 0x4601}, {{-6000, 400, -6000}, {0, 0, 12000}, {12000, 0, 0}, 0x4611u + leaves * 16}});
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = AirPacket(4610 + leaves, 0, 12);
+        memcpy(p.sky.sunDir, sun, 12);
+        g_quality = RAYS_HIGH;
+        // the middle value of many places: past the spots of sun that fall through the holes
+        std::vector<std::array<int, 2>> at;
+        for (int i = 0; i < 25; ++i) at.push_back({4 + 14 * (i % 5), 46 + 4 * (i / 5)});
+        std::vector<float> b;
+        for (const Lit& s : SmoothAt(p, nullptr, nullptr, 0, at, 60)) b.push_back(Bright(s));
+        std::sort(b.begin(), b.end());
+        l[leaves] = b[b.size() / 4];
+    }
+    g_quality = RAYS_MEDIUM;
+    printf("  under boards %.4f, under leaves %.4f\n", l[0], l[1]);
+    CHECK(l[1] > l[0] + 0.03f);
+}
+static void test_mist_lies_low_and_is_steady() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    const auto w = PaneWorld(4606, Meadow(false));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = AirPacket(4606, 4, 8);
+    const float lowHaze = Seen(p, 32, 34, 60).lum(), highHaze = Seen(p, 32, 14, 2).lum();
+    p.sky.on = 1;                                    // mist only outdoors
+    const float low = Seen(p, 32, 34, 60).lum() / lowHaze, high = Seen(p, 32, 14, 2).lum() / highHaze;
+    float lo = 1e9f, hi = 0;
+    for (int f = 0; f < 40; ++f) { const float s = Seen(p, 32, 34, 1).lum(); lo = fminf(lo, s); hi = fmaxf(hi, s); }
+    printf("  mist against haze alone: low %.2f, high up %.2f; over 40 frames %.0f..%.0f\n", low, high, lo, hi);
+    CHECK(low > 1.1f && low > 1.05f * high && hi - lo <= 3);
+}
+static void test_ground_map_knows_hollows() {
+    // 40 x 40 squares of 10 m: level at 1000, a bowl 800 deep in the middle; one square is missing
+    const int n = 41;
+    std::vector<WorldVertex> v(n * n);
+    std::vector<uint32_t> ix;
+    for (int z = 0; z < n; ++z) for (int x = 0; x < n; ++x) {
+        const float r = sqrtf((float)((x - 20) * (x - 20) + (z - 20) * (z - 20)));
+        v[z * n + x].pos[0] = x * 1000.0f - 7000; v[z * n + x].pos[1] = 1000 - 800 * fmaxf(0, 1 - r / 5); v[z * n + x].pos[2] = z * 1000.0f + 3000;
+    }
+    for (uint32_t z = 0; z + 1 < (uint32_t)n; ++z) for (uint32_t x = 0; x + 1 < (uint32_t)n; ++x) {
+        if (x == 5 && z == 5) continue;
+        const uint32_t a = z * n + x;
+        for (uint32_t i : {a, a + n, a + 1, a + 1, a + n, a + n + 1}) ix.push_back(i);
+    }
+    const g2r::AirGround g = g2r::AirGroundOf(v.data(), ix.data(), (uint32_t)ix.size(), std::vector<bool>(ix.size() / 3, true));
+    CHECK(g.w && g.data.size() == (size_t)g.w * g.h * 2);
+    if (g.data.empty()) return;
+    auto at = [&](float x, float z) { return &g.data[2 * ((size_t)((z - g.at[1]) / g.cell) * g.w + (size_t)((x - g.at[0]) / g.cell))]; };
+    const float *mid = at(13000, 23000), *flat = at(-3000, 40000), *hole = at(-1500, 8500);
+    printf("  bowl: %.0f, %.0f below the land around; level ground: %.0f, %.0f; where a piece is missing %.0f\n", mid[0], mid[1], flat[0], flat[1], hole[0]);
+    CHECK(mid[0] < 260 && mid[1] > 400 && fabsf(flat[0] - 1000) < 5 && fabsf(flat[1]) < 30 && fabsf(hole[0] - 1000) < 5);
+    CHECK(g2r::AirGroundOf(v.data(), ix.data(), (uint32_t)ix.size(), std::vector<bool>(ix.size() / 3, false)).data.empty());
+}
 static void test_closed_room_is_dark_without_a_lamp() {
     if (!g2r::RtAvailable()) return;
     auto w = PaneWorld(430, Room(0, 0));
@@ -5153,6 +5267,11 @@ int main(int argc, char** argv) {
     RUN(test_room_with_a_window_gets_daylight);
     RUN(test_heavier_rays_show_where_things_touch);
     RUN(test_heavier_rays_leak_nothing_and_are_steady);
+    RUN(test_ground_map_knows_hollows);
+    RUN(test_air_shows_the_sun_and_its_shadows);
+    RUN(test_air_glows_around_a_lamp_at_night);
+    RUN(test_mist_lies_low_and_is_steady);
+    RUN(test_light_comes_through_leaves);
     RUN(test_polished_metal_mirrors_the_room);
     RUN(test_armour_keeps_its_shine_without_mirrors);
     RUN(test_mirror_shows_no_lamp_through_a_wall);

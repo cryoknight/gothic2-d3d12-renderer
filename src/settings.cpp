@@ -10,7 +10,7 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kCount };
+enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kMist, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
     {"HighDetail", "Models", "High-Detail Models", "Round things are drawn round. With the files that tools\\hd\\build.bat makes, also detailed trees and sharper textures.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
@@ -29,6 +29,7 @@ const Setting kTable[kCount] = {
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
     {"Water", "Source", "Water", "Waves, reflections and foam, or the original water.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
     {"RayTracing", "Quality", "Ray Tracing Quality", "Very High: soft shading where things touch, real reflections in armour. Ultra: more of it, for the strongest cards.", C, "low|medium|high|veryhigh|ultra", "Low|Medium|High|Very High|Ultra", 0, 0, 0, nullptr, "medium"},
+    {"Air", "Mist", "Mist and Light Shafts", "Haze that shows the light of sun, moon and fires. Mist lies in hollows, most in the morning and at night.", S, nullptr, nullptr, 0, 2, 0.1f, "%.1f", "1.0"},
 };
 constexpr const char* kNoRays = "This graphics card or its driver has no ray tracing (DXR 1.1).";
 SettingsHost g_host = {};
@@ -79,6 +80,7 @@ void Apply(int i) {
     case kRayQuality:
         WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : Is(kRayQuality, "veryhigh") ? RAYS_VERY_HIGH : Is(kRayQuality, "ultra") ? RAYS_ULTRA : RAYS_MEDIUM);
         break;
+    case kMist: WorldFrameSetAir(Number(kMist)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;
     }
 }
@@ -178,12 +180,12 @@ const char* SettingBlocked(int i) {
     case kQuality: return used ? nullptr : "Only with upscaling.";
     case kModel: return used == 1 ? nullptr : "Only with DLSS.";
     case kDensity: case kDistance: return Is(kGrass, "0") ? "Grass is off." : nullptr;
-    case kRayQuality:
+    case kRayQuality: case kMist:
         if (!g_host.sky) break;
         return g_noRays ? kNoRays : look == GraphicsMode::Rtx ? nullptr : "Only in RTX.";
     }
     switch (i) {
-    case kClouds: case kGlow: case kWater: case kRayQuality: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
+    case kClouds: case kGlow: case kWater: case kRayQuality: case kMist: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
     }
     return nullptr;
 }

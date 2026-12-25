@@ -1858,6 +1858,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
     CHECK(ParseAutoScript("slot 1\nwho\nmeet 12\n", &s, &e) && s.steps.size() == 2 && s.steps[1].kind == AutoStep::Meet && s.steps[1].a[0] == 12);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nmist 0.5\n", &s, &e) && s.steps[0].kind == AutoStep::Mist && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
@@ -4070,6 +4071,19 @@ static void test_ray_tracing_quality_row() {
     SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
+static void test_mist_row() {
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Air]\r\nMist=0.5\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    SettingsLoad({true, true});
+    const int a = Row("Air", "Mist");
+    CHECK(SettingBlocked(a) && strstr(SettingBlocked(a), "RTX") && WorldFrameAir() == 0.5f);
+    SettingSet(Row("Graphics", "Mode"), "rtx");
+    CHECK(!SettingBlocked(a) && WorldFrameAir() == 0.5f);
+    SettingStep(a, 1);
+    CHECK(fabsf(WorldFrameAir() - 0.6f) < 0.001f);
+    SettingSet(a, "0");
+    CHECK(WorldFrameAir() == 0);
+}
 static void test_changed_setting_is_written_and_nothing_else() {
     IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
     SettingsLoad({true, true});
@@ -4215,6 +4229,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_mist_row);
     RUN(test_ray_tracing_quality_row);
     RUN(test_graphics_mode_row);
     RUN(test_old_ray_tracing_key_means_enhanced);

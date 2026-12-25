@@ -16,14 +16,19 @@ struct RtFrame {
     uint32_t slot;                              // which of the frames on their way
     float viewZ[4];                             // place -> distance along the view
     bool follows;                               // the frame before showed the same place
+    float prevViewProj[16];                     // of the frame before, without jitter
+    double time;
+    bool water;                                 // the depth with the water in it will be there for the air (air.h)
 };
 // The pictures it reads, of w x h pixels; false: no ray-traced light.
-bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump);   // motion: motion.h, of solid things
+bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump, ID3D12Resource* waterZ);   // motion: motion.h, of solid things
 void RtLightReset();                            // the graphics card is idle
 void RtLightNewLevel();                         // nothing of the old place in the new one
 void RtLightSkipped();                          // a frame without it: the next one follows no other
 // Between RtBuild and the sky. depth, normal, albedo and motion are readable from every shader; leaves other bindings set.
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f);
+// The air over what is drawn so far, water too: rgb over scene; the depths readable from pixel shaders. Changes heap, root signature and target. False: no air.
+bool RtAirDraw(ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_HANDLE scene);
 // For what is drawn after it: binds rt_draw.hlsli's parameters from "first" on. False: no ray-traced light in this frame.
 bool RtLit();
 void RtBindDraw(ID3D12GraphicsCommandList* cl, uint32_t first);

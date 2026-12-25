@@ -77,6 +77,8 @@ float3 ProbeLight(float3 pos, float3 n) {
     }
     return sum + beyond * skyCol * (0.55 + 0.35 * n.y);   // farther than the last grid: open country
 }
+// Bounced light on what a ray has met: a leaf takes it from both sides
+float3 AroundOf(Surface s) { return s.kind == KIND_LEAF ? 0.6 * ProbeLight(s.pos, s.n) + 0.4 * ProbeLight(s.pos, -s.n) : ProbeLight(s.pos, s.n); }
 // Light of the sky from a direction
 float3 SkyFrom(float3 d) {
     const float3 dome = skyCol * lerp(1.15, 0.85, saturate(d.y)) + skyGlow * pow(saturate(dot(d, sunDir) * 0.5 + 0.5), 5);
