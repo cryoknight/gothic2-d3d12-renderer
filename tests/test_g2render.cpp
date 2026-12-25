@@ -3655,8 +3655,10 @@ static void test_hd_carried_item() {
     }
 }
 static void test_hd_fur_follows_the_bones() {
-    g_hdTargets = MakeTargets(611, 64, 64);
-    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 611, 64, 64));
+    if (!g_hdTargets.preview.h) {                          // on its own; else the tests before and after it share them
+        g_hdTargets = MakeTargets(610, 64, 64);
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    }
     auto w = MakeWorld(6110, 200, 0xFF0000FF, 0);
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     PutTexture(0x6114, 0xFF00FF00); PutTexture(0x6115, 0xFFFF0000);
