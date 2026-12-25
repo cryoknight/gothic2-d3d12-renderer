@@ -41,6 +41,7 @@ constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMes
 constexpr uint32_t kHdMostBlades = 65536;
 bool HdRead(const wchar_t* path, HdModel* out, std::string* why);
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why);
+std::string HdPartName(const MeshVertex* v, uint32_t vtx);  // so do the parts of jointed models
 std::string HdFurName(const SkinVertex* v, uint32_t vtx);   // skinned meshes come without a name: their fur is called after them
 uint32_t HdTexId(const char* name);      // ends in binary 10: neither a zCTexture (aligned) nor an effect's surface (odd)
 

@@ -138,6 +138,13 @@ void Ask(std::map<std::string, bool>::iterator it, bool now) {   // g_lock held
 }
 }  // namespace
 
+std::string HdPartName(const MeshVertex* v, uint32_t vtx) {
+    std::vector<uint8_t> all((size_t)vtx * 20);
+    for (uint32_t i = 0; i < vtx; ++i) { memcpy(&all[(size_t)i * 20], v[i].pos, 12); memcpy(&all[(size_t)i * 20 + 12], v[i].uv, 8); }
+    char n[16];
+    sprintf_s(n, "PART_%08X", Crc(all.data(), all.size()));
+    return n;
+}
 std::string HdFurName(const SkinVertex* v, uint32_t vtx) {
     std::vector<uint32_t> all((size_t)vtx * 3);      // uvs, and the bones: the same armour comes with two ways of counting them
     for (uint32_t i = 0; i < vtx; ++i) {

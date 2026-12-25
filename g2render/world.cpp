@@ -3103,6 +3103,7 @@ void ConsumeMeshes(uint8_t* region) {
             if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
+                if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
                 m.minY = m.maxY = mv[0].pos[1];
                 for (uint32_t k = 1; k < r.vtxCount; ++k) {
                     m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;

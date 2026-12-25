@@ -93,7 +93,9 @@ def still(m, level):
     if split(m.name)[0] in INSIDE: return rest if level == 3 else soft.rounded(rest, (4, 2, 1)[level])
     V = worn.build(m)[0]; _, v, i, subs = V[min(level, len(V) - 1)]; return np.concatenate([np.concatenate([v[i[f:f + n]], np.full((n, 1), p - rock.GAME)], 1).reshape(-1, 3, 9) for p, f, n in subs])
 
-def kind(m): return bool(build(m)[0])
+def kind(m):
+    """asked in every process at its start: without building the whole window"""
+    inner = split(m.name)[0] in INSIDE; return any(t == (cloth.CLOTH if inner else WOOD) for t, _ in m.parts) and len((sheets if inner else shutters)(m, 3, 0.)) > 0
 
 def build(m):
     name, k = split(m.name); s = k / LAST; inner = name in INSIDE; names = [t for t, _ in m.parts]; home = names.index(cloth.CLOTH if inner else WOOD); move = sheets if inner else shutters; versions = []

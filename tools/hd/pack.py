@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, bow, broken, cloth, fern, fir, fit, fur, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
+import board, bow, broken, cloth, fern, fir, fit, fur, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -67,8 +67,9 @@ PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 _known = set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
-PLAIN |= {n for n in ODDS if not odds.textures(n)}
-MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED
+PARTS = parts.MODELS
+PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS)
+MODELS = FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS
 def textures_of(name): return odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -254,8 +255,18 @@ def one(name):
     elif name in ROOTS: versions, trees = roots.build(m)
     elif name in ODDS: versions, trees = odds.build(m)
     elif name in PLANTS: versions, trees = plants.build(m)
+    elif name in PARTS: versions, trees = part_best(m), 0
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
+
+def part_best(m):
+    """the first way that comes out right"""
+    for gain, build in ((worn.kind, worn.build), (lambda m: True, odds.build), (lambda m: True, worn.build)):
+        if not gain(m): continue
+        versions = build(m)[0]
+        if len(versions) > 1 and len(versions[0][2]) > m.indices and not part_faults(m.name, m, versions): return versions
+    raise parts.Plain('nothing gained')
+def part_faults(name, m, versions): return [x for x in fences(name, m, versions, .04) if not x.endswith(' triangles')] + refined(name, m, versions)      # which counts them itself
 
 def loose(tri):
     """metres of edges with a triangle on one side only; tri: n x 3 x xyz"""
@@ -860,6 +871,7 @@ def outline(name, m, versions):
     bad = []
     if name in ROCKS: return rocks(name, m, versions)
     if name in ODDS: return refined(name, m, versions)
+    if name in PARTS: return part_faults(name, m, versions)
     if name in WINDOWS + PAINTED + POSED: return shades(name, m, versions)
     if name in ITEMS: return items(name, m, versions)
     if name in WOOD: return woods(name, m, versions)
@@ -917,7 +929,8 @@ def outline(name, m, versions):
     return bad
 
 def checked(name):
-    r = one(name)
+    try: r = one(name)
+    except parts.Plain: return name, None, None, None, []
     try: return (*r, outline(*r[:3]) + (fullness(*r[:3]) if name in FIRS or name in LEAFY or name in BUSHES else []))
     except Exception as e: return (*r, ['%s: cannot be checked: %r' % (name, e)])
 
@@ -991,12 +1004,13 @@ def plant_faults():
     return bad
 
 def selftest():
-    bad = plant_faults()
+    bad, plain = plant_faults(), []
     with concurrent.futures.ProcessPoolExecutor(WORKERS) as ex:
         for name, m, versions, trees, complaints in ex.map(checked, MODELS):
             bad += complaints
+            if m is None: plain.append(name); continue
             n, ov, oi, t, tex, orig, back, kind, carried = read_mesh_file(mesh_file(m, versions, trees, textures_of(name)))
-            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS + ODDS + BOWS and len(back) > 1)
+            same = (n, ov, oi, t, tex) == (name, m.vertices, m.indices, trees, textures_of(name)) and len(orig) * 3 == oi * 15 and len(back) == len(versions) and (len(back) == 4 or name in WORN + PLANTS + ODDS + BOWS + PARTS and len(back) > 1)
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             pics = {t for t, a in m.parts if 'BARK' not in t}
@@ -1004,6 +1018,8 @@ def selftest():
             if kind != want or carried != (0 if name in PLAIN else sum(len(a) for t, a in m.parts if 'BARK' not in t)): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
             if trees != (0 if want == LEAVES else 9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
+    print('%d of %d parts of jointed models stay as they are' % (len(plain), len(PARTS)))
+    if len(plain) > len(PARTS) / 3: bad.append('too few parts of jointed models gain anything: %d of %d' % (len(PARTS) - len(plain), len(PARTS)))
     with tempfile.TemporaryDirectory() as d:
         for n in MODELS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
         for n in TEXTURES: write(os.path.join(d, 'textures', n + '.g2t'), packed(TEXTURE, b'x' * 99))
@@ -1075,7 +1091,8 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS:
-        if n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS else '.MRM')))
+        if n in PARTS: h.update(n.encode() + mrm.Mesh(n).pay)
+        elif n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS else '.MRM')))
     for f in fur.files(): h.update(mrm.read(f))
     for n in sorted({p for n in MODELS for p in pictures_of(n)} | {t for t in fur.FUR if t + '-C.TEX' in mrm.catalog()}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()

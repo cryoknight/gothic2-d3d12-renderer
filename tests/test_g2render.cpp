@@ -2033,6 +2033,20 @@ static void test_hd_object_drawn_and_back() {
     s.Count(g_hdTargets, &red2, &green2);
     CHECK(red2 == 0 && green2 == red);
 }
+static void test_hd_part_of_a_jointed_model() {      // a chest's lid comes without a name: called after its corners, as tools/hd/parts.py calls it
+    if (!g_hdTargets.preview.h) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }   // on its own
+    MeshVertex v[2] = {};
+    const float a[2][5] = {{1, 2, 3, 0.25f, 0.5f}, {-4, 0, 6, 1, 0}};
+    for (int i = 0; i < 2; ++i) { memcpy(v[i].pos, a[i], 12); memcpy(v[i].uv, a[i] + 3, 8); v[i].nrm[0] = (float)i; }
+    CHECK(g2r::HdPartName(v, 2) == "PART_0A1AC6A6");       // zlib.crc32 of the same ten numbers
+    MeshRecord r;
+    const auto pay = MeshPayload(0x6104, WORLD_OPAQUE, &r, 0x8102, 6100);
+    HdScene s(g2r::HdPartName((const MeshVertex*)pay.data(), r.vtxCount).c_str(), {HdQuad(1e9f, 50)}, r.vtxCount, r.idxCount);
+    PutMesh(0x8102, 6100, 0x6104);
+    s.in = InstanceAt(0x8102, 80, 0xFFFFFFFF);
+    CHECK(Ch(s.Draw(false), 1) == 255);
+    CHECK(s.Settle(true, 1));
+}
 static void test_hd_distance_versions_dissolve() {   // the second version is smaller: around it only the first one's share is red
     HdScene s("QUAD_B", {HdQuad(100, 50), HdQuad(1e9f, 20)});
     CHECK(s.Settle(true, 1));
@@ -4569,6 +4583,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_object_drawn_and_back);
     RUN(test_window_shows_what_is_behind);
     RUN(test_painted_window_without_its_model);
+    RUN(test_hd_part_of_a_jointed_model);
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);
