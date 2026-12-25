@@ -11,9 +11,11 @@ struct AirGround {                      // the level's open ground from above: h
     uint32_t w = 0, h = 0;
     float at[2] = {}, cell = 1;         // x and z of the first cell's corner; cm
     std::vector<float> data;            // w * h pairs
+    std::vector<uint8_t> nature;        // w * h: 1 where the highest surface is ground or rock, 0: a roof, paving
 };
-// ground: per triangle of idx, whether it counts (no leaves)
-AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const std::vector<bool>& ground);
+// Per triangle of idx. ground: whether it counts (no leaves); nature: not built by people (null: nothing is)
+AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const std::vector<bool>& ground, const std::vector<bool>* nature = nullptr);
+bool AirUnderWater(const SkyState& s);   // as SkyLightAt knows it
 
 struct AirFrame {
     const FramePacket* p;

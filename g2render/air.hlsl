@@ -38,7 +38,7 @@ bool Indoors(float3 p) {
 float Thickness(float3 p) {
     float t = airHaze;
     if (airMap.z > 0) {
-        const float2 g = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0);
+        const float2 g = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).xy;
         float up = (p.y - g.x) / 100;                     // m above the ground
         t *= exp(-max(up - 10, 0) / 25);                  // thin above the tree tops: the sky stays clear
         if (airMist > 0) {
@@ -79,7 +79,7 @@ void CSAir(uint3 id : SV_DispatchThreadID) {
     const float3 uvw = (id + r) / kAir;
     const float z = AirZ(uvw.z);
     const float3 way = RayDir(viewport.xy + uvw.xy * viewport.zw + jitterNdc * float2(0.5, -0.5) * viewport.zw), p = cam + way * z, v = normalize(way);
-    if (Indoors(p)) { outAir[id] = float4(fresh ? 0 : was.rgb, 0); return; }   // at once: no mist drifts in
+    if (Indoors(at)) { outAir[id] = float4(fresh ? 0 : was.rgb, 0); return; }   // at once: no mist drifts in; by the cell's middle, else one a wall cuts would flicker
     float3 light = 0;
     const float ls = Lum(sunCol), lm = Lum(moonCol);
     if (ls > 1e-4 && sunDir.y > -0.05 && !Blocked(p, sunDir, 1e6, 7)) light += 1.7 * sunCol * Turned(dot(v, sunDir));    // more than its share: shafts are what one looks for

@@ -3115,6 +3115,7 @@ static void test_light_seeps_onto_open_ground() {
                                  {{-s, -170, -s}, {w, 0, 0}, {0, s + 170, 0}, 0x4601}, {{-s, -170, -s}, {0, s + 170, 0}, {0, 0, w}, 0x4601}, {{s, -170, -s}, {0, 0, w}, {0, s + 170, 0}, 0x4601}};
         auto b = PaneWorld(4620 + cave, box);
         WorldMaterial* m = (WorldMaterial*)(b.data() + ((WorldHeader*)b.data())->matOffset);
+        for (int i = 0; i < 6; ++i) m[i].land = 1;
         if (!cave) for (int i = 1; i < 6; ++i) m[i].treePart = WORLD_BARK;
         CHECK(g2r::LoadWorld(b.data(), b.size()));
         FramePacket p = AirPacket(4620 + cave, 0, 12);
@@ -3145,6 +3146,32 @@ static void test_mist_in_caves_not_in_houses() {
     printf("  the air glows in a cave by %.0f, in a house by %.0f\n", gain[0], gain[1]);
     CHECK(gain[0] > 10 && fabsf(gain[1]) <= 1);
 }
+// Cells of air that a roof's edge cuts must not come and go
+static void test_mist_is_steady_beside_a_house() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    PutTexture(0x4601, 0xFF000000);
+    auto panes = Meadow(false);
+    panes.push_back({{-700, 250, 500}, {0, 0, 1300}, {1400, 0, 0}, 0x4601});
+    auto b = PaneWorld(4634, panes);
+    ((WorldMaterial*)(b.data() + ((WorldHeader*)b.data())->matOffset))[0].land = 1;
+    CHECK(g2r::LoadWorld(b.data(), b.size()));
+    FramePacket p = AirPacket(4634, 4, 12);                   // a high sun: only the edge of the roof is left to flicker
+    p.sky.on = 1;
+    const int at[6][2] = {{8, 32}, {14, 34}, {20, 33}, {32, 34}, {44, 33}, {56, 34}};
+    Seen(p, 32, 32, 60);
+    float lo[6], hi[6], worst = 0;
+    for (int i = 0; i < 6; ++i) { lo[i] = 1e9f; hi[i] = 0; }
+    for (int f = 0; f < 40; ++f) {
+        float s = Seen(p, at[0][0], at[0][1], 1).lum();
+        for (int i = 0; i < 6; ++i) {
+            if (i) { uint32_t c = 0; float d = 0; CHECK(g2r::ReadBack(at[i][0], at[i][1], &c, &d)); s = Rgb{(float)Ch(c, 0), (float)Ch(c, 1), (float)Ch(c, 2)}.lum(); }
+            lo[i] = fminf(lo[i], s); hi[i] = fmaxf(hi[i], s);
+        }
+    }
+    for (int i = 0; i < 6; ++i) { printf("  %.1f..%.1f", lo[i], hi[i]); worst = fmaxf(worst, hi[i] - lo[i]); }
+    printf("\n");
+    CHECK(worst <= 2);
+}
 // Mist and far haze in Gothic's brown and gold, though the game's fog is blue
 static void test_haze_is_golden() {
     if (!g2r::RtAvailable() || !TargetsOpen()) return;
@@ -3165,6 +3192,11 @@ static void test_haze_is_golden() {
         const Rgb wet = Seen(p, 32, 36, 60);
         printf("  in rain %.0f %.0f %.0f\n", wet.r, wet.g, wet.b);
         CHECK(wet.r < 1.15f * wet.b);                    // no sandstorm
+        p.sky.rain = 0; p.sky.on = 0;                    // under water: the fog is the water's
+        p.fog.color = 0xFF10505A;
+        const Rgb sea = Seen(p, 32, 36, 60);
+        printf("  under water %.0f %.0f %.0f\n", sea.r, sea.g, sea.b);
+        CHECK(sea.b > 2 * sea.r);
     }
 }
 static void test_light_comes_through_leaves() {
@@ -3527,7 +3559,7 @@ static void test_baked_light_has_no_effect_with_ray_tracing() {
 }
 // Things drawn after the picture is lit take the same light
 static void test_glass_is_dark_in_a_dark_room() {
-    if (!g2r::RtAvailable()) return;
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
     auto w = PaneWorld(436, Room(0, 0));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     PutTexture(0x6012, 0xFFFFFFFF);
@@ -5346,6 +5378,7 @@ int main(int argc, char** argv) {
     RUN(test_air_glows_around_a_lamp_at_night);
     RUN(test_mist_lies_low_and_is_steady);
     RUN(test_mist_in_caves_not_in_houses);
+    RUN(test_mist_is_steady_beside_a_house);
     RUN(test_haze_is_golden);
     RUN(test_light_comes_through_leaves);
     RUN(test_light_seeps_onto_open_ground);

@@ -1202,7 +1202,7 @@ void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_
     bool any = false;
     for (const WorldGroup& g : g_groups) {
         const WorldMaterial& m = g_mats[g.matIndex];
-        if (!m.land || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
+        if (m.land != 1 || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
         for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
     }
     if (!any) return;
@@ -1399,7 +1399,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!openings.empty()) {
         PairOpenings(openings.data(), (uint32_t)openings.size());
         std::vector<uint8_t> ground(groups.size(), 0);
-        for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land ? 1 : 0;
+        for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land == 1 ? 1 : 0;
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true, ground.data());
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays, false, ground.data());
         if (cut.spared || rays.spared) RLog("windows: %u and %u triangles of ground behind them were left whole", cut.spared, rays.spared);
@@ -1483,12 +1483,12 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, all.data(), (uint32_t)all.size());
     }
     {
-        std::vector<bool> ground(h.idxCount / 3, false);
+        std::vector<bool> ground(h.idxCount / 3, false), nature(h.idxCount / 3, false);
         for (const WorldGroup& g : g_groups) {
             const WorldMaterial& m = g_mats[g.matIndex];
-            if (m.treePart == WORLD_NO_TREE && m.alphaMode == WORLD_OPAQUE) for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3; ++t) ground[t] = true;
+            if (m.treePart == WORLD_NO_TREE && m.alphaMode == WORLD_OPAQUE) for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3; ++t) { ground[t] = true; nature[t] = m.land != 0; }
         }
-        AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground));
+        AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
     LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
     WaterLoad(region, cap);
@@ -2540,7 +2540,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                  const uint8_t* effectSlot) {
     uint32_t count = p.instanceCount;
     const VobInstance* dressed = DressWindows(p, instances, &count);
-    const bool warm = p.rays && p.air > 0 && p.fog.enabled;
+    const bool warm = p.rays && p.air > 0 && p.fog.enabled && !AirUnderWater(p.sky);
     if (dressed == instances && !warm) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
     static FramePacket q;
     q = p;

@@ -16,7 +16,7 @@
 using Microsoft::WRL::ComPtr;
 
 namespace g2r {
-AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const std::vector<bool>& ground) {
+AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const std::vector<bool>& ground, const std::vector<bool>* nature) {
     AirGround g;
     float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
     for (uint32_t t = 0; t < ni / 3; ++t) {
@@ -34,6 +34,7 @@ AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, co
     const int n = 512;
     constexpr float kNone = -1e30f;
     std::vector<float> y((size_t)n * n, kNone);
+    g.nature.assign((size_t)n * n, 1);
     for (uint32_t t = 0; t < ni / 3; ++t) {
         if (!ground[t]) continue;
         const float *a = v[idx[t * 3]].pos, *b = v[idx[t * 3 + 1]].pos, *c = v[idx[t * 3 + 2]].pos;
@@ -47,7 +48,8 @@ AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, co
             const float px = x - ax, pz = z - az, s = (px * wz - pz * wx) / det, r = (ux * pz - uz * px) / det;
             if (s < -1e-4f || r < -1e-4f || s + r > 1.0002f) continue;
             float& at = y[(size_t)z * n + x];
-            at = (std::max)(at, a[1] + s * (b[1] - a[1]) + r * (c[1] - a[1]));
+            const float here = a[1] + s * (b[1] - a[1]) + r * (c[1] - a[1]);
+            if (here > at) { at = here; g.nature[(size_t)z * n + x] = !nature || (*nature)[t]; }
         }
     }
     // holes take the lowest of what is next to them, a row at a time from both sides
@@ -112,7 +114,7 @@ bool Setup() {
     return true;
 }
 void MapViews() {                       // without a map: reads give 0
-    D3D12_SHADER_RESOURCE_VIEW_DESC v = {DXGI_FORMAT_R32G32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    D3D12_SHADER_RESOURCE_VIEW_DESC v = {DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     v.Texture2D.MipLevels = 1;
     for (uint32_t t : {0u, kDenoisedTable, kAirTable, kAirTable + 1}) Device()->CreateShaderResourceView(g_map.Get(), &v, RtPassSrv(t, 11));
 }
@@ -120,19 +122,23 @@ bool MapUpload(ID3D12GraphicsCommandList* cl) {
     if (!g_mapNew) return g_map != nullptr;
     g_mapNew = false;
     g_map.Reset(); g_mapUp.Reset();
-    const uint32_t w = g_ground.w ? g_ground.w : 1, h = g_ground.h ? g_ground.h : 1, pitch = (w * 8 + 255) & ~255u;
+    const uint32_t w = g_ground.w ? g_ground.w : 1, h = g_ground.h ? g_ground.h : 1, pitch = (w * 16 + 255) & ~255u;
     const D3D12_HEAP_PROPERTIES def = {D3D12_HEAP_TYPE_DEFAULT}, up = {D3D12_HEAP_TYPE_UPLOAD};
-    const D3D12_RESOURCE_DESC t = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, DXGI_FORMAT_R32G32_FLOAT, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    const D3D12_RESOURCE_DESC t = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
     const D3D12_RESOURCE_DESC b = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)pitch * h, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
     uint8_t* p = nullptr;
     if (FAILED(Device()->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &t, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_map))) ||
         FAILED(Device()->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_mapUp))) ||
         FAILED(g_mapUp->Map(0, nullptr, (void**)&p))) { RLog("air: no memory for the ground"); g_map.Reset(); return false; }
     memset(p, 0, (size_t)pitch * h);
-    for (uint32_t y = 0; y < g_ground.h; ++y) memcpy(p + (size_t)y * pitch, &g_ground.data[(size_t)y * w * 2], (size_t)w * 8);
+    for (uint32_t y = 0; y < g_ground.h; ++y) for (uint32_t x = 0; x < w; ++x) {
+        const size_t i = (size_t)y * w + x;
+        const float of[4] = {g_ground.data[i * 2], g_ground.data[i * 2 + 1], (float)g_ground.nature[i], 0};
+        memcpy(p + (size_t)y * pitch + x * 16, of, 16);
+    }
     g_mapUp->Unmap(0, nullptr);
     D3D12_TEXTURE_COPY_LOCATION from = {g_mapUp.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, to = {g_map.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-    from.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32_FLOAT, w, h, 1, pitch};
+    from.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_FLOAT, w, h, 1, pitch};
     cl->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     Barrier(cl, g_map.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
     MapViews();
@@ -174,6 +180,7 @@ void AirReset() {
 }
 void AirNewLevel(AirGround&& ground) { g_ground = std::move(ground); g_mapNew = true; g_known = false; }
 constexpr float kGold = 0.75f;
+bool AirUnderWater(const SkyState& s) { return !s.on && (s.sunDir[0] || s.sunDir[1] || s.sunDir[2]); }
 uint32_t AirWarm(uint32_t color, float air, float rain) {
     const float gold[3] = {1.26f, 0.97f, 0.62f}, k = kGold * fminf(air, 1) * (1 - 0.7f * rain);   // brightness 1
     float c[3] = {(float)(color >> 16 & 255), (float)(color >> 8 & 255), (float)(color & 255)};
@@ -191,9 +198,8 @@ void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c) {
 }
 bool AirLight(ID3D12GraphicsCommandList* cl, RtConstants* c, const AirFrame& f, PutConstants constants) {
     const FramePacket& p = *f.p;
-    const bool underWater = !p.sky.on && (p.sky.sunDir[0] || p.sky.sunDir[1] || p.sky.sunDir[2]);   // as SkyLightAt
     const float amount = fminf(p.air, 4);
-    if (!g_total || !(p.air > 0) || underWater) { g_known = false; return false; }
+    if (!g_total || !(p.air > 0) || AirUnderWater(p.sky)) { g_known = false; return false; }
     const float up = p.sky.sunDir[1], day = Smooth(0.10f, 0.60f, up);
     // mornings and evenings are misty, nights less so, noon is nearly clear; rain hangs in the air
     c->airHaze = amount * (0.0022f + 0.0020f * Smooth(-0.2f, 0.05f, up) * (1 - day) + 0.0015f * p.sky.rain);

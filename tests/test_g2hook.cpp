@@ -1877,8 +1877,10 @@ static void test_clutter_material_flag_from_names() {
     CHECK(h.matCount == 5);
     const uint32_t want[5] = {1, 0, 0, 0, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
-    const uint32_t land[5] = {1, 0, 0, 1, 0};
+    const uint32_t land[5] = {1, 0, 2, 1, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].land == land[i]);
+    for (const char* yes : {"NW_NATURE_CAVE_MOSS_01.TGA", "NW_MISC_CRYSTAL_01.TGA", "NW_NATURE_ROOT_01.TGA"}) CHECK(IsNature(yes));
+    for (const char* no : {"NW_CITY_ROOF_01.TGA", "NW_MONASTERY_WOODWALL_02.TGA", "NW_MISC_MAYA_WALL_02.TGA", "NW_CITY_MOSS_WALL_01.TGA", ""}) CHECK(!IsNature(no));
     for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_SEQ_CANYONWALL_03.TGA", "nw_nature_seesand_01.tga"}) CHECK(IsNaturalGround(yes));
     for (const char* no : {"NW_NATURE_BARK_04.TGA", "NW_CITY_STONEGROUND_01.TGA", "NW_NATURE_STAIRS_01.TGA", "NW_MONASTERY_GROUND_04.TGA", "NW_NATURE_TREE_04.TGA", "OW_ICEDRAGON_WOODWALL_01.TGA", "NW_MISC_SWAMPWATER_01.TGA", "", (const char*)nullptr}) CHECK(!IsNaturalGround(no));
     // the other levels' names: ODFL, ODWA and ODPA are Gothic 1's floors, walls and paths, of boards as well as of grass
@@ -3734,6 +3736,28 @@ static void test_real_fires_shine() {
     ProbeOnDispose(kW1);
     RayVobsSetClassReader(nullptr);
 }
+// A warm light that is carried past a fire takes over little by little
+static void test_fire_does_not_switch_off_beside_a_light() {
+    const float cam[3] = {};
+    FakeObj spell(g2::ClassDef_zCVobLight);
+    SetLight(spell, 1000, 1000, 0xFFFFF0E0u, 0x2A);
+    ProbeOnVobAdded(kW1, spell.ptr());
+    const WorldLight fire = {{1000, 0, 0}, 800, {1.3f, 0.8f, 0.4f}, 7};
+    float was = -1, most = 0, first = -1, last = 0;
+    for (int d = 0; d <= 400; d += 10) {
+        SetLight(spell, 1000.0f + d, 1000, 0xFFFFF0E0u, 0x2A);
+        DynLightsFlames(&fire, 1);
+        WorldLight out[4];
+        const uint32_t n = DynLightsCommit(out, 4, cam);
+        float now = 0;
+        for (uint32_t i = 0; i < n; ++i) if (out[i].id == 7) now = out[i].color[0];
+        if (was >= 0) most = fmaxf(most, fabsf(now - was)); else first = now;
+        was = last = now;
+    }
+    CHECK(first == 0 && last > 1.29f && most < 0.2f);
+    DynLightsFlames(nullptr, 0);
+    ProbeOnDispose(kW1);
+}
 static void test_flame_fades_with_distance() {
     const float cam[3] = {};
     RayVobsSetClassReader(FakeClass);
@@ -4443,6 +4467,7 @@ int main() {
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
     RUN(test_real_fires_shine);
+    RUN(test_fire_does_not_switch_off_beside_a_light);
     RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);

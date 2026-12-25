@@ -34,7 +34,7 @@ Texture2D<float> gDepth : register(t0, space3);
 Texture2D<float4> gNormal : register(t1, space3);
 Texture2D<float4> gBump : register(t7, space3);   // gbuffer.hlsli
 Texture2D<float4> gAlbedo : register(t2, space3);
-Texture2D<float2> openGround : register(t11, space3);   // air.h: height, how far below the land around
+Texture2D<float4> openGround : register(t11, space3);   // air.h: height, how far below the land around, 1 where that is nature
 Texture2D<float4> gLight : register(t3, space3);
 RWTexture2D<float4> outLight : register(u0, space1);
 
@@ -67,8 +67,8 @@ Surface Load(uint2 px) {
 // lie below what the map calls ground.
 float3 Seeping(float3 p, float3 n) {
     if (airMap.z <= 0 || skyOn <= 0) return 0;
-    const float ground = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).x;
-    return (0.20 * skyCol + 0.020 * sunCol * float3(0.8, 1, 0.45) + 0.13 * moonCol) * smoothstep(-450, -150, p.y - ground) * (0.65 + 0.35 * n.y);
+    const float2 ground = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).xz;
+    return (0.20 * skyCol + 0.020 * sunCol * float3(0.8, 1, 0.45) + 0.13 * moonCol) * smoothstep(-300, -100, p.y - ground.x) * ground.y * ground.y * (0.65 + 0.35 * n.y);
 }
 uint Hash(uint x) { const uint s = x * 747796405u + 2891336453u, w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737u; return (w >> 22) ^ w; }
 struct Rng { uint s; };

@@ -178,7 +178,7 @@ struct WorldMaterial {
     uint32_t color;               // zCMaterial colour (D3DCOLOR)
     uint32_t clutter;             // Phase 1E: 1 = ground that grass grows on
     uint32_t treePart;            // Phase 4B: WorldTreePart
-    uint32_t land;                // 1: natural ground or rock, which g2render may round (land.h)
+    uint32_t land;                // 1: natural ground or rock, which g2render may round (land.h); 2: other nature (moss, crystal, roots); 0: built by people
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap

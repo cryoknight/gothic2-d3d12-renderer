@@ -89,7 +89,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     out->m.treePart = LevelTreePart(out->part, texName);
     out->m.clutter = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) &&
                      (IsClutterGround(texName) || IsClutterGround(name)) ? 1 : 0;
-    out->m.land = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) && IsNaturalGround(texName) ? 1 : 0;
+    out->m.land = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) && IsNaturalGround(texName) ? 1 : IsNature(texName) ? 2 : 0;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
@@ -534,6 +534,13 @@ bool IsNaturalGround(const char* texture) {
     for (const char* yes : {"NATURE", "GROUND", "ROCK", "MOUNTAIN", "CAVEWALL", "CANYONWALL", "OW_SURFACE", "DRAGON_SNOW", "DRAGON_VOLCANO", "DRAGON_ICECAVE", "DRAGON_PATH", "DRAGON_TRANS"}) if (u.find(yes) != std::string::npos) return true;
     if (u.find("ODFL") != std::string::npos || u.find("ODWA") != std::string::npos || u.find("ODPA") != std::string::npos)   // Gothic 1's outdoor floors, walls and paths: of anything
         for (const char* yes : {"GRAS", "SAND", "STRAND", "DIRT", "MUD", "WALD", "UNDERWATER", "SWAMP", "DARKSTONE"}) if (u.find(yes) != std::string::npos) return true;
+    return false;
+}
+bool IsNature(const char* texture) {
+    const std::string u = Upper(texture);
+    if (IsNaturalGround(texture)) return true;
+    for (const char* no : {"CITY", "MONASTERY", "HARBOUR", "MAYA", "TEMPLE", "HOUSE", "WOODWALL", "WOODBEAM", "WOODFENCE", "ROOF", "DOOR", "DIELEN", "HUT", "BRETT", "STAIRS"}) if (u.find(no) != std::string::npos) return false;
+    for (const char* yes : {"NATURE", "MOSS", "CRYSTAL", "ROCK", "CAVE", "LIANA", "ROOT"}) if (u.find(yes) != std::string::npos) return true;
     return false;
 }
 void WorldSendAgain(ControlBlock* c) {

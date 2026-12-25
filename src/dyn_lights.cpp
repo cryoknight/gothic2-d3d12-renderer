@@ -66,7 +66,10 @@ uint32_t DynLightsCommit(WorldLight* out, uint32_t max, const float cam[3]) {
         auto dist = [&](const float at[3]) { const float x = f.pos[0] - at[0], y = f.pos[1] - at[1], z = f.pos[2] - at[2]; return sqrtf(x * x + y * y + z * z); };
         auto power = [](const WorldLight& l) { return (0.30f * l.color[0] + 0.59f * l.color[1] + 0.11f * l.color[2]) * l.range; };
         float has = 0;                                    // what the game's own lamps already give for it; cold ones are not its light
-        for (size_t i = 0; i < own; ++i) if (found[i].l.color[0] >= found[i].l.color[2] && dist(found[i].l.pos) < 200) has += power(found[i].l);
+        for (size_t i = 0; i < own; ++i) {
+            const float t = std::max(0.0f, std::min(1.0f, (dist(found[i].l.pos) - 100) / 200)), near1 = 1 - t * t * (3 - 2 * t);   // little by little: a light may be carried past
+            if (found[i].l.color[0] >= found[i].l.color[2]) has += near1 * power(found[i].l);
+        }
         const float d = dist(cam), all = power(f), rest = all > 0 ? 1 - has / all : 0;
         if (rest <= 0.02f || d >= kDynLightReach) continue;
         found.push_back({d, f});
