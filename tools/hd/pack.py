@@ -1077,7 +1077,7 @@ def selftest():
             if bool(found) == (what == 'as it is'): bad.append('fur of %s, %s: %s' % (f, what, found[0] if found else 'not noticed'))
     maps = dict(hair.a_map(f) for f in hair.faces())
     bad += ['hair of %s: %s' % x for x in maps.items() if isinstance(x[1], str)]; maps = {k: v for k, v in maps.items() if not isinstance(v, str)}
-    for n in [n for n in ('HUM_HEAD_PONY', 'HUM_HEAD_BABE1') if n in hair.heads()] if maps else []:
+    for n in [n for n in ('HUM_HEAD_PONY', 'HUM_HEAD_BABE1', 'ORC_HEADSHAMAN') if n in hair.heads()] if maps else []:
         for what, found in hair.damaged(n, maps):
             if bool(found) == (what == 'as it is'): bad.append('hair of %s, %s: %s' % (n, what, found[0] if found else 'not noticed'))
     if finite([(1e9, np.array([[0, np.nan]]), None, None)]): bad.append('invalid numbers are not noticed')
@@ -1173,7 +1173,7 @@ def main():
         for f, t in ex.map(hair.a_map, hair.faces()):
             if isinstance(t, str): print('%s keeps its painted hair: %s' % (f, t))
             else: maps[f] = t
-        for n, r in ex.map(hair.make, [(n, hair.union(maps)) for n in hair.heads()]) if maps else []:
+        for n, r in ex.map(hair.make, [(n, hair.union(maps, n)) for n in hair.heads()]) if maps else []:
             if isinstance(r, str): print('%s stays without hair: %s' % (n, r)); continue
             grown[r[0]] = r[1]; print('%s: %d strands' % (r[0], r[2]))
         if maps: grown['HAIR_MAPS'] = hair.map_payload(maps); print('HAIR_MAPS: %d faces' % len(maps))

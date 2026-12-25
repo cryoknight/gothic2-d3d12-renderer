@@ -3193,7 +3193,7 @@ void ConsumeMeshes(uint8_t* region) {
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
             if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name))); else m.name = HdFurName((const SkinVertex*)pay, r.vtxCount);
-            if (r.kind == MESH_MORPH_BASE && !m.name.compare(0, 9, "HUM_HEAD_")) m.name = "HAIR_" + m.name;   // the pack has nothing else for them
+            if (r.kind == MESH_MORPH_BASE && (!m.name.compare(0, 9, "HUM_HEAD_") || !m.name.compare(0, 8, "ORC_HEAD"))) m.name = "HAIR_" + m.name;   // the pack has nothing else for them
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
