@@ -2513,8 +2513,7 @@ const VobInstance* DressWindows(const FramePacket& p, const VobInstance* instanc
         VobInstance x = {};
         x.meshId = id;                                   // key 0: it never moves
         x.flags = G2VobPose(p.windowClosed[f.index] / 255.0f) | (seen ? 0u : (uint32_t)VOB_RAYS_ONLY);
-        const uint32_t day = p.lightLut[0][f.light & 255];
-        x.ambient = day >> 24 ? day : 0xFF000000u | (f.light & 255) * 0x10101u;
+        x.ambient = WindowAmbient(f.light, f.toRoom, p.lightLut[0]);
         memcpy(x.world, f.world, sizeof(x.world));
         g_dressed.push_back(x);
     }

@@ -530,6 +530,15 @@ static void test_window_ends_are_known() {   // a street, a wall of 46 cm, a roo
     s = g2r::EndsOf(v.data(), idx.data(), 6, &out, 1);
     CHECK(s.size() == 1 && !s[0].bare && !s[0].roomHere);      // one layer: no second wall
 }
+static void test_added_window_has_its_light() {
+    uint32_t lut[256] = {};
+    CHECK(g2r::WindowAmbient(0x70, false, lut) == 0xFF707070u);          // no table: as it is
+    lut[0x70] = 0xFF202040u; lut[0x05] = 0xFF010103u;
+    CHECK(g2r::WindowAmbient(0x70, false, lut) == 0xFF202040u);          // in the street the hour counts
+    CHECK(g2r::WindowAmbient(0x70, true, lut) == 0xFF707070u);           // not in a room
+    CHECK(g2r::WindowAmbient(0x05, true, lut) == 0xFF585858u);           // a wall whose light is in a light picture says little itself
+    CHECK(g2r::WindowAmbient(0xFF, true, lut) == 0xFF909090u);
+}
 static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it
     std::vector<WorldVertex> v;
     std::vector<uint32_t> idx;
@@ -5093,6 +5102,7 @@ int main(int argc, char** argv) {
     RUN(test_ground_is_rounded_and_stays_closed);
     RUN(test_openings_are_cut);
     RUN(test_window_ends_are_known);
+    RUN(test_added_window_has_its_light);
     RUN(test_hd_no_folder);
     RUN(test_tonemap_midtones_near_identity);
     RUN(test_tonemap_highlights_compress);

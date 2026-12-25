@@ -25,6 +25,7 @@ struct OpeningEnds {
     float end;                           // where, along z
     uint32_t light;                      // that wall's own light, 0..255
 };
+uint32_t WindowAmbient(uint32_t light, bool room, const uint32_t* lut);   // the colour an added window stands in; lut: FramePacket::lightLut[0]
 std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const Opening* o, uint32_t n);
 void PairOpenings(Opening* o, uint32_t n);   // two windows back to back share the wall: each opens its half
 void CutOpenings(const WorldVertex* v, uint32_t nv, const uint32_t* idx, uint32_t ni, const WorldGroup* g, uint32_t ng, const Opening* o, uint32_t n, CutLevel* out, bool ownSide = false, const uint8_t* leave = nullptr);

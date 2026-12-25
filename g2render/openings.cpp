@@ -230,6 +230,12 @@ bool Room(const Boxes& level, const Opening& o, float along, float way) {
 }
 }  // namespace
 
+uint32_t WindowAmbient(uint32_t light, bool room, const uint32_t* lut) {
+    light &= 255;
+    if (!room && lut[light] >> 24) return lut[light];
+    if (room) light = (std::max)(0x58u, (std::min)(light, 0x90u));     // about what the game gives its things in rooms
+    return 0xFF000000u | light * 0x10101u;
+}
 std::vector<OpeningEnds> EndsOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const Opening* o, uint32_t n) {
     std::vector<OpeningEnds> r(n, OpeningEnds{});
     struct Layer { float z; uint32_t light; int sample; };

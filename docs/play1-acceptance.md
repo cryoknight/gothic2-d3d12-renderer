@@ -24,3 +24,10 @@ textures flicker; windows outside have none inside; shutters hang in rooms.
 - The added ones are drawn by the level's table alone: `FramePacket::windowClosed` has every window's position, `ControlBlock::windowBoth` tells the
   game's side which can be opened and closed by hand from both sides.
 - With only a part of the pack's window models there, a window could be added over the game's own simple one: the pack is made as a whole.
+
+## Seen in the game (Khorinis)
+- 138 windows added on the room's side, 40 on the street's; 157 are in rooms. By day and night, with ray tracing and without. Loading takes 0.3 s longer.
+- Graphics card: 9-10.6 ms per frame; all high detail costs up to 1 ms in two forests.
+- The anvil from 6 m with a slowly moving camera: the same in six frames. The tavern's attic wall: no patch.
+- Not seen in the game: first person (a test only), opening an added window by hand, the other levels.
+- Without ray tracing an added inner window has an even light: a candle beside it does not reach it.
