@@ -2,7 +2,7 @@
 python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"""
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 import numpy as np
-import board, bow, broken, cloth, fern, fir, fit, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
+import board, bow, broken, cloth, fern, fir, fit, fur, grass, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -1040,6 +1040,9 @@ def selftest():
         for what, W, b in bow.damaged(m, V):
             m.binds = b
             if not bow.faults(m, W): bad.append('%s, %s: not noticed' % (n, what))
+    for f in [f for f in ('WOL_BODY.MDM', 'ARMOR_SLD_H.MDM', 'ORC_BODYWARRIOR.MDM') if f in mrm.catalog()]:
+        for what, found in fur.damaged(f):
+            if bool(found) == (what == 'as it is'): bad.append('fur of %s, %s: %s' % (f, what, found[0] if found else 'not noticed'))
     if finite([(1e9, np.array([[0, np.nan]]), None, None)]): bad.append('invalid numbers are not noticed')
     if WORN:
         n = 'NW_CITY_SIGN_SMITH_01' if 'NW_CITY_SIGN_SMITH_01' in WORN else WORN[0]; m = mrm.Mesh(n); V = worn.build(m)[0]
@@ -1066,7 +1069,8 @@ def stamp(out):
         with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS:
         if n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS else '.MRM')))
-    for n in sorted({p for n in MODELS for p in pictures_of(n)}): h.update(mrm.read(n + '-C.TEX'))
+    for f in fur.files(): h.update(mrm.read(f))
+    for n in sorted({p for n in MODELS for p in pictures_of(n)} | {t for t in fur.FUR if t + '-C.TEX' in mrm.catalog()}): h.update(mrm.read(n + '-C.TEX'))
     return h.hexdigest()
 
 def up_to_date(out):
@@ -1105,7 +1109,7 @@ def main():
         return not up_to_date(a.out)
     old = os.path.join(a.out, 'meshes')
     for f in os.listdir(old) if os.path.isdir(old) else []:   # of something this game has no longer, or in another shape
-        if f.endswith('.g2hd') and f[:-5] not in MODELS: os.remove(os.path.join(old, f))
+        if f.endswith('.g2hd') and f[:-5] not in MODELS and not f.startswith('FUR_'): os.remove(os.path.join(old, f))
     for n in GONE:
         print('Your game does not have all the files for %s: it stays as it is.' % n)
     if os.path.exists(mark): os.remove(mark)
@@ -1119,6 +1123,15 @@ def main():
                 continue
             write(os.path.join(a.out, 'meshes', name + '.g2hd'), mesh_file(m, versions, trees, textures_of(name)))
             print(name)
+        grown = {}
+        for f, r in ex.map(fur.make, fur.files()):          # on top of the game's bodies: called after a checksum, their records have no name
+            if isinstance(r, str): print('%s stays without fur: %s' % (f, r)); continue
+            for label, pay, n in r:
+                grown[label] = pay
+                print('%s: %d blades on %s' % (label, n, f))
+        for label, pay in grown.items(): write(os.path.join(old, label + '.g2hd'), packed(MESH, pay))
+        for f in os.listdir(old):
+            if f.startswith('FUR_') and f[:-5] not in grown: os.remove(os.path.join(old, f))
     for n in failed:
         if os.path.exists(os.path.join(old, n + '.g2hd')): os.remove(os.path.join(old, n + '.g2hd'))
     if len(failed) == len(MODELS): return 1

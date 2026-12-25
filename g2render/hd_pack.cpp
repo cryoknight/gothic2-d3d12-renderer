@@ -137,6 +137,16 @@ void Ask(std::map<std::string, bool>::iterator it, bool now) {   // g_lock held
 }
 }  // namespace
 
+std::string HdFurName(const SkinVertex* v, uint32_t vtx) {
+    std::vector<uint32_t> all((size_t)vtx * 3);      // uvs, and the bones: the same armour comes with two ways of counting them
+    for (uint32_t i = 0; i < vtx; ++i) {
+        memcpy(&all[(size_t)i * 3], v[i].uv, 8);
+        for (int k = 0; k < 4; ++k) if (v[i].weight[k] > 0) all[(size_t)i * 3 + 2] += v[i].node[k];
+    }
+    char n[16];
+    sprintf_s(n, "FUR_%08X", Crc((const uint8_t*)all.data(), all.size() * 4));
+    return n;
+}
 uint32_t HdTexId(const char* name) {
     uint32_t h = 2166136261u;             // FNV-1a
     for (; *name; ++name) h = (h ^ (uint8_t)*name) * 16777619u;
@@ -182,7 +192,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
     m.name = r.Name();
     m.origVtx = r.Get<uint32_t>(); m.origIdx = r.Get<uint32_t>(); m.trees = r.Get<uint32_t>(); m.foliage = r.Get<uint32_t>(); m.foliageTris = r.Get<uint32_t>();
     const uint32_t tris = r.Get<uint32_t>(), lods = r.Get<uint32_t>(), tex = r.Get<uint32_t>();
-    bool ok = lods >= 1 && lods <= 8 && tex <= 64 && m.foliageTris <= tris && m.foliage <= WORLD_CROWN_SUNNY;
+    bool ok = lods <= 8 && tex <= 64 && m.foliageTris <= tris && m.foliage <= WORLD_CROWN_SUNNY;
     for (uint32_t i = 0; ok && i < tex; ++i) m.tex.push_back(r.Name());
     if (ok) r.Many(&m.orig, (uint64_t)tris * 15);
     for (uint32_t i = 0; ok && r.ok && i < lods; ++i) {
@@ -200,7 +210,14 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         }
         m.lods.push_back(std::move(l));
     }
-    if (ok && r.ok && r.left) {
+    if (ok && !lods) {
+        ok = r.Get<uint32_t>() == kHdFurMagic;
+        const uint32_t bones = r.Get<uint32_t>(), subs = r.Get<uint32_t>(), blades = r.Get<uint32_t>();
+        ok = ok && bones && bones <= 256 && subs && subs <= 64 && blades && blades <= kHdMostBlades;
+        if (ok) { r.Many(&m.fur.bones, (uint64_t)bones * 12); r.Many(&m.fur.subs, subs); r.Many(&m.fur.blades, blades); }
+        for (const HdFur::Sub& s : m.fur.subs) ok = ok && s.part < 64 && s.first <= blades && s.count <= blades - s.first;
+        for (const HdBlade& b : m.fur.blades) ok = ok && b.bone[0] < bones && b.bone[1] < bones && b.bone[2] < bones && b.bone[3] < bones && b.w[0] + b.w[1] + b.w[2] <= 65535;
+    } else if (ok && r.ok && r.left) {
         ok = r.Get<uint32_t>() == kHdBindMagic;
         for (HdLod& l : m.lods) {
             if (ok) r.Many(&l.bind, l.v.size());
@@ -212,7 +229,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         }
     }
     if (!ok || !r.ok || r.left) { *why = "its contents do not fit together"; return false; }
-    bool all = true;                      // in the game's materials: what it depends on (HdGpu::bits)
+    bool all = lods != 0;                   // in the game's materials: what it depends on (HdGpu::bits)
     for (const HdLod& l : m.lods) for (uint32_t part : l.game) all = all && part != 0;
     if (all) m.inside = Inside(m);
     *out = std::move(m);

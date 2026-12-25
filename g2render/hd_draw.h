@@ -16,6 +16,12 @@ inline HdPick HdPickLod(const std::vector<float>& until, float dist) {
     const float in = (until[k] - dist) / (kHdZone * until[k]);
     return in >= 1 ? HdPick{k, 1, -1} : HdPick{k, in < 0 ? 0 : in, k + 1};
 }
+// Fur, `dist` cm away: the share of its blades that is drawn, the rest wider for it, and how long they are. A blade is 1 pixel wide at about 5 m.
+inline float FurShare(float dist) { return dist <= 450 ? 1.0f : 450 / dist; }
+inline float FurLength(float dist) {
+    const float t = dist <= 1200 ? 0 : dist >= 2500 ? 1 : (dist - 1200) / 1300;
+    return 1 - t * t * (3 - 2 * t);
+}
 // Into the shaders' alphaTest: bits 16-23 the share, 24 the pixels that are left, 25 dissolve at all, 26 a detailed surface
 constexpr uint32_t kHdDetailed = 1u << 26;
 // Bits 3-7 with bit 26: so many cm inside the simple shape. (Without it they are how finely a bent shape is divided; a pack's is not bent.)
