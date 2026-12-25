@@ -277,6 +277,12 @@ static void test_hd_file_of_fur() {
     CHECK(!g2r::HdRead(p.c_str(), &m, &why));
     Put(p, FurFile("FUR_1", 90, 270, 0, {}));              // nothing in it
     CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    Put(p, FurFile("CHEST", 90, 270, 0, b));              // fur under a still model's name: that has nothing to draw
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    b[1].pos[1] = NAN;
+    Put(p, FurFile("FUR_1", 90, 270, 0, b));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    b[1].pos[1] = 5;
     const auto good = FurFile("FUR_1", 90, 270, 0, b);
     for (size_t n = 0; n < good.size(); n += 7) { Put(p, good, n); CHECK(!g2r::HdRead(p.c_str(), &m, &why)); }
 }

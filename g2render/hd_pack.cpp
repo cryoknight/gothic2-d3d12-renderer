@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <math.h>
+#include <cmath>
 #include <string.h>
 #include <algorithm>
 #include <condition_variable>
@@ -211,12 +212,13 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         m.lods.push_back(std::move(l));
     }
     if (ok && !lods) {
-        ok = r.Get<uint32_t>() == kHdFurMagic;
+        ok = r.Get<uint32_t>() == kHdFurMagic && !m.trees && !tex && !m.name.compare(0, 4, "FUR_");   // nothing else may be without a version to draw
         const uint32_t bones = r.Get<uint32_t>(), subs = r.Get<uint32_t>(), blades = r.Get<uint32_t>();
         ok = ok && bones && bones <= 256 && subs && subs <= 64 && blades && blades <= kHdMostBlades;
         if (ok) { r.Many(&m.fur.bones, (uint64_t)bones * 12); r.Many(&m.fur.subs, subs); r.Many(&m.fur.blades, blades); }
         for (const HdFur::Sub& s : m.fur.subs) ok = ok && s.part < 64 && s.first <= blades && s.count <= blades - s.first;
-        for (const HdBlade& b : m.fur.blades) ok = ok && b.bone[0] < bones && b.bone[1] < bones && b.bone[2] < bones && b.bone[3] < bones && b.w[0] + b.w[1] + b.w[2] <= 65535;
+        for (const HdBlade& b : m.fur.blades) ok = ok && b.bone[0] < bones && b.bone[1] < bones && b.bone[2] < bones && b.bone[3] < bones && b.w[0] + b.w[1] + b.w[2] <= 65535 && std::isfinite(b.pos[0] + b.pos[1] + b.pos[2]);
+        for (float f : m.fur.bones) ok = ok && std::isfinite(f);
     } else if (ok && r.ok && r.left) {
         ok = r.Get<uint32_t>() == kHdBindMagic;
         for (HdLod& l : m.lods) {

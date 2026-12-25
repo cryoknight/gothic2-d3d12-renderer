@@ -1558,6 +1558,11 @@ HdGpu* HdOf(Mesh& m) {
         return nullptr;
     }
     HdGpu& h = it->second;
+    if ((m.kind == MESH_SKINNED) != h.lods.empty()) {
+        RLog("high detail: %s was made for another kind of model: not used", m.name.c_str());
+        m.name.clear();
+        return nullptr;
+    }
     if (m.kind == MESH_MORPH_BASE && std::any_of(h.lods.begin(), h.lods.end(), [](const Mesh& l) { return !l.bind.SizeInBytes; })) {
         RLog("high detail: %s was made for a still model: not used", m.name.c_str());
         m.name.clear();

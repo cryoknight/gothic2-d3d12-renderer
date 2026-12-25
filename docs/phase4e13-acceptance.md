@@ -15,5 +15,12 @@ Design: docs/2026-12-24-fur-design.md. `tools/hd/fur.py` grows it, `VSFur` (mode
 Looked at in the game: wolf, warg, shadowbeast, giant rat, orc warrior and shaman, sheep, bandit, mercenaries in heavy and light armour.
 Graphics card there 12.1 ms on average with everything on. Not met: trolls, boars, ice wolves, swamp rats, harpies.
 
+Cost: two mercenaries in furry armour right before the camera, 10.8 ms with their fur and 10.7 without.
+
+Review (no critical findings, two important): fur under a still model's name is refused instead of crashing; `--check` notices missing or
+damaged fur files. Also: blades with the wrong bones, picture place or side are noticed, one bad skin no longer costs a file's others,
+curves are limited as g2render limits them. Left: on elbows and knees with hard edges a root may stand up to 2.8 cm off (trolls, orcs);
+2 % of a troll's blades lie deep enough to shade themselves.
+
 Not done: claws, horns, quills and buckles stay bare. Feathers of harpies are blades as well. The rays do not see fur, so it throws no
 shadow of its own.

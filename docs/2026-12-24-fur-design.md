@@ -16,11 +16,11 @@ picture). Vanilla and "High-Detail Models" off: none.
 - `tools/hd/fur.py` grows the blades on the rounded body at rest and writes, per blade: place, normal, direction, up to four bones with
   their shares, uv at its root and along it, length, width (48 bytes). The bones' places at rest are not in the game's files; they follow from the weights, which
   hold each point in its bones' space. Blades that need a bone whose place does not follow are left out.
-- The body's record from ddraw.dll has no name. The pack's file is called after a checksum of its uvs: `FUR_<crc>`.
+- The body's record from ddraw.dll has no name. The pack's file is called after a checksum of its uvs and bones: `FUR_<crc>`.
 - `VSFur` (models.hlsl) moves a blade with this frame's bones and the last one's (motion for DLSS), fatness and scale included.
 - Distance: the blades lie in random order, each with a rank. Up to 4.5 m all are drawn, then fewer and wider ones; each shrinks before it
   goes, so nothing pops. From 12 to 25 m the rest gets shorter until none is left.
-- The rays meet the body alone. Blades start their rays far enough out.
+- The rays meet the body alone. Blades start their rays 2.5 cm out; in the deepest hollows of a troll that may not be enough.
 - Its colour is the game's own picture of that body, the variant this creature wears included.
 
 **Limits.** At most 40,000 blades a model. Within the 2 ms and 4 GB of all high detail together.

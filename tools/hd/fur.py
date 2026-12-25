@@ -101,7 +101,8 @@ def flow(t):
     A,B,C=blur(gx*gx),blur(gx*gy),blur(gy*gy); an=.5*np.arctan2(2*B,A-C)+np.pi/2; return np.stack([np.cos(an),np.sin(an)],-1),np.hypot(A-C,2*B)/(A+C+1e-9)
 def round_(P,N,b):
     """PN triangles, as g2render rounds bodies: corner positions n x 3 x 3, normals, barycentrics m x n(tri index given) """
-    e=lambda i,j: (2*P[:,i]+P[:,j]-((P[:,j]-P[:,i])*N[:,i]).sum(1)[:,None]*N[:,i])/3
+    def e(i,j):                                             # moved by no more than a fifth of the edge, as there
+        a=P[:,j]-P[:,i]; c=-(a*N[:,i]).sum(1)[:,None]*N[:,i]/3; most=.2*np.linalg.norm(a,axis=1); return P[:,i]+a/3+c*np.minimum(1,most/(np.linalg.norm(c,axis=1)+1e-9))[:,None]
     u,v,w=b[:,0:1],b[:,1:2],b[:,2:3]; b21,b12,b02,b01,b10,b20=e(0,1),e(1,0),e(1,2),e(2,1),e(2,0),e(0,2); E=(b21+b12+b02+b01+b10+b20)/6; V=P.mean(1); M=E+(E-V)/2
     x=P[:,0]*u**3+P[:,1]*v**3+P[:,2]*w**3+3*(b21*u*u*v+b12*u*v*v+b02*v*v*w+b01*v*w*w+b10*u*w*w+b20*u*u*w)+6*M*u*v*w
     n=N[:,0]*u+N[:,1]*v+N[:,2]*w; return x,n/np.linalg.norm(n,axis=1)[:,None]
@@ -197,21 +198,31 @@ def faults(skin, grown):
         s = np.c_[s, 1 - s.sum(1)]
         if (s < -1e-4).any() or not np.isin(four, list(M)).all(): out.append('part %d: bones it does not have' % part); continue
         P, step = skin.pos[at[t]].astype(float), max(1, len(o) // 400)
+        size, uv, run = (o[f].copy().view('<f2').reshape(-1, 2).astype(float) for f in ('size', 'uv', 'run'))
+        if not np.isfinite(np.c_[size, uv, run]).all(): out.append('part %d: invalid numbers' % part); continue
+        Q, normal = w[:, 12:20].copy().view('<f4')[t].astype(float), w[:, :12].copy().view('<f4')[t].astype(float).sum(1)
+        own = np.zeros((len(skin.pos), BONES), bool)
+        for i, e in enumerate(skin.weights): own[i, [b for _, _, b in e]] = True
+        strange, seen = np.zeros(3), 0
         e1, e2 = P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]
         nn = unit(np.cross(e1, e2))
         far = 0.
-        for x in o['pos'][::step].astype(float):            # to the nearest triangle: by its plane inside it, else by its middle and corners
-            v = x - P[:, 0]
+        for j in range(0, len(o), step):                    # to the nearest triangle: by its plane inside it, else by its middle and corners
+            x = o['pos'][j].astype(float); v = x - P[:, 0]
             a, b, c = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1)
             d, e = (v * e1).sum(1), (v * e2).sum(1)
             det = a * c - b * b + 1e-12
             u, z = np.clip((c * d - b * e) / det, 0, 1), np.clip((a * e - b * d) / det, 0, 1)
             k = np.maximum(u + z, 1)
-            far = max(far, np.linalg.norm(v - e1 * (u / k)[:, None] - e2 * (z / k)[:, None], axis=1).min())
+            away = np.linalg.norm(v - e1 * (u / k)[:, None] - e2 * (z / k)[:, None], axis=1)
+            f = away.argmin(); far = max(far, away[f]); seen += 1
+            there = Q[f, 0] * (1 - (u + z)[f] / k[f]) + Q[f, 1] * u[f] / k[f] + Q[f, 2] * z[f] / k[f]; there = there % 1 - uv[j]      # the picture is laid side by side
+            strange += [abs(there - np.round(there)).max() > .06, not own[at[t[f]]][:, four[j, s[j].argmax()]].any(), o['nrm'][j].astype(float) @ normal[f] <= 0]
+        for k, what in enumerate(('the picture', 'the bones', 'the outside')):
+            if strange[k] > .15 * seen: out.append('part %d: blades that do not fit %s where they stand (%d of %d)' % (part, what, strange[k], seen))
         if far > max(6, .04 * np.ptp(skin.pos, axis=0).max()): out.append('part %d: a blade %.1f cm off the body' % (part, far))      # rounded, a troll's belly is that much fuller
         n, d = o['nrm'] / 32767., o['dir'] / 32767.
         if (abs(np.linalg.norm(n, axis=1) - 1) > .01).any() or (abs(np.linalg.norm(d, axis=1) - 1) > .01).any() or (abs((n * d).sum(1)) > .02).any(): out.append('part %d: it does not lie on the body' % part)
-        size = o['size'].copy().view('<f2').reshape(-1, 2)
         if size.min() <= 0 or size[:, 0].max() > 20 or size[:, 1].max() > 4: out.append('part %d: blades of the wrong size' % part)
         if (np.diff(o['rank'].astype(int)) < 0).any(): out.append('part %d: not in the order of their ranks' % part)
         half = o['pos'][:len(o) // 8 + 1]
@@ -220,7 +231,8 @@ def faults(skin, grown):
 
 def damaged(file):
     """made-up damages of a file's fur, each with what is found: nothing may go unnoticed"""
-    s = next(s for s in skins(file) if any(t in FUR for t, *_ in s.parts) and grow(s))
+    s = next((s for s in skins(file) if any(t in FUR for t, *_ in s.parts) and grow(s)), None)
+    if s is None: return []
     def fresh(): return [(p, o.copy()) for p, o in grow(s)]
     def off(g): g[0][1]['pos'][::3] += 30
     def bone(g): g[0][1]['bone'][5, 0] = 255
@@ -230,8 +242,13 @@ def damaged(file):
     def side(g):
         o = g[0][1]; r = o['rank'].copy(); o[:] = o[np.argsort(o['pos'][:, np.ptp(o['pos'], axis=0).argmax()])]; o['rank'] = r
     def none(g): g.clear()
+    def mixed(what):
+        def f(g): o = g[0][1]; o[what] = o[what][np.random.default_rng(1).permutation(len(o))]
+        f.__name__ = 'mixed ' + what; return f
+    def inwards(g): g[0][1]['nrm'] *= -1
+    def nothing(g): g[0][1]['size'][3] = np.float16(np.nan).view(np.uint16)
     out = [('as it is', faults(s, fresh()))]
-    for how in (off, bone, stand, huge, order, side, none):
+    for how in (off, bone, stand, huge, order, side, none, mixed('uv'), mixed('bone'), inwards, nothing):
         g = fresh(); how(g); out.append((how.__name__, faults(s, g)))
     return out
 
@@ -248,7 +265,7 @@ def make(file):
             g = grow(s)
             if not g: continue                              # the furry part of the picture is on another skin of the file
             bad = faults(s, g)
-            if bad: return file, bad[0]
+            if bad: print('%s, %s stays without fur: %s' % (file, s.label, bad[0])); continue
             out.append((s.label, payload(s, g), sum(len(o) for _, o in g)))
         return file, out
     except Exception as e: return file, repr(e)
