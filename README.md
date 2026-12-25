@@ -44,7 +44,7 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Upscale]` | `FrameGen` | `off` (default), `dlss`, `fsr` | frame generation: a made-up picture between each two real ones, for smoother motion below your screen's refresh rate. It adds a little delay to the controls. `dlss` needs an RTX 40 card or newer and Windows' hardware-accelerated GPU scheduling |
 | `[Upscale]` | `Model` | `0` (default), `11` to `13` | DLSS model: 0 = DLSS chooses, 11 = K, 12 = L, 13 = M (DLSS 4.5) |
 | `[Camera]` | `SmoothVertical` | `1` (default), `0` | removes the camera's up-and-down bounce with each step (the game aims the camera at the bouncing head): the render sees a smoothed camera height and tilt, the game itself keeps its own camera; `0` = the game's camera unchanged |
-| `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead |
+| `[World]` | `DeadlineMs` | `20` (default), number | how long a frame waits for `g2render.exe`; a frame that misses it draws the game's own world instead. `veryhigh` ray tracing waits at least 60, `ultra` 150 |
 | `[World]` | `BlobMB` | `256` (default), 128..1024 | shared memory for the world mesh and textures sent to `g2render.exe` |
 | `[Window]` | `PauseInBackground` | `0` (default), `1` | after alt-tab, the game waits until it is in front again (experimental: the mouse cannot move while it waits) |
 | `[Window]` | `FocusGuard` | `1` (default), `0` | after alt-tab, Gothic cannot pull focus back while another program is in front (both modes) |

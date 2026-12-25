@@ -400,7 +400,8 @@ static void FakeRender() {
     g_fc.rendererFrameDone = g_fc.frameSeq;
 }
 static int g_waits = 0;
-static bool FWaitAck(DWORD) { ++g_waits; if (!g_ackNow) return false; FakeRender(); return true; }
+static DWORD g_waitedFor = 0;
+static bool FWaitAck(DWORD ms) { ++g_waits; g_waitedFor = ms; if (!g_ackNow) return false; FakeRender(); return true; }
 static const WorldLinkOps kFakeOps = {FAlive, FControl, FNext, FSend, FWaitAck};
 
 static bool g_betweenNow = true;
@@ -1042,6 +1043,21 @@ static void test_no_composite_without_current_world() {
     WorldFrameOnPresent();
 }
 
+// Who asks for Ultra wants the heavier picture, not the game's own in its place: such a frame gets more time.
+static void test_heavier_rays_get_more_time() {
+    WorldFrameInstall(&kFakeOps, 20);
+    for (uint32_t q : {(uint32_t)RAYS_OFF, (uint32_t)RAYS_HIGH, (uint32_t)RAYS_VERY_HIGH, (uint32_t)RAYS_ULTRA}) {
+        ResetFake(7, 7);
+        WorldFrameSetRays(q);
+        WorldFrameBspBegin();
+        WorldFrameOnDraw(WorldDraw());
+        CHECK(g_waitedFor == (q == RAYS_ULTRA ? 150u : q == RAYS_VERY_HIGH ? 60u : 20u));
+        WorldFrameBspEnd();
+        WorldFrameOnPresent();
+    }
+    WorldFrameSetRays(RAYS_OFF);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_deadline_miss_uses_stream() {
     ResetFake(9, 9);
     g_ackNow = false;
@@ -2029,6 +2045,7 @@ int main() {
     RUN(test_lost_fence_is_made_anew);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
+    RUN(test_heavier_rays_get_more_time);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_vanilla_with_a_packet_under_way);
     RUN(test_fence_wait_after_a_late_frame);
