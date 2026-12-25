@@ -13,3 +13,6 @@ and models that are dense already (treasure, field grave).
 Checks: `grille.faults` compares each version from the front with the painted picture (moved, inside out, elsewhere in the picture, half of it gone: each noticed by its own check); rice by `grown`, the rest by `refined`.
 
 ## Seen in the game
+
+2026-12-25, Khorinis and the Valley of Mines, by unattended tours: castle gate, cage and well gate have bars with depth and rivets; the round carpet lies round in the library, in the
+Valley's castle and in its upper room. Not seen in the game: rice, swampweed, beer, mutton, fish soup, the lever's post, the other grilles.
