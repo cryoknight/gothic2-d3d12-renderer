@@ -167,6 +167,7 @@ static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t 
         for (auto i : l.i) Add(p, i);
         for (auto& s : l.subs) Add(p, s);
     }
+    if (!lods[0].bind.empty()) { Add(p, g2r::kHdBindMagic); for (const auto& l : lods) for (auto& b : l.bind) Add(p, b); }
     return Packed(g2r::kHdMeshMagic, p);
 }
 static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra, uint32_t fmt = G2TEX_BGRA8) {
@@ -213,6 +214,32 @@ static void test_hd_file_round_trip() {
     CHECK(m.foliage == WORLD_NEEDLES && m.foliageTris == 1);
     CHECK(m.lods.size() == 2 && m.lods[0].until == 1200 && m.lods[1].v.size() == 4 && m.lods[1].v[2].pos[0] == 5 && m.lods[1].i[5] == 2);
     CHECK(m.lods.size() == 2 && m.lods[0].subs[0].texId == g2r::HdTexId("BARK") && (g2r::HdTexId("BARK") & 3) == 2 && g2r::HdTexId("BARK") != g2r::HdTexId("TWIG"));
+}
+static void Bind(g2r::HdLod* l) {         // each corner follows the mean of the first four of the game's
+    for (const MeshVertex& v : l->v) {
+        g2r::HdBind b = {};
+        for (int k = 0; k < 4; ++k) { b.at[k] = (uint16_t)k; b.w[k] = 2048; }
+        memcpy(b.rest, v.pos, 12);
+        l->bind.push_back(b);
+    }
+}
+static void test_hd_file_of_a_moving_model() {   // which of the game's points each corner follows: behind everything else
+    const std::wstring p = HdFolder() + L"\\meshes\\BOW.g2hd";
+    g2r::HdLod a = HdQuad(1200, 3), b = HdQuad(1e9f, 5);
+    Bind(&a); Bind(&b);
+    g2r::HdModel m;
+    std::string why;
+    Put(p, HdFile("BOW", 53, 180, {a, b}, "BARK"));
+    CHECK(g2r::HdRead(p.c_str(), &m, &why) && m.lods.size() == 2 && m.lods[0].bind.size() == 4 && m.lods[1].bind.size() == 4 && m.lods[1].bind[2].rest[0] == 5 && m.lods[0].bind[1].at[3] == 3);
+    a.bind[2].at[1] = 53;                                  // a point there is not
+    Put(p, HdFile("BOW", 53, 180, {a, b}, "BARK"));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why) && !why.empty());
+    a.bind[2].at[1] = 1; a.bind[2].w[1] = 0;               // shares that are not one together: it would shrink towards the middle
+    Put(p, HdFile("BOW", 53, 180, {a, b}, "BARK"));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
+    a.bind[2].w[1] = 2048; b.bind.pop_back();              // too few
+    Put(p, HdFile("BOW", 53, 180, {a, b}, "BARK"));
+    CHECK(!g2r::HdRead(p.c_str(), &m, &why));
 }
 static void test_hd_file_broken() {      // cut off anywhere, a wrong byte, an index past the end: an answer, never a crash
     const std::wstring p = HdFolder() + L"\\meshes\\FIR.g2hd";
@@ -1228,12 +1255,13 @@ static void test_vob_instance_drawn_at_world_matrix() {
 }
 
 // ---- Phase 4B: detailed models
-static void PutNamedMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const char* name) {
+static void PutNamedMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const char* name, uint32_t kind = MESH_STATIC) {
     std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(ring.data(), ring.size());
     MeshRecord r;
     auto pay = MeshPayload(texId, WORLD_OPAQUE, &r, id, worldSeq);
     strcpy_s(r.name, name);
+    r.kind = kind;
     uint8_t* data = ring.data() + sizeof(TexRingHeader);
     memcpy(data, &r, sizeof(r));
     memcpy(data + sizeof(r), pay.data(), pay.size());
@@ -2088,6 +2116,38 @@ static void test_hd_item_in_the_inventory() {
     printf("  off: %d red %d green, on: %d red %d green\n", red[0], green[0], red[1], green[1]);
     CHECK(red[0] == 0 && green[0] > 500);
     CHECK(green[1] == 0 && red[1] > 20 && red[1] < green[0]);
+}
+// a bow's thin limbs break up in a small square: there the version for far away is drawn, as thick as the game's
+static void test_hd_bow_in_a_small_square() {
+    std::vector<g2r::HdLod> l = {HdQuad(1e9f, 1), HdQuad(2e9f, 5)};
+    l[0].until = 1000;
+    Bind(&l[0]); Bind(&l[1]);
+    HdScene s("LIMB", l);
+    CHECK(s.Settle(true, 1));
+    PreviewInstance pi = {};
+    pi.meshId = 0x8101; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Identity(pi.objToView);
+    pi.objToView[0] = pi.objToView[10] = -1;
+    pi.objToView[14] = 80;
+    Perspective(pi.proj);
+    int red[2] = {};
+    for (int tiny = 0; tiny < 2; ++tiny) {
+        s.Draw(true, 1);
+        pi.size[0] = pi.size[1] = tiny ? 64 : 0;
+        for (int k = 0; k < 2; ++k) pi.proj[k * 5] *= tiny ? 64.0f / kG2PreviewCell : 1;   // the same view, in the corner
+        if (tiny) { pi.proj[8] += 64.0f / kG2PreviewCell - 1; pi.proj[9] += 1 - 64.0f / kG2PreviewCell; }
+        FramePacket p = VobPacket(6100, 0);
+        p.previewCount = 1; p.highDetail = 1;
+        CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+        const uint32_t n = tiny ? 64 : kG2PreviewCell, step = tiny ? 1 : n / 64;
+        for (uint32_t y = 0; y < n; y += step) for (uint32_t x = 0; x < n; x += step) {
+            uint32_t c = 0;
+            CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + x, y, &c));
+            red[tiny] += Ch(c, 0) > 200;
+        }
+    }
+    printf("  of 64 x 64: %d in the large picture, %d in the small one\n", red[0], red[1]);
+    CHECK(red[0] > 0 && red[1] > red[0] * 10);
 }
 static void test_hd_leaves_thin_out_before_the_camera() {
     g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
@@ -3547,6 +3607,39 @@ static void test_hd_carried_item() {
         CHECK(on ? red == 16 && green == 0 : red == 0 && green > 500);
     }
 }
+static void test_hd_moving_item_follows_the_games_points() {   // a bow being drawn
+    for (int bound = 0; bound < 2; ++bound) {
+        g2r::HdLod q = HdQuad(1e9f, 5);
+        if (bound) Bind(&q);
+        HdScene s(bound ? "BOWS" : "STIFF", {q});
+        PutNamedMesh(0x8102, 6100, 0x6104, bound ? "BOWS" : "STIFF", MESH_MORPH_BASE);
+        CHECK(s.Settle(true, 1));                              // its file is there: the object behind shows it
+        MeshRecord r;
+        auto pay = MeshPayload(0x6104, WORLD_OPAQUE, &r, 0x8102, 6100);
+        const MeshVertex* mv = (const MeshVertex*)pay.data();
+        int at[3] = {};
+        for (int step = 0; step < 3; ++step) {                 // no positions this frame; at rest; 20 to the side
+            ModelSlotBuf b;
+            b.inst()[0] = ModelAt(80);
+            b.inst()[0].nodeCount = 1; b.inst()[0].extraMorphCount = 1;
+            b.inst()[0].extraMorph[0][0] = 0x8102; b.inst()[0].extraMorph[0][2] = 10; b.inst()[0].extraMorph[0][3] = step ? 4 : 0;
+            float mid = 0;
+            for (int i = 0; i < 4; ++i) mid += mv[i].pos[0] / 4;
+            for (int i = 0; i < 4; ++i) { memcpy(b.morph() + 3 * (10 + i), mv[i].pos, 12); b.morph()[3 * (10 + i)] += step == 2 ? 20 - mid : -mid; }
+            NodeAt(b.nodes(), 0, 0, 0);
+            FramePacket p = VobPacket(6100, 0);
+            p.modelCount = 1; p.highDetail = 1;
+            for (int twice = 0; twice < 2; ++twice) { s.clock += 1; g2r::SetClock(s.clock); CHECK(g2r::RenderFrame(p, nullptr, b.b.data())); }
+            const auto image = ReadImage(g_hdTargets, 64, 64);
+            int red = 0, green = 0; float x = 0;
+            for (int i = 0; i < 64 * 64; ++i) { const bool is = Ch(image[i], 0) > 200 && Ch(image[i], 1) < 50; red += is; x += is ? i % 64 : 0; green += Ch(image[i], 1) > 200 && Ch(image[i], 0) < 50; }
+            at[step] = red ? (int)(x / red + 0.5f) : -1;
+            printf("  %s, step %d: %d red around column %d, %d green\n", bound ? "bound" : "stiff", step, red, at[step], green);
+            if (bound) CHECK(red == 16 && green == 0); else CHECK(red == 0 && green > 200);   // made for a still model: the game's own bends
+        }
+        if (bound) CHECK(at[0] == at[1] && at[2] == at[1] + 8);
+    }
+}
 static void test_tonemap_midtones_near_identity() {
     for (float x : {0.05f, 0.1f, 0.3f, 0.5f, 0.6f}) CHECK(fabsf(Tm(x) - x) <= 0.04f * x);
 }
@@ -4262,6 +4355,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "sky") == 0) return SkySheet(argv[2]);
     if (argc == 3 && strcmp(argv[1], "only") == 0) g_only = argv[2];
     RUN(test_hd_file_round_trip);
+    RUN(test_hd_file_of_a_moving_model);
     RUN(test_hd_file_broken);
     RUN(test_hd_loads_once);
     RUN(test_hd_what_is_seen_comes_first);
@@ -4371,7 +4465,9 @@ int main(int argc, char** argv) {
     RUN(test_hd_preview_has_smooth_edges);
     RUN(test_hd_previews_of_their_own_size);
     RUN(test_hd_item_in_the_inventory);
+    RUN(test_hd_bow_in_a_small_square);
     RUN(test_hd_carried_item);
+    RUN(test_hd_moving_item_follows_the_games_points);
     RUN(test_hd_leaves_thin_out_before_the_camera);
     RUN(test_hd_of_another_mesh_not_used);
     RUN(test_hd_unusable_texture_keeps_original);

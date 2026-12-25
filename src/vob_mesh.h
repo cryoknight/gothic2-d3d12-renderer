@@ -19,7 +19,11 @@ uint32_t MeshFeedRequestSkinned(const void* softSkin);   // same, as a MESH_SKIN
 // Phase 1E: a sent morph mesh's current positions, in the order of the vertices g2render got for it; false (logged once
 // per mesh) when not sent or when its parts no longer build to the same vertex, index and submesh counts
 bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out);
-uint32_t MeshFeedRequestMorph(const void* progMesh);     // same, as a MESH_MORPH_BASE record (a head's current ProgMesh)
+// visual a zCMorphMesh: the game draws its corners already in place, WORLD empty. Finds object -> what they were put into (row vectors,
+// as WORLD) from one draw of a part of it. False when it is no morph mesh, or the corners are not the mesh's, only moved and turned.
+bool MeshIsMorph(const void* visual);
+bool MorphPlace(const void* visual, const void* verts, uint32_t stride, uint32_t count, float world[16]);
+uint32_t MeshFeedRequestMorph(const void* progMesh, const void* morphMesh = nullptr);   // morphMesh: where its name is; same, as a MESH_MORPH_BASE record (a head's current ProgMesh)
 // Builds a ProgMesh's vertices, indices and submeshes as BuildMeshRecord sends them (blended submeshes left out).
 bool BuildMeshVerts(const void* progMesh, std::vector<MeshVertex>* v, std::vector<uint32_t>* idx, std::vector<MeshSub>* subs,
                     std::vector<uint32_t>* coveredTex, bool seeThrough = false);

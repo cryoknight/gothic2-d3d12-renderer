@@ -1,5 +1,6 @@
 #include "vob_mesh.h"
 #include <windows.h>
+#include <math.h>
 #include <string.h>
 #include <unordered_map>
 #include <algorithm>
@@ -41,6 +42,7 @@ struct Entry {
     bool layoutLogged = false;        // MeshFeedMorphPositions: a changed layout reported once
 };
 std::unordered_map<uintptr_t, Entry> g_meshes;
+std::unordered_map<uintptr_t, bool> g_morphVt;      // vtables of visuals: zCMorphMesh?
 std::vector<uintptr_t> g_queue;       // queued ids in request order
 uint32_t g_worldSeq = 0;
 bool g_paused = false;
@@ -163,6 +165,7 @@ static bool BuildStaticRecord(const void* visual, uint32_t kind, uint32_t worldS
 }
 
 void MeshFeedReset(uint32_t worldSeq) {
+    g_morphVt.clear();
     g_meshes.clear();
     g_queue.clear();
     g_worldSeq = worldSeq;
@@ -194,9 +197,84 @@ static bool BuildSkinRecord(const void* softSkin, uint32_t worldSeq, MeshRecord*
     return true;
 }
 
-static uint32_t Request(const void* visual, uint32_t kind) {
+// zCMorphMesh: +0x34 its zCMorphMeshProto, the name of whose file is a zSTRING at +0x0C ("ITRW_BOW_M_01.MMS")
+static void ReadMorphName(const void* morphMesh, char (&out)[64]) {
+    uintptr_t proto = 0;
+    if (morphMesh && SafeCopy(&proto, (const uint8_t*)morphMesh + 0x34, 4) && proto) ReadObjectName((const uint8_t*)proto + 0x0C - 0x10, out);   // which reads at +0x10
+}
+// The mesh inside, when an object's visual is a zCMorphMesh. Asked for every object in every frame: the kind of a vtable is remembered.
+static bool IsMorph(const void* visual) {
+    uintptr_t vt = 0;
+    if (!SafeCopy(&vt, visual, 4)) return false;
+    auto it = g_morphVt.find(vt);
+    if (it == g_morphVt.end()) {
+        char name[64];
+        it = g_morphVt.emplace(vt, VtableRttiName((const void*)vt, name, sizeof(name)) && !strcmp(name, ".?AVzCMorphMesh@@")).first;
+    }
+    return it->second;
+}
+static const void* MeshInMorph(const void* visual) { return IsMorph(visual) ? MorphProgMesh(visual) : nullptr; }
+bool MeshIsMorph(const void* visual) { return visual && MeshInMorph(visual); }
+bool MorphPlace(const void* visual, const void* verts, uint32_t stride, uint32_t count, float world[16]) {
+    const void* mesh = visual ? MeshInMorph(visual) : nullptr;
+    ProgMeshView view;
+    if (!mesh || !verts || stride < 12 || !ReadProgMesh(mesh, &view)) return false;
+    std::vector<double> x(3 * (size_t)count), y(x.size());
+    for (uint32_t s = 0; s < view.numSub; ++s) {
+        const ProgMeshView::Sub& sb = view.sub[s];
+        if (sb.numWedge != count || count < 4) continue;
+        double mx[3] = {}, my[3] = {}, size = 0;
+        bool read = true;
+        for (uint32_t i = 0; i < count && read; ++i) {
+            uint16_t p;
+            float a[3], b[3];
+            read = SafeCopy(&p, sb.wedge + i * pm::Wedge_Size + pm::Wedge_Pos, 2) && p < view.numPos && SafeCopy(a, view.pos + 3 * p, 12) && SafeCopy(b, (const uint8_t*)verts + (size_t)i * stride, 12);
+            for (int c = 0; c < 3 && read; ++c) { x[3 * i + c] = a[c]; y[3 * i + c] = b[c]; mx[c] += a[c] / (double)count; my[c] += b[c] / (double)count; }
+        }
+        if (!read) return false;
+        double xx[3][3] = {}, yx[3][3] = {};                 // least squares: y - my = (x - mx) M
+        for (uint32_t i = 0; i < count; ++i)
+            for (int r = 0; r < 3; ++r) {
+                const double u = x[3 * i + r] - mx[r];
+                size = (std::max)(size, fabs(u));
+                for (int c = 0; c < 3; ++c) { xx[r][c] += u * (x[3 * i + c] - mx[c]); yx[r][c] += u * (y[3 * i + c] - my[c]); }
+            }
+        double inv[3][3];
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) {
+            const int a = (c + 1) % 3, b = (c + 2) % 3, d = (r + 1) % 3, e = (r + 2) % 3;
+            inv[r][c] = xx[a][d] * xx[b][e] - xx[a][e] * xx[b][d];
+        }
+        const double det = xx[0][0] * inv[0][0] + xx[0][1] * inv[1][0] + xx[0][2] * inv[2][0];
+        if (!(det > 1e-9 * pow(xx[0][0] + xx[1][1] + xx[2][2], 3))) continue;   // flat
+        float m[16] = {};
+        m[15] = 1;
+        for (int c = 0; c < 3; ++c) {
+            double t = my[c];
+            for (int r = 0; r < 3; ++r) {
+                double w = 0;
+                for (int k = 0; k < 3; ++k) w += inv[r][k] / det * yx[k][c];
+                m[4 * r + c] = (float)w;
+                t -= mx[r] * w;
+            }
+            m[12 + c] = (float)t;
+        }
+        double off = 0;
+        for (uint32_t i = 0; i < count; ++i) for (int c = 0; c < 3; ++c)
+            off = (std::max)(off, fabs(x[3 * i] * m[c] + x[3 * i + 1] * m[4 + c] + x[3 * i + 2] * m[8 + c] + m[12 + c] - y[3 * i + c]));
+        if (!(off < 0.02 + 2e-3 * size)) continue;
+        memcpy(world, m, sizeof(m));
+        return true;
+    }
+    return false;
+}
+static uint32_t Request(const void* visual, uint32_t kind, const void* morphMesh = nullptr) {
     const uintptr_t id = (uintptr_t)visual;
     if (!id) return 0;
+    if (kind == MESH_STATIC && IsMorph(visual)) {            // known by the object's visual
+        const void* mesh = MorphProgMesh(visual);
+        if (!mesh) return 0;
+        morphMesh = visual; visual = mesh;
+    }
     Sig sig = {};
     if (!ReadSig(visual, &sig)) return 0;
     auto it = g_meshes.find(id);
@@ -211,7 +289,8 @@ static uint32_t Request(const void* visual, uint32_t kind) {
         e.kind = kind;
         const bool built = kind == MESH_SKINNED ? BuildSkinRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex)
                                                 : BuildStaticRecord(visual, kind, g_worldSeq, &e.rec, &e.payload, &e.tex);
-        if (built) e.rec.kind = kind;
+        if (built) { e.rec.kind = kind; e.rec.meshId = (uint32_t)id; }
+        if (built && morphMesh) ReadMorphName(morphMesh, e.rec.name);
         e.state = built ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
@@ -235,7 +314,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
 void MeshFeedPause(bool on) { g_paused = on; }
 uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
 uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
-uint32_t MeshFeedRequestMorph(const void* progMesh) { return Request(progMesh, MESH_MORPH_BASE); }
+uint32_t MeshFeedRequestMorph(const void* progMesh, const void* morphMesh) { return Request(progMesh, MESH_MORPH_BASE, morphMesh); }
 
 bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out) {
     auto it = g_meshes.find((uintptr_t)progMesh);

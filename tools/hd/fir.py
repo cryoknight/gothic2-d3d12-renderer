@@ -154,7 +154,7 @@ def grow(o, tree, version, big, seed):
     a = np.linspace(0, 2 * math.pi, sides + 1)
     flare = np.exp(-np.maximum(y - 5, 0) / 28 - np.maximum(5 - y, 0) / 150)[:, None]   # roots spread at the ground
     flare = flare * (version < 2)
-    lobes = 1 + flare * (0.55 + 0.5 * np.maximum(0, np.cos(a * 5 + 0.7)) + 0.2 * np.cos(a * 2 + 2))
+    lobes = 1 + flare * (0.12 + 0.3 * np.maximum(0, np.cos(a * 5 + 0.7)) + 0.08 * np.cos(a * 2 + 2))      # no wider than the original: things lean on it
     tube(o, tree.axis(y), tree.thick * (1 - np.clip(y, 0, H) / H) ** 0.85 + 1.2, sides, 150, max(1, round(tree.thick / 13)), lobes, 0)
     if version < 2 and tree.dead is not None:                # dry branches under the crown
         for i in range(int((tree.crown + 60 - tree.dead) / (9 if fine else 18)) + 6):

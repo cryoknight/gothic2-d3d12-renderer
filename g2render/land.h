@@ -7,7 +7,7 @@
 #include "ipc/g2ipc.h"
 
 namespace g2r {
-constexpr float kLandWalked = 4, kLandFar = 20, kLandSteep = 35;   // cm: the farthest the ground moves where one can walk, there far off, and on cliffs
+constexpr float kLandWalked = 1, kLandFar = 20, kLandSteep = 35;   // cm: the farthest the ground moves where one can walk, there far off, and on cliffs; what lies flat on it (a bow, bones) must stay in sight
 constexpr float kLandSunk = 12;                      // and inwards: rays meet the original, and start only so far out (gbuffer.hlsli)
 struct LandTri {
     float c[6][3];                                   // edges 0-1, 1-2, 2-0: how far the points at 1/3 and 2/3 move (world, cm), far off

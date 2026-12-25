@@ -3216,6 +3216,80 @@ static void test_mesh_record_has_name() {
     std::vector<uint8_t> pay;
     std::vector<uint32_t> tex;
     CHECK(BuildMeshRecord(m.proto, 1, &r, &pay, &tex) && !strcmp(r.name, "NW_NATURE_TANNE_100P"));
+    {   // a bow: its mesh has no name, the file it was made from has (+0x34, a zSTRING at +0x0C)
+        FakeHead bow;
+        alignas(4) uint8_t proto[0x40] = {};
+        PutName(proto - 4, "Itrw_Bow_M_01.MMS");
+        FakePolyWorld::put<void*>(bow.obj, 0x34, proto);
+        std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+        G2TexRingInit(region.data(), region.size());
+        MeshFeedReset(5);
+        MeshFeedRequestMorph(bow.mesh.proto, bow.obj);
+        MeshFeedFlushTo(region.data());
+        const auto recs = RingRecords(region.data());
+        CHECK(recs.size() == 1 && recs[0].kind == MESH_MORPH_BASE && !strcmp(recs[0].name, "ITRW_BOW_M_01"));
+        MeshFeedReset(5);
+    }
+}
+// A bow on the ground or in the inventory: the object's visual is the morph mesh itself, at rest
+static void test_still_morph_mesh_is_an_object() {
+    FakeHead bow;
+    alignas(4) uint8_t proto[0x40] = {};
+    PutName(proto - 4, "ItRw_Bow_L_01.MMS");
+    FakePolyWorld::put<void*>(bow.obj, 0x34, proto);
+    CHECK(MorphIsStill(bow.obj));
+    FakePolyWorld::put<uint32_t>(bow.obj, 0x6C + 8, 1);      // a movement is playing
+    CHECK(!MorphIsStill(bow.obj));
+    CHECK(!MorphIsStill(nullptr) && !MorphIsStill((const void*)8));
+    MeshFeedReset(6);                                        // the first one asked about has no mesh yet: nothing to send, and the next is known all the same
+    FakePolyWorld::put<void*>(bow.obj, 0x38, nullptr);
+    CHECK(MeshFeedRequest(bow.obj) == 0 && !MeshIsMorph(bow.obj));
+    FakePolyWorld::put<void*>(bow.obj, 0x38, bow.mesh.proto);
+    CHECK(MeshIsMorph(bow.obj));
+    std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+    G2TexRingInit(region.data(), region.size());
+    MeshFeedReset(6);
+    CHECK(MeshFeedRequest(bow.obj) == 0);
+    MeshFeedFlushTo(region.data());
+    const auto recs = RingRecords(region.data());
+    CHECK(recs.size() == 1 && recs[0].kind == MESH_STATIC && recs[0].meshId == (uint32_t)(uintptr_t)bow.obj && !strcmp(recs[0].name, "ITRW_BOW_L_01"));
+    CHECK(MeshFeedRequest(bow.obj) == (uint32_t)(uintptr_t)bow.obj);
+    MeshFeedReset(6);
+}
+// The game puts such a mesh's corners in place itself and leaves WORLD empty: the place is found from what it draws
+static void test_still_morph_mesh_place() {
+    FakeHead bow;
+    MeshFeedReset(6);
+    bow.mesh.pos[0][2] = 60;                                 // not flat
+    std::vector<MeshVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<MeshSub> subs;
+    CHECK(BuildMorphBase(bow.obj, &v, &idx, &subs) && v.size() == 4);
+    const float place[16] = {0, 2, 0, 0, -2, 0, 0, 0, 0, 0, 2, 0, 5, -7, 300, 1};
+    struct Drawn { float p[3], n[3], uv[2]; } d[4];
+    for (int i = 0; i < 4; ++i)
+        for (int c = 0; c < 3; ++c) d[i].p[c] = v[i].pos[0] * place[c] + v[i].pos[1] * place[4 + c] + v[i].pos[2] * place[8 + c] + place[12 + c];
+    float m[16] = {};
+    CHECK(MorphPlace(bow.obj, d, sizeof(Drawn), 4, m));
+    for (int i = 0; i < 16; ++i) CHECK(fabsf(m[i] - place[i]) < 1e-2f);
+    CHECK(!MorphPlace(bow.obj, d, sizeof(Drawn), 3, m));     // other corners than the mesh has
+    CHECK(!MorphPlace(nullptr, d, sizeof(Drawn), 4, m) && !MorphPlace(bow.mesh.proto, d, sizeof(Drawn), 4, m));
+    bow.mesh.pos[0][2] = 0;                                  // flat: no telling
+    CHECK(!MorphPlace(bow.obj, d, sizeof(Drawn), 4, m));
+    float pos[6][3] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}, {0, 0, 60}, {100, 100, 60}};   // more corners than a place alone can explain
+    alignas(4) uint8_t wedge[6][pm::Wedge_Size] = {};
+    for (uint16_t i = 0; i < 6; ++i) memcpy(wedge[i] + pm::Wedge_Pos, &i, 2);
+    FakePolyWorld::put<const void*>(bow.mesh.proto, pm::Proto_Positions, pos);
+    FakePolyWorld::put<uint32_t>(bow.mesh.proto, pm::Proto_NumPositions, 6);
+    FakePolyWorld::put<uint32_t>(bow.mesh.proto, pm::Proto_NumNormals, 0);
+    FakePolyWorld::put<const void*>(bow.mesh.sub, pm::Sub_Wedges, wedge);
+    FakePolyWorld::put<uint32_t>(bow.mesh.sub, pm::Sub_NumWedges, 6);
+    Drawn e[6] = {};
+    for (int i = 0; i < 6; ++i) for (int c = 0; c < 3; ++c) e[i].p[c] = pos[i][0] * place[c] + pos[i][1] * place[4 + c] + pos[i][2] * place[8 + c] + place[12 + c];
+    CHECK(MorphPlace(bow.obj, e, sizeof(Drawn), 6, m));
+    e[5].p[0] += 40;                                         // it was bent as well
+    CHECK(!MorphPlace(bow.obj, e, sizeof(Drawn), 6, m));
+    MeshFeedReset(6);
 }
 static void test_long_name_is_cut() {
     alignas(4) uint8_t object[0x40] = {};
@@ -4293,6 +4367,8 @@ int main() {
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);
     RUN(test_mesh_record_has_name);
+    RUN(test_still_morph_mesh_is_an_object);
+    RUN(test_still_morph_mesh_place);
     RUN(test_long_name_is_cut);
     RUN(test_texture_record_has_name);
     RUN(test_mesh_id_reused_after_world_change_resends);

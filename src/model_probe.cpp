@@ -410,7 +410,7 @@ bool FreeMorphSet(const void* vob, const void* morphMesh, uint32_t worldSeq, Mod
     if (!morphMesh || VisualOf(vob) != morphMesh || VobFaded(vob) || worldSeq != MeshFeedWorldSeq()) return false;
     const void* mesh = MorphProgMesh(morphMesh);
     if (!mesh) return false;
-    set->morph = MeshFeedRequestMorph(mesh);
+    set->morph = MeshFeedRequestMorph(mesh, morphMesh);
     set->morphMesh = morphMesh;
     return set->morph != 0;
 }
