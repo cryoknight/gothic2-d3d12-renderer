@@ -1,4 +1,6 @@
 #include "shape.h"
+#include <set>
+#include <array>
 #include <math.h>
 #include <string.h>
 #include <algorithm>
@@ -217,7 +219,30 @@ std::vector<uint32_t> SoftEdges(const MeshVertex* v, uint32_t nv, const uint32_t
         return fabsf(a.nrm[0] - b.nrm[0]) < 0.01f && fabsf(a.nrm[1] - b.nrm[1]) < 0.01f && fabsf(a.nrm[2] - b.nrm[2]) < 0.01f;
       }
     };
-    return Soft<MeshVertex, 3>(v, nv, v->pos, ix, ni, flat, S());
+    std::vector<uint32_t> out = Soft<MeshVertex, 3>(v, nv, v->pos, ix, ni, flat, S());
+    // Cloth that the game draws once for each side: its edges have four triangles. Each side by itself, told apart by its normals.
+    for (uint32_t i = 0; i < ni; ++i) if (ix[i] >= nv) return out;
+    const std::vector<uint32_t> id = Weld<3>(nv, v->pos, sizeof(MeshVertex));
+    std::map<std::array<uint32_t, 3>, std::vector<uint32_t>> places;
+    std::vector<bool> single(ni / 3, true);
+    for (uint32_t t = 0; t < ni / 3; ++t) {
+        std::array<uint32_t, 3> k = {id[ix[t * 3]], id[ix[t * 3 + 1]], id[ix[t * 3 + 2]]};
+        std::sort(k.begin(), k.end());
+        places[k].push_back(t);
+    }
+    bool any = false;
+    for (const auto& p : places) if (p.second.size() == 2) { single[p.second[0]] = single[p.second[1]] = false; any = true; }
+    if (!any) return out;
+    std::set<std::pair<uint32_t, uint32_t>> held;           // where something single joins on
+    auto edge = [&](uint32_t t, int e) { return std::minmax({id[ix[t * 3 + e]], id[ix[t * 3 + (e + 1) % 3]]}); };
+    for (uint32_t t = 0; t < ni / 3; ++t) if (single[t]) for (int e = 0; e < 3; ++e) held.insert(edge(t, e));
+    std::vector<bool> leave = single;
+    for (size_t t = 0; t < flat.size() && t < leave.size(); ++t) if (flat[t]) leave[t] = true;
+    const std::vector<uint32_t> sides = Soft<MeshVertex, 6>(v, nv, v->pos, ix, ni, leave, S());
+    if (sides.empty()) return out;
+    out.resize(ni / 3, 0);
+    for (uint32_t t = 0; t < ni / 3; ++t) for (int e = 0; e < 3; ++e) if (sides[t] >> e & 1 && !held.count(edge(t, e))) out[t] |= 1u << e;
+    return out;
 }
 // Where a point lies in the space of one of its bones
 static const float* In(const SkinVertex& v, uint8_t bone) {

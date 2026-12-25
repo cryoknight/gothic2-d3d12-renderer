@@ -1658,7 +1658,7 @@ void RoundFrame(bool on, float dt) {
             if (now.size() < 64 && RoundReady(j)) {
                 j.flat.assign(j.ix.size() / 3, false);
                 for (const MeshSub& sb : j.subs) {
-                    const bool flat = sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId) || sb.firstIndex % 3;
+                    const bool flat = (j.kind == MESH_MORPH_BASE ? sb.alphaMode == WORLD_BLEND : sb.alphaMode != WORLD_OPAQUE || TexCutout(sb.texId)) || sb.firstIndex % 3;   // what moves by itself and has holes is a flag or a fin, not leaves
                     j.subFlat.push_back(flat);
                     if (flat) for (uint32_t t = sb.firstIndex / 3; t < (sb.firstIndex + sb.indexCount + 2) / 3 && t < j.flat.size(); ++t) j.flat[t] = true;
                 }

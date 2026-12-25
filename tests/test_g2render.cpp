@@ -4593,6 +4593,46 @@ struct RoundScene {                      // something standing before a far wall
     }
     int Late(bool on) { for (int i = 0; i < 40; ++i) { Draw(on, 0.05); Sleep(3); } return Width(on, 0.05, true); }
 };
+// The game draws cloth twice, once for each side: both must bend, and alike.
+static void test_round_cloth_of_two_sides() {
+    std::vector<MeshVertex> v; std::vector<uint32_t> ix;
+    for (int side = 0; side < 2; ++side)
+        for (int k = 0; k <= 6; ++k)
+            for (int y = 0; y < 2; ++y) {
+                const float a = k * 0.4f, s = side ? -1.0f : 1.0f;
+                MeshVertex m = {};
+                m.pos[0] = 50 * cosf(a); m.pos[1] = y * 60.0f; m.pos[2] = 50 * sinf(a);
+                m.nrm[0] = s * cosf(a); m.nrm[2] = s * sinf(a);
+                v.push_back(m);
+            }
+    for (uint32_t side = 0; side < 2; ++side)
+        for (uint32_t k = 0; k < 6; ++k) {
+            const uint32_t q = side * 14 + k * 2;
+            const uint32_t t[6] = {q, q + 1, q + 3, q, q + 3, q + 2};
+            for (int j = 0; j < 6; ++j) ix.push_back(t[side ? 5 - j : j]);
+        }
+    const std::vector<uint32_t> soft = g2r::SoftEdges(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), {});
+    CHECK(soft.size() == 24);
+    if (soft.size() != 24) return;
+    int bent[2] = {0, 0};
+    for (int t = 0; t < 24; ++t) for (int e = 0; e < 3; ++e) bent[t / 12] += soft[t] >> e & 1;
+    printf("  bent sides of triangles: %d and %d\n", bent[0], bent[1]);
+    CHECK(bent[0] == 22 && bent[1] == 22);              // 6 diagonals and 5 joints, from both their triangles
+    // something that is not doubled, on the same edge: that edge stays, or a gap would open beside it
+    std::vector<uint32_t> three(ix.begin(), ix.begin() + 36);
+    MeshVertex fin = v[6]; fin.pos[0] *= 2; fin.pos[2] *= 2;
+    v.push_back(fin);
+    three.push_back(6); three.push_back(7); three.push_back((uint32_t)v.size() - 1);
+    const std::vector<uint32_t> f = g2r::SoftEdges(v.data(), (uint32_t)v.size(), three.data(), (uint32_t)three.size(), {});
+    int one = 0;
+    for (uint32_t x : f) for (int e = 0; e < 3; ++e) one += x >> e & 1;
+    CHECK(one == 20);
+    std::vector<uint32_t> both = ix;                    // and on the cloth of two sides
+    both.insert(both.end(), three.end() - 3, three.end());
+    one = 0;
+    for (uint32_t x : g2r::SoftEdges(v.data(), (uint32_t)v.size(), both.data(), (uint32_t)both.size(), {})) for (int e = 0; e < 3; ++e) one += x >> e & 1;
+    CHECK(one == 40);
+}
 static void test_round_things_drawn_round() {
     for (int kind = 0; kind < 4; ++kind) {
         static const char* const names[4] = {"object", "skin", "part on a bone", "head"};
@@ -4835,6 +4875,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_rays_meet_original);
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
+    RUN(test_round_cloth_of_two_sides);
     RUN(test_round_things_drawn_round);
     RUN(test_rims_of_a_body_are_bent);
     RUN(test_a_bodys_rim_is_as_round_as_a_things);
