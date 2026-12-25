@@ -3216,6 +3216,20 @@ static void test_mesh_record_has_name() {
     std::vector<uint8_t> pay;
     std::vector<uint32_t> tex;
     CHECK(BuildMeshRecord(m.proto, 1, &r, &pay, &tex) && !strcmp(r.name, "NW_NATURE_TANNE_100P"));
+    {   // a bow: its mesh has no name, the file it was made from has (+0x34, a zSTRING at +0x0C)
+        FakeHead bow;
+        alignas(4) uint8_t proto[0x40] = {};
+        PutName(proto - 4, "Itrw_Bow_M_01.MMS");
+        FakePolyWorld::put<void*>(bow.obj, 0x34, proto);
+        std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
+        G2TexRingInit(region.data(), region.size());
+        MeshFeedReset(5);
+        MeshFeedRequestMorph(bow.mesh.proto, bow.obj);
+        MeshFeedFlushTo(region.data());
+        const auto recs = RingRecords(region.data());
+        CHECK(recs.size() == 1 && recs[0].kind == MESH_MORPH_BASE && !strcmp(recs[0].name, "ITRW_BOW_M_01"));
+        MeshFeedReset(5);
+    }
 }
 static void test_long_name_is_cut() {
     alignas(4) uint8_t object[0x40] = {};

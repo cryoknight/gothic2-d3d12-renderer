@@ -194,7 +194,12 @@ static bool BuildSkinRecord(const void* softSkin, uint32_t worldSeq, MeshRecord*
     return true;
 }
 
-static uint32_t Request(const void* visual, uint32_t kind) {
+// zCMorphMesh: +0x34 its zCMorphMeshProto, the name of whose file is a zSTRING at +0x0C ("ITRW_BOW_M_01.MMS")
+static void ReadMorphName(const void* morphMesh, char (&out)[64]) {
+    uintptr_t proto = 0;
+    if (morphMesh && SafeCopy(&proto, (const uint8_t*)morphMesh + 0x34, 4) && proto) ReadObjectName((const uint8_t*)proto + 0x0C - 0x10, out);   // which reads at +0x10
+}
+static uint32_t Request(const void* visual, uint32_t kind, const void* morphMesh = nullptr) {
     const uintptr_t id = (uintptr_t)visual;
     if (!id) return 0;
     Sig sig = {};
@@ -212,6 +217,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
         const bool built = kind == MESH_SKINNED ? BuildSkinRecord(visual, g_worldSeq, &e.rec, &e.payload, &e.tex)
                                                 : BuildStaticRecord(visual, kind, g_worldSeq, &e.rec, &e.payload, &e.tex);
         if (built) e.rec.kind = kind;
+        if (built && kind == MESH_MORPH_BASE) ReadMorphName(morphMesh, e.rec.name);
         e.state = built ? State::Queued : State::Failed;
         if (e.state == State::Queued) {
             for (uint32_t t : e.tex) if (t) TextureFeedTrack(t);
@@ -235,7 +241,7 @@ static uint32_t Request(const void* visual, uint32_t kind) {
 void MeshFeedPause(bool on) { g_paused = on; }
 uint32_t MeshFeedRequest(const void* visual) { return Request(visual, MESH_STATIC); }
 uint32_t MeshFeedRequestSkinned(const void* softSkin) { return Request(softSkin, MESH_SKINNED); }
-uint32_t MeshFeedRequestMorph(const void* progMesh) { return Request(progMesh, MESH_MORPH_BASE); }
+uint32_t MeshFeedRequestMorph(const void* progMesh, const void* morphMesh) { return Request(progMesh, MESH_MORPH_BASE, morphMesh); }
 
 bool MeshFeedMorphPositions(const void* progMesh, std::vector<float>* out) {
     auto it = g_meshes.find((uintptr_t)progMesh);

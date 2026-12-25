@@ -47,6 +47,7 @@
 #include "vobs_r_ps.h"
 #include "models_skin_vs.h"
 #include "models_rigid_vs.h"
+#include "models_bound_vs.h"
 #include "post_vs.h"
 #include "post_ps.h"
 #include "average_ps.h"
@@ -149,7 +150,7 @@ struct ModelGpu {
 static_assert(sizeof(ModelGpu) <= kVobStride, "model constants");
 constexpr uint32_t kModelSlotsPer = 2 + kG2MaxModelExtraMorphs;   // per model: body and node meshes, head, other morphs
 constexpr uint32_t kModelSlots = kG2MaxModels * kModelSlotsPer;
-ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso;
+ComPtr<ID3D12PipelineState> g_skinPso, g_rigidPso, g_boundPso[2];   // [1]: with rays
 ComPtr<ID3D12Resource> g_modelCB, g_nodeBuf, g_morphBuf;
 uint8_t *g_modelCpu = nullptr, *g_nodeCpu = nullptr, *g_morphCpu = nullptr;
 ComPtr<ID3D12DescriptorHeap> g_srvHeap, g_rtvHeap, g_dsvHeap;
@@ -192,6 +193,7 @@ struct Mesh {                         // a vob visual (Phase 1C): upload-heap bu
     ComPtr<ID3D12Resource> buf;       // vertices then indices
     D3D12_VERTEX_BUFFER_VIEW vbv;
     D3D12_INDEX_BUFFER_VIEW ibv;
+    D3D12_VERTEX_BUFFER_VIEW bind;    // Phase 4F: a detailed version of a moving model: HdBind per vertex
     std::vector<MeshSub> subs;
     float minY = 0, maxY = 0;         // object-space height range (static meshes: the wind's base and top, Phase 1E)
     std::string name;                 // Phase 4B: the pack's file; emptied when that is for another mesh
@@ -646,6 +648,20 @@ bool Setup() {
     pd.VS = {g_rigidVS, sizeof(g_rigidVS)};   // rigid node meshes and heads: MeshVertex, vobs' pixel shader
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_rigidPso)))) { RLog("rigid model PSO failed"); return false; }
     gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_rigidPsoG);
+    {   // the detailed version of a moving model: a second stream says which of the game's points it follows
+        const D3D12_INPUT_LAYOUT_DESC was = pd.InputLayout;
+        D3D12_INPUT_ELEMENT_DESC bil[] = {vil[0], vil[1], vil[2],
+            {"BINDA", 0, DXGI_FORMAT_R16G16B16A16_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}, {"BINDB", 0, DXGI_FORMAT_R16G16B16A16_UINT, 1, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"SHAREA", 0, DXGI_FORMAT_R16G16B16A16_SNORM, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}, {"SHAREB", 0, DXGI_FORMAT_R16G16B16A16_SNORM, 1, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"REST", 0, DXGI_FORMAT_R32G32B32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        static_assert(sizeof(HdBind) == 48, "the layout above");
+        pd.InputLayout = {bil, (UINT)(sizeof(bil) / sizeof(bil[0]))};
+        pd.VS = {g_boundVS, sizeof(g_boundVS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_boundPso[0])))) { RLog("bound model PSO failed"); return false; }
+        gvariant(pd.VS, {g_modelGPS, sizeof(g_modelGPS)}, &g_boundPso[1]);
+        pd.InputLayout = was;
+        pd.VS = {g_rigidVS, sizeof(g_rigidVS)};
+    }
     round(1, true, {g_modelGPS, sizeof(g_modelGPS)});
     round(2, false, {g_modelGPS, sizeof(g_modelGPS)});
     D3D12_INPUT_ELEMENT_DESC sil[] = {   // SkinVertex
@@ -1535,6 +1551,11 @@ HdGpu* HdOf(Mesh& m) {
         return nullptr;
     }
     HdGpu& h = it->second;
+    if (m.kind == MESH_MORPH_BASE && std::any_of(h.lods.begin(), h.lods.end(), [](const Mesh& l) { return !l.bind.SizeInBytes; })) {
+        RLog("high detail: %s was made for a still model: not used", m.name.c_str());
+        m.name.clear();
+        return nullptr;
+    }
     for (int pass = 0; pass < 2; ++pass)      // parts in the game's materials: this level's
         for (size_t l = 0; l < h.lods.size(); ++l) for (size_t k = 0; k < h.game[l].size(); ++k) {
             const uint32_t part = h.game[l][k];
@@ -1867,6 +1888,7 @@ void DrawSeeThrough(ID3D12GraphicsCommandList* cl, Constants c) {
 
 void DrawModelMesh(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t node, const ModelInstance& mi, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
     cl->IASetVertexBuffers(0, 1, &m.vbv);
+    if (what == 2 && m.bind.SizeInBytes) { cl->IASetVertexBuffers(1, 1, &m.bind); plain = g_boundPso[g_gbuffer].Get(); }
     cl->IASetIndexBuffer(&m.ibv);
     const float away = fabsf(mi.world[12] * c.viewZ[0] + mi.world[13] * c.viewZ[1] + mi.world[14] * c.viewZ[2] + c.viewZ[3]);
     const uint32_t round = RoundOf(m, away - (m.kind == MESH_STATIC ? 100 : 0), mi.scale > 0 ? mi.scale : 1);
@@ -1969,18 +1991,19 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             auto it = g_meshes.find(id);
             return it != g_meshes.end() && it->second.worldSeq == p.worldSeq && it->second.kind == kind ? &it->second : nullptr;
         };
+        const float dx = m.world[12] - g.camera[0], dy = m.world[13] - g.camera[1], dz = m.world[14] - g.camera[2];
+        const float near_ = dx * dx + dy * dy + dz * dz < 1500.0f * 1500 ? 0.0f : 1500.0f;   // HdWhole: what it carries changes once
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
             if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
-                    const float dx = m.world[12] - g.camera[0], dy = m.world[13] - g.camera[1], dz = m.world[14] - g.camera[2];
-                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, dx * dx + dy * dy + dz * dz < 1500.0f * 1500 ? 0 : 1500), c, m.rigid[r][1], m, rigid, 1, &bound);
+                    DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.rigid[r][1], m, rigid, 1, &bound);
                 }
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
-                DrawModelMesh(cl, *mesh, c, m.morphNode, m, rigid, 2, &bound);
+                DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.morphNode, m, rigid, 2, &bound);
             }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
             const uint32_t* xm = m.extraMorph[x];
@@ -1993,7 +2016,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
-            DrawModelMesh(cl, *mesh, c, xm[1], m, rigid, 2, &bound);
+            DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, xm[1], m, rigid, 2, &bound);
         }
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2760,7 +2783,7 @@ void ShutdownWorld() {
     g_posed.clear(); g_poseUsed = 0;
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
-    g_skinPso.Reset(); g_rigidPso.Reset();
+    g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset();
     g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
@@ -2772,7 +2795,7 @@ void ShutdownWorld() {
 bool HdUpload(HdModel& m) {
     HdGpu g;
     uint64_t all = 0;
-    for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4;
+    for (const HdLod& l : m.lods) all += l.v.size() * sizeof(MeshVertex) + l.i.size() * 4 + l.bind.size() * sizeof(HdBind);
     for (const HdLod& l : m.lods) for (const MeshVertex& v : l.v) g.reach = (std::max)(g.reach, hypotf(v.pos[0], v.pos[2]));
     auto up = Buffer(D3D12_HEAP_TYPE_UPLOAD, all, D3D12_RESOURCE_STATE_GENERIC_READ), vram = Buffer(D3D12_HEAP_TYPE_DEFAULT, all, D3D12_RESOURCE_STATE_COMMON);
     if (!all || !up || !vram) { RLog("high detail: no memory for %s", m.name.c_str()); return false; }
@@ -2780,7 +2803,7 @@ bool HdUpload(HdModel& m) {
     up->Map(0, nullptr, (void**)&p);
     uint64_t at = 0;
     for (HdLod& l : m.lods) {
-        const uint64_t vb = l.v.size() * sizeof(MeshVertex), ib = l.i.size() * 4;
+        const uint64_t vb = l.v.size() * sizeof(MeshVertex), ib = l.i.size() * 4, bb = l.bind.size() * sizeof(HdBind);
         memcpy(p + at, l.v.data(), (size_t)vb);
         memcpy(p + at + vb, l.i.data(), (size_t)ib);
         Mesh k = {};
@@ -2788,11 +2811,12 @@ bool HdUpload(HdModel& m) {
         k.buf = vram;
         k.vbv = {vram->GetGPUVirtualAddress() + at, (UINT)vb, sizeof(MeshVertex)};
         k.ibv = {vram->GetGPUVirtualAddress() + at + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+        if (bb) { memcpy(p + at + vb + ib, l.bind.data(), (size_t)bb); k.bind = {vram->GetGPUVirtualAddress() + at + vb + ib, (UINT)bb, sizeof(HdBind)}; }
         k.subs = l.subs;
         g.game.push_back(l.game);
         g.lods.push_back(std::move(k));
         g.until.push_back(l.until);
-        at += vb + ib;
+        at += vb + ib + bb;
     }
     up->Unmap(0, nullptr);
     Begin();
@@ -2994,7 +3018,7 @@ void ConsumeMeshes(uint8_t* region) {
             m.ibv = {va + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
             m.subs.assign((const MeshSub*)(pay + vb + ib), (const MeshSub*)(pay + vb + ib) + r.subCount);
             m.vtxCount = r.vtxCount; m.idxCount = r.idxCount;
-            if (r.kind == MESH_STATIC) m.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
+            if (r.kind != MESH_SKINNED) m.name.assign(r.name, strnlen(r.name, sizeof(r.name)));
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 m.minY = m.maxY = mv[0].pos[1];

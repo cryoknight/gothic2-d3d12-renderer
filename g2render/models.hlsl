@@ -90,6 +90,27 @@ VOut VSSkin(SkinIn i) {
     return Finish(p, n, i.uv, was);
 }
 
+// Phase 4F: a detailed model that follows the game's points (HdBind)
+struct BoundIn {
+    float3 pos : POSITION;      // at rest: a frame without positions
+    float3 nrm : NORMAL;
+    float2 uv : TEXCOORD0;
+    uint4 at0 : BINDA; uint4 at1 : BINDB;
+    float4 w0 : SHAREA; float4 w1 : SHAREB;   // snorm: 32767/8192 is 1
+    float3 rest : REST;
+};
+float3 Follow(BoundIn i, uint first, uint n) {
+    float3 p = 0;
+    [unroll] for (uint k = 0; k < 4; ++k)
+        p += i.w0[k] * morphPos[first + min(i.at0[k], n - 1)] + i.w1[k] * morphPos[first + min(i.at1[k], n - 1)];
+    return i.rest + p * (32767.0 / 8192);
+}
+VOut VSBound(BoundIn i) {
+    const float3 p = model.z ? Follow(i, model.y, model.z) : i.pos;
+    const float3 q = prevModel.z ? Follow(i, prevModel.y, prevModel.z) : p;
+    return Finish(NodeXform(drawNode, p, 1), NodeXform(drawNode, i.nrm, 0), i.uv, NodeOf(prevModel.x, drawNode, q, 1));
+}
+
 struct RigidIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;

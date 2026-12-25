@@ -200,6 +200,17 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         }
         m.lods.push_back(std::move(l));
     }
+    if (ok && r.ok && r.left) {
+        ok = r.Get<uint32_t>() == kHdBindMagic;
+        for (HdLod& l : m.lods) {
+            if (ok) r.Many(&l.bind, l.v.size());
+            for (const HdBind& b : l.bind) {
+                int sum = 0;
+                for (int k = 0; k < 8; ++k) { sum += b.w[k]; ok = ok && b.at[k] < m.origVtx; }
+                ok = ok && abs(sum - 8192) <= 8;
+            }
+        }
+    }
     if (!ok || !r.ok || r.left) { *why = "its contents do not fit together"; return false; }
     bool all = true;                      // in the game's materials: what it depends on (HdGpu::bits)
     for (const HdLod& l : m.lods) for (uint32_t part : l.game) all = all && part != 0;

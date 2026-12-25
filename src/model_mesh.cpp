@@ -231,11 +231,11 @@ bool ModelFeedEnsure(const void* model, uint32_t worldSeq, ModelMeshSet* out) {
         if (strcmp(name, ".?AVzCMorphMesh@@") == 0) {   // the head: drawn when sent, else the stream keeps it (not "all")
             if (const void* mesh = MorphProgMesh((const void*)visual)) {
                 if (!out->morphMesh) {
-                    out->morph = MeshFeedRequestMorph(mesh);
+                    out->morph = MeshFeedRequestMorph(mesh, (const void*)visual);
                     out->morphNode = (uint16_t)n;
                     out->morphMesh = (const void*)visual;
                 } else if (out->extraMorphCount < kG2MaxModelExtraMorphs) {   // another one (a skull on a staff)
-                    const uint32_t id = MeshFeedRequestMorph(mesh);
+                    const uint32_t id = MeshFeedRequestMorph(mesh, (const void*)visual);
                     if (id) {
                         out->extraMorph[out->extraMorphCount] = id;
                         out->extraMorphNode[out->extraMorphCount] = (uint16_t)n;

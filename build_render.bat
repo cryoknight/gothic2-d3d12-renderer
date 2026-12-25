@@ -33,6 +33,7 @@ fxc /nologo /T hs_5_0 /E HSMain /O3 /Fh shape_soft_hs.h /Vn g_shapeSoftHS "%ROOT
 fxc /nologo /T ds_5_0 /E DSMain /O3 /Fh shape_ds.h /Vn g_shapeDS "%ROOT%g2render\shape.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSSkin /O3 /Fh models_skin_vs.h /Vn g_skinVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSRigid /O3 /Fh models_rigid_vs.h /Vn g_rigidVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
+fxc /nologo /T vs_5_0 /E VSBound /O3 /Fh models_bound_vs.h /Vn g_boundVS "%ROOT%g2render\models.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh effects_vs.h /Vn g_effectsVS "%ROOT%g2render\effects.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T ps_5_0 /E PSMain /O3 /Fh effects_ps.h /Vn g_effectsPS "%ROOT%g2render\effects.hlsl" >nul || ( popd & exit /b 1 )
 fxc /nologo /T vs_5_0 /E VSMain /O3 /Fh glow_vs.h /Vn g_glowVS "%ROOT%g2render\glow.hlsl" >nul || ( popd & exit /b 1 )
