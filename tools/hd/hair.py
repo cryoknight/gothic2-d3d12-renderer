@@ -72,6 +72,16 @@ def mask(face, tex=None):
             y, x = np.nonzero(lab == a); d[max(y.min() - 2, 0):y.max() + 3, max(x.min() - 2, 0):x.max() + 3] = 0
     return d
 
+def cropped(face):
+    """how long the hair of the scalp is: 1; .28 if it is cropped, which is painted as speckles, no spot like the next; 0: that is skin"""
+    if number(face) in WOMEN: return 1.
+    t = small(face); s, grey = np.log(t + 12), np.log(t.mean(-1) + 12)
+    g = grey - blur(grey, 3); rough = g[SCALP].std()
+    d = np.median(s[SCALP], 0) - np.median(s[SKIN], 0);
+    if rough < .03 and abs(d.mean()) < .5: return 0.
+    side = (Y > .05) & (Y < .45) & (abs(X - .5) > .38)
+    return .28 if np.corrcoef(g[side], np.roll(g, 1, 0)[side])[0, 1] < .15 else 1.
+
 def face_map(face):
     """S x S x 4 bytes: length, angle of the painted line (0..pi), how sure, beard"""
     m, tex = mask(face), small(face)
@@ -84,7 +94,7 @@ def face_map(face):
     h, w = sure.shape
     i, j = ((np.arange(S) + .5) / S * h).astype(int), ((np.arange(S) + .5) / S * w).astype(int)
     lines, sure = lines[i][:, j] / [w, h], sure[i][:, j]    # in parts of the picture, which need not be square
-    long_ = np.where(beard, np.where(ell(.5, .80, .17, .12), .38, .62), 1.)
+    long_ = np.where(beard, np.where(ell(.5, .80, .17, .12), .38, .62), cropped(face))
     long_ *= np.where((abs(X - .5) < .2) & (Y < .5), np.clip((.40 - Y) / .22, .25, 1), 1)      # the nearer to the eyes the shorter
     angle = np.arctan2(lines[..., 1], lines[..., 0]) % np.pi / np.pi
     return np.round(np.stack([m * long_, angle, np.clip(sure * 1.5, 0, .85), beard], -1) * 255).astype(np.uint8)
