@@ -114,7 +114,7 @@ def round_carpet(m):
     def uv(p):                                              # ten slices, every second one the other way round
         s, w = np.hypot(p[:, 0], p[:, 2]) / r[0], np.arctan2(p[:, 2], p[:, 0]) / (2 * np.pi) * 10; k = abs((w + 1) % 2 - 1)
         return np.c_[mid + (u1 + (u0 - u1) * k - mid) * s.clip(0, 1), v1 * (1 - s.clip(0, 1))]
-    for until, (rings, k) in zip(UNTIL, ((26, 100), (12, 60), (4, 30), (0, 0))):
+    for (until, _), (rings, k) in zip(UNTIL, ((26, 100), (12, 60), (4, 30), (0, 0))):
         if not rings: versions.append((until, *plants_last(m))); continue
         o = Out(); s, w = np.meshgrid(np.linspace(0, 1, rings + 1), np.arange(k) / k * 2 * np.pi, indexing='ij'); x, z = c[0] + s * r[0] * np.cos(w), c[2] + s * r[2] * np.sin(w)
         h = .6 + 1.7 * (1 - np.exp(-(1 - s) * r[0] / 7)) + (.45 * np.sin(x / 33 + 1.2 * np.sin(z / 41)) + .35 * np.sin(z / 27) + .8) * np.minimum((1 - s) * 9, 1) * .5; P = np.stack([x, hi[1] + h, z], -1)
