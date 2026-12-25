@@ -79,7 +79,8 @@ VOut DSMain(Bend b, float3 u : SV_DomainLocation, const OutputPatch<VOut, 3> v) 
     o.nrm = MIX(nrm);
     o.toEye = MIX(toEye) - d;
     o.viewZ = MIX(viewZ) + dot(d, viewZ.xyz);
-    const float n = length(o.nrm);        // rays meet the original: what moved into it starts so much further out; outwards it is clear
-    o.bent = MIX(bent) + (n > 1e-6 ? max(0, -dot(d, o.nrm) / n) : length(d));
+    const float n = length(o.nrm), seen = dot(o.nrm, o.toEye) < 0 ? -1 : 1;   // cloth is seen from both sides
+    // rays meet the original: what moved behind it, as seen, starts so much further out; in front of it is clear
+    o.bent = MIX(bent) + (n > 1e-6 ? max(0, -seen * dot(d, o.nrm) / n) : length(d));
     return o;
 }

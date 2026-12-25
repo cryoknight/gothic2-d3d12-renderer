@@ -228,7 +228,9 @@ def faults(m, o):
     if abs(o['bulge']).max() > max(2.5, .13 * np.linalg.norm(e, axis=1).max()): out.append('strands above the head')
     if o['most'].min() < .4 or o['most'].max() > 60: out.append('invalid lengths')
     eye = spot(a[..., :3], a[..., 3:5], eye_of(m.name))
-    if eye is not None:
+    if eye is not None and m.name in [q[0] for q in OWN.values()]:   # an orc's eyes look sideways and nothing grows near them
+        if np.linalg.norm(o['rest'] * [1, 0, 1] + abs(o['rest']) * [0, 1, 0] - eye * [1, 0, 1] - abs(eye) * [0, 1, 0], axis=1).min() < 7: out.append('strands beside the eyes')
+    elif eye is not None:
         low = (o['rest'][:, 2] > eye[2] - 5) & (abs(o['rest'][:, 1]) < 6.5) & (o['rest'][:, 0] > eye[0] + 1) & (o['rest'][:, 0] < eye[0] + 6)
         if (o['most'][low] > np.maximum((o['rest'][:, 0] + o['bulge'] * n[:, 0])[low] - eye[0], .5) + .1).any(): out.append('strands that hang over the eyes')
     return out
@@ -267,10 +269,11 @@ def damaged(name, maps):
     def order(o): o['rank'][:] = o['rank'][::-1].copy()
     def side(o): r = o['rank'].copy(); o[:] = o[np.argsort(o['rest'][:, 0])]; o['rank'] = r
     def fringe(o): o['most'] = 60
+    def eyes(o): (_, a), = m.parts; o['rest'][9] = spot(a[..., :3], a[..., 3:5], eye_of(name)) + [0, 0, 3]
     def nothing(o): o['most'][3] = np.nan
     def shares(o): o['share'][5] = 65535
-    for how in (off, corner, picture, inwards, ways, order, side, fringe, nothing, shares):
-        if how is fringe and name in [q[0] for q in OWN.values()]: continue      # nothing grows above their eyes
+    for how in (off, corner, picture, inwards, ways, order, side, fringe, eyes, nothing, shares):
+        if how is (fringe if name in [q[0] for q in OWN.values()] else eyes): continue      # nothing grows above an orc's eyes
         x = o.copy(); how(x); out.append((how.__name__, faults(m, x)))
     def with_(f, t): x = dict(maps); x[f] = t; return x
     full = np.full((S, S, 4), 200, np.uint8); f = list(maps)

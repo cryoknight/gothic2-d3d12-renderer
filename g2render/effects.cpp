@@ -232,6 +232,7 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
         ID3D12PipelineState* pso = PsoFor(d.srcBlend, d.dstBlend, rays);
         if (!pso) continue;
         k.flags = d.flags & ~(p.fog.enabled ? 0u : (uint32_t)EFFECT_FOG);
+        if (d.srcBlend == D3D12_BLEND_ONE) k.flags |= 64;      // effects.hlsl
         if (d.srcBlend == D3D12_BLEND_SRC_ALPHA && d.dstBlend == D3D12_BLEND_INV_SRC_ALPHA) k.flags |= kLit;   // covers what is behind it: smoke, dust, glass
         k.kind = d.dstBlend == D3D12_BLEND_ONE ? 1 : d.dstBlend == D3D12_BLEND_ZERO ? 2 : 0;
         light |= k.kind == 1;

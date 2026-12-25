@@ -130,6 +130,7 @@ def faults(m, versions):
         if len(b) != len(v) or t.max() >= len(v) or not np.isfinite(v).all() or not np.isfinite(b['rest']).all() or (b['w'].astype(int).sum(1) != 8192).any() or b['at'].max() >= m.vertices: say('what it follows'); continue
         if len(t) > (14000, 4500, 200)[k]: say('%d triangles' % len(t))
         if np.linalg.norm(bow.followed(b, P[0]) - v[:, :3], axis=1).max() > .01: say('at rest it lies elsewhere')
+        if (abs(np.linalg.norm(v[:, 3:6], axis=1) - 1) > .02).any(): say('sides that face nowhere')
         if k == 2: continue
         f = np.cross(v[t[:, 1], :3] - v[t[:, 0], :3], v[t[:, 2], :3] - v[t[:, 0], :3]); g = np.cross(P[0][ids[:, 1]] - P[0][ids[:, 0]], P[0][ids[:, 2]] - P[0][ids[:, 0]])
         size = np.linalg.norm(f, axis=1)
@@ -153,5 +154,6 @@ def damaged(m, versions):
     for x, v in zip(stiff, versions): x['w'] = 0; x['w'][:, 0] = 8192; x['at'] = 0; x['rest'] = v[1][:, :3] - bow.poses(m)[0][0]
     def but(change): return [(u, *change(v.copy(), i.copy().reshape(-1, 3)), s) for u, v, i, s in versions]
     def holes(v, i): v[:, 6] = .1; return v, i.reshape(-1)
+    def unlit(v, i): v[:, 3:6] = 0; return v, i.reshape(-1)
     return [('stiff', versions, stiff), ('too heavy', versions, heavy), ('turned inside out', but(lambda v, i: (v, i[:, ::-1].reshape(-1))), b), ('moved', but(lambda v, i: (v + [3, 0, 0, 0, 0, 0, 0, 0], i.reshape(-1))), b),
-            ('thinned out', but(lambda v, i: (v, i[:len(i) * 2 // 3].reshape(-1))), b), ('holes of the picture', but(holes), b)]
+            ('thinned out', but(lambda v, i: (v, i[:len(i) * 2 // 3].reshape(-1))), b), ('holes of the picture', but(holes), b), ('without directions', but(unlit), b)]

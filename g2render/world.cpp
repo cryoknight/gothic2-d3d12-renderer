@@ -2108,7 +2108,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
-                DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, m.morphNode, m, rigid, 2, &bound);
+                uint32_t bits = 0;
+                const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
+                DrawModelMesh(cl, whole, c, m.morphNode, m, rigid, 2, &bound, bits);
                 bool covered = m.morphNode > 255;
                 for (uint32_t s = 0; s < m.skinCount && s < 16 && !covered; ++s)
                     if (const Mesh* body = find(m.skin[s], MESH_SKINNED)) covered = body->covers[m.morphNode >> 5] >> (m.morphNode & 31) & 1;
@@ -2126,7 +2128,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             const uint32_t at = base + 2 + x;
             memcpy(cpu + (size_t)at * kVobStride, &gx, sizeof(gx));
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
-            DrawModelMesh(cl, HdWhole(*mesh, p.highDetail != 0, near_), c, xm[1], m, rigid, 2, &bound);
+            uint32_t bits = 0;
+            const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
+            DrawModelMesh(cl, whole, c, xm[1], m, rigid, 2, &bound, bits);
         }
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
