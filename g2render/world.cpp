@@ -2090,6 +2090,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     return RtBuild();
 }
 
+constexpr uint32_t kPreviewSmall = 110;   // pixels high; the picture of the selected item is larger
 // Phase 1E: each preview into its atlas cell, drawn kPreviewFine times as large first and averaged (4E): the item mesh with
 // the hook's camera (objToView, proj already remapped to the cell), vob lighting in camera space, no fog, no wind.
 void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const PreviewInstance* previews, uint32_t n) {
@@ -2113,8 +2114,10 @@ void RenderPreviews(ID3D12GraphicsCommandList* cl, const FramePacket& p, const P
         cl->ClearRenderTargetView(atlas, zero, 1, &cell);
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
-        const Mesh& m = HdWhole(it->second, p.highDetail != 0, 0);
         const uint32_t w = in.size[0] && in.size[0] < r[2] ? in.size[0] : r[2], h = in.size[1] && in.size[1] < r[3] ? in.size[1] : r[3];
+        const Mesh& near_ = HdWhole(it->second, p.highDetail != 0, 0);
+        // the thin limbs of a bow would break up in a small square: the version for far away is as thick as the game's
+        const Mesh& m = near_.bind.SizeInBytes && h <= kPreviewSmall ? HdWhole(it->second, p.highDetail != 0, 1e8f) : near_;
         const D3D12_RECT rect = {0, 0, (LONG)(w * kPreviewFine), (LONG)(h * kPreviewFine)};
         cl->ClearRenderTargetView(rtv, zero, 1, &rect);
         cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 1, &rect);

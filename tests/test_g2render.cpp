@@ -2117,6 +2117,38 @@ static void test_hd_item_in_the_inventory() {
     CHECK(red[0] == 0 && green[0] > 500);
     CHECK(green[1] == 0 && red[1] > 20 && red[1] < green[0]);
 }
+// a bow's thin limbs break up in a small square: there the version for far away is drawn, as thick as the game's
+static void test_hd_bow_in_a_small_square() {
+    std::vector<g2r::HdLod> l = {HdQuad(1e9f, 1), HdQuad(2e9f, 5)};
+    l[0].until = 1000;
+    Bind(&l[0]); Bind(&l[1]);
+    HdScene s("LIMB", l);
+    CHECK(s.Settle(true, 1));
+    PreviewInstance pi = {};
+    pi.meshId = 0x8101; pi.cell = 3; pi.ambient = 0xFFFFFFFF;
+    Identity(pi.objToView);
+    pi.objToView[0] = pi.objToView[10] = -1;
+    pi.objToView[14] = 80;
+    Perspective(pi.proj);
+    int red[2] = {};
+    for (int tiny = 0; tiny < 2; ++tiny) {
+        s.Draw(true, 1);
+        pi.size[0] = pi.size[1] = tiny ? 64 : 0;
+        for (int k = 0; k < 2; ++k) pi.proj[k * 5] *= tiny ? 64.0f / kG2PreviewCell : 1;   // the same view, in the corner
+        if (tiny) { pi.proj[8] += 64.0f / kG2PreviewCell - 1; pi.proj[9] += 1 - 64.0f / kG2PreviewCell; }
+        FramePacket p = VobPacket(6100, 0);
+        p.previewCount = 1; p.highDetail = 1;
+        CHECK(g2r::RenderFrame(p, nullptr, nullptr, &pi));
+        const uint32_t n = tiny ? 64 : kG2PreviewCell, step = tiny ? 1 : n / 64;
+        for (uint32_t y = 0; y < n; y += step) for (uint32_t x = 0; x < n; x += step) {
+            uint32_t c = 0;
+            CHECK(g2r::ReadBackPreview(3 * kG2PreviewCell + x, y, &c));
+            red[tiny] += Ch(c, 0) > 200;
+        }
+    }
+    printf("  of 64 x 64: %d in the large picture, %d in the small one\n", red[0], red[1]);
+    CHECK(red[0] > 0 && red[1] > red[0] * 10);
+}
 static void test_hd_leaves_thin_out_before_the_camera() {
     g2r::HdLod leaf = HdQuad(1e9f, 50), wood = leaf;
     leaf.subs[0].alphaMode = WORLD_ALPHA_TEST;
@@ -4433,6 +4465,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_preview_has_smooth_edges);
     RUN(test_hd_previews_of_their_own_size);
     RUN(test_hd_item_in_the_inventory);
+    RUN(test_hd_bow_in_a_small_square);
     RUN(test_hd_carried_item);
     RUN(test_hd_moving_item_follows_the_games_points);
     RUN(test_hd_leaves_thin_out_before_the_camera);
