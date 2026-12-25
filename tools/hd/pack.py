@@ -227,7 +227,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else []       # made from any shape, so looked at every time
+        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else bow.faults(*r[1:3]) if name in BOWS else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 

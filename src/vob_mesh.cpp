@@ -203,13 +203,17 @@ static void ReadMorphName(const void* morphMesh, char (&out)[64]) {
     if (morphMesh && SafeCopy(&proto, (const uint8_t*)morphMesh + 0x34, 4) && proto) ReadObjectName((const uint8_t*)proto + 0x0C - 0x10, out);   // which reads at +0x10
 }
 // The mesh inside, when an object's visual is a zCMorphMesh. Asked for every object in every frame: the kind of a vtable is remembered.
-static const void* MeshInMorph(const void* visual) {
+static bool IsMorph(const void* visual) {
     uintptr_t vt = 0;
-    if (!SafeCopy(&vt, visual, 4)) return nullptr;
+    if (!SafeCopy(&vt, visual, 4)) return false;
     auto it = g_morphVt.find(vt);
-    if (it == g_morphVt.end()) it = g_morphVt.emplace(vt, MorphProgMesh(visual) != nullptr).first;
-    return it->second ? MorphProgMesh(visual) : nullptr;
+    if (it == g_morphVt.end()) {
+        char name[64];
+        it = g_morphVt.emplace(vt, VtableRttiName((const void*)vt, name, sizeof(name)) && !strcmp(name, ".?AVzCMorphMesh@@")).first;
+    }
+    return it->second;
 }
+static const void* MeshInMorph(const void* visual) { return IsMorph(visual) ? MorphProgMesh(visual) : nullptr; }
 bool MeshIsMorph(const void* visual) { return visual && MeshInMorph(visual); }
 bool MorphPlace(const void* visual, const void* verts, uint32_t stride, uint32_t count, float world[16]) {
     const void* mesh = visual ? MeshInMorph(visual) : nullptr;
@@ -266,8 +270,11 @@ bool MorphPlace(const void* visual, const void* verts, uint32_t stride, uint32_t
 static uint32_t Request(const void* visual, uint32_t kind, const void* morphMesh = nullptr) {
     const uintptr_t id = (uintptr_t)visual;
     if (!id) return 0;
-    if (kind == MESH_STATIC)
-        if (const void* mesh = MeshInMorph(visual)) { morphMesh = visual; visual = mesh; }   // known by the object's visual
+    if (kind == MESH_STATIC && IsMorph(visual)) {            // known by the object's visual
+        const void* mesh = MorphProgMesh(visual);
+        if (!mesh) return 0;
+        morphMesh = visual; visual = mesh;
+    }
     Sig sig = {};
     if (!ReadSig(visual, &sig)) return 0;
     auto it = g_meshes.find(id);

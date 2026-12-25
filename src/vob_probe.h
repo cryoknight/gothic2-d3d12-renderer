@@ -53,8 +53,8 @@ void VobProbeInstall(bool diagnostics);
 // Phase 1D: hooks the render slot of this visual's own vtable too (zCMeshSoftSkin shares zCProgMeshProto's Render but
 // has its own vtable), so its draws are marked with it. Only when the slot holds the same original Render; once per vtable.
 void VobProbeHookRenderOf(const void* visual);
-// The same for zCMorphMesh (bows, crossbows), whose Render does not go through its mesh's: marked with the morph mesh, but only
-// outside a model and while it does not move (else the game's own drawing stays: flags, fish). Any one of them gives the vtable.
+// The same for zCMorphMesh (bows, crossbows), whose Render does not go through its mesh's: marked with the morph mesh, for item
+// pictures and what the game draws after the world; in the world model_probe.cpp has them. Not while it moves. Any one of them gives the vtable.
 void VobProbeHookMorphRender(const void* morphMesh);
 bool MorphIsStill(const void* morphMesh);
 void VobProbeNoteDraw(uint32_t fvf, bool blend);

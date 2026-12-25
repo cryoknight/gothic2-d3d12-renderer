@@ -9,6 +9,7 @@
 #include "common.h"
 #include "world_dump.h"
 #include "model_frame.h"
+#include "world_frame.h"
 
 namespace {
 template <class T> T At(const void* base, size_t off) { T v; memcpy(&v, (const uint8_t*)base + off, sizeof(T)); return v; }
@@ -51,7 +52,7 @@ int __fastcall D_ProgMeshRender(void* self, void*, void* ctx) {
 
 int __fastcall D_MorphRender(void* self, void*, void* ctx) {
     uint32_t vob = 0;
-    const bool mark = !CurrentModel() && MorphIsStill(self) && SafeRead32((const uint8_t*)ctx + 4 * kCtxVob, &vob);
+    const bool mark = !CurrentModel() && !WorldFrameInWorldBsp() && MorphIsStill(self) && SafeRead32((const uint8_t*)ctx + 4 * kCtxVob, &vob);
     if (mark) VisualMarkerPush((const void*)(uintptr_t)vob, self);
     const int r = ((int(__fastcall*)(void*, void*, void*))g_origMorphRender)(self, nullptr, ctx);
     if (mark) VisualMarkerPop();

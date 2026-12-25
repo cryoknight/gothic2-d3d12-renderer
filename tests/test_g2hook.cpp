@@ -3241,6 +3241,11 @@ static void test_still_morph_mesh_is_an_object() {
     FakePolyWorld::put<uint32_t>(bow.obj, 0x6C + 8, 1);      // a movement is playing
     CHECK(!MorphIsStill(bow.obj));
     CHECK(!MorphIsStill(nullptr) && !MorphIsStill((const void*)8));
+    MeshFeedReset(6);                                        // the first one asked about has no mesh yet: nothing to send, and the next is known all the same
+    FakePolyWorld::put<void*>(bow.obj, 0x38, nullptr);
+    CHECK(MeshFeedRequest(bow.obj) == 0 && !MeshIsMorph(bow.obj));
+    FakePolyWorld::put<void*>(bow.obj, 0x38, bow.mesh.proto);
+    CHECK(MeshIsMorph(bow.obj));
     std::vector<uint8_t> region(sizeof(TexRingHeader) + 16384);
     G2TexRingInit(region.data(), region.size());
     MeshFeedReset(6);
@@ -3269,10 +3274,21 @@ static void test_still_morph_mesh_place() {
     for (int i = 0; i < 16; ++i) CHECK(fabsf(m[i] - place[i]) < 1e-2f);
     CHECK(!MorphPlace(bow.obj, d, sizeof(Drawn), 3, m));     // other corners than the mesh has
     CHECK(!MorphPlace(nullptr, d, sizeof(Drawn), 4, m) && !MorphPlace(bow.mesh.proto, d, sizeof(Drawn), 4, m));
-    d[2].p[0] += 40;                                         // it was bent as well
-    d[1].p[1] -= 40;
     bow.mesh.pos[0][2] = 0;                                  // flat: no telling
     CHECK(!MorphPlace(bow.obj, d, sizeof(Drawn), 4, m));
+    float pos[6][3] = {{0, 0, 0}, {100, 0, 0}, {100, 100, 0}, {0, 100, 0}, {0, 0, 60}, {100, 100, 60}};   // more corners than a place alone can explain
+    alignas(4) uint8_t wedge[6][pm::Wedge_Size] = {};
+    for (uint16_t i = 0; i < 6; ++i) memcpy(wedge[i] + pm::Wedge_Pos, &i, 2);
+    FakePolyWorld::put<const void*>(bow.mesh.proto, pm::Proto_Positions, pos);
+    FakePolyWorld::put<uint32_t>(bow.mesh.proto, pm::Proto_NumPositions, 6);
+    FakePolyWorld::put<uint32_t>(bow.mesh.proto, pm::Proto_NumNormals, 0);
+    FakePolyWorld::put<const void*>(bow.mesh.sub, pm::Sub_Wedges, wedge);
+    FakePolyWorld::put<uint32_t>(bow.mesh.sub, pm::Sub_NumWedges, 6);
+    Drawn e[6] = {};
+    for (int i = 0; i < 6; ++i) for (int c = 0; c < 3; ++c) e[i].p[c] = pos[i][0] * place[c] + pos[i][1] * place[4 + c] + pos[i][2] * place[8 + c] + place[12 + c];
+    CHECK(MorphPlace(bow.obj, e, sizeof(Drawn), 6, m));
+    e[5].p[0] += 40;                                         // it was bent as well
+    CHECK(!MorphPlace(bow.obj, e, sizeof(Drawn), 6, m));
     MeshFeedReset(6);
 }
 static void test_long_name_is_cut() {
