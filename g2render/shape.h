@@ -15,5 +15,9 @@ std::vector<ShapeTri> RoundShape(const MeshVertex* v, uint32_t nv, const uint32_
 void ToFrame(std::vector<ShapeTri>& s, const MeshVertex* v, const uint32_t* ix, float* most);
 // For what moves its points every frame (characters, heads): bits 0-2: that edge may be bent by the normals at its ends.
 std::vector<uint32_t> SoftEdges(const SkinVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat);
+// The same for a body, and its hard rims (a hem, a boot's top): bent along themselves, by what is given here. In the space of a
+// bone that the rim's points share, so that both triangles at an edge get the same in every pose.
+struct SkinTri { uint32_t soft; int16_t c[6][4]; };   // as ShapeTri, 1/256 cm; [3]: the bone
+std::vector<SkinTri> RoundSkin(const SkinVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat);
 std::vector<uint32_t> SoftEdges(const MeshVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat);
 }  // namespace g2r

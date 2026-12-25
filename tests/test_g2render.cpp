@@ -4464,6 +4464,47 @@ static void test_a_string_does_not_swell() {   // four sides, 1 cm thick, 60 lon
     const RoundM b = Barrel(8, 30, 80, true);   // a barrel's staves are not thin
     CHECK(!g2r::SoftEdges(b.v.data(), (uint32_t)b.v.size(), b.i.data(), (uint32_t)b.i.size(), {}).empty());
 }
+// A body's hard rims (a hem, a boot's top) are bent along themselves, by the bones their points hang on
+static std::vector<SkinVertex> OnBones(const RoundM& m, bool two) {   // two: the upper points on a second one, which lies 7 further along x
+    std::vector<SkinVertex> v(m.v.size());
+    for (size_t k = 0; k < v.size(); ++k) {
+        v[k] = {}; const int b = two && m.v[k].pos[1] > 20;
+        memcpy(v[k].local[0], m.v[k].pos, 12); memcpy(v[k].localNrm[0], m.v[k].nrm, 12);
+        if (b) v[k].local[0][0] -= 7;
+        v[k].node[0] = (uint8_t)(b ? 5 : 2); v[k].weight[0] = 1;
+    }
+    return v;
+}
+static void test_rims_of_a_body_are_bent() {
+    for (bool two : {false, true}) {
+        const RoundM b = Barrel(8, 30, 80, true);
+        const std::vector<SkinVertex> v = OnBones(b, two);
+        const std::vector<g2r::SkinTri> s = g2r::RoundSkin(v.data(), (uint32_t)v.size(), b.i.data(), (uint32_t)b.i.size(), {});
+        CHECK(s.size() == b.i.size() / 3);
+        int rims = 0, apart = 0, wrong = 0; float worst = 0;
+        for (size_t t = 0; t < s.size(); ++t) for (int e = 0; e < 3; ++e) {
+            const float *p = b.v[b.i[t*3+e]].pos, *q = b.v[b.i[t*3+(e+1)%3]].pos;
+            const int16_t *c = s[t].c[e*2], *d = s[t].c[e*2+1];
+            const bool rim = p[1] == q[1] && fabsf(p[0]*p[0]+p[2]*p[2]-900) < 1 && fabsf(q[0]*q[0]+q[2]*q[2]-900) < 1;
+            if (!rim) { if (c[0] || c[1] || c[2] || d[0] || d[1] || d[2]) ++wrong; continue; }
+            ++rims;
+            const float x = (p[0]+q[0])/2 + 0.375f*(c[0]+d[0])/256, z = (p[2]+q[2])/2 + 0.375f*(c[2]+d[2])/256;
+            worst = fmaxf(worst, fabsf(sqrtf(x*x+z*z) - 30));
+            const int bone = two && p[1] > 20 ? 5 : 2;
+            if (c[3] != bone || d[3] != bone || s[t].soft >> e & 1) ++wrong;
+            for (size_t t2 = 0; t2 < s.size(); ++t2) for (int e2 = 0; e2 < 3; ++e2)
+                if (!memcmp(p, b.v[b.i[t2*3+(e2+1)%3]].pos, 12) && !memcmp(q, b.v[b.i[t2*3+e2]].pos, 12) && (memcmp(c, s[t2].c[e2*2+1], 8) || memcmp(d, s[t2].c[e2*2], 8))) ++apart;
+        }
+        printf("  %d rim edges, off the circle by %.2f, %d apart, %d wrong\n", rims, worst, apart, wrong);
+        CHECK(rims == 32); CHECK(worst < 0.4f); CHECK(apart == 0); CHECK(wrong == 0);
+    }
+    const RoundM b = Box(50);                       // corners stay corners
+    const std::vector<SkinVertex> v = OnBones(b, false);
+    for (const g2r::SkinTri& t : g2r::RoundSkin(v.data(), (uint32_t)v.size(), b.i.data(), (uint32_t)b.i.size(), {}))
+        for (const int16_t* c : t.c) CHECK(!c[0] && !c[1] && !c[2]);
+    std::vector<uint32_t> bad = b.i; bad[4] = 9999;
+    CHECK(g2r::RoundSkin(v.data(), (uint32_t)v.size(), bad.data(), (uint32_t)bad.size(), {}).empty());
+}
 static void PutRound(uint32_t id, uint32_t seq, const RoundM& m, int kind, uint32_t secondTex = 0, uint32_t secondAt = 0) {
     const uint32_t n = (uint32_t)m.v.size(), ni = (uint32_t)m.i.size();
     std::vector<uint8_t> pay;
@@ -4490,6 +4531,7 @@ struct RoundScene {                      // something standing before a far wall
     double clock = 12000;
     int all = 0, holes = 0;
     int kind;                            // 0 object, 1 skin, 2 a part on a bone, 3 head
+    float tilt = 0;                      // towards the camera, radians
     RoundScene(const RoundM& m, int k) : kind(k) {
         static const Targets own = MakeTargets(650, 64, 64);
         CHECK(g2r::OpenTargets(GetCurrentProcessId(), 650, 64, 64));
@@ -4513,6 +4555,7 @@ struct RoundScene {                      // something standing before a far wall
         if (kind == 3) s.inst()[0].morph = 0x8501;
         NodeAt(s.nodes(), 0, 0, 0);
         if (kind) p.modelCount = 1;
+        if (tilt) for (float* w : {in.world, s.inst()[0].world}) { w[5] = w[10] = cosf(tilt); w[6] = -sinf(tilt); w[9] = sinf(tilt); w[13] = -10; }
         CHECK(g2r::RenderFrame(p, &in, kind ? s.b.data() : nullptr));
     }
     int Width(bool on, double step = 1.0 / 60, bool more = false) {   // reading a pixel back takes a while
@@ -4541,6 +4584,18 @@ static void test_round_things_drawn_round() {
         CHECK(on >= off + 3 && jump <= 2 && onAll > offAll && holes == 0);
         CHECK(s.Late(false) == off && s.all == offAll);
     }
+}
+static void test_a_bodys_rim_is_as_round_as_a_things() {   // a low barrel, looked into from above
+    int all[3] = {}, was[3] = {};
+    for (int kind : {0, 1}) {
+        RoundScene s(Barrel(6, 30, 20, true), kind);
+        s.tilt = 0.7f;
+        s.Late(false); was[kind] = s.all;
+        s.Late(true); all[kind] = s.all;
+        printf("  %s: %d pixels, %d when round, %d holes\n", kind ? "skin" : "object", was[kind], all[kind], s.holes);
+        CHECK(s.holes == 0);
+    }
+    CHECK(was[0] == was[1] && all[0] > was[0] + 8 && abs(all[1] - all[0]) <= 3);
 }
 static void test_a_lid_with_a_bevel_stays_flat() {   // 100 x 60, a 6 cm bevel of 30 degrees around it, sides of 40
     for (bool smooth : {false, true}) {
@@ -4760,6 +4815,8 @@ int main(int argc, char** argv) {
     RUN(test_round_shape_of_a_barrel);
     RUN(test_a_string_does_not_swell);
     RUN(test_round_things_drawn_round);
+    RUN(test_rims_of_a_body_are_bent);
+    RUN(test_a_bodys_rim_is_as_round_as_a_things);
     RUN(test_a_lid_with_a_bevel_stays_flat);
     RUN(test_no_crack_beside_a_late_cutout);
     RUN(test_item_in_the_inventory_drawn_round);

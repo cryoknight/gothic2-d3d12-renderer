@@ -219,4 +219,76 @@ std::vector<uint32_t> SoftEdges(const MeshVertex* v, uint32_t nv, const uint32_t
     };
     return Soft<MeshVertex, 3>(v, nv, v->pos, ix, ni, flat, S());
 }
+// Where a point lies in the space of one of its bones
+static const float* In(const SkinVertex& v, uint8_t bone) {
+    for (int k = 0; k < 4; ++k) if (v.weight[k] > 0 && v.node[k] == bone) return v.local[k];
+    return nullptr;
+}
+std::vector<SkinTri> RoundSkin(const SkinVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<bool>& flat) {
+    for (uint32_t i = 0; i < ni; ++i) if (ix[i] >= nv) return {};
+    const std::vector<uint32_t> soft = SoftEdges(v, nv, ix, ni, flat);
+    // a point is the same one when it hangs on the same bones in the same way: then all its copies stay together
+    std::vector<uint32_t> id(nv);
+    {
+        std::map<std::vector<int32_t>, uint32_t> seen;
+        for (uint32_t i = 0; i < nv; ++i) {
+            std::vector<int32_t> k;
+            for (int b = 0; b < 4; ++b) if (v[i].weight[b] > 0) {
+                k.push_back(v[i].node[b]); k.push_back((int32_t)floorf(v[i].weight[b] * 1000 + 0.5f));
+                for (float x : v[i].local[b]) k.push_back((int32_t)floorf(x * 50 + 0.5f));
+            }
+            id[i] = seen.emplace(std::move(k), (uint32_t)seen.size()).first->second;
+        }
+    }
+    const Edges es = Find(id, ix, ni);
+    std::vector<uint32_t> of(nv);                       // one of a point's copies
+    for (uint32_t i = 0; i < nv; ++i) of[id[i]] = i;
+    auto isFlat = [&](int t) { return t >= 0 && (size_t)t < flat.size() && flat[t]; };
+    std::vector<std::vector<int>> hard(nv);
+    for (size_t i = 0; i < es.all.size(); ++i) {
+        const Edge& e = es.all[i];
+        if (e.n <= 2 && !soft.empty() && (soft[e.f[0]] >> e.e[0] & 1)) continue;
+        hard[e.a].push_back((int)i); hard[e.b].push_back((int)i);
+    }
+    std::vector<SkinTri> out(ni / 3);
+    memset(out.data(), 0, out.size() * sizeof(SkinTri));
+    bool any = !soft.empty();
+    for (size_t t = 0; t < soft.size(); ++t) out[t].soft = soft[t];
+    for (size_t i = 0; i < es.all.size(); ++i) {
+        const Edge& e = es.all[i];
+        if (e.n > 2 || isFlat(e.f[0]) || isFlat(e.f[1]) || (!soft.empty() && (soft[e.f[0]] >> e.e[0] & 1))) continue;
+        int16_t move[2][4] = {};
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t here = k ? e.b : e.a, there = k ? e.a : e.b;
+            if (hard[here].size() != 2) continue;           // a rim goes on over a point when there are just two
+            const Edge& o = es.all[hard[here][0] == (int)i ? hard[here][1] : hard[here][0]];
+            if (o.n != e.n) continue;
+            const uint32_t before = o.a == here ? o.b : o.a;
+            const SkinVertex& p = v[of[here]];
+            int bone = -1; float w = 0;                     // the strongest of those that all three hang on
+            for (int b = 0; b < 4; ++b) if (p.weight[b] > w && In(v[of[there]], p.node[b]) && In(v[of[before]], p.node[b])) { bone = p.node[b]; w = p.weight[b]; }
+            if (bone < 0) continue;
+            const V3 at = At(In(p, (uint8_t)bone)), to = At(In(v[of[there]], (uint8_t)bone)) - at, on = Unit(to), back = Unit(at - At(In(v[of[before]], (uint8_t)bone)));
+            if (Dot(back, on) <= kRim) continue;
+            const float len = Len(to);
+            float most = (std::min)(len * kMost, 100.0f);
+            for (int s = 0; s < 2 && s < e.n; ++s) {
+                const float* c = In(v[ix[e.f[s] * 3 + (e.e[s] + 2) % 3]], (uint8_t)bone);
+                if (c) most = (std::min)(most, Len(Cross(to, At(c) - at)) / (std::max)(len, 1e-6f) * kThick);
+            }
+            V3 d = Unit(back + on) * (len / 3) - to * (1.0f / 3);
+            const float l = Len(d);
+            if (l > most) d = d * (most / l);
+            const float c[3] = {d.x, d.y, d.z};
+            for (int x = 0; x < 3; ++x) move[k][x] = (int16_t)floorf(c[x] * 256 + 0.5f);
+            move[k][3] = (int16_t)bone;
+            any = any || move[k][0] || move[k][1] || move[k][2];
+        }
+        for (int s = 0; s < 2 && s < e.n; ++s) {
+            const bool same = id[ix[e.f[s] * 3 + e.e[s]]] == e.a;
+            for (int k = 0; k < 2; ++k) memcpy(out[e.f[s]].c[e.e[s] * 2 + k], move[same ? k : 1 - k], 8);
+        }
+    }
+    return any ? out : std::vector<SkinTri>{};
+}
 }  // namespace g2r

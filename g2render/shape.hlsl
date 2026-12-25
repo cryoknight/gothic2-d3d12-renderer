@@ -1,13 +1,25 @@
 // Phase 4D: triangles whose edges are bent (shape.h), divided as finely as that takes on the screen. Each edge is a curve with
 // two control points; both triangles at an edge get the same, so they stay together. Used with every object and character.
+#ifdef SKIN
+#include "models.hlsl"
+#else
 #include "vobs.hlsl"
-ByteAddressBuffer shape : register(t8);   // GIVEN: per triangle 6 x 3 floats in its own frame (ToFrame); else its soft edges
+#endif
+// GIVEN: per triangle 6 x 3 floats in its own frame (ToFrame); else its soft edges; SKIN: SkinTri
+ByteAddressBuffer bends : register(t8);
 struct Bend {
     float edge[3] : SV_TessFactor;
     float inside : SV_InsideTessFactor;
     float3 at[6] : BEND;                  // edges 0-1, 1-2, 2-0: how far the points at 1/3 and 2/3 move, world
 };
 float3 PlaceOf(VOut v) { return camera.xyz - v.toEye; }
+#ifdef SKIN
+float3 RimOf(uint id, uint k) {
+    const uint2 r = bends.Load2(id * 52 + 4 + k * 8);
+    const float3 d = float3((int)(r.x << 16) >> 16, (int)r.x >> 16, (int)(r.y << 16) >> 16) / 256.0;
+    return any(d != 0) ? mul(NodeXform(r.y >> 16, d, 0) * (shape.y > 0 ? shape.y : 1), (float3x3)world) : 0;
+}
+#endif
 Bend Bent(InputPatch<VOut, 3> v, uint id : SV_PrimitiveID) {
     Bend o;
     const float share = ((alphaTest >> 3) & 31) / 31.0;
@@ -17,7 +29,11 @@ Bend Bent(InputPatch<VOut, 3> v, uint id : SV_PrimitiveID) {
     const float size = length(a), area = length(n0);
     const float3 n = area > 1e-9 ? n0 / area * size : 0, b = size > 1e-6 ? cross(n, a) / size : 0;
 #else
-    const uint soft = shape.Load(id * 4);
+#ifdef SKIN
+    const uint soft = bends.Load(id * 52);
+#else
+    const uint soft = bends.Load(id * 4);
+#endif
 #endif
     const float zoom = length(float3(viewProj[0][1], viewProj[1][1], viewProj[2][1])) * motionViewport.w * 0.5;
     float f[3];
@@ -25,7 +41,7 @@ Bend Bent(InputPatch<VOut, 3> v, uint id : SV_PrimitiveID) {
         const uint k = (e + 1) % 3;
         float3 c0, c1;
 #ifdef GIVEN
-        const float3 l0 = asfloat(shape.Load3(id * 72 + e * 24)), l1 = asfloat(shape.Load3(id * 72 + e * 24 + 12));
+        const float3 l0 = asfloat(bends.Load3(id * 72 + e * 24)), l1 = asfloat(bends.Load3(id * 72 + e * 24 + 12));
         c0 = a * l0.x + b * l0.y + n * l0.z;
         c1 = a * l1.x + b * l1.y + n * l1.z;
 #else
@@ -35,6 +51,9 @@ Bend Bent(InputPatch<VOut, 3> v, uint id : SV_PrimitiveID) {
         c1 = v[k].nrm * (dot(along, v[k].nrm) / 3);
         c0 *= min(1, most / max(length(c0), 1e-6)); c1 *= min(1, most / max(length(c1), 1e-6));
         if ((soft >> e & 1) == 0) c0 = c1 = 0;
+#ifdef SKIN
+        if ((soft >> e & 1) == 0) { c0 = RimOf(id, e * 2); c1 = RimOf(id, e * 2 + 1); }
+#endif
 #endif
         c0 *= share; c1 *= share;
         o.at[e * 2] = c0; o.at[e * 2 + 1] = c1;

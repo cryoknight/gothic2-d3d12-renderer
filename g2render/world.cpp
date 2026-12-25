@@ -40,6 +40,7 @@
 #include "models_g_ps.h"
 #include "vobs_vs.h"
 #include "shape_ds.h"
+#include "shape_skin_hs.h"
 #include "shape_given_hs.h"
 #include "shape_soft_hs.h"
 #include "vobs_ps.h"
@@ -490,7 +491,7 @@ bool Setup() {
     for (UINT i = 0; i < 2; ++i) {   // Phase 1D: t2 node matrices, t3 morph positions (models.hlsl)
         params[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         params[4 + i].Descriptor.ShaderRegister = 2 + i;
-        params[4 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+        params[4 + i].ShaderVisibility = i ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_ALL;   // shape.hlsl: a rim follows its bone
     }
     params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // b2: grass clutter (world.hlsl VSClutter), a face's map (models.hlsl VSHair)
     params[6].Descriptor.ShaderRegister = 2;
@@ -567,7 +568,8 @@ bool Setup() {
     auto round = [&](int what, bool given, const D3D12_SHADER_BYTECODE& gps) {   // as pd, its triangles bent; without them things stay as they are
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC was = pd;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
-        if (given) pd.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)}; else pd.HS = {g_shapeSoftHS, sizeof(g_shapeSoftHS)};
+        if (what == 3) pd.HS = {g_shapeSkinHS, sizeof(g_shapeSkinHS)};
+        else if (given) pd.HS = {g_shapeGivenHS, sizeof(g_shapeGivenHS)}; else pd.HS = {g_shapeSoftHS, sizeof(g_shapeSoftHS)};
         pd.DS = {g_shapeDS, sizeof(g_shapeDS)};
         if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_roundPso[0][what])))) RLog("rounded shapes: PSO %d failed", what);
         gvariant(pd.VS, gps, &g_roundPso[1][what]);
@@ -1614,10 +1616,12 @@ void RoundFind(RoundJob& j) {
         const MeshVertex* v = (const MeshVertex*)j.v.data();
         std::vector<ShapeTri> s = RoundShape(v, (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
         if (!s.empty()) { ToFrame(s, v, j.ix.data(), &j.most); keep(s.data(), s.size() * sizeof(ShapeTri)); }
+    } else if (j.kind == MESH_SKINNED) {
+        const std::vector<SkinTri> s = RoundSkin((const SkinVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(SkinVertex)), j.ix.data(), ni, j.flat);
+        j.most = 3;
+        if (!s.empty()) keep(s.data(), s.size() * sizeof(SkinTri));
     } else {
-        const std::vector<uint32_t> s = j.kind == MESH_SKINNED
-            ? SoftEdges((const SkinVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(SkinVertex)), j.ix.data(), ni, j.flat)
-            : SoftEdges((const MeshVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
+        const std::vector<uint32_t> s = SoftEdges((const MeshVertex*)j.v.data(), (uint32_t)(j.v.size() / sizeof(MeshVertex)), j.ix.data(), ni, j.flat);
         j.most = 3;                                      // about what a body's outline moves
         if (!s.empty()) keep(s.data(), s.size() * 4);
     }
@@ -1679,7 +1683,7 @@ uint32_t RoundOf(const Mesh& m, float viewZ, float scale) {
 void DrawMeshSub(ID3D12GraphicsCommandList* cl, const Mesh& m, const MeshSub& sb, uint32_t round, ID3D12PipelineState* plain, int what, ID3D12PipelineState** bound) {
     ID3D12PipelineState* const pso = round ? g_roundPso[g_gbuffer][what].Get() : plain;
     if (pso != *bound) { cl->SetPipelineState(pso); cl->IASetPrimitiveTopology(round ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); *bound = pso; }
-    if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : 4));
+    if (round) cl->SetGraphicsRootShaderResourceView(9, m.round->GetGPUVirtualAddress() + (uint64_t)(sb.firstIndex / 3) * (m.kind == MESH_STATIC ? sizeof(ShapeTri) : m.kind == MESH_SKINNED ? sizeof(SkinTri) : 4));
     cl->DrawIndexedInstanced(sb.indexCount, 1, sb.firstIndex, 0, 0);
 }
 // As it was when the shape was worked out, whatever its texture has become: its neighbours are bent or straight to fit.
