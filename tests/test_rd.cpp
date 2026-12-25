@@ -1043,15 +1043,15 @@ static void test_no_composite_without_current_world() {
     WorldFrameOnPresent();
 }
 
-// Who asks for Ultra wants the heavier picture, not the game's own in its place: such a frame gets more time.
-static void test_heavier_rays_get_more_time() {
+// A frame that takes long is better than the game's own picture in its place: after loading many take 30 ms. Ultra gets more yet.
+static void test_a_long_frame_is_waited_for() {
     WorldFrameInstall(&kFakeOps, 20);
     for (uint32_t q : {(uint32_t)RAYS_OFF, (uint32_t)RAYS_HIGH, (uint32_t)RAYS_VERY_HIGH, (uint32_t)RAYS_ULTRA}) {
         ResetFake(7, 7);
         WorldFrameSetRays(q);
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
-        CHECK(g_waitedFor == (q == RAYS_ULTRA ? 150u : q == RAYS_VERY_HIGH ? 60u : 20u));
+        CHECK(g_waitedFor == (q == RAYS_ULTRA ? 150u : 60u));
         WorldFrameBspEnd();
         WorldFrameOnPresent();
     }
@@ -2045,7 +2045,7 @@ int main() {
     RUN(test_lost_fence_is_made_anew);
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
-    RUN(test_heavier_rays_get_more_time);
+    RUN(test_a_long_frame_is_waited_for);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_vanilla_with_a_packet_under_way);
     RUN(test_fence_wait_after_a_late_frame);

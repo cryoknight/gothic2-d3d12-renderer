@@ -107,8 +107,8 @@ void NoteMiss() {
 }
 double g_sentAt = 0;                // the packet under way
 // the game alone may draw several frames in the time g2render has for one
-// How long a frame waits for g2render, in ms. The heaviest ray tracing gets more: who asks for it wants that picture, not the game's own.
-int Deadline() { return g_rays >= RAYS_ULTRA ? (std::max)(g_deadline, 150) : g_rays == RAYS_VERY_HIGH ? (std::max)(g_deadline, 60) : g_deadline; }
+// How long a frame waits for g2render, in ms: a long frame is better than the game's own picture in its place, which is for a g2render that hangs.
+int Deadline() { return (std::max)(g_deadline, g_rays >= RAYS_ULTRA ? 150 : 60); }
 void StillBusy() { if (NowMs() - g_sentAt > Deadline()) g_answers = 0; }
 bool g_vanilla = false, g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
