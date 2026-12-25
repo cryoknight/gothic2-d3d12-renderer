@@ -270,6 +270,7 @@ def damaged(name, maps):
     def nothing(o): o['most'][3] = np.nan
     def shares(o): o['share'][5] = 65535
     for how in (off, corner, picture, inwards, ways, order, side, fringe, nothing, shares):
+        if how is fringe and name in [q[0] for q in OWN.values()]: continue      # nothing grows above their eyes
         x = o.copy(); how(x); out.append((how.__name__, faults(m, x)))
     def with_(f, t): x = dict(maps); x[f] = t; return x
     full = np.full((S, S, 4), 200, np.uint8); f = list(maps)
