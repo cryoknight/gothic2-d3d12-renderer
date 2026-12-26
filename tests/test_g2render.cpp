@@ -4843,7 +4843,7 @@ static void test_rock_has_ledges() {
         WorldHeader h; memcpy(&h, w.data(), sizeof(h));
         WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
         const float q[3][3] = {{-6 * z, -4 * z, z}, {0, 8 * z, z}, {6 * z, -4 * z, z}};
-        for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[0] = v[i].nrm[1] = 0; v[i].nrm[2] = -1; }
+        for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[0] = v[i].nrm[1] = 0; v[i].nrm[2] = -0.6f; }   // as between two corners that look different ways
         WorldMaterial* m = (WorldMaterial*)(w.data() + h.matOffset);
         m->land = 1; m->rock = k != 2;
         CHECK(g2r::LoadWorld(w.data(), w.size()));
@@ -4862,6 +4862,7 @@ static void test_rock_has_ledges() {
     for (int r = 0; r < 2; ++r) printf("  rays %d: light and its spread: off %.0f %.1f, rock %.0f %.1f, other %.0f %.1f, 400 m away %.0f %.1f\n", r * 2, mean[r][0], spread[r][0], mean[r][1], spread[r][1], mean[r][2], spread[r][2], mean[r][3], spread[r][3]);
     for (int r = 0; r < (g2r::RtAvailable() ? 2 : 1); ++r) {
         CHECK(spread[r][0] < 3 && spread[r][2] < 3 && spread[r][3] < 5 && mean[r][0] > 40);
+        CHECK(fabsf(mean[r][3] - mean[r][0]) < 4);           // nothing changes where the ledges end
         CHECK(spread[r][1] > spread[r][0] + 6 && fabsf(mean[r][1] - mean[r][0]) < 0.25f * mean[r][0]);
     }
 }
@@ -4900,6 +4901,57 @@ static void test_stretched_rock_gets_grain() {
     g2r::SetClock(-1);
     printf("  spread of a stretched picture %.1f, with ledges and grain %.1f\n", spread[0], spread[1]);
     CHECK(spread[0] < 3 && spread[1] > 22);                  // the ledges alone: 15
+}
+// The grain goes by how fine the picture is. When the pack's enlarged one comes in over half a second, the grain must not go at once
+static void test_rock_grain_changes_slowly() {
+    if (!TargetsOpen()) return;
+    auto square = [](int x, int y, int n) { return (x * 8 / n + y * 8 / n) & 1 ? 0xFFC0C0C0 : 0xFF606060; };   // 8 x 8 squares, at any size
+    std::vector<uint8_t> file;
+    TexRecord r = {};
+    r.w = r.h = 256; r.levels = 9; r.fmt = G2TEX_BGRA8; strcpy_s(r.name, "ROCK_SLOW");
+    for (int l = 0; l < 9; ++l) r.bytes += (256 >> l) * (256 >> l) * 4;
+    Add(file, r);
+    for (int l = 0; l < 9; ++l) for (int y = 0; y < 256 >> l; ++y) for (int x = 0; x < 256 >> l; ++x) Add(file, l > 5 ? 0xFF909090 : (uint32_t)square(x, y, 256 >> l));
+    const std::wstring dir = HdFolder();
+    Put(dir + L"\\textures\\ROCK_SLOW.g2t", Packed(g2r::kHdTexMagic, file));
+    g2r::HdTexOpen(dir.c_str());
+    auto w = MakeWorld(970, 10, 0xFFFFFFFF, 0x6A04);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+    const float q[3][3] = {{-600, -400, 100}, {0, 800, 100}, {600, -400, 100}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].uv[0] = q[i][0] / 200; v[i].uv[1] = q[i][1] / 200; v[i].nrm[0] = v[i].nrm[1] = 0; v[i].nrm[2] = -1; }
+    WorldMaterial* m = (WorldMaterial*)(w.data() + h.matOffset);
+    m->land = 1; m->rock = 1;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 64 * 64 * 4 + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord o = {0x6A04, 64, 64, 1, G2TEX_BGRA8, 64 * 64 * 4};
+    strcpy_s(o.name, "ROCK_SLOW");
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &o, sizeof(o));
+    for (int i = 0; i < 64 * 64; ++i) { const uint32_t c = square(i % 64, i / 64, 64); memcpy(data + sizeof(o) + 4 * i, &c, 4); }
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(64 * 64 * 4);
+    g2r::ConsumeTextures(ring.data());
+    float was[400] = {}, first[400] = {}, most = 0, all = 0;
+    double clock = 40000;
+    for (int f = 0; f < 400; ++f) {
+        clock += 1.0 / 60;
+        g2r::SetClock(clock);
+        FramePacket p = Packet(64, 64, 970); p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+        IdentityLut(p);
+        p.highDetail = f >= 100 || f < 75;                // away once, so that the ledges and the picture both come again
+        CHECK(g2r::RenderFrame(Next(p)));
+        if (f < 60) Sleep(5);                             // the file is being read
+        float change = 0;
+        for (int i = 0; i < 400; ++i) { uint32_t c = 0; float d = 0; g2r::ReadBack(12 + i % 20 * 2, 12 + i / 20 * 2, &c, &d); const float b = (float)Ch(c, 1); change += fabsf(b - was[i]) / 400; was[i] = b; if (!f) first[i] = b; }
+        if (f) most = fmaxf(most, change);
+    }
+    for (int i = 0; i < 400; ++i) all += fabsf(was[i] - first[i]) / 400;
+    uint32_t there; uint64_t bytes; bool busy;
+    g2r::HdTexStats(&there, &bytes, &busy);
+    g2r::SetClock(-1); g2r::WaitIdle(); g2r::HdTexClose();
+    printf("  changes by %.1f in all, at most %.1f in one frame; %u enlarged pictures\n", all, most, there);
+    CHECK(there == 1 && most < 5);
 }
 static void test_fireflies_only_in_dry_nights() {
     CHECK(g2r::FliesOut(SkyAt(12)) == 0 && g2r::FliesOut(SkyAt(0)) == 1 && g2r::FliesOut(SkyAt(0, 1)) == 0);
@@ -5809,6 +5861,7 @@ int main(int argc, char** argv) {
     RUN(test_floor_is_drawn_and_can_be_switched_off);
     RUN(test_rock_has_ledges);
     RUN(test_stretched_rock_gets_grain);
+    RUN(test_rock_grain_changes_slowly);
     RUN(test_fireflies_only_in_dry_nights);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);

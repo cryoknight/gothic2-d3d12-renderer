@@ -264,7 +264,7 @@ POut PSMain(VOut i) {
     if (ROCK(alphaTest)) {
         float shade;
         bump = Rock(i.nrm, bump, i.wpos, dots.y, shade);
-        t.rgb *= shade * RockGrain(i.nrm, i.wpos, i.uv, dots.y);
+        t.rgb *= shade * RockGrain(i.nrm, i.wpos, i.uv, dots.y, alphaTest);
     }
 #ifdef GBUFFER
     return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent, bump
