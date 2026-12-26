@@ -89,6 +89,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     out->m.treePart = LevelTreePart(out->part, texName);
     out->m.clutter = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) &&
                      (IsClutterGround(texName) || IsClutterGround(name)) ? 1 : 0;
+    if (!out->m.clutter && out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) && IsForestGround(texName)) out->m.clutter = 2;
     out->m.land = out->part == TREEPART_NONE && !(texFlags & TexFlag_HasAlpha) && IsNaturalGround(texName) ? 1 : IsNature(texName) ? 2 : 0;
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
@@ -523,6 +524,10 @@ bool IsClutterGround(const char* name) {
     for (const char* no : {"DECAL", "SPITZEN", "TRANS"}) if (u.find(no) != std::string::npos) return false;
     for (const std::string& c : g_clutter) if (u.find(c) != std::string::npos) return true;
     return false;
+}
+bool IsForestGround(const char* texture) {
+    const std::string u = Upper(texture);
+    return (u.find("DARKWOOD_BODEN") != std::string::npos || u.find("NATURE_WBODEN") != std::string::npos) && u.find("TRANS") == std::string::npos && u.find("DECAL") == std::string::npos;
 }
 bool IsNaturalGround(const char* texture) {
     std::string u = Upper(texture);

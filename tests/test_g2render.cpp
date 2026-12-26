@@ -24,6 +24,8 @@
 #include "../g2render/tonemap.h"
 #include "../g2render/wind.h"
 #include "../g2render/clutter.h"
+#include "../g2render/flies.h"
+#include "../g2render/floor.h"
 #include "../g2render/rt_scene.h"
 #include "../g2render/hd_pack.h"
 #include "../g2render/hd_textures.h"
@@ -1627,6 +1629,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
     VobInstance in;
     double clock = 5000;
     float seeTo = 0;                     // 0: as in the other tests
+    uint32_t upscale = 0, rays = 0;
     HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6, float wall = 90) {
         const std::string tex = std::string(name) + "_RED";
         const std::wstring d = HdFolder();
@@ -1646,6 +1649,10 @@ struct HdScene {                         // world 6100: blue far behind; a green
         g2r::SetClock(clock);
         FramePacket p = VobPacket(6100, 1);
         if (seeTo) { p.farPlane = seeTo; p.proj[10] = seeTo / (seeTo - 1); p.proj[14] = -p.proj[10]; }
+        p.upscale = upscale;
+        if (rays) { p.rays = rays; p.sky = SkyAt(14); const float s[3] = {0.3f, 0.5f, -0.812404f}; memcpy(p.sky.sunDir, s, 12); }
+        static uint32_t seq = 700000;
+        if (upscale) { p.frameSeq = ++seq; p.viewport[2] = p.viewport[3] = 256; }
         p.highDetail = on;
         CHECK(g2r::RenderFrame(p, &in));
         uint32_t c = 0; float d;
@@ -2220,6 +2227,39 @@ static void test_hd_distance_versions_dissolve() {   // the second version is sm
     CHECK(holes == 0);
     printf("  ring %d of %d, centre holes %d\n", ring, n, holes);
     CHECK(ring > n * 76 / 100 && ring < n * 84 / 100);
+}
+// The dots of a dissolve are for the upscaler to blend: in the finished picture there must be none, nor may it flicker
+static void test_hd_veil_is_smooth_when_upscaled() {
+    static std::vector<Targets> keep;
+    for (uint32_t rays : {0u, 2u}) for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::UpscaleAvailable() & mode) || (rays && !g2r::RtAvailable())) continue;
+        keep.push_back(MakeTargets(620 + mode + rays, 256, 256));
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 620 + mode + rays, 256, 256));
+        HdScene s("QUAD_U", {HdQuad(40, 50), HdQuad(1e9f, 20)});
+        CHECK(s.Settle(true, 1));
+        s.in.world[14] = 80;
+        s.upscale = G2Upscale(mode, 1, 0);
+        s.rays = rays;
+        for (int i = 0; i < 60; ++i) s.Draw(true);
+        float spread = 0, flicker = 0, mean = 0, was[64] = {};
+        for (int f = 0; f < 12; ++f) {
+            s.Draw(true);
+            const auto px = ReadImage(keep.back(), 256, 256);
+            float sum = 0, sq = 0;
+            for (int i = 0; i < 64; ++i) {
+                const float v = (float)Ch(px[(size_t)(172 + i / 8) * 256 + 124 + i % 8], 2);   // the wall behind through what is left open
+                sum += v; sq += v * v;
+                if (f) flicker = fmaxf(flicker, fabsf(v - was[i]));
+                was[i] = v;
+            }
+            mean = sum / 64;
+            spread = fmaxf(spread, sqrtf(fmaxf(0, sq / 64 - mean * mean)));
+        }
+        printf("  %s, rays %u: mean %.0f, dots %.1f, flicker %.1f of 255\n", mode == 1 ? "DLSS" : "FSR", rays, mean, spread, flicker);
+        CHECK(mean > 20 && spread < 20 && flicker < 30);     // with a pattern that stands still: 48
+    }
+    if (!g_hdTargets.preview.h) g_hdTargets = MakeTargets(610, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));       // the others go on with theirs
 }
 static void test_hd_part_with_the_games_texture() {
     int red[3], green[3];                    // the pack's own texture; that of the game's part 0; a part the game's model does not have
@@ -4666,6 +4706,185 @@ static void test_clutter_drawn_on_the_ground() {
     CHECK(GreenPixels() == 0);
 }
 
+// ---- the forest floor (floor.h)
+// 80 x 80 m of ground at 0 with a crown 10 m up over the half x < 4000; soil: the ground's clutter
+struct Woods {
+    std::vector<WorldVertex> v; std::vector<uint32_t> idx;
+    WorldGroup g[2]; WorldMaterial m[2] = {};
+    Woods(uint32_t soil, bool crown = true) {
+        auto quad = [&](float x0, float x1, float z0, float z1, float y) {
+            const uint32_t n = (uint32_t)v.size();
+            const float q[4][2] = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
+            for (auto& c : q) { WorldVertex w = {}; w.pos[0] = c[0]; w.pos[1] = y; w.pos[2] = c[1]; w.nrm[1] = 1; w.color = 0xFF808080; v.push_back(w); }
+            for (uint32_t i : {0, 1, 2, 0, 2, 3}) idx.push_back(n + i);
+        };
+        quad(0, 8000, 0, 8000, 0);
+        g[0] = {0, 0, 0, 6};
+        for (int x = 0; x < 10; ++x) for (int z = 0; z < 20; ++z) quad(x * 400.0f, x * 400.0f + 400, z * 400.0f, z * 400.0f + 400, 1000);
+        g[1] = {1, 0, 6, (uint32_t)idx.size() - 6};
+        m[0].clutter = soil; m[1].treePart = crown ? WORLD_NEEDLES : WORLD_NO_TREE;
+    }
+    void Build(uint32_t seq) { g2r::FloorBuild(v.data(), (uint32_t)v.size(), idx.data(), (uint32_t)idx.size(), g, 2, m, seq); }
+};
+static std::vector<g2r::FloorInstance> FloorAt(float x, float z, uint32_t start[g2r::FLOOR_KINDS + 1], float amount = 1) {
+    std::vector<g2r::FloorInstance> o(g2r::kFloorMax);
+    const float cam[3] = {x, 170, z};
+    o.resize(g2r::FloorGather(cam, 0, amount, o.data(), g2r::kFloorMax, start));
+    return o;
+}
+static void test_floor_grows_under_trees() {
+    using namespace g2r;
+    Woods w(1);
+    w.Build(51);
+    uint32_t s[FLOOR_KINDS + 1];
+    CHECK(FloorWorld() == 51 && FloorTriangles() == 2 && FloorWood(1500, 4000) > 0.95f && FloorWood(6500, 4000) < 0.05f);
+    auto in = FloorAt(1500, 4000, s);
+    for (int k = 0; k < FLOOR_KINDS; ++k) { printf("  %u", s[k + 1] - s[k]); CHECK(s[k + 1] > s[k]); }
+    int open = 0, wood = 0;
+    for (uint32_t i = s[FLOOR_LEAVES]; i < s[FLOOR_SPROUT]; ++i) ++(in[i].pos[0] > 4800 ? open : wood);
+    printf("; leaves and ferns in the open %d, under trees %d\n", open, wood);
+    CHECK(open == 0 && wood > 500);
+    FloorAt(6500, 4000, s);
+    CHECK(s[FLOOR_BLADES + 1] > s[FLOOR_BLADES]);      // tall grass stands in meadows too
+    // the dark soil of the deep forest needs no crowns
+    Woods dark(2, false);
+    dark.Build(52);
+    FloorAt(6500, 4000, s);
+    CHECK(s[FLOOR_FERN + 1] > s[FLOOR_FERN] && s[FLOOR_LEAVES + 1] > s[FLOOR_LEAVES]);
+    CHECK(FloorAt(6500, 4000, s, 0).empty());
+    Woods none(0);
+    none.Build(53);
+    CHECK(FloorTriangles() == 0 && FloorAt(1500, 4000, s).empty());
+    Woods room(2);
+    room.g[0].lmTexId = 7;                               // indoors
+    room.Build(54);
+    CHECK(FloorTriangles() == 0);
+}
+static void test_floor_plants_stay_where_they_are() {
+    using namespace g2r;
+    Woods w(2);
+    w.Build(55);
+    uint32_t s[FLOOR_KINDS + 1], t[FLOOR_KINDS + 1];
+    auto a = FloorAt(4000, 4000, s), b = FloorAt(4150, 4000, t);
+    uint32_t lost = 0, all = 0;
+    for (uint32_t i = s[FLOOR_SPROUT]; i < s[FLOOR_SPROUT + 1]; ++i) {
+        if (hypotf(a[i].pos[0] - 4000, a[i].pos[2] - 4000) > 1000) continue;
+        ++all;
+        bool found = false;
+        for (uint32_t j = t[FLOOR_SPROUT]; j < t[FLOOR_SPROUT + 1]; ++j) found |= !memcmp(&a[i], &b[j], sizeof(a[i]));
+        lost += !found;
+    }
+    CHECK(all > 20 && lost == 0);
+    // what is gathered ahead (slack) holds everything that is wanted until the player has walked so far
+    std::vector<FloorInstance> wide(60000), here(60000);
+    const float cam[3] = {4000, 160, 4000}, on[3] = {4560, 160, 4560};
+    FloorGather(cam, 800, 1, wide.data(), 60000, s);
+    FloorGather(on, 0, 1, here.data(), 60000, t);
+    lost = 0;
+    for (uint32_t k = 0; k < FLOOR_KINDS; ++k) for (uint32_t j = t[k]; j < t[k + 1]; ++j) {
+        bool found = false;
+        for (uint32_t i = s[k]; i < s[k + 1] && !found; ++i) found = !memcmp(&wide[i], &here[j], sizeof(here[j]));
+        lost += !found;
+    }
+    printf("  %u of %u missing 8 m farther on\n", lost, t[FLOOR_KINDS]);
+    CHECK(t[FLOOR_KINDS] > 100 && lost == 0);
+}
+static void test_floor_meshes_are_whole() {
+    using namespace g2r;
+    for (uint32_t k = 0; k < FLOOR_FLIES; ++k) {
+        const FloorMesh m = FloorMeshOf(k);
+        float lo = 1e9f, hi = -1e9f, wide = 0;
+        CHECK(m.i.size() >= 30 && m.i.size() % 3 == 0 && m.i.size() <= 3 * 900);
+        for (uint16_t i : m.i) CHECK(i < m.v.size());
+        for (const MeshVertex& v : m.v) {
+            lo = fminf(lo, v.pos[1]); hi = fmaxf(hi, v.pos[1]); wide = fmaxf(wide, hypotf(v.pos[0], v.pos[2]));
+            const float n = sqrtf(v.nrm[0] * v.nrm[0] + v.nrm[1] * v.nrm[1] + v.nrm[2] * v.nrm[2]);
+            CHECK(fabsf(n - 1) < 0.01f && v.uv[0] >= 0 && v.uv[0] <= 1 && v.uv[1] >= 0 && v.uv[1] <= 1);
+        }
+        printf("  kind %u: %zu triangles, %.0f..%.0f cm high, %.0f wide\n", k, m.i.size() / 3, lo, hi, wide);
+        CHECK(lo > -3 && hi <= 75 && hi <= m.height + 0.1f && wide > 5 && wide < 90);
+    }
+}
+static void test_floor_is_drawn_and_can_be_switched_off() {
+    if (!TargetsOpen()) return;
+    for (int traced = 0; traced < (g2r::RtAvailable() ? 2 : 1); ++traced) {
+        auto w = MakeWorld(920 + traced, 10, 0xFFFFFFFF, 0);
+        WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+        WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+        const float q[3][3] = {{-3000, -100, -100}, {3000, -100, -100}, {0, -100, 4000}};
+        for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[1] = 1; v[i].nrm[2] = 0; v[i].color = 0xFFFFFFFF; }
+        ((WorldMaterial*)(w.data() + h.matOffset))->clutter = 2;
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = Packet(64, 64, 920 + traced); p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+        IdentityLut(p);
+        if (traced) { p.rays = 2; p.sky = SkyAt(12); }
+        uint32_t c = 0; float d = 0, was[256], now[256];
+        auto depths = [&](float* o) { CHECK(g2r::RenderFrame(Next(p))); for (int i = 0; i < 256; ++i) { CHECK(g2r::ReadBack(2 + i % 16 * 4, 33 + i / 16, &c, &d)); o[i] = d; } };
+        depths(was);
+        p.floor = 2;
+        depths(now);
+        int nearer = 0;
+        for (int i = 0; i < 256; ++i) nearer += now[i] < was[i] - 1e-6f;
+        printf("  plants in %d of 256 places\n", nearer);
+        CHECK(nearer > 40);
+        p.floor = 0;
+        depths(now);
+        CHECK(!memcmp(was, now, sizeof(was)));
+    }
+}
+static void test_fireflies_only_in_dry_nights() {
+    CHECK(g2r::FliesOut(SkyAt(12)) == 0 && g2r::FliesOut(SkyAt(0)) == 1 && g2r::FliesOut(SkyAt(0, 1)) == 0);
+    SkyState none = SkyAt(0);
+    none.on = 0;                                         // under water
+    CHECK(g2r::FliesOut(none) == 0);
+    if (!TargetsOpen()) return;
+    auto w = MakeWorld(930, 10, 0xFF000000, 0);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WorldVertex* v = (WorldVertex*)(w.data() + h.vtxOffset);
+    const float q[3][3] = {{-6000, -100, -100}, {6000, -100, -100}, {0, -100, 6000}};
+    for (int i = 0; i < 3; ++i) { memcpy(v[i].pos, q[i], 12); v[i].nrm[1] = 1; v[i].nrm[2] = 0; v[i].color = 0xFF000000; }
+    ((WorldMaterial*)(w.data() + h.matOffset))->clutter = 2;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    int lit[2] = {};
+    for (int night = 0; night < 2; ++night) {
+        FramePacket p = Packet(64, 64, 930); p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+        IdentityLut(p);
+        p.sky = SkyAt(night ? 0.0f : 12.0f);
+        for (int f = 0; f < 12; ++f) {
+            float sum[2] = {};
+            for (int on = 0; on < 2; ++on) {
+                p.sky.cloudTime = 10 + f * 1.3f;
+                p.floor = on * 2.0f;
+                CHECK(g2r::RenderFrame(Next(p)));
+                for (int i = 0; i < 1024; ++i) { uint32_t c = 0; float d = 0; g2r::ReadBack(i % 64, 16 + i / 64, &c, &d); sum[on] += Ch(c, 0); }   // above the horizon: no plant is as high as the camera
+            }
+            lit[night] += sum[1] > sum[0] + 2;
+        }
+    }
+    printf("  frames with fireflies: day %d, night %d of 12\n", lit[0], lit[1]);
+    CHECK(lit[1] >= 6 && lit[0] == 0);
+    float jump[2] = {}, light = 0;                       // their clock starts again after 4096 s: none may jump then
+    for (int wrap = 0; wrap < 2; ++wrap) for (int f = 0; f < 6; ++f) {
+        float px[2][1024];
+        for (int k = 0; k < 2; ++k) {
+            float v[2][1024];
+            for (int on = 0; on < 2; ++on) {
+                FramePacket p = Packet(64, 64, 930); p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+                IdentityLut(p);
+                p.sky = SkyAt(0);
+                p.sky.cloudTime = wrap ? 4096.0f * (f + 1) + (k ? 0.01f : -0.01f) : 1500.0f + f * 77 + k * 0.02f;
+                p.floor = on * 2.0f;
+                CHECK(g2r::RenderFrame(Next(p)));
+                for (int i = 0; i < 1024; ++i) { uint32_t c = 0; float d = 0; g2r::ReadBack(i % 64, 16 + i / 64, &c, &d); v[on][i] = (float)Ch(c, 0); }
+            }
+            for (int i = 0; i < 1024; ++i) { px[k][i] = v[1][i] - v[0][i]; light += fabsf(px[k][i]) / 24; }
+        }
+        for (int i = 0; i < 1024; ++i) jump[wrap] += fabsf(px[1][i] - px[0][i]) / 6;
+    }
+    printf("  light %.0f, moves %.1f, when the clock starts again %.1f\n", light, jump[0], jump[1]);
+    CHECK(light > 20 && jump[1] < 2 * jump[0] + 0.1f * light);
+}
+
 // test_g2render.exe sky <file.bmp>: the sky at 12 times of day, for judging it without the game.
 static int SkySheet(const char* file) {
     const int w = 480, h = 270, cols = 3, rows = 4;
@@ -5437,6 +5656,7 @@ int main(int argc, char** argv) {
     RUN(test_painted_window_without_its_model);
     RUN(test_hd_part_of_a_jointed_model);
     RUN(test_hd_distance_versions_dissolve);
+    RUN(test_hd_veil_is_smooth_when_upscaled);
     RUN(test_hd_part_with_the_games_texture);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
@@ -5514,6 +5734,11 @@ int main(int argc, char** argv) {
     RUN(test_clutter_skips_steep_and_other_ground);
     RUN(test_clutter_rebuilt_for_new_world);
     RUN(test_clutter_drawn_on_the_ground);
+    RUN(test_floor_grows_under_trees);
+    RUN(test_floor_plants_stay_where_they_are);
+    RUN(test_floor_meshes_are_whole);
+    RUN(test_floor_is_drawn_and_can_be_switched_off);
+    RUN(test_fireflies_only_in_dry_nights);
     RUN(test_preview_cell_rect);
     RUN(test_preview_renders_into_its_cell);
     RUN(test_rain_falls_outside_and_not_under_a_roof);

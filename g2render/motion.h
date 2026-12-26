@@ -13,7 +13,7 @@ struct MotionConstants {   // motion.hlsli
     float prevViewProj[16];
     float viewport[4];
     float jitter[2];       // pixels, right and down
-    float prevTime, mipBias, cutoutBias, treeWind, pad[2];
+    float prevTime, mipBias, cutoutBias, treeWind, dots[2];
     float keyLight[4];
     float landEye[4];      // land.hlsl: the camera; w: how much the ground is rounded
 };

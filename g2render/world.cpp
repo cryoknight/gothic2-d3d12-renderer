@@ -23,6 +23,12 @@
 #include "land_g_ps.h"
 #include "land.h"
 #include "clutter_vs.h"
+#include "floor_vs.h"
+#include "floor_ps.h"
+#include "floor_g_vs.h"
+#include "floor_g_ps.h"
+#include "flies.h"
+#include "floor.h"
 #include "fir_vs.h"
 #include "fir_g_vs.h"
 #include "clutter.h"
@@ -111,6 +117,17 @@ std::future<uint32_t> g_clutterJob;
 std::vector<ClutterInstance> g_clutterNext;
 uint32_t g_clutterNextStart[5] = {};
 ClutterKey g_clutterNextKey = {};
+// The forest floor (floor.h), gathered as the grass
+struct FloorSet { std::vector<FloorInstance> at; uint32_t start[FLOOR_KINDS + 1]; float cam[3], amount; uint32_t seq; } g_floor = {}, g_floorNext = {};
+std::future<void> g_floorJob;
+ComPtr<ID3D12PipelineState> g_floorPso, g_floorPsoG;
+ComPtr<ID3D12Resource> g_floorBuf, g_floorCB, g_floorMesh;
+uint8_t *g_floorCpu = nullptr, *g_floorCbCpu = nullptr;
+struct FloorPart { uint32_t firstIndex, indexCount; int32_t baseVertex; float height; } g_floorPart[FLOOR_FLIES] = {};
+D3D12_VERTEX_BUFFER_VIEW g_floorVb = {};
+D3D12_INDEX_BUFFER_VIEW g_floorIb = {};
+D3D12_GPU_VIRTUAL_ADDRESS g_fliesAt = 0;
+uint32_t g_fliesSeen = 0;
 constexpr float kClutterStep = 300.0f, kClutterSlack = 800.0f;   // cm: gathered again after a step, good for the slack
 ComPtr<ID3D12PipelineState> g_pso;
 ComPtr<ID3D12PipelineState> g_vobPso;
@@ -635,6 +652,13 @@ bool Setup() {
     pd.VS = {g_clutterVS, sizeof(g_clutterVS)};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_clutterPso)))) { RLog("clutter PSO failed"); return false; }
     gvariant({g_clutterGVS, sizeof(g_clutterGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_clutterPsoG);
+    {
+        const D3D12_SHADER_BYTECODE ps = pd.PS;
+        pd.VS = {g_floorVS, sizeof(g_floorVS)}; pd.PS = {g_floorPS, sizeof(g_floorPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_floorPso)))) RLog("forest floor PSO failed");   // the rest works without it
+        gvariant({g_floorGVS, sizeof(g_floorGVS)}, {g_floorGPS, sizeof(g_floorGPS)}, &g_floorPsoG);
+        pd.PS = ps;
+    }
     pd.VS = {g_firVS, sizeof(g_firVS)};
     if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_firPso)))) { RLog("fir PSO failed"); return false; }
     gvariant({g_firGVS, sizeof(g_firGVS)}, {g_worldGPS, sizeof(g_worldGPS)}, &g_firPsoG);
@@ -776,6 +800,7 @@ bool Setup() {
         if (FAILED(dev->CreateGraphicsPipelineState(&m, IID_PPV_ARGS(&g_skyMapPso)))) { RLog("sky map PSO failed"); return false; }
     }
     if (!MotionSetup()) { RLog("motion setup failed"); return false; }
+    if (!FliesSetup(kSceneFormat)) RLog("no fireflies: setup failed");
     if (!RainSetup(kSceneFormat)) RLog("rain setup failed - no rain");   // the rest works without it
     if (!EffectsSetup(kSceneFormat)) RLog("effects setup failed - no particles");
     {   // post pass: root constants, t0 = scene, t1 = glow, t2 = depth, t4 = with the water; colour and depth at the output size
@@ -846,6 +871,25 @@ bool Setup() {
     if (!g_lightCB || FAILED(g_lightCB->Map(0, nullptr, (void**)&g_lightCpu))) { RLog("light constant buffer failed"); return false; }
     g_pointLights = Buffer(D3D12_HEAP_TYPE_UPLOAD, 4ull * kLightWords * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_pointLights || FAILED(g_pointLights->Map(0, nullptr, (void**)&g_pointCpu))) { RLog("point light buffer failed"); return false; }
+    {
+        std::vector<MeshVertex> fv; std::vector<uint16_t> fi;
+        for (uint32_t k = 0; k < FLOOR_FLIES; ++k) {
+            const FloorMesh m = FloorMeshOf(k);
+            g_floorPart[k] = {(uint32_t)fi.size(), (uint32_t)m.i.size(), (int32_t)fv.size(), m.height};
+            fv.insert(fv.end(), m.v.begin(), m.v.end()); fi.insert(fi.end(), m.i.begin(), m.i.end());
+        }
+        const size_t vb = fv.size() * sizeof(MeshVertex), ib = fi.size() * 2;
+        uint8_t* to = nullptr;
+        g_floorMesh = Buffer(D3D12_HEAP_TYPE_UPLOAD, vb + ib, D3D12_RESOURCE_STATE_GENERIC_READ);   // 100 KB: read where it is
+        g_floorBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)sizeof(FloorInstance) * kFloorMax * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+        g_floorCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256ull * FLOOR_KINDS * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (!g_floorMesh || !g_floorBuf || !g_floorCB || FAILED(g_floorMesh->Map(0, nullptr, (void**)&to)) || FAILED(g_floorBuf->Map(0, nullptr, (void**)&g_floorCpu)) ||
+            FAILED(g_floorCB->Map(0, nullptr, (void**)&g_floorCbCpu))) { RLog("forest floor buffers failed"); return false; }
+        memcpy(to, fv.data(), vb); memcpy(to + vb, fi.data(), ib);
+        g_floorMesh->Unmap(0, nullptr);
+        g_floorVb = {g_floorMesh->GetGPUVirtualAddress(), (UINT)vb, sizeof(MeshVertex)};
+        g_floorIb = {g_floorMesh->GetGPUVirtualAddress() + vb, (UINT)ib, DXGI_FORMAT_R16_UINT};
+    }
     g_clutterBuf = Buffer(D3D12_HEAP_TYPE_UPLOAD, (uint64_t)sizeof(ClutterInstance) * kClutterMax * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     g_clutterCB = Buffer(D3D12_HEAP_TYPE_UPLOAD, 256ull * 4 * kFrames, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (!g_clutterBuf || !g_clutterCB || FAILED(g_clutterBuf->Map(0, nullptr, (void**)&g_clutterCpu)) ||
@@ -1495,6 +1539,9 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
                  g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    if (g_floorJob.valid()) g_floorJob.get();
+    FloorBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
+               g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
     if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
     RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
@@ -1557,13 +1604,14 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
     const ClutterKey want = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
     const bool changed = g_clutterKey.seq != want.seq || g_clutterKey.protos != protos || g_clutterKey.radius != want.radius ||
                          g_clutterKey.density != want.density;
-    const float moved2 = dx * dx + dz * dz;
+    float moved2 = dx * dx + dz * dz;
     const bool stale = changed || moved2 > kClutterSlack * kClutterSlack;   // a new world, new settings, a teleport: wait for it
     if (g_clutterJob.valid() && (stale || g_clutterJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
         g_clutterNext.resize(g_clutterJob.get());
         g_clutter.swap(g_clutterNext);
         memcpy(g_clutterStart, g_clutterNextStart, sizeof(g_clutterStart));
         g_clutterKey = g_clutterNextKey;
+        moved2 = (cam[0] - g_clutterKey.cam[0]) * (cam[0] - g_clutterKey.cam[0]) + (cam[2] - g_clutterKey.cam[2]) * (cam[2] - g_clutterKey.cam[2]);
     }
     if (stale || (moved2 > kClutterStep * kClutterStep && !g_clutterJob.valid())) {
         auto gather = [](ClutterKey k, std::vector<ClutterInstance>* to, uint32_t* start) {
@@ -1611,6 +1659,50 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
             cl->SetGraphicsRootDescriptorTable(1, SrvGpu(tex));
             cl->DrawIndexedInstanced(sb.indexCount, n, sb.firstIndex, 0, 0);
         }
+    }
+}
+
+// The forest floor, after the grass (whose constants and light table it uses).
+void DrawFloor(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, const float cam[3]) {
+    g_fliesSeen = 0;
+    if (!(p.floor > 0) || FloorWorld() != g_worldSeq || !FloorTriangles() || !g_floorPso || (g_gbuffer && !g_floorPsoG)) return;
+    const float dx = cam[0] - g_floor.cam[0], dz = cam[2] - g_floor.cam[2];
+    float moved2 = dx * dx + dz * dz;
+    const bool stale = g_floor.seq != g_worldSeq || g_floor.amount != p.floor || moved2 > kClutterSlack * kClutterSlack;
+    if (g_floorJob.valid() && (stale || g_floorJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        g_floorJob.get(); std::swap(g_floor, g_floorNext);
+        moved2 = (cam[0] - g_floor.cam[0]) * (cam[0] - g_floor.cam[0]) + (cam[2] - g_floor.cam[2]) * (cam[2] - g_floor.cam[2]);
+    }
+    if (stale || (moved2 > kClutterStep * kClutterStep && !g_floorJob.valid())) {
+        FloorSet& to = stale ? g_floor : g_floorNext;
+        memcpy(to.cam, cam, sizeof(to.cam)); to.amount = p.floor; to.seq = g_worldSeq;
+        auto gather = [](FloorSet* s) { s->at.resize(kFloorMax); s->at.resize(FloorGather(s->cam, kClutterSlack, s->amount, s->at.data(), kFloorMax, s->start)); };
+        if (stale) gather(&to); else g_floorJob = std::async(std::launch::async, gather, &to);
+    }
+    const uint64_t slot = (uint64_t)g_fi * kFloorMax * sizeof(FloorInstance);
+    uint32_t start[FLOOR_KINDS + 1];
+    const uint32_t seen = FloorVisible(g_floor.at.data(), g_floor.start, p.view, p.proj, (FloorInstance*)(g_floorCpu + slot), start);
+    static uint64_t frames = 0, sum = 0;
+    sum += seen;
+    if (++frames % 3600 == 0) { RLog("forest floor: plants per frame avg %llu in view, %zu gathered", (unsigned long long)(sum / 3600), g_floor.at.size()); sum = 0; }
+    g_fliesSeen = start[FLOOR_FLIES + 1] - start[FLOOR_FLIES];
+    g_fliesAt = g_floorBuf->GetGPUVirtualAddress() + slot + (uint64_t)start[FLOOR_FLIES] * sizeof(FloorInstance);
+    if (!seen) return;
+    cl->SetPipelineState((g_gbuffer ? g_floorPsoG : g_floorPso).Get());
+    cl->IASetVertexBuffers(0, 1, &g_floorVb);
+    cl->IASetIndexBuffer(&g_floorIb);
+    c.alphaTest = 0; c.hasLightmap = 0;
+    cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+    for (uint32_t k = 0; k < FLOOR_FLIES; ++k) {
+        const uint32_t n = start[k + 1] - start[k];
+        if (!n) continue;
+        const FloorRule& r = FloorRuleOf(k);
+        const float cb[8] = {cam[0], cam[1], cam[2], r.radius, r.full, g_floorPart[k].height, (float)k, r.wind * p.treeWind};
+        const uint64_t at = ((uint64_t)g_fi * FLOOR_KINDS + k) * 256;
+        memcpy(g_floorCbCpu + at, cb, sizeof(cb));
+        cl->SetGraphicsRootConstantBufferView(6, g_floorCB->GetGPUVirtualAddress() + at);
+        cl->SetGraphicsRootShaderResourceView(5, g_floorBuf->GetGPUVirtualAddress() + slot + (uint64_t)start[k] * sizeof(FloorInstance));
+        cl->DrawIndexedInstanced(g_floorPart[k].indexCount, n, g_floorPart[k].firstIndex, g_floorPart[k].baseVertex, 0);
     }
 }
 
@@ -2640,6 +2732,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             memcpy(mc.jitter, g_jitter, sizeof(mc.jitter));
             mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
             mc.treeWind = p.treeWind;
+            mc.dots[0] = mode == UpscaleMode::Off ? 0.0f : fmodf((g_jitterFrame & 1023) * 0.61803399f, 1);
             LandFrame(cl, p.highDetail != 0, g_landStep);
             memcpy(mc.landEye, cam, 12);
             mc.landEye[3] = g_land.share;
@@ -2734,6 +2827,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             }
             DrawFirs(cl, p, c, cam);
             DrawClutter(cl, p, c);
+            DrawFloor(cl, p, c, cam);
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
             GpuStepDone(cl, STEP_SOLID);
@@ -2805,6 +2899,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             }
             const D3D12_CPU_DESCRIPTOR_HANDLE rainRtv[2] = {rtv[0], Rtv(7)};
             cl->OMSetRenderTargets(2, rainRtv, FALSE, &dsv);
+            FliesDraw(cl, p, cam, c.viewProj, vp.Height, g_fliesAt, g_fliesSeen);
             RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
             float back[16];
             if (wantMotion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
@@ -3035,7 +3130,7 @@ void ShutdownWorld() {
     FrameGenRelease(); UpscaleShutdown(); g_upscaled.Reset(); g_final.Reset(); g_between.Reset(); MotionReset(); g_hist = {}; g_histNext = {};
     g_skyMap.Reset(); g_skyMapPso.Reset();
     g_color.Reset(); g_depthRT.Reset(); g_dsv.Reset(); g_shared.Reset(); g_scene.Reset(); g_sceneZ.Reset(); g_waterZ.Reset(); g_solidMotion.Reset(); g_reactive.Reset(); g_motionRT.Reset(); g_rw = g_rh = 0;
-    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); EffectsReset(); g_postHeap.Reset();
+    g_postPso.Reset(); g_postRoot.Reset(); g_skyPso.Reset(); g_skyRoot.Reset(); RainReset(); FliesReset(); EffectsReset(); g_postHeap.Reset();
     g_white.Reset(); g_cl.Reset();
     if (g_pointLights) { g_pointLights->Unmap(0, nullptr); g_pointCpu = nullptr; g_pointLights.Reset(); }
     if (g_lightCB) { g_lightCB->Unmap(0, nullptr); g_lightCpu = nullptr; g_lightCB.Reset(); }
@@ -3056,6 +3151,8 @@ void ShutdownWorld() {
     if (g_nodeBuf) { g_nodeBuf->Unmap(0, nullptr); g_nodeCpu = nullptr; g_nodeBuf.Reset(); }
     if (g_morphBuf) { g_morphBuf->Unmap(0, nullptr); g_morphCpu = nullptr; g_morphBuf.Reset(); }
     g_skinPso.Reset(); g_rigidPso.Reset(); g_boundPso[0].Reset(); g_boundPso[1].Reset(); g_furPso[0].Reset(); g_furPso[1].Reset(); g_hairPso[0].Reset(); g_hairPso[1].Reset(); g_furIb.Reset();
+    if (g_floorJob.valid()) g_floorJob.get();
+    g_floor = {}; g_floorPso.Reset(); g_floorPsoG.Reset(); g_floorBuf.Reset(); g_floorCB.Reset(); g_floorMesh.Reset();
     g_psoG.Reset(); g_clutterPsoG.Reset(); g_vobPsoG.Reset(); g_rigidPsoG.Reset(); g_skinPsoG.Reset(); g_gAlbedo.Reset(); g_gNormal.Reset(); g_gBump.Reset();
     for (auto& a : g_alloc) a.Reset();
     g_srvHeap.Reset(); g_rtvHeap.Reset(); g_dsvHeap.Reset(); g_pso.Reset(); g_root.Reset();
