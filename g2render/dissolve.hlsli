@@ -3,7 +3,7 @@ float Pattern(uint2 pixel) {                               // 8x8 ordered (Bayer
     const uint2 p = pixel & 7;
     const uint x = p.x ^ p.y, y = p.y;
     const uint v = (x & 1) << 5 | (y & 1) << 4 | (x & 2) << 2 | (y & 2) << 1 | (x & 4) >> 1 | (y & 4) >> 2;
-    return (v + 0.5) / 64.0;
+    return frac((v + 0.5) / 64.0 + dots.x);   // with an upscaler every pixel goes through all values, frame by frame: a smooth veil
 }
 void Dissolve(uint bits, float2 pixel) {
     if ((bits & (1u << 25)) == 0) return;

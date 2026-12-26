@@ -1858,6 +1858,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
     CHECK(ParseAutoScript("slot 1\nwho\nmeet 12\n", &s, &e) && s.steps.size() == 2 && s.steps[1].kind == AutoStep::Meet && s.steps[1].a[0] == 12);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nfloor 0.5\n", &s, &e) && s.steps[0].kind == AutoStep::Floor && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nmist 0.5\n", &s, &e) && s.steps[0].kind == AutoStep::Mist && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
@@ -1877,6 +1878,9 @@ static void test_clutter_material_flag_from_names() {
     CHECK(h.matCount == 5);
     const uint32_t want[5] = {1, 0, 0, 0, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
+    for (const char* yes : {"NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_NATURE_WBODEN_VAR_03.TGA"}) CHECK(IsForestGround(yes));
+    for (const char* no : {"NW_NATURE_DARKWOOD_PATH_07.TGA", "NW_CITY_HAFENKAI_BODEN_01.TGA", "NW_NATURE_SEEBODEN_01.TGA", "NW_NATURE_DARKWOOD_BODEN_TRANS_01.TGA", ""}) CHECK(!IsForestGround(no));
+    CHECK(!IsForestGround(nullptr));
     const uint32_t land[5] = {1, 0, 2, 1, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].land == land[i]);
     for (const char* yes : {"NW_NATURE_CAVE_MOSS_01.TGA", "NW_MISC_CRYSTAL_01.TGA", "NW_NATURE_ROOT_01.TGA"}) CHECK(IsNature(yes));
@@ -4132,6 +4136,7 @@ static void test_mist_row() {
     IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Air]\r\nMist=0.5\r\n");
     ModeLink link(kKnown | kCanTrace);
     SettingsLoad({true, true});
+    CHECK(Row("Floor", "Plants") >= 0);
     const int a = Row("Air", "Mist");
     CHECK(SettingBlocked(a) && strstr(SettingBlocked(a), "RTX") && WorldFrameAir() == 0.5f);
     SettingSet(Row("Graphics", "Mode"), "rtx");

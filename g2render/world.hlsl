@@ -130,6 +130,56 @@ VOut VSClutter(float3 pos : POSITION, float2 uv : TEXCOORD0, uint id : SV_Instan
     return o;
 }
 
+// The forest floor (floor.h): plants, leaves and twigs of their own colours. grassCam: camera, radius; grassMesh: full distance, height, kind, wind
+struct FloorInstance { float3 pos; float yaw; float scale; uint nrm, color; float rank; };
+StructuredBuffer<FloorInstance> floorAt : register(t3);
+float3 FloorColour(uint kind, float2 uv, float own) {
+    const float l = frac(uv.y * 7.3 + own), tip = uv.x;
+    if (kind == 0) {                              // fallen leaves: brown, ochre, some still green
+        const float3 c = l < 0.4 ? float3(0.36, 0.22, 0.10) : l < 0.7 ? float3(0.46, 0.31, 0.13) : l < 0.88 ? float3(0.25, 0.16, 0.09) : float3(0.33, 0.33, 0.13);
+        return c * (0.75 + 0.4 * tip);
+    }
+    if (kind == 1) return lerp(float3(0.10, 0.09, 0.04), lerp(float3(0.22, 0.30, 0.09), float3(0.42, 0.36, 0.13), l * l), smoothstep(0.05, 0.6, tip));
+    if (kind == 2) return lerp(float3(0.13, 0.13, 0.06), lerp(float3(0.17, 0.26, 0.09), float3(0.27, 0.31, 0.11), l), smoothstep(0.1, 0.9, tip));
+    if (kind == 3) return lerp(float3(0.24, 0.22, 0.10), lerp(float3(0.38, 0.42, 0.16), float3(0.62, 0.53, 0.27), l), smoothstep(0.0, 0.8, tip));
+    return lerp(float3(0.20, 0.145, 0.095), float3(0.29, 0.23, 0.16), l);
+}
+VOut VSFloor(float3 pos : POSITION, float3 nrm : NORMAL, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
+    const FloorInstance g = floorAt[id];
+    const uint kind = (uint)grassMesh.z;
+    const float dist = length(g.pos.xz - grassCam.xz);
+    const float keep = pow(grassMesh.x / max(dist, 1.0), 2);
+    const float s = g.scale * saturate((grassCam.w - dist) / (0.25 * grassCam.w)) * saturate((keep - g.rank) / (0.3 * keep));
+    const float c = cos(g.yaw), n = sin(g.yaw), wide = min(pow(saturate(keep), -0.25), 1.5);
+    float3 q = float3(pos.x * wide, pos.y, pos.z * wide) * s;
+    q = float3(q.x * c + q.z * n, q.y, q.z * c - q.x * n);
+    const float3 up = normalize(float3(g.nrm & 1023, (g.nrm >> 10) & 1023, (g.nrm >> 20) & 1023) / 1023.0 * 2 - 1);
+    q.y -= dot(q.xz, up.xz) / max(up.y, 0.5);     // along the slope
+    const float phase = dot(g.pos.xz, float2(0.0021, 0.0017)) + g.yaw * 0.15;
+    VOut o;
+    const float3 was = q + g.pos + WindBend(pos.y, 0, grassMesh.y, grassMesh.w * s, phase, prevTime);
+    const float3 wp = q + g.pos + WindBend(pos.y, 0, grassMesh.y, grassMesh.w * s, phase, asfloat(alpha.y));
+    o.prevClip = mul(float4(was, 1), prevViewProj);
+    o.pos = mul(float4(wp, 1), viewProj);
+    // flat things a little nearer in depth only: the ground is not exactly the game's (land.h), least where one stands
+    const float lift = (kind == 0 || kind == 4) ? 2 + 18 * smoothstep(1200, 3500, dist) : 0;
+    const float4 near_ = mul(float4(wp + normalize(grassCam.xyz - wp) * lift, 1), viewProj);
+    if (near_.w > 1) o.pos.z = near_.z / near_.w * o.pos.w;
+    const float3 m = float3(nrm.x * c + nrm.z * n, nrm.y, nrm.z * c - nrm.x * n);
+    const float3 colour = FloorColour(kind, uv, g.yaw * 1.31) * lerp((kind == 0 || kind == 4) ? 0.8 : 0.35, 1.25, smoothstep(0, 1, saturate(pos.y / grassMesh.y))) * (kind == 3 ? 0.8 + 0.2 * abs(m.y) : 0.45 + 0.55 * pow(abs(m.y), 1.5)) * (0.75 + 0.5 * frac(uv.y * 23.1 + g.yaw)) * lerp(0.85, 1.12, GrassPatch(g.pos.xz * 1.7));
+    o.uv = colour.xy;
+    o.lmuv = float2(colour.z, 0);
+    o.light = StaticLight(float3((g.color >> 16) & 255, (g.color >> 8) & 255, g.color & 255) / 255.0, 0) * 1.6;   // our colours are true ones, the game's light is for its bright pictures
+    o.viewZ = dot(float4(wp, 1), viewZ);
+    o.wpos = wp;
+    o.nrm = up;                                   // lit as the ground it stands on
+    o.hd = 0;
+#ifdef GBUFFER
+    o.light = 0; o.tint = 1; o.kind = KIND_GRASS; o.bent = 0;
+#endif
+    return o;
+}
+
 VOut VSFir(float3 pos : POSITION, float3 nrm : NORMAL, float2 uv : TEXCOORD0, uint id : SV_InstanceID) {
     const FirInstance f = firs[id];
     VOut o;
@@ -183,6 +233,21 @@ VOut VSMain(VIn i) {
     o.bent = length(p.xyz - i.pos);
 #endif
     return o;
+}
+
+POut PSFloor(VOut i) {
+    const float3 own = float3(i.uv, i.lmuv.x);
+#ifdef GBUFFER
+    return GOut(0, own, i.nrm, KIND_GRASS, false, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), 0, i.nrm);
+#else
+    float3 c = own * (i.light + PointLights(i.wpos, normalize(i.nrm)));
+    if (fogColor.a > 0) c = lerp(fogColor.rgb, c, saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4)));
+    POut o;
+    o.color = float4(c, 1);
+    o.depth = i.pos.z;
+    o.motion = PixelMotion(i.pos.xy, i.prevClip);
+    return o;
+#endif
 }
 
 #include "detail.hlsli"

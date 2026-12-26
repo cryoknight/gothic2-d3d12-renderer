@@ -44,7 +44,7 @@ void ClutterBuild(const WorldVertex* v, uint32_t vtxCount, const uint32_t* idx, 
     g_tris.clear(); g_cells.clear();
     g_seq = worldSeq;
     for (uint32_t g = 0; g < groupCount; ++g) {
-        if (!mats[groups[g].matIndex].clutter || groups[g].lmTexId) continue;
+        if (mats[groups[g].matIndex].clutter != 1 || groups[g].lmTexId) continue;
         const uint32_t end = (std::min)(groups[g].firstIndex + groups[g].indexCount, idxCount);
         for (uint32_t i = groups[g].firstIndex; i + 2 < end; i += 3) {
             Tri t;
