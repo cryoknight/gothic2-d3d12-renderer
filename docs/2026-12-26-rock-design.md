@@ -1,4 +1,4 @@
-# Rock with cracks and ledges
+# Rock with ledges and grain
 
 Stage 4 of "closer to example.png, in Gothic's own tone" (user, 2026-12-25; go-ahead 2026-12-26). Part of High-Detail Models.
 
@@ -24,3 +24,15 @@ edges of 5 to 80 m. The pictures are stretched over them, so a cliff is a smooth
 ## Tests
 Names of rock and of what is not rock; ground one can walk on is pixel for pixel as before; a cliff gets shade that a flat colour did not
 have; the divided surface stays closed; off with High-Detail Models off and in Vanilla.
+
+## As built
+- **Ledges** (`Rock`, `rock.hlsli`): beds of 130 and 37 cm, tilted and wavering, bulging out and cut back underneath; as light direction and a little
+  shade. Weaker where one can walk.
+- **Grain** (`RockGrain`): where the game stretches a picture so far that one of its points covers more than about 1 cm, the same picture is laid on
+  again at its true size (2.6 m) from three sides, only its light and dark. This does more than the ledges: near cliffs were a blur.
+- **Cracks: tried twice and dropped.** Lines where a noise crosses its middle looked like scribbles; borders between irregular blocks looked like a web
+  drawn on the rock and cost 4 ms. The picture's own cracks, at their true size, do it better.
+- **No change of shape:** the rays allow 12 cm inwards, which hardly shows on a cliff; outwards would hide feet, items and arrows.
+- Material mark `rock` (`IsRock`, packet version 31); comes and goes with High-Detail Models within a second.
+- **Cost** (RTX 4060 Ti, rays very high, DLSS Quality, facing a cliff): solid things 1.36 and 1.63 ms without, 1.55 and 1.71 ms with.
+- **Seen in the game:** three cliffs and a slope of Khorinis by day, a cave with an earlier version. Not seen: the Valley of Mines, Jharkendar, Irdorath.

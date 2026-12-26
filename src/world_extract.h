@@ -33,6 +33,7 @@ void WorldClutterMaterials(const char* list);
 bool IsClutterGround(const char* name);
 bool IsForestGround(const char* texture);    // the dark soil of deep forests, where no grass grows
 bool IsNaturalGround(const char* texture);   // earth, grass, sand, rock, caves; not what is built, grows or flows
+bool IsRock(const char* texture);            // of the natural ground: rock faces, not soil, sand or paths
 bool IsNature(const char* texture);          // that, or moss, crystal, roots: not built by people
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.

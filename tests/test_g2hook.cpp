@@ -1887,6 +1887,8 @@ static void test_clutter_material_flag_from_names() {
     for (const char* no : {"NW_CITY_ROOF_01.TGA", "NW_MONASTERY_WOODWALL_02.TGA", "NW_MISC_MAYA_WALL_02.TGA", "NW_CITY_MOSS_WALL_01.TGA", ""}) CHECK(!IsNature(no));
     for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_SEQ_CANYONWALL_03.TGA", "nw_nature_seesand_01.tga"}) CHECK(IsNaturalGround(yes));
     for (const char* no : {"NW_NATURE_BARK_04.TGA", "NW_CITY_STONEGROUND_01.TGA", "NW_NATURE_STAIRS_01.TGA", "NW_MONASTERY_GROUND_04.TGA", "NW_NATURE_TREE_04.TGA", "OW_ICEDRAGON_WOODWALL_01.TGA", "NW_MISC_SWAMPWATER_01.TGA", "", (const char*)nullptr}) CHECK(!IsNaturalGround(no));
+    for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_NATURE_DARKWOOD_FELS_01.TGA", "NW_DRAGONISLAND_ROCK_08_02.TGA"}) CHECK(IsRock(yes));
+    for (const char* no : {"NW_NATURE_WALDBODEN_03.TGA", "NW_NATURE_DARKWOOD_FELS_TRANS_01.TGA", "NW_CITY_PFLASTERSTEIN_01.TGA", "NW_MISC_STRONG_STONEWALL_01.TGA", "OW_STONEDRAGON_GROUND_05.TGA", ""}) CHECK(!IsRock(no));
     // the other levels' names: ODFL, ODWA and ODPA are Gothic 1's floors, walls and paths, of boards as well as of grass
     for (const char* yes : {"OWODFLGRASSMI.TGA", "OWODWAMOUNTAINCLOSE.TGA", "OWODPAIGRASSDA.TGA", "OWODFLWOODGROUND.TGA", "OWODFLSTRAND.TGA", "OCODFLDARKDIRTSTONE.TGA", "OW_ICEDRAGON_SNOW_01.TGA", "OW_FIREDRAGON_VOLCANO_02.TGA", "OW_ICEDRAGON_TRANS_01.TGA",
                             "OW_STONEDRAGON_GROUND_05.TGA", "NW_DRAGONISLAND_ROCK_08_02.TGA", "NW_DRAGONISLAND_GROUND_01.TGA"}) { if (!IsNaturalGround(yes)) printf("  not ground: %s\n", yes); CHECK(IsNaturalGround(yes)); }
