@@ -12,7 +12,7 @@
 namespace g2r {
 enum RtMask : uint32_t { RT_LEVEL = 1, RT_OBJECT = 2, RT_CHARACTER = 4 };
 
-struct RtPart { uint32_t firstIndex, indexCount, tex; bool cutout, known; };   // tex: descriptor slot; known: the texture has arrived
+struct RtPart { uint32_t firstIndex, indexCount, tex; bool cutout, known, house = false; };   // house: built, not nature; tex: descriptor slot; known: the texture has arrived
 struct RtMesh {                       // vertices with the position at byte 0 and the uv at byte 24; 32-bit indices
     ID3D12Resource *vb, *ib;          // may be one buffer
     uint64_t vbByte, ibByte;

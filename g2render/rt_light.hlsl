@@ -26,7 +26,7 @@ float3 Gathered(Surface s, float3 n, uint2 px) {
             if (!Met(r, f, 4, at, own)) break;
             part *= own;
             light += part * (SkyLamp(at, rng) + LampLight(at, rng, 1));
-            if (b + 1 == (uint)bounces) light += part * ProbeLight(at.pos, at.n);
+            if (b + 1 == (uint)bounces) light += part * AroundOf(at);
             up = at.n;
             u = float2(Next(rng), Next(rng));
         }
@@ -95,7 +95,7 @@ float4 PSCompose(float4 pos : SV_Position) : SV_Target0 {
     if (!s.any) discard;
     const float4 bump = gBump[px];
     const float3 b = normalize(bump.xyz * 2 - 1), has = gLight[px].rgb;
-    const float3 light = pow(max((bump.a > 0.5 ? OnBump(s, has, b) : has) + ambient, 0), 1 / 2.2);
+    const float3 light = pow(max((bump.a > 0.5 ? OnBump(s, has, b) : has) + ambient + (s.room ? 0 : Seeping(s.pos, bump.a > 0.5 ? b : s.n)), 0), 1 / 2.2);
     float3 c = gAlbedo[px].rgb * light;
     if (s.metal > 0 && shineRays > 0) {   // the picture's own shading stays to be seen in what it mirrors
         const float3 v = -normalize(RayDir(pos.xy)), n = normalize(bump.a > 0.5 ? s.n + 0.5 * b : s.n), own = gAlbedo[px].rgb;

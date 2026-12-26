@@ -1,6 +1,7 @@
 #include "rt_light.h"
 #include "rt_probes.h"
 #include "rt_denoise.h"
+#include "air.h"
 #include "world.h"
 #include "rt_scene.h"
 #include "device.h"
@@ -23,9 +24,9 @@ ComPtr<ID3D12PipelineState> g_direct, g_compose;
 ComPtr<ID3D12Resource> g_light, g_cb;
 uint8_t* g_cbCpu = nullptr;
 D3D12_GPU_VIRTUAL_ADDRESS g_cbLast = 0, g_lamps = 0;   // this frame's, once the picture is lit
-bool g_lit = false;
+bool g_lit = false, g_air = false;
 uint32_t g_w = 0, g_h = 0, g_count = 0, g_cbNext = 0, g_cbSlot = 0;
-constexpr uint32_t kCbStride = 512, kCbs = 10;   // per frame: up to 3 grids, the picture, 5 to smooth it
+constexpr uint32_t kCbStride = 512, kCbs = 11;   // per frame: up to 3 grids, the picture, 5 to smooth it, the air
 bool g_bad = false;
 
 float Smooth(float a, float b, float x) { const float t = fminf(fmaxf((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }
@@ -72,9 +73,9 @@ SkyLight SkyLightAt(const SkyState& s) {
     const float up = s.sunDir[1], day = Smooth(-0.04f, 0.10f, up), high = Smooth(0.0f, 0.45f, up), dry = 1 - 0.8f * s.rain;
     const float dusk = Smooth(-0.25f, 0.0f, up), night = 1 - Smooth(-0.22f, 0.02f, up);
     const float noon[3] = {1.55f, 1.42f, 1.20f}, low[3] = {1.25f, 0.55f, 0.20f};
-    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.024f, 0.041f, 0.108f}, grey[3] = {0.20f, 0.21f, 0.23f};
+    const float skyNoon[3] = {0.20f, 0.25f, 0.34f}, skyLow[3] = {0.25f, 0.19f, 0.22f}, skyNight[3] = {0.040f, 0.058f, 0.112f}, grey[3] = {0.20f, 0.21f, 0.23f};
     const float glow[3] = {1.0f, 0.40f, 0.20f};
-    const float moon[3] = {0.080f, 0.115f, 0.22f};
+    const float moon[3] = {0.32f, 0.39f, 0.49f};
     for (int i = 0; i < 3; ++i) {
         l.sun[i] = (low[i] + (noon[i] - low[i]) * high) * day * dry;
         l.moon[i] = moon[i] * Smooth(-0.02f, 0.2f, s.moonDir[1]) * night * dry;
@@ -85,7 +86,7 @@ SkyLight SkyLightAt(const SkyState& s) {
     return l;
 }
 
-bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump) {
+bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resource* normal, ID3D12Resource* albedo, ID3D12Resource* motion, ID3D12Resource* bump, ID3D12Resource* waterZ) {
     g_light.Reset();
     g_w = g_h = 0;
     if (!Setup() || !ProbesTargets()) return false;
@@ -100,14 +101,19 @@ bool RtLightTargets(uint32_t w, uint32_t h, ID3D12Resource* depth, ID3D12Resourc
     DenoiseTargets(w, h, depth, normal, albedo, g_light.Get(), motion);   // without it: noisy, but there
     ProbesShare(kDenoisedTable);
     for (uint32_t t : {0u, kDenoisedTable}) Device()->CreateShaderResourceView(bump, nullptr, RtPassSrv(t, 7));
+    AirTargets(depth, waterZ);                                                // without it: no mist
     g_w = w; g_h = h;
     return true;
 }
-void RtLightReset() { ProbesReset(); DenoiseReset(); g_direct.Reset(); g_compose.Reset(); g_light.Reset(); g_cb.Reset(); g_cbCpu = nullptr; g_w = g_h = g_count = 0; g_bad = false; }
-void RtLightNewLevel() { ProbesNewLevel(); DenoiseForget(); }
-void RtLightSkipped() { DenoiseForget(); }
+void RtLightReset() { AirReset(); ProbesReset(); DenoiseReset(); g_direct.Reset(); g_compose.Reset(); g_light.Reset(); g_cb.Reset(); g_cbCpu = nullptr; g_w = g_h = g_count = 0; g_bad = false; }
+void RtLightNewLevel() { AirForget(); ProbesNewLevel(); DenoiseForget(); }
+void RtLightSkipped() { DenoiseForget(); AirForget(); }
 bool RtLit() { return g_lit; }
-void RtLightOver() { g_lit = false; }
+void RtLightOver() { g_lit = g_air = false; }
+bool RtAirDraw(ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_HANDLE scene) {
+    if (g_air) AirDraw(cl, g_cbLast, scene);
+    return g_air;
+}
 void RtBindDraw(ID3D12GraphicsCommandList* cl, uint32_t first) {
     cl->SetGraphicsRootConstantBufferView(first, g_cbLast);
     cl->SetGraphicsRootShaderResourceView(first + 1, RtTlas());
@@ -120,7 +126,7 @@ ID3D12Resource* RtDirectLight() { return g_light.Get(); }
 ID3D12Resource* RtSmoothLight() { return DenoisedLight() ? DenoisedLight() : g_light.Get(); }
 
 bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
-    g_lit = false;
+    g_lit = g_air = false;
     if (!g_light || !RtTlas()) return false;
     const FramePacket& p = *f.p;
     const float* k = RtCamera();
@@ -157,6 +163,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->SetComputeRootDescriptorTable(5, RtPassTable(0));
     cl->SetComputeRootShaderResourceView(6, f.lightGrid);
     cl->SetGraphicsRootSignature(RtRoot());
+    AirGroundBind(cl, &c);
     ProbesUpdate(cl, &c, PutCb, p.rays);
     GpuStepDone(cl, STEP_PROBES);
     PutCb(cl, c);
@@ -165,6 +172,8 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->Dispatch((g_w + 7) / 8, (g_h + 7) / 8, 1);
     Barrier(cl, g_light.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
     GpuStepDone(cl, STEP_LIGHT);
+    AirFrame af = {&p, {}, f.time, f.follows, f.water};
+    memcpy(af.prevViewProj, f.prevViewProj, sizeof(af.prevViewProj));
     const uint32_t table = Denoise(cl, c, f.viewZ, f.follows, PutCb);
     GpuStepDone(cl, STEP_SMOOTH);
     cl->SetPipelineState(g_compose.Get());
@@ -177,6 +186,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
     g_lamps = f.lightGrid;
+    g_air = AirLight(cl, &c, af, PutCb);
     return g_lit = true;
 }
 }  // namespace g2r

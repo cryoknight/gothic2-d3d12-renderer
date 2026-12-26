@@ -1858,6 +1858,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
     CHECK(ParseAutoScript("slot 1\nwho\nmeet 12\n", &s, &e) && s.steps.size() == 2 && s.steps[1].kind == AutoStep::Meet && s.steps[1].a[0] == 12);
     CHECK(!ParseAutoScript("slot 1\ndetail 2\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nmist 0.5\n", &s, &e) && s.steps[0].kind == AutoStep::Mist && s.steps[0].a[0] == 0.5f);
     CHECK(ParseAutoScript("slot 1\nend\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::EndRenderer);
     CHECK(ParseAutoScript("slot 1\nupscale 1 2 13\nkey 200\n", &s, &e) && s.steps.size() == 2 && s.steps[0].kind == AutoStep::Upscale && s.steps[0].a[2] == 13 && s.steps[1].kind == AutoStep::Key);
 }
@@ -1876,8 +1877,10 @@ static void test_clutter_material_flag_from_names() {
     CHECK(h.matCount == 5);
     const uint32_t want[5] = {1, 0, 0, 0, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].clutter == want[i]);
-    const uint32_t land[5] = {1, 0, 0, 1, 0};
+    const uint32_t land[5] = {1, 0, 2, 1, 0};
     for (int i = 0; i < 5; ++i) CHECK(Mats(blob, h)[i].land == land[i]);
+    for (const char* yes : {"NW_NATURE_CAVE_MOSS_01.TGA", "NW_MISC_CRYSTAL_01.TGA", "NW_NATURE_ROOT_01.TGA"}) CHECK(IsNature(yes));
+    for (const char* no : {"NW_CITY_ROOF_01.TGA", "NW_MONASTERY_WOODWALL_02.TGA", "NW_MISC_MAYA_WALL_02.TGA", "NW_CITY_MOSS_WALL_01.TGA", ""}) CHECK(!IsNature(no));
     for (const char* yes : {"NW_NATURE_STEIN_07.TGA", "NW_NATURE_DARKWOOD_BODEN_01.TGA", "NW_MISC_CAVEWALL_02.TGA", "OW_SURFACE_MOUNTAIN_03.TGA", "NW_SEQ_CANYONWALL_03.TGA", "nw_nature_seesand_01.tga"}) CHECK(IsNaturalGround(yes));
     for (const char* no : {"NW_NATURE_BARK_04.TGA", "NW_CITY_STONEGROUND_01.TGA", "NW_NATURE_STAIRS_01.TGA", "NW_MONASTERY_GROUND_04.TGA", "NW_NATURE_TREE_04.TGA", "OW_ICEDRAGON_WOODWALL_01.TGA", "NW_MISC_SWAMPWATER_01.TGA", "", (const char*)nullptr}) CHECK(!IsNaturalGround(no));
     // the other levels' names: ODFL, ODWA and ODPA are Gothic 1's floors, walls and paths, of boards as well as of grass
@@ -3700,6 +3703,61 @@ static void test_flame_without_light_gets_one() {
     ProbeOnDispose(kW1);
     RayVobsSetClassReader(nullptr);
 }
+// The game's own fires are pictures named HUMANBURN; their smoke (FIRESMOKE) gives no light. A camp fire (dimension 20 and more) shines
+// farther than a torch, and only warm light beside it counts as its own.
+static void test_real_fires_shine() {
+    const float cam[3] = {};
+    RayVobsSetClassReader(FakeClass);
+    FakeFlame camp("HUMANBURN.TGA", 1000), torch("HUMANBURN.TGA", 3000), smoke("FIRESMOKE.TGA", 5000), smoke2("SMK_FIRE.TGA", 5500);
+    static const char wide[] = "40", narrow[] = "7";
+    for (auto s : {std::make_pair(&camp, wide), std::make_pair(&torch, narrow)}) {
+        const uint32_t at = (uint32_t)(uintptr_t)s.second, len = (uint32_t)strlen(s.second);
+        memcpy(s.first->emitter + 148 + 8, &at, 4); memcpy(s.first->emitter + 148 + 12, &len, 4);
+    }
+    for (FakeFlame* f : {&camp, &torch, &smoke, &smoke2}) RayVobAdded(kW1, f->vob.b);
+    FakeObj blue(g2::ClassDef_zCVobLight), red(g2::ClassDef_zCVobLight);
+    SetLight(blue, 1100, 400, 0xFF384154u, 0x2A);
+    SetLight(red, 3100, 200, 0xFF603020u, 0x2A);
+    ProbeOnVobAdded(kW1, blue.ptr()); ProbeOnVobAdded(kW1, red.ptr());
+    WorldLight flames[8], out[8];
+    uint32_t n = 0;
+    VobInstance none[1];
+    for (int i = 0; i < 20; ++i) { RayVobsCommit(none, 1, cam); n = RayFlames(flames, 8, cam); }
+    CHECK(n == 2);
+    DynLightsFlames(flames, n);
+    n = DynLightsCommit(out, 8, cam);
+    CHECK(n == 4);
+    if (n == 4) {
+        CHECK(out[0].pos[0] == 1000 && out[0].range >= 700 && out[0].color[0] > 1);        // the blue light takes nothing from it
+        CHECK(out[2].pos[0] == 3000 && out[2].range == 500 && out[2].color[0] > 0.6f && out[2].color[0] < 0.95f);   // the weak red one a little
+    }
+    DynLightsFlames(nullptr, 0);
+    RayVobWorldGone(kW1);
+    ProbeOnDispose(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+// A warm light that is carried past a fire takes over little by little
+static void test_fire_does_not_switch_off_beside_a_light() {
+    const float cam[3] = {};
+    FakeObj spell(g2::ClassDef_zCVobLight);
+    SetLight(spell, 1000, 1000, 0xFFFFF0E0u, 0x2A);
+    ProbeOnVobAdded(kW1, spell.ptr());
+    const WorldLight fire = {{1000, 0, 0}, 800, {1.3f, 0.8f, 0.4f}, 7};
+    float was = -1, most = 0, first = -1, last = 0;
+    for (int d = 0; d <= 400; d += 10) {
+        SetLight(spell, 1000.0f + d, 1000, 0xFFFFF0E0u, 0x2A);
+        DynLightsFlames(&fire, 1);
+        WorldLight out[4];
+        const uint32_t n = DynLightsCommit(out, 4, cam);
+        float now = 0;
+        for (uint32_t i = 0; i < n; ++i) if (out[i].id == 7) now = out[i].color[0];
+        if (was >= 0) most = fmaxf(most, fabsf(now - was)); else first = now;
+        was = last = now;
+    }
+    CHECK(first == 0 && last > 1.29f && most < 0.2f);
+    DynLightsFlames(nullptr, 0);
+    ProbeOnDispose(kW1);
+}
 static void test_flame_fades_with_distance() {
     const float cam[3] = {};
     RayVobsSetClassReader(FakeClass);
@@ -4070,6 +4128,19 @@ static void test_ray_tracing_quality_row() {
     SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
+static void test_mist_row() {
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Air]\r\nMist=0.5\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    SettingsLoad({true, true});
+    const int a = Row("Air", "Mist");
+    CHECK(SettingBlocked(a) && strstr(SettingBlocked(a), "RTX") && WorldFrameAir() == 0.5f);
+    SettingSet(Row("Graphics", "Mode"), "rtx");
+    CHECK(!SettingBlocked(a) && WorldFrameAir() == 0.5f);
+    SettingStep(a, 1);
+    CHECK(fabsf(WorldFrameAir() - 0.6f) < 0.001f);
+    SettingSet(a, "0");
+    CHECK(WorldFrameAir() == 0);
+}
 static void test_changed_setting_is_written_and_nothing_else() {
     IniFile ini("; mine\r\n[Debug]\r\nProbe1E=1\r\n\r\n[Clutter]\r\n; far\r\nRadius=120\r\n");
     SettingsLoad({true, true});
@@ -4215,6 +4286,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_mist_row);
     RUN(test_ray_tracing_quality_row);
     RUN(test_graphics_mode_row);
     RUN(test_old_ray_tracing_key_means_enhanced);
@@ -4394,6 +4466,8 @@ int main() {
     RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_flame_without_light_gets_one);
+    RUN(test_real_fires_shine);
+    RUN(test_fire_does_not_switch_off_beside_a_light);
     RUN(test_flame_fades_with_distance);
     RUN(test_node_matrices_composed_from_parents);
     RUN(test_mesh_sent_once_per_world);

@@ -63,6 +63,7 @@
 #include "water.h"
 #include "rt_scene.h"
 #include "rt_light.h"
+#include "air.h"
 #include "models.h"
 #include "sky_map_ps.h"
 #include "sky_vs.h"
@@ -1074,7 +1075,7 @@ static bool SizeTargets(uint32_t w, uint32_t h) {
         Device()->CreateRenderTargetView(g_gAlbedo.Get(), nullptr, Rtv(9));
         Device()->CreateRenderTargetView(g_gNormal.Get(), nullptr, Rtv(10));
         Device()->CreateRenderTargetView(g_gBump.Get(), nullptr, Rtv(11));
-        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get(), g_gBump.Get())) g_gAlbedo.Reset();
+        if (!RtLightTargets(w, h, g_sceneZ.Get(), g_gNormal.Get(), g_gAlbedo.Get(), g_solidMotion.Get(), g_gBump.Get(), g_waterZ.Get())) g_gAlbedo.Reset();
     } else g_gAlbedo.Reset();
     const D3D12_DEPTH_STENCIL_VIEW_DESC zv = {DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
     Device()->CreateDepthStencilView(g_dsv.Get(), &zv, g_dsvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -1201,7 +1202,7 @@ void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_
     bool any = false;
     for (const WorldGroup& g : g_groups) {
         const WorldMaterial& m = g_mats[g.matIndex];
-        if (!m.land || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
+        if (m.land != 1 || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
         for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
     }
     if (!any) return;
@@ -1398,7 +1399,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
     if (!openings.empty()) {
         PairOpenings(openings.data(), (uint32_t)openings.size());
         std::vector<uint8_t> ground(groups.size(), 0);
-        for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land ? 1 : 0;
+        for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land == 1 ? 1 : 0;
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true, ground.data());
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays, false, ground.data());
         if (cut.spared || rays.spared) RLog("windows: %u and %u triangles of ground behind them were left whole", cut.spared, rays.spared);
@@ -1480,6 +1481,14 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         std::vector<uint32_t> all((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount);
         all.insert(all.end(), cut.idx.begin(), cut.idx.end());
         FirsNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, all.data(), (uint32_t)all.size());
+    }
+    {
+        std::vector<bool> ground(h.idxCount / 3, false), nature(h.idxCount / 3, false);
+        for (const WorldGroup& g : g_groups) {
+            const WorldMaterial& m = g_mats[g.matIndex];
+            if (m.treePart == WORLD_NO_TREE && m.alphaMode == WORLD_OPAQUE) for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3; ++t) { ground[t] = true; nature[t] = m.land != 0; }
+        }
+        AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
     LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
     WaterLoad(region, cap);
@@ -2208,7 +2217,11 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     if (RtWantsLevel()) {
         RtMesh m = {g_vb.Get(), g_ib.Get(), 0, 0, sizeof(WorldVertex), g_vbv.SizeInBytes / (uint32_t)sizeof(WorldVertex)};
         for (const WorldGroup& g : RaysNow())
-            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) m.parts.push_back(RayPart(g_mats[g.matIndex].texId, g_mats[g.matIndex].alphaMode, g.firstIndex, g.indexCount));
+            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) {
+                const WorldMaterial& of = g_mats[g.matIndex];
+                m.parts.push_back(RayPart(of.texId, of.alphaMode, g.firstIndex, g.indexCount));
+                m.parts.back().house = !of.land && of.treePart == WORLD_NO_TREE && of.alphaMode == WORLD_OPAQUE;
+            }
         RtLevel(m);
     }
     auto object = [&](uint32_t id, bool shut = false) {   // known to the ray scene, or made known; shut: a window through which nothing falls, as id + 1
@@ -2527,10 +2540,12 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                  const uint8_t* effectSlot) {
     uint32_t count = p.instanceCount;
     const VobInstance* dressed = DressWindows(p, instances, &count);
-    if (dressed == instances) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
+    const bool warm = p.rays && p.air > 0 && p.fog.enabled && !AirUnderWater(p.sky);
+    if (dressed == instances && !warm) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
     static FramePacket q;
     q = p;
     q.instanceCount = count;
+    if (warm) q.fog.color = AirWarm(p.fog.color, p.air, p.sky.rain);
     return RenderDressed(q, dressed, modelSlot, previews, effectSlot);
 }
 static bool RenderDressed(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
@@ -2730,6 +2745,9 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 memcpy(rf.fogColor, c.fogColor, sizeof(rf.fogColor));
                 memcpy(rf.viewZ, c.viewZ, sizeof(rf.viewZ));
                 rf.follows = g_hist.valid;
+                memcpy(rf.prevViewProj, mc.prevViewProj, sizeof(rf.prevViewProj));
+                rf.time = g_now;
+                rf.water = p.water && WaterVertices().SizeInBytes;
                 RtLightDraw(cl, rf);
                 for (ID3D12Resource* r : in) Barrier(r, sr, rt);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
@@ -2766,6 +2784,15 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
                 cl->SetGraphicsRootConstantBufferView(8, motionCB);
                 if (instances && p.instanceCount) DrawSeeThrough(cl, c);
+            }
+            if (p.air > 0 && RtLit()) {        // haze and mist over it all; flames and smoke come on top
+                const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                Barrier(g_sceneZ.Get(), rt, sr);
+                cl->RSSetViewports(1, &vp);
+                cl->RSSetScissorRects(1, &sc);
+                RtAirDraw(cl, rtv[0]);
+                Barrier(g_sceneZ.Get(), sr, rt);
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

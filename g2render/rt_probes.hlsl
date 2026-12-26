@@ -23,7 +23,7 @@ void CSProbeRays(uint3 id : SV_DispatchThreadID) {
     float3 own;
     if (!Met(r, f, 5, s, own)) { outRays[id.xy] = float4(0, 0, 0, -f.t); return; }
     Rng rng = Seed(id.xy + uint2(probeLevel * 977, 0), frame);
-    const float3 light = SkyLamp(s, rng) + LampLight(s, rng) + ProbeLight(s.pos, s.n);
+    const float3 light = SkyLamp(s, rng) + LampLight(s, rng) + AroundOf(s);
     outRays[id.xy] = float4(min(own * light, 20), f.t);
 }
 

@@ -148,7 +148,7 @@ uint32_t AddToTable(const RtMesh& m, uint32_t vbSlot, uint32_t ibSlot, const std
     for (const RtPart& p : m.parts) {
         uint32_t tex = p.tex;
         if (remap) for (auto& r : *remap) if (r[0] == p.tex) { tex = r[1]; break; }
-        t[g_geoCount++] = {g_base + vbSlot, g_base + ibSlot, (uint32_t)m.vbByte, (uint32_t)(m.ibByte + p.firstIndex * 4ull), tex, m.stride, p.cutout ? 1u : 0u, 0};
+        t[g_geoCount++] = {g_base + vbSlot, g_base + ibSlot, (uint32_t)m.vbByte, (uint32_t)(m.ibByte + p.firstIndex * 4ull), tex, m.stride, (p.cutout ? 1u : 0u) | (p.house ? 2u : 0u), 0};
     }
     return first;
 }

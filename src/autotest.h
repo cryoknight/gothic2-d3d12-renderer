@@ -14,6 +14,7 @@
 //   upscale <mode> <quality> <model>   G2Upscale's numbers
 //   framegen <mode>                    0 off, 1 DLSS, 2 FSR
 //   detail <0|1>                      high-detail models
+//   mist <0..2>                       [Air] Mist
 //   rays <0..5>                       ray-traced light: off, low, medium, high, very high, ultra
 //   who                                log everybody in the level: number, place, name
 //   meet <number>                      beside that one, as numbered by the last "who"
@@ -25,7 +26,7 @@
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Mist, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 

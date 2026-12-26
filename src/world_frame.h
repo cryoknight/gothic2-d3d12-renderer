@@ -86,6 +86,8 @@ uint32_t WorldFrameRayQuality();
 void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2render's picture, not the game's
 void WorldFrameSetRays(uint32_t quality);      // [RayTracing] Enable: ray-traced light where the card can (Phase 3)
 void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
+float WorldFrameAir();                         // what the packets carry when rays are on
+void WorldFrameSetAir(float amount);           // [Air] Mist
 void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level
 uint32_t WorldFrameUpscalers(const char** frameGenNote);   // ControlBlock::upscalers; why DLSS frame generation is missing
 void WorldFrameSetFrameGen(uint32_t mode);     // Phase 2: 0 off, 1 DLSS, 2 FSR
