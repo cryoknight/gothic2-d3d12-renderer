@@ -1604,13 +1604,14 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
     const ClutterKey want = {{cam[0], cam[1], cam[2]}, p.clutterRadius, p.clutterDensity, protos, g_worldSeq};
     const bool changed = g_clutterKey.seq != want.seq || g_clutterKey.protos != protos || g_clutterKey.radius != want.radius ||
                          g_clutterKey.density != want.density;
-    const float moved2 = dx * dx + dz * dz;
+    float moved2 = dx * dx + dz * dz;
     const bool stale = changed || moved2 > kClutterSlack * kClutterSlack;   // a new world, new settings, a teleport: wait for it
     if (g_clutterJob.valid() && (stale || g_clutterJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
         g_clutterNext.resize(g_clutterJob.get());
         g_clutter.swap(g_clutterNext);
         memcpy(g_clutterStart, g_clutterNextStart, sizeof(g_clutterStart));
         g_clutterKey = g_clutterNextKey;
+        moved2 = (cam[0] - g_clutterKey.cam[0]) * (cam[0] - g_clutterKey.cam[0]) + (cam[2] - g_clutterKey.cam[2]) * (cam[2] - g_clutterKey.cam[2]);
     }
     if (stale || (moved2 > kClutterStep * kClutterStep && !g_clutterJob.valid())) {
         auto gather = [](ClutterKey k, std::vector<ClutterInstance>* to, uint32_t* start) {
@@ -1665,9 +1666,13 @@ void DrawClutter(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants 
 void DrawFloor(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, const float cam[3]) {
     g_fliesSeen = 0;
     if (!(p.floor > 0) || FloorWorld() != g_worldSeq || !FloorTriangles() || !g_floorPso || (g_gbuffer && !g_floorPsoG)) return;
-    const float dx = cam[0] - g_floor.cam[0], dz = cam[2] - g_floor.cam[2], moved2 = dx * dx + dz * dz;
+    const float dx = cam[0] - g_floor.cam[0], dz = cam[2] - g_floor.cam[2];
+    float moved2 = dx * dx + dz * dz;
     const bool stale = g_floor.seq != g_worldSeq || g_floor.amount != p.floor || moved2 > kClutterSlack * kClutterSlack;
-    if (g_floorJob.valid() && (stale || g_floorJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) { g_floorJob.get(); std::swap(g_floor, g_floorNext); }
+    if (g_floorJob.valid() && (stale || g_floorJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        g_floorJob.get(); std::swap(g_floor, g_floorNext);
+        moved2 = (cam[0] - g_floor.cam[0]) * (cam[0] - g_floor.cam[0]) + (cam[2] - g_floor.cam[2]) * (cam[2] - g_floor.cam[2]);
+    }
     if (stale || (moved2 > kClutterStep * kClutterStep && !g_floorJob.valid())) {
         FloorSet& to = stale ? g_floor : g_floorNext;
         memcpy(to.cam, cam, sizeof(to.cam)); to.amount = p.floor; to.seq = g_worldSeq;

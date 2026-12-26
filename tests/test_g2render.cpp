@@ -1629,7 +1629,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
     VobInstance in;
     double clock = 5000;
     float seeTo = 0;                     // 0: as in the other tests
-    uint32_t upscale = 0;
+    uint32_t upscale = 0, rays = 0;
     HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6, float wall = 90) {
         const std::string tex = std::string(name) + "_RED";
         const std::wstring d = HdFolder();
@@ -1650,6 +1650,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
         FramePacket p = VobPacket(6100, 1);
         if (seeTo) { p.farPlane = seeTo; p.proj[10] = seeTo / (seeTo - 1); p.proj[14] = -p.proj[10]; }
         p.upscale = upscale;
+        if (rays) { p.rays = rays; p.sky = SkyAt(14); const float s[3] = {0.3f, 0.5f, -0.812404f}; memcpy(p.sky.sunDir, s, 12); }
         static uint32_t seq = 700000;
         if (upscale) { p.frameSeq = ++seq; p.viewport[2] = p.viewport[3] = 256; }
         p.highDetail = on;
@@ -2230,14 +2231,15 @@ static void test_hd_distance_versions_dissolve() {   // the second version is sm
 // The dots of a dissolve are for the upscaler to blend: in the finished picture there must be none, nor may it flicker
 static void test_hd_veil_is_smooth_when_upscaled() {
     static std::vector<Targets> keep;
-    for (uint32_t mode : {1u, 2u}) {
-        if (!(g2r::UpscaleAvailable() & mode)) continue;
-        keep.push_back(MakeTargets(620 + mode, 256, 256));
-        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 620 + mode, 256, 256));
+    for (uint32_t rays : {0u, 2u}) for (uint32_t mode : {1u, 2u}) {
+        if (!(g2r::UpscaleAvailable() & mode) || (rays && !g2r::RtAvailable())) continue;
+        keep.push_back(MakeTargets(620 + mode + rays, 256, 256));
+        CHECK(g2r::OpenTargets(GetCurrentProcessId(), 620 + mode + rays, 256, 256));
         HdScene s("QUAD_U", {HdQuad(40, 50), HdQuad(1e9f, 20)});
         CHECK(s.Settle(true, 1));
         s.in.world[14] = 80;
         s.upscale = G2Upscale(mode, 1, 0);
+        s.rays = rays;
         for (int i = 0; i < 60; ++i) s.Draw(true);
         float spread = 0, flicker = 0, mean = 0, was[64] = {};
         for (int f = 0; f < 12; ++f) {
@@ -2253,12 +2255,11 @@ static void test_hd_veil_is_smooth_when_upscaled() {
             mean = sum / 64;
             spread = fmaxf(spread, sqrtf(fmaxf(0, sq / 64 - mean * mean)));
         }
-        printf("  %s: mean %.0f, dots %.1f, flicker %.1f of 255\n", mode == 1 ? "DLSS" : "FSR", mean, spread, flicker);
+        printf("  %s, rays %u: mean %.0f, dots %.1f, flicker %.1f of 255\n", mode == 1 ? "DLSS" : "FSR", rays, mean, spread, flicker);
         CHECK(mean > 20 && spread < 20 && flicker < 30);     // with a pattern that stands still: 48
     }
-    keep.push_back(MakeTargets(623, 64, 64));
-    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 623, 64, 64));
-    g_hdTargets = keep.back();
+    if (!g_hdTargets.preview.h) g_hdTargets = MakeTargets(610, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));       // the others go on with theirs
 }
 static void test_hd_part_with_the_games_texture() {
     int red[3], green[3];                    // the pack's own texture; that of the game's part 0; a part the game's model does not have
@@ -4774,10 +4775,19 @@ static void test_floor_plants_stay_where_they_are() {
         lost += !found;
     }
     CHECK(all > 20 && lost == 0);
-    for (uint32_t k = 0; k < FLOOR_KINDS; ++k) for (uint32_t i = s[k]; i < s[k + 1]; ++i) {   // each grows in from nothing, far away
-        const float d = hypotf(a[i].pos[0] - 4000, a[i].pos[2] - 4000);
-        CHECK(d <= FloorRuleOf(k).radius);
+    // what is gathered ahead (slack) holds everything that is wanted until the player has walked so far
+    std::vector<FloorInstance> wide(60000), here(60000);
+    const float cam[3] = {4000, 160, 4000}, on[3] = {4560, 160, 4560};
+    FloorGather(cam, 800, 1, wide.data(), 60000, s);
+    FloorGather(on, 0, 1, here.data(), 60000, t);
+    lost = 0;
+    for (uint32_t k = 0; k < FLOOR_KINDS; ++k) for (uint32_t j = t[k]; j < t[k + 1]; ++j) {
+        bool found = false;
+        for (uint32_t i = s[k]; i < s[k + 1] && !found; ++i) found = !memcmp(&wide[i], &here[j], sizeof(here[j]));
+        lost += !found;
     }
+    printf("  %u of %u missing 8 m farther on\n", lost, t[FLOOR_KINDS]);
+    CHECK(t[FLOOR_KINDS] > 100 && lost == 0);
 }
 static void test_floor_meshes_are_whole() {
     using namespace g2r;
@@ -4853,6 +4863,26 @@ static void test_fireflies_only_in_dry_nights() {
     }
     printf("  frames with fireflies: day %d, night %d of 12\n", lit[0], lit[1]);
     CHECK(lit[1] >= 6 && lit[0] == 0);
+    float jump[2] = {}, light = 0;                       // their clock starts again after 4096 s: none may jump then
+    for (int wrap = 0; wrap < 2; ++wrap) for (int f = 0; f < 6; ++f) {
+        float px[2][1024];
+        for (int k = 0; k < 2; ++k) {
+            float v[2][1024];
+            for (int on = 0; on < 2; ++on) {
+                FramePacket p = Packet(64, 64, 930); p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
+                IdentityLut(p);
+                p.sky = SkyAt(0);
+                p.sky.cloudTime = wrap ? 4096.0f * (f + 1) + (k ? 0.01f : -0.01f) : 1500.0f + f * 77 + k * 0.02f;
+                p.floor = on * 2.0f;
+                CHECK(g2r::RenderFrame(Next(p)));
+                for (int i = 0; i < 1024; ++i) { uint32_t c = 0; float d = 0; g2r::ReadBack(i % 64, 16 + i / 64, &c, &d); v[on][i] = (float)Ch(c, 0); }
+            }
+            for (int i = 0; i < 1024; ++i) { px[k][i] = v[1][i] - v[0][i]; light += fabsf(px[k][i]) / 24; }
+        }
+        for (int i = 0; i < 1024; ++i) jump[wrap] += fabsf(px[1][i] - px[0][i]) / 6;
+    }
+    printf("  light %.0f, moves %.1f, when the clock starts again %.1f\n", light, jump[0], jump[1]);
+    CHECK(light > 20 && jump[1] < 2 * jump[0] + 0.1f * light);
 }
 
 // test_g2render.exe sky <file.bmp>: the sky at 12 times of day, for judging it without the game.
