@@ -35,7 +35,7 @@ picture gets grain, and it changes slowly while the enlarged picture comes in; o
 - **No change of shape:** the rays allow 12 cm inwards, which hardly shows on a cliff; outwards would hide feet, items and arrows.
 - Material mark `rock` (`IsRock`, packet version 31); comes and goes with High-Detail Models within a second.
 - **Cost** (RTX 4060 Ti, rays very high, DLSS Quality, facing a cliff): solid things 1.36 and 1.63 ms without, 1.55 and 1.71 ms with.
-- **Seen in the game:** three cliffs and a slope of Khorinis by day, a cave with an earlier version. Not seen: the Valley of Mines, Jharkendar, Irdorath.
+- **Seen in the game** (also mist and forest floor): three cliffs and a slope of Khorinis, the pass in the Valley of Mines, one jungle place in Jharkendar by day and night. Not seen: Irdorath.
 
 ## Review
 Fixed: the grain went at once when the enlarged picture of a rock came in (up to a 4 times finer one), and changed with the angle one looks from where
