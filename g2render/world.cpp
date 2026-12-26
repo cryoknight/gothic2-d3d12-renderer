@@ -328,6 +328,7 @@ struct Land {
 } g_land;
 ComPtr<ID3D12PipelineState> g_landPso[2];      // [G-buffer]
 float g_landStep = 0;                         // seconds since the frame before
+float g_rockShare = 0;                        // of the ledges and grain on rock: comes and goes within a second
 bool IsPainted(uint32_t meshId) { return (meshId & ~63u) == (kG2PaintedMesh & ~63u); }
 const char* WindowModel(uint32_t kind) {
     switch (kind) {
@@ -2733,6 +2734,8 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             mc.prevTime = (float)(g_hist.valid ? g_hist.time : g_now);
             mc.treeWind = p.treeWind;
             mc.dots[0] = mode == UpscaleMode::Off ? 0.0f : fmodf((g_jitterFrame & 1023) * 0.61803399f, 1);
+            g_rockShare = p.highDetail ? (std::min)(1.0f, g_rockShare + g_landStep) : (std::max)(0.0f, g_rockShare - g_landStep);
+            mc.dots[1] = g_rockShare;
             LandFrame(cl, p.highDetail != 0, g_landStep);
             memcpy(mc.landEye, cam, 12);
             mc.landEye[3] = g_land.share;
@@ -2781,7 +2784,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
                 const HdTexDraw td = DrawTex(m.texId, GroupAway(gi, cam));
                 const UINT slot = td.slot;
-                c.alphaTest |= td.bits;
+                c.alphaTest |= td.bits | (m.rock == 1 && g_rockShare > 0 ? 1u << 8 : 0);
                 cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
                 if (m.texId && !slot) NoteMissing(m.texId, "world material");
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));

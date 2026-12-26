@@ -252,13 +252,20 @@ POut PSFloor(VOut i) {
 
 #include "detail.hlsli"
 #include "relief.hlsli"
+#include "rock.hlsli"
+#define ROCK(bits) (((bits) >> 8) & 1)
 POut PSMain(VOut i) {
     const uint hd = alphaTest | i.hd;
     Dissolve(hd, i.pos.xy);
     ThinNear(hd, alphaTest & 1, 1e4, i.viewZ, i.pos.xy);
     float4 t = SampleDetail(i.uv, (alphaTest & 1) ? cutoutBias : mipBias, alphaTest);
     if ((alphaTest & 1) != 0 && t.a * 255.0 < (alpha.x != 0 ? (float)alpha.x : 128.0) - 0.5) discard;
-    const float3 bump = Bumped(i.nrm, i.wpos, i.uv, alphaTest);
+    float3 bump = Bumped(i.nrm, i.wpos, i.uv, alphaTest);
+    if (ROCK(alphaTest)) {
+        float shade;
+        bump = Rock(i.nrm, bump, i.wpos, dots.y, shade);
+        t.rgb *= shade * RockGrain(i.nrm, i.wpos, i.uv, dots.y, alphaTest);
+    }
 #ifdef GBUFFER
     return GOut(t.rgb * i.light, saturate(t.rgb * i.tint), i.nrm, i.kind, hasLightmap != 0, 0, i.pos.z, PixelMotion(i.pos.xy, i.prevClip), DETAILED(hd) ? max(i.bent, 1) : i.bent, bump
 #ifdef LAND
@@ -275,7 +282,7 @@ POut PSMain(VOut i) {
     } else {
         c = StageOp(ops.x, t.rgb, i.light);
     }
-    if (alphaTest & 4) c *= BumpShade(normalize(i.nrm), bump, hasLightmap != 0);
+    if (alphaTest & 0x104) c *= BumpShade(normalize(i.nrm), bump, hasLightmap != 0);
     c += t.rgb * PointLights(i.wpos, normalize(bump));
     if (fogColor.a > 0) {
         float f = saturate((fogRange.y - i.viewZ) / max(fogRange.y - fogRange.x, 1e-4));
