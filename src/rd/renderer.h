@@ -132,7 +132,7 @@ bool ReadWorldBetween(std::vector<uint32_t>& out);
 bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels (tests, diagnostics)
 // Draws the world targets into the scene: colour where the world colour has alpha (and depth < 1), SV_Depth = the
 // world depth, depth test LESS_EQUAL against what is already drawn. False without targets of the scene's size.
-bool CompositeWorld();
+bool CompositeWorld(const float toGame[2] = nullptr);   // the depth it writes = [0] + [1] * the world's, for a world seen with another far plane
 // Tests: fill the world targets (ARGB colour, depth) on rd's queue / signal the shared fence from the CPU.
 void DebugFillWorld(uint32_t argb, float depth);
 void DebugSignalWorldFence(uint64_t value);

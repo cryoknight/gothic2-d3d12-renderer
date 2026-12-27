@@ -11,14 +11,18 @@
 namespace {
 constexpr float kLeft = 60, kTop = 60, kWidth = 1080, kHeight = 960;
 constexpr float kLabelX = 120, kValueX = 610, kValueW = 470, kRowY = 172, kRowH = 37, kNumberW = 120;
-constexpr DWORD kUp = 0xC8, kDown = 0xD0, kLeftKey = 0xCB, kRight = 0xCD, kEsc = 0x01, kEnter = 0x1C, kW = 0x11, kA = 0x1E, kS = 0x1F, kD = 0x20;
+constexpr DWORD kUp = 0xC8, kDown = 0xD0, kLeftKey = 0xCB, kRight = 0xCD, kEsc = 0x01, kEnter = 0x1C, kPageUp = 0xC9, kPageDown = 0xD1, kW = 0x11, kA = 0x1E, kS = 0x1F, kD = 0x20;
+constexpr int kPage = 18;                 // rows that are shown; the rest by scrolling
+constexpr float kBarX = 1090, kBarW = 14, kBarH = kPage * kRowH;
 constexpr uint32_t kBright = 0xFFFFFFFF, kPlain = 0xFFC8C0B4, kGrey = 0xFF6E6A64, kWarn = 0xFFFF9070;
 
 InputGate g_gate;
-int g_row = 0;
+int g_row = 0, g_top = 0;      // selected; the first one shown
 int g_dir = 0;                 // left or right held
 double g_repeat = 0, g_now = 0;
 float g_mx = 700, g_my = 400;  // the pointer, on the page
+bool g_dragBar = false;        // the scroll bar is held, this far below its thumb's top:
+float g_grip = 0;
 bool g_drag = false, g_pointer = false;
 double g_changed = 0;
 
@@ -115,11 +119,25 @@ float Wrapped(float y, std::string s, float size, uint32_t c) {   // centred on 
     return y;
 }
 
+int Most() { const int n = SettingCount() - kPage; return n > 0 ? n : 0; }   // g_top at the end of the list
 int RowAt(float x, float y) {
-    if (x < kLeft || x > kLeft + kWidth || y < kRowY) return -1;
-    const int r = (int)((y - kRowY) / kRowH);
+    if (x < kLeft || x > (Most() ? kBarX - 8 : kLeft + kWidth) || y < kRowY || y >= kRowY + kPage * kRowH) return -1;
+    const int r = g_top + (int)((y - kRowY) / kRowH);
     return r < SettingCount() ? r : -1;
 }
+void ScrollTo(int top) {   // the selected row stays one of those shown: the help is about it
+    g_top = top < 0 ? 0 : top > Most() ? Most() : top;
+    if (g_row < g_top) g_row = g_top;
+    if (g_row >= g_top + kPage) g_row = g_top + kPage - 1;
+}
+void Select(int row) {
+    g_row = row;
+    ScrollTo(row < g_top ? row : row >= g_top + kPage ? row - kPage + 1 : g_top);
+}
+float ThumbH() { return kBarH * kPage / SettingCount(); }
+float ThumbY() { return Most() ? (kBarH - ThumbH()) * g_top / Most() : 0; }   // from the bar's top
+void DragBar(float y) { ScrollTo((int)floorf((y - g_grip - kRowY) / (kBarH - ThumbH()) * Most() + 0.5f)); }
+bool OnBar() { return Most() && g_mx >= kBarX - 8 && g_mx <= kBarX + kBarW + 12 && g_my >= kRowY && g_my <= kRowY + kBarH; }
 void Changed() { g_changed = g_now; }
 void Step(int by) {
     if (SettingBlocked(g_row)) return;
@@ -137,12 +155,12 @@ void Draw() {
     Picture(nullptr, kLeft + 12, kTop + 12, kWidth - 24, kHeight - 24, 0x70000000);
     Picture(g_art.panel, kLeft, kTop, kWidth, kHeight);
     Centred(0, kLeft, kWidth, kTop + 38, "Enhanced Settings", 1.35f, kBright);
-    for (int i = 0; i < SettingCount(); ++i) {
+    for (int i = g_top; i < SettingCount() && i < g_top + kPage; ++i) {
         const Setting& s = SettingAt(i);
-        const float y = kRowY + i * kRowH;
+        const float y = kRowY + (i - g_top) * kRowH;
         const bool blocked = SettingBlocked(i) != nullptr;
         const uint32_t c = blocked ? kGrey : i == g_row ? kBright : kPlain;
-        if (i == g_row) Picture(nullptr, kLeft + 30, y + 2, kWidth - 60, kRowH - 4, 0x30FFB040);
+        if (i == g_row) Picture(nullptr, kLeft + 30, y + 2, (Most() ? kBarX - 8 : kLeft + kWidth - 30) - kLeft - 30, kRowH - 4, 0x30FFB040);
         Text(0, kLabelX, y + 8, s.label, 1, c);
         if (s.kind == SettingKind::Slider) {
             Picture(g_art.slider, kValueX, y + 9, kSliderW, 32, c);
@@ -157,18 +175,29 @@ void Draw() {
             }
         }
     }
+    if (Most()) {
+        const bool held = g_dragBar || (g_pointer && OnBar());
+        Picture(nullptr, kBarX, kRowY, kBarW, kBarH, 0xA0000000);
+        Picture(nullptr, kBarX, kRowY, 1, kBarH, 0xFF5A4A34);
+        Picture(nullptr, kBarX + kBarW - 1, kRowY, 1, kBarH, 0xFF5A4A34);
+        const float y = kRowY + ThumbY();
+        Picture(nullptr, kBarX + 2, y, kBarW - 4, ThumbH(), held ? 0xFFE0B878 : 0xFFA08258);
+        Picture(nullptr, kBarX + 2, y, kBarW - 4, 1, 0xFFF0D8A8);
+        Picture(nullptr, kBarX + 2, y + ThumbH() - 1, kBarW - 4, 1, 0xFF4A3820);
+    }
     const char *blocked = SettingBlocked(g_row), *note = SettingNote(g_row);
     const std::string help = SettingAt(g_row).help, extra = blocked ? blocked : note ? note : "";
-    const float below = Wrapped(kRowY + SettingCount() * kRowH + 8, help, 1.2f, kBright);
+    const float below = Wrapped(kRowY + (SettingCount() < kPage ? SettingCount() : kPage) * kRowH + 14, help, 1.2f, kBright);
     if (!extra.empty()) Wrapped(below, extra, 1.2f, kWarn);
-    Centred(1, kLeft, kWidth, kTop + kHeight - 48, "Arrows or mouse: choose and change     Esc or F10: close", 1.1f, kPlain);
+    Centred(1, kLeft, kWidth, kTop + kHeight - 48, "Arrows or mouse: choose and change     Page keys or wheel: scroll     Esc or F10: close", 1.1f, kPlain);
     if (g_pointer) Picture(g_art.knob, g_mx - 14, g_my - 14, 28, 28);
 }
 }  // namespace
 
 InputGate& SettingsGate() { return g_gate; }
+int SettingsScreenRows() { return kPage; }
 int SettingsScreenRow() { return g_row; }
-float SettingsScreenRowY(int row) { return kRowY + (row + 0.5f) * kRowH; }
+float SettingsScreenRowY(int row) { return kRowY + (row - g_top + 0.5f) * kRowH; }
 void SettingsScreenKeepF10() {
     static HHOOK s_hook = SetWindowsHookExW(WH_GETMESSAGE, [](int code, WPARAM w, LPARAM l) -> LRESULT {
         MSG* m = (MSG*)l;
@@ -181,7 +210,7 @@ void SettingsScreenOpen(bool open) {
     if (g_gate.open == open) return;
     g_gate.open = open;
     g_dir = 0;
-    g_drag = g_pointer = false;
+    g_drag = g_dragBar = g_pointer = false;
     if (!open) SettingsSave();
 }
 void SettingsScreenKey(DWORD k, DWORD data) {
@@ -192,11 +221,13 @@ void SettingsScreenKey(DWORD k, DWORD data) {
     if (!down) { if (dir && dir == g_dir) g_dir = 0; return; }
     const int n = SettingCount();
     if (k == kEsc) SettingsScreenOpen(false);
-    else if (k == kUp || k == kW) g_row = (g_row + n - 1) % n;
-    else if (k == kDown || k == kS) g_row = (g_row + 1) % n;
+    else if (k == kUp || k == kW) Select((g_row + n - 1) % n);
+    else if (k == kDown || k == kS) Select((g_row + 1) % n);
+    else if (k == kPageUp) Select(g_row > kPage ? g_row - kPage : 0);
+    else if (k == kPageDown) Select(g_row + kPage < n ? g_row + kPage : n - 1);
     else if (k == kEnter) Step(1);
     else if (dir) { Step(dir); g_dir = dir; g_repeat = g_now + 400; }
-    if (k == kUp || k == kDown || k == kW || k == kS) { g_dir = 0; g_pointer = false; }
+    if (k == kUp || k == kDown || k == kW || k == kS || k == kPageUp || k == kPageDown) { g_dir = 0; g_pointer = false; }
 }
 void SettingsScreenMouse(DWORD offset, DWORD data) {
     if (!g_gate.open) return;
@@ -207,11 +238,22 @@ void SettingsScreenMouse(DWORD offset, DWORD data) {
         g_my = fminf(fmaxf(g_my, kTop), kTop + kHeight);
         g_pointer = true;
         if (g_drag) DragTo(g_mx);
+        else if (g_dragBar) DragBar(g_my);
         else if (RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
     } else if (offset == 8) {
-        if (data) Step((int)data > 0 ? 1 : -1);
+        if (!data || g_drag || g_dragBar) return;
+        if (!Most() || (!g_pointer || (RowAt(g_mx, g_my) >= 0 && g_mx >= kValueX))) { Step((int)data > 0 ? 1 : -1); return; }   // over a value: it changes; elsewhere the list moves
+        ScrollTo(g_top + ((int)data > 0 ? -1 : 1));
+        if (RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
     } else if (offset == kFirstButton) {
-        g_drag = false;
+        g_drag = g_dragBar = false;
+        if ((data & 0x80) && OnBar()) {
+            const float at = g_my - kRowY - ThumbY();
+            g_grip = at >= 0 && at <= ThumbH() ? at : ThumbH() / 2;   // beside the thumb: its middle comes here
+            g_dragBar = true;
+            DragBar(g_my);
+            return;
+        }
         if (!(data & 0x80) || RowAt(g_mx, g_my) < 0 || g_mx < kValueX || g_mx > kValueX + kValueW) return;
         g_row = RowAt(g_mx, g_my);
         if (SettingAt(g_row).kind == SettingKind::Slider) { g_drag = g_mx < kValueX + kSliderW; if (g_drag) DragTo(g_mx); }

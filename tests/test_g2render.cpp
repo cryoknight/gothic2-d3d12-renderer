@@ -2579,6 +2579,25 @@ static void test_nearly_gone_vob_leaves_depth_alone() {   // else the game's wat
     CHECK(g2r::ReadBack(32, 32, &c, &d));
     CHECK(fabsf(behind - DepthAt(80)) > 0.001f && d == behind);
 }
+static bool TargetsOpen();
+static void test_far_tree_dissolves() {   // solid pixels, fewer and fewer: lit and misty like every other tree
+    CHECK(TargetsOpen());
+    if (g_only) { auto w = MakeWorld(60, 90, 0xFF0000FF, 0); CHECK(g2r::LoadWorld(w.data(), w.size())); }
+    PutTexture(0x6003, 0xFF4080FF);
+    PutMesh(0x8106, 60, 0x6003);
+    VobInstance in[1] = {InstanceAt(0x8106, 80, 0xFFFFFFFF)};
+    in[0].flags = VOB_FAR_TREE;
+    int seen[4];
+    const float gone[4] = {0, 0.25f, 0.75f, 1};
+    for (int k = 0; k < 4; ++k) {
+        in[0].transparency = gone[k];
+        CHECK(g2r::RenderFrame(VobPacket(60, 1), in));
+        seen[k] = 0;
+        for (int y = 28; y < 36; ++y) for (int x = 28; x < 36; ++x) { uint32_t c = 0; float d = 0; CHECK(g2r::ReadBack(x, y, &c, &d)); seen[k] += fabsf(d - DepthAt(80)) < 0.001f; }
+    }
+    printf("  of 64 pixels: %d %d %d %d\n", seen[0], seen[1], seen[2], seen[3]);
+    CHECK(seen[0] == 64 && seen[1] == 48 && seen[2] == 16 && seen[3] == 0);
+}
 static void test_fading_vob_blends_and_writes_depth() {
     PutTexture(0x6003, 0xFF4080FF);
     PutMesh(0x8106, 60, 0x6003);
@@ -5826,6 +5845,7 @@ int main(int argc, char** argv) {
     RUN(test_mesh_ring_loads_mesh);
     RUN(test_vob_instance_drawn_at_world_matrix);
     RUN(test_fading_vob_blends_and_writes_depth);
+    RUN(test_far_tree_dissolves);
     RUN(test_nearly_gone_vob_leaves_depth_alone);
     RUN(test_glass_part_blends_without_depth);
     RUN(test_shiny_part_reflects_the_sky);

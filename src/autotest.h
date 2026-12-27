@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Mist, Floor, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Mist, Floor, Trees, Panel, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 

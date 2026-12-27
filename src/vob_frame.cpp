@@ -153,6 +153,25 @@ void VobFrameClutterMeshes(uint32_t out[4]) {
     for (int i = 0; i < 4; ++i) out[i] = now ? g_grass.id[i] : 0;
 }
 
+bool IsTreeName(const char* visualName) {
+    if (!visualName) return false;
+    char up[96];
+    size_t n = 0;
+    for (; visualName[n] && n + 1 < sizeof(up); ++n) up[n] = (char)toupper((unsigned char)visualName[n]);
+    up[n] = 0;
+    for (const char* low : {"STUMP", "STAMM", "TRUNK", "LOG", "ROOT"}) if (strstr(up, low)) return false;
+    for (char* p = up; (p = strstr(p, "STREET")) != nullptr; ) memset(p, '_', 6);
+    for (const char* tree : {"TREE", "TANNE", "BAUM", "FICHTE", "BIRKE", "PALM"}) if (strstr(up, tree)) return true;
+    return false;
+}
+float VobWind(const void* vob, const void* visual) {
+    if (!g_vegetation) return 0;
+    uint32_t mode = 0;
+    float strength = 0;
+    if (!ReadVobWind(vob, &mode, &strength) || mode == 0 || !(strength > 0 && strength < 100)) strength = DefaultWindFor(visual);
+    return strength > 0 ? sqrtf(strength) * g_windScale : 0;   // ruling b: 0.001 -> 3 cm, 0.5 -> 71 cm at scale 1
+}
+
 void VobFrameNote(const VobDraw& d) {
     if (!g_enabled) return;
     const Key k = {d.vob, d.visual};

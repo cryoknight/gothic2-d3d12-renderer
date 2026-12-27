@@ -39,6 +39,7 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Water]` | `Source` | `engine` (default), `stream` | `engine`: `g2render.exe` draws the water (waves, foam, reflections, shore spray); `stream`: the game draws it. Needs `[Sky] Source=engine` |
 | `[RayTracing]` | `Enable` | `1` (default), `0` | from before the graphics modes: `0` means `[Graphics] Mode=enhanced` as long as that key is not in the file |
 | `[RayTracing]` | `Quality` | `medium` (default), `low`, `high`, `veryhigh`, `ultra` | how many rays look for light: `low` asks fewer lamps per pixel, updates bounced light half as often and leaves reflections in water to what is on the screen; `high` asks more lamps and updates the bounced light near you every frame; `veryhigh` follows bounced light from every pixel (soft shading where things touch) and traces reflections in polished metal; `ultra` does that with twice the rays and two bounces, for the strongest cards |
+| `[Vegetation]` | `Distance` | `300` (75 to 500) | tree distance in metres: how far away trees that are objects of their own are drawn; they dissolve over the last 15 %. The haze moves back with it, so the land can be seen from farther away too. `75`: both as in the original game. Not in Vanilla mode |
 | `[Floor]` | `Plants` | `1.0` (default), `0`..`2` | the forest floor: ferns, sprouts, tall grass, twigs and fallen leaves under trees, and fireflies in dry nights; `0`: none. Not in Vanilla mode |
 | `[Air]` | `Mist` | `1.0` (default), `0`..`2` | haze and mist that show the light of sun, moon, lamps and fires, with shafts where something stands in it; `0`: none. Only in RTX mode |
 | `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
@@ -65,8 +66,8 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
 ### Settings screen
-Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, wind, clouds, glow, water and
-more. Arrow keys or the mouse change them, at once and visible in the scene beside the panel; Esc or F10 closes it and
+Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, tree distance, wind, clouds, glow, water and
+more. Arrow keys or the mouse change them (the list scrolls: page keys, wheel over the names, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and
 `system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
 
 ### Upscaling

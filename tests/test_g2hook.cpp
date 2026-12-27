@@ -3673,6 +3673,64 @@ static void test_out_of_view_objects_cast_shadows() {
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
+static void test_tree_names() {
+    for (const char* n : {"NW_NATURE_TANNE_75P.3DS", "OW_LOB_DEADTREE_04.3DS", "OW_NATURE_OLDTREE_02.3DS", "NW_NATURE_BAUM_01.3DS", "ADDON_PLANTS_PALM_BEND_01_199P.3DS", "ow_lob_tree_v11.3ds"}) CHECK(IsTreeName(n));
+    for (const char* n : {"NW_NATURE_BAUMSTUMPF_02_115P.3DS", "NW_NATURE_BAUMSTAMM_01_30P.3DS", "OW_LOB_TREE_ROOT_V2.3DS", "NW_CITY_STREETLAMP.3DS", "NW_MISC_FIREPLACE_01.3DS", "OC_FIREWOOD_V2.3DS", ""}) CHECK(!IsTreeName(n));
+    CHECK(!IsTreeName(nullptr));
+}
+static void PutTree(FakeVobBuf& b, const void* visual, float x, float z, uint32_t light) {
+    PutVobTrafo(b, x, 0, z); PutVisual(b, visual);
+    memcpy(b.b + 0xE4, &light, 4);
+    const float dir[3] = {0, -1, 0};
+    memcpy(b.b + 0xEC, dir, 12);
+}
+static void test_trees_stay_solid_far_away() {
+    SentMesh sm;
+    PutName(sm.m.proto, "NW_NATURE_TANNE_75P.3DS");
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0}, obj[16];
+    Ident4(view); Ident4(obj);
+    FakeVobBuf game, edge, mid, beyond, behind, side, hidden;
+    PutTree(game, sm.m.proto, 0, 7000, 0xFFC8C8C8); PutTree(mid, sm.m.proto, 0, 20000, 0xFFC8C8C8); PutTree(edge, sm.m.proto, 0, 28000, 0xFFC8C8C8);
+    PutTree(beyond, sm.m.proto, 0, 30100, 0xFFC8C8C8); PutTree(behind, sm.m.proto, 0, -20000, 0xFFC8C8C8); PutTree(side, sm.m.proto, 25000, 9000, 0xFFC8C8C8);
+    PutTree(hidden, sm.m.proto, 0, 20000, 0xFFC8C8C8);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    RayVobsSetClassReader(FakeClass);
+    for (FakeVobBuf* v : {&game, &edge, &mid, &beyond, &behind, &side, &hidden}) RayVobAdded(kW1, v->b);
+    VobFrameReset();
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&game, sm.m.proto, obj, view);
+    d.world[14] = 7000; d.blended = true; d.transparency = 0.6f;           // the game has it half gone
+    VobFrameNote(d);
+    VobFrameEndFrame();
+    static VobInstance slot[16], first;
+    const uint32_t n = VobFrameCommit(slot, 16);
+    CHECK(n == 1 && slot[0].transparency == 0.6f);
+    first = slot[0];
+    uint32_t lut[256];
+    for (int i = 0; i < 256; ++i) lut[i] = 0xFF000000u | i << 16 | (i / 2) << 8 | i / 4;   // a reddish day
+    const TreeView v = {{0, 0, 0}, view, proj, lut};
+    uint32_t far_ = 0;
+    for (int i = 0; i < 20; ++i) { slot[0] = first; far_ = RayVobTrees(slot, n, n, 16, 30000, v); }
+    CHECK(slot[0].transparency == 0);                                      // now it is solid
+    CHECK(far_ == 2);                                                      // mid and edge; not twice what the game draws
+    const VobInstance &a = slot[1].world[14] < slot[2].world[14] ? slot[1] : slot[2], &b = &a == &slot[1] ? slot[2] : slot[1];
+    printf("  at %.0f gone %.2f, at %.0f gone %.2f; ambient %08X, light %.3f %.3f %.3f\n", a.world[14], a.transparency, b.world[14], b.transparency, a.ambient, a.lights[0].color[0], a.lights[0].color[1], a.lights[0].color[2]);
+    CHECK(a.world[14] == 20000 && a.transparency == 0 && b.world[14] == 28000 && b.transparency > 0.4f && b.transparency < 0.7f);
+    CHECK((a.flags & VOB_FAR_TREE) && !(a.flags & VOB_RAYS_ONLY) && a.key == (uint32_t)(uintptr_t)mid.b && a.meshId == (uint32_t)(uintptr_t)sm.m.proto);
+    CHECK((a.ambient >> 16 & 255) == 60 && (a.ambient >> 8 & 255) == 30 && (a.ambient & 255) == 15);   // 0.3 x C8 x the day
+    CHECK(a.numLights == 1 && a.lights[0].type == 3 && a.lights[0].dir[1] == -1);
+    CHECK(fabsf(a.lights[0].color[0] - 0.544f) < 0.01f && fabsf(a.lights[0].color[1] - 0.272f) < 0.01f);   // 0.885 x (C8 / FF)^2 x the day
+    CHECK(RayVobsCommit(slot + 3, 13, v.cam) == 0);                        // nothing of these twice
+    CHECK(RayVobTreesBehind(slot + 3, 13, 30000, v) == 2 && (slot[3].flags & VOB_RAYS_ONLY) && (slot[4].flags & VOB_RAYS_ONLY));   // behind and beside
+    slot[0] = first;
+    CHECK(RayVobTrees(slot, n, n, 16, kTreesAsTheGame, v) == 0 && slot[0].transparency == 0.6f);   // as the game does it
+    CHECK(RayVobTrees(slot, n, n, 2, 30000, v) == 1);                      // no more than there is room for
+    RayVobRemoved(kW1, mid.b);
+    CHECK(RayVobTrees(slot, n, n, 16, 30000, v) == 1);
+    RayVobWorldGone(kW1);
+    CHECK(RayVobTrees(slot, n, n, 16, 30000, v) == 0);
+    RayVobsSetClassReader(nullptr);
+}
 struct FakeFlame {                                          // vob -> effect -> emitter -> texture -> name
     FakeVobBuf vob;
     alignas(4) uint8_t fx[0x60] = {0xF1}, emitter[0x360] = {}, texture[0x30] = {};
@@ -4167,7 +4225,6 @@ static void test_screen_keys_and_mouse() {
     CHECK(SettingsScreenRow() == 0);                 // closed: keys do nothing
     Press(kSettingsKey);
     CHECK(SettingsGate().open);
-    CHECK(SettingsScreenRowY(SettingCount() - 1) + 22 <= 972 - 86);   // three lines of help fit above the last line of the panel
     const int dist = SettingFind("Clutter", "Radius");
     while (SettingsScreenRow() != dist && SettingsScreenRow() < SettingCount() - 1) Press(0xD0);
     Press(0xCD);
@@ -4189,6 +4246,60 @@ static void test_screen_keys_and_mouse() {
     Press(1);
     CHECK(!SettingsGate().open);
     CHECK(FileText(TestIni()).find("Radius=10\r\n") != std::string::npos);   // closing saves
+}
+static void test_screen_scrolls() {
+    IniFile ini("[Graphics]\r\nMode=enhanced\r\n");
+    SettingsLoad({true, true});
+    Press(kSettingsKey);
+    const int n = SettingCount(), page = SettingsScreenRows();
+    CHECK(page < n);
+    const float top = SettingsScreenRowY(0), last = top + (page - 1) * (SettingsScreenRowY(1) - SettingsScreenRowY(0));
+    CHECK(last + 22 <= 972 - 86);                    // three lines of help fit above the last line of the panel
+    while (SettingsScreenRow() > 0) Press(0xC8);
+    auto seen = [&](int r) { return SettingsScreenRowY(r) > top - 1 && SettingsScreenRowY(r) < last + 1; };
+    CHECK(seen(0) && !seen(n - 1));
+    for (int i = 1; i < n; ++i) { Press(0xD0); CHECK(SettingsScreenRow() == i && seen(i)); }
+    CHECK(!seen(0));
+    Press(0xD0);
+    CHECK(SettingsScreenRow() == 0 && seen(0));      // round to the top
+    Press(0xC8);
+    CHECK(SettingsScreenRow() == n - 1 && seen(n - 1));
+    Press(0xC9);
+    CHECK(SettingsScreenRow() == n - 1 - page || SettingsScreenRow() == 0);   // page up
+    CHECK(seen(SettingsScreenRow()));
+    while (SettingsScreenRow() > 0) Press(0xC8);
+    const std::string before = FileText(TestIni());
+    SettingsScreenMouse(0, (DWORD)-5000); SettingsScreenMouse(4, (DWORD)-5000);
+    SettingsScreenMouse(0, 200); SettingsScreenMouse(4, 200);                 // over the names: the wheel moves the list
+    SettingsScreenMouse(8, (DWORD)-120);
+    CHECK(!seen(0) && seen(SettingsScreenRow()));
+    for (int i = 0; i < 9; ++i) SettingsScreenMouse(8, (DWORD)-120);
+    CHECK(seen(n - 1) && seen(n - page));            // stops at the end
+    for (int i = 0; i < 30; ++i) SettingsScreenMouse(8, 120);
+    CHECK(seen(0));
+    SettingsScreenMouse(0, 5000); SettingsScreenMouse(0, (DWORD)-42); SettingsScreenMouse(12, 0x80);   // the bar at the right
+    SettingsScreenMouse(4, 2000);
+    CHECK(seen(n - 1) && seen(SettingsScreenRow()));
+    SettingsScreenMouse(4, (DWORD)-2000);
+    CHECK(seen(0));
+    SettingsScreenMouse(12, 0);
+    Press(1);
+    CHECK(FileText(TestIni()) == before);            // moving the list changes nothing
+}
+static void test_tree_distance() {
+    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Vegetation]\r\nDistance=900\r\n");
+    SettingsLoad({true, true});
+    const int t = SettingFind("Vegetation", "Distance");
+    CHECK(t >= 0);
+    if (t < 0) return;
+    CHECK(!strcmp(SettingText(t), "500 m") && WorldFrameTreeDistance() == 50000);
+    CHECK(!SettingBlocked(t));                       // the player's own in RTX too
+    SettingSetPosition(t, 0);
+    CHECK(!strcmp(SettingText(t), "75 m") && WorldFrameTreeDistance() == kTreesAsTheGame);
+    SettingStep(t, 1);
+    CHECK(!strcmp(SettingValue(t), "100"));
+    SettingSet(SettingFind("Graphics", "Mode"), "vanilla");
+    CHECK(WorldFrameTreeDistance() == 0 && SettingBlocked(t));
 }
 static void test_wild_numbers_in_the_ini_are_limited() {
     IniFile ini("[Clutter]\r\nRadius=1e35\r\n[Look]\r\nExposure=-4\r\n[Wind]\r\nAmplitude=nan\r\n");
@@ -4305,6 +4416,8 @@ int main() {
     RUN(test_abilities_not_known_yet);
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
+    RUN(test_screen_scrolls);
+    RUN(test_tree_distance);
     RUN(test_wild_numbers_in_the_ini_are_limited);
     RUN(test_failed_save_is_tried_again);
     RUN(test_f10_does_not_open_the_window_menu);
@@ -4472,6 +4585,8 @@ int main() {
     RUN(test_windows_open_and_close);
     RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
+    RUN(test_tree_names);
+    RUN(test_trees_stay_solid_far_away);
     RUN(test_flame_without_light_gets_one);
     RUN(test_real_fires_shine);
     RUN(test_fire_does_not_switch_off_beside_a_light);

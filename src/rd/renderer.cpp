@@ -1394,7 +1394,7 @@ bool ReadWorldColor(const RECT& r, std::vector<uint32_t>& out) { return ReadShar
 Tex* WorldFinal() { return g_worldFinal && g_worldBetween ? g_worldFinal : nullptr; }
 bool ReadWorldFinal(std::vector<uint32_t>& out) { return ReadShared(g_worldFinal, RECT{0, 0, 1 << 20, 1 << 20}, out); }
 bool ReadWorldBetween(std::vector<uint32_t>& out) { return ReadShared(g_worldBetween, RECT{0, 0, 1 << 20, 1 << 20}, out); }
-bool CompositeWorld() {
+bool CompositeWorld(const float toGame[2]) {
     if (!g_ready || !g_worldColor || !g_worldDepth || g_worldColor->w != g_rtW || g_worldColor->h != g_rtH) return false;
     EnsureList();
     ID3D12PipelineState* pso = GetPso(PSO_COMPOSITE, nullptr);
@@ -1402,6 +1402,7 @@ bool CompositeWorld() {
     CB cb = {};
     cb.blitSrc[2] = 1; cb.blitSrc[3] = 1;
     cb.blitDst[0] = -1; cb.blitDst[1] = 1; cb.blitDst[2] = 1; cb.blitDst[3] = -1;
+    cb.tfactor[0] = toGame ? toGame[0] : 0; cb.tfactor[1] = toGame ? toGame[1] : 1;
     Sampler sa; sa.addrU = sa.addrV = 3; sa.mag = sa.min = 1; sa.mip = 1;
     D3D12_GPU_DESCRIPTOR_HANDLE srv = {}, smp = {};
     D3D12_GPU_VIRTUAL_ADDRESS cbGpu = 0;

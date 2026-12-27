@@ -87,6 +87,11 @@ void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2rende
 void WorldFrameSetRays(uint32_t quality);      // [RayTracing] Enable: ray-traced light where the card can (Phase 3)
 void WorldFrameSetWater(bool on);     // [Water] Source=engine: g2render draws the water, the game's is dropped
 float WorldFrameAir();                         // what the packets carry when rays are on
+// So far as trees are drawn one sees everything: the game's haze, and where its scene ends just behind it, move back by the same share.
+// toGame: depth of the picture so drawn -> the game's depth = [0] + [1] * depth. Under water, or for a reach as the game's, nothing changes.
+void WorldFrameSeeFar(FramePacket* p, float reach, float toGame[2]);
+void WorldFrameSetTreeDistance(float cm);      // [Vegetation] Distance; 0: none beyond what the game draws
+float WorldFrameTreeDistance();
 void WorldFrameSetFloor(float amount);         // [Floor] Plants
 void WorldFrameSetAir(float amount);           // [Air] Mist
 void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level
