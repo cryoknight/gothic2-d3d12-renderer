@@ -669,6 +669,9 @@ void WorldFrameSetTreeDistance(float cm) { g_treeReach = cm > 0 && cm <= 100000 
 float WorldFrameTreeDistance() { return g_treeReach; }
 void WorldFrameSetFloor(float amount) { g_floorPlants = amount >= 0 && amount <= 4 ? amount : 1.0f; }
 float WorldFrameAir() { return g_air; }
+float WorldFrameClutter() { return g_clutterDensity; }
+float WorldFrameGlow() { return g_glow; }
+bool WorldFrameWater() { return g_water; }
 void WorldFrameSetAir(float amount) { g_air = amount >= 0 && amount <= 4 ? amount : 1.0f; }
 void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 uint32_t WorldFrameUpscalers(const char** note) {

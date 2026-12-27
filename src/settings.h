@@ -20,7 +20,6 @@ int SettingCount();
 const Setting& SettingAt(int i);
 int SettingFind(const char* section, const char* key);   // -1: none
 const char* SettingValue(int i);               // as in the ini
-const char* SettingInUse(int i);               // what is applied: RTX has its own values for the Enhanced settings
 const char* SettingText(int i);                // as on the screen
 float SettingPosition(int i);                  // Slider: 0..1
 void SettingSet(int i, const char* value);     // applied at once; into the ini with SettingsSave

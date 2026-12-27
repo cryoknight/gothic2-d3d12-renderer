@@ -22,12 +22,13 @@
 //   meet <Name_of_it> <number>         beside one of that name (0: the first) that stands somewhere; spaces as _
 //   zoom <times>                       at the head of the last one met; 1: as the game shows it
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
+//   set <Section.Key> <value>          any row of the settings screen, as in the ini; not written there
 //   quit
 #pragma once
 #include <string>
 #include <vector>
 
-struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Mist, Floor, Trees, Creatures, Panel, EndRenderer, Key, Who, Meet, Zoom, Quit } kind; float a[3]; char name[32]; };
+struct AutoStep { enum Kind { Wait, Time, Pos, Look, Shot, Where, Load, Level, Rain, Snow, Scale, Upscale, FrameGen, Rays, Mode, Detail, Mist, Floor, Trees, Creatures, Panel, EndRenderer, Key, Who, Meet, Zoom, Set, Quit } kind; float a[3]; char name[32]; char value[16]; };
 struct AutoScript { int slot = -1; std::vector<AutoStep> steps; };
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 
