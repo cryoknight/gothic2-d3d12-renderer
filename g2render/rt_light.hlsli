@@ -58,7 +58,7 @@ Surface Load(uint2 px) {
     const float4 n = gNormal[px];
     s.n = normalize(n.xyz * 2 - 1);
     s.bent = n.a > 0.8 ? 100 : n.a > 0.5 ? 30 : n.a > 0.2 ? 10 : 0;
-    if (((uint)(gBump[px].a * 3 + 0.5) & 1) != 0) s.bent = n.a > 0.8 ? 12 : n.a > 0.5 ? 5 : n.a > 0.2 ? 2 : 0;
+    if (((uint)(gBump[px].a * 3 + 0.5) & 1) != 0) s.bent = n.a > 0.8 ? 12 : n.a > 0.5 ? 5 : n.a > 0.2 ? 2 : 230;
     const uint f = (uint)(gAlbedo[px].a * 255 + 0.5);
     s.kind = f & 3; s.room = (f & 4) != 0; const uint m = f >> 3; const bool split = shineRays > 0; s.shine = !split ? m / 31.0 : m < 16 ? m / 15.0 : 0; s.metal = split && m > 15 ? (m - 15) / 16.0 : 0;   // POLISHED
     return s;

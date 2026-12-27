@@ -12,6 +12,10 @@
 #include <stdio.h>
 #include <string.h>
 
+static int SettingNamed(const char* name) {   // Section.Key
+    const char* dot = strchr(name, '.');
+    return dot ? SettingFind(std::string(name, dot).c_str(), dot + 1) : -1;
+}
 bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
     *out = AutoScript();
     int line = 0;
@@ -39,6 +43,11 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
             AutoStep m = {AutoStep::Meet, {a[0]}};
             strcpy_s(m.name, who);
             out->steps.push_back(m);
+            ok = true;
+        }
+        AutoStep set = {AutoStep::Set};
+        if (sscanf_s(s.c_str(), " set %31s %15s", set.name, (unsigned)sizeof(set.name), set.value, (unsigned)sizeof(set.value)) == 2 && SettingNamed(set.name) >= 0) {
+            out->steps.push_back(set);
             ok = true;
         }
         if (!ok) { *error = "line " + std::to_string(line) + ": " + s; return false; }
@@ -158,6 +167,7 @@ void Run(const AutoStep& s) {
         case AutoStep::Trees: { char v[16]; sprintf_s(v, "%.0f", s.a[0]); SettingSet(SettingFind("Vegetation", "Distance"), v); break; }
         case AutoStep::Creatures: { char v[16]; sprintf_s(v, "%.0f", s.a[0]); SettingSet(SettingFind("Creatures", "Distance"), v); break; }
         case AutoStep::Panel: SettingsScreenOpen(true); for (int k = 0; k < (int)s.a[0]; ++k) { SettingsScreenKey(0xD0, 0x80); SettingsScreenKey(0xD0, 0); } break;   // so many rows down
+        case AutoStep::Set: SettingSet(SettingNamed(s.name), s.value); break;
         case AutoStep::Mist: { char v[16]; sprintf_s(v, "%.1f", s.a[0]); SettingSet(SettingFind("Air", "Mist"), v); break; }
         case AutoStep::Detail: SettingSet(SettingFind("HighDetail", "Models"), s.a[0] ? "1" : "0"); break;
         case AutoStep::EndRenderer: if (LinkProcess()) TerminateProcess(LinkProcess(), 1); break;   // as if it had crashed

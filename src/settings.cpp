@@ -2,6 +2,7 @@
 #include "ipc/g2ipc.h"
 #include "rd/renderer.h"
 #include "settings.h"
+#include <algorithm>
 #include "creature_range.h"
 #include "sky_state.h"
 #include "vob_frame.h"
@@ -31,7 +32,7 @@ const Setting kTable[kCount] = {
     {"Effects", "Glow", "Glow", "Light around flames and spells.", S, nullptr, nullptr, 0, 3, 0.1f, "%.1f", "1.0"},
     {"Look", "Tonemap", "Tonemapping", "Filmic keeps detail in bright places.", C, "filmic|off", "Filmic|Off", 0, 0, 0, nullptr, "filmic"},
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
-    {"Water", "Source", "Water", "Waves, reflections and foam, or the original water.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
+    {"Water", "Source", "Water", "Waves, reflections and foam, or the original water. The original one keeps the game's own viewing distance.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
     {"RayTracing", "Quality", "Ray Tracing Quality", "Very High: soft shading where things touch, real reflections in armour. Ultra: more of it, for the strongest cards.", C, "low|medium|high|veryhigh|ultra", "Low|Medium|High|Very High|Ultra", 0, 0, 0, nullptr, "medium"},
     {"Air", "Mist", "Mist and Light Shafts", "Haze that shows the light of sun, moon and fires. Mist lies in hollows, most in the morning and at night.", S, nullptr, nullptr, 0, 2, 0.1f, "%.1f", "1.0"},
 };
@@ -55,11 +56,8 @@ int ChoiceOf(int i) {   // -1: not one of them
 }
 float Number(int i) { return (float)atof(g_value[i].c_str()); }
 bool Is(int i, const char* v) { return !_stricmp(g_value[i].c_str(), v); }
-// RTX has its own values for these. Not the exposure: that is about the player's screen.
-bool EnhancedOnly(int i) { return i == kGrass || i == kDensity || i == kDistance || i == kWind || i == kClouds || i == kGlow || i == kTonemap || i == kWater; }
-const char* Used(int i) { return EnhancedOnly(i) && SettingsMode() == GraphicsMode::Rtx ? kTable[i].def : g_value[i].c_str(); }
-float UsedNumber(int i) { return (float)atof(Used(i)); }
-bool Uses(int i, const char* v) { return !_stricmp(Used(i), v); }
+// Beyond the game's own distance only g2render draws, and the game's water ends there
+bool SeesFar() { return g_host.world && g_host.sky && g_host.effects && g_host.things && Is(kWater, "engine"); }
 std::string Written(const Setting& s, float v) {
     char b[32];
     sprintf_s(b, s.step >= 1 ? "%.0f" : s.step >= 0.1f ? "%.1f" : "%.2f", v);
@@ -75,20 +73,20 @@ void Apply(int i) {
     case kFrameGen: WorldFrameSetFrameGen(FrameGenFromName(g_value[kFrameGen].c_str())); break;
     case kVSync: rd::SetVSync(atoi(g_value[kVSync].c_str()) != 0); break;
     case kGrass: case kDensity: case kDistance:
-        WorldFrameSetClutter(g_host.world && Uses(kGrass, "1") ? UsedNumber(kDensity) : 0.0f, UsedNumber(kDistance));
+        WorldFrameSetClutter(g_host.world && Is(kGrass, "1") ? Number(kDensity) : 0.0f, Number(kDistance));
         break;
-    case kWind: VobFrameSetWindScale(UsedNumber(kWind)); WorldFrameSetTreeWind(UsedNumber(kWind)); break;
-    case kClouds: SkyStateEnable(g_host.sky, UsedNumber(kClouds)); break;
-    case kGlow: WorldFrameSetGlow(UsedNumber(kGlow)); break;
-    case kTonemap: case kExposure: WorldFrameSetLook(!Uses(kTonemap, "off"), Number(kExposure)); break;
+    case kWind: VobFrameSetWindScale(Number(kWind)); WorldFrameSetTreeWind(Number(kWind)); break;
+    case kClouds: SkyStateEnable(g_host.sky, Number(kClouds)); break;
+    case kGlow: WorldFrameSetGlow(Number(kGlow)); break;
+    case kTonemap: case kExposure: WorldFrameSetLook(!Is(kTonemap, "off"), Number(kExposure)); break;
     case kRayQuality:
         WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : Is(kRayQuality, "veryhigh") ? RAYS_VERY_HIGH : Is(kRayQuality, "ultra") ? RAYS_ULTRA : RAYS_MEDIUM);
         break;
-    case kTrees: WorldFrameSetTreeDistance(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kTrees) * 100 : 0); break;
-    case kCreatures: CreatureRangeSet(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kCreatures) * 100 : 0); break;
+    case kTrees: WorldFrameSetTreeDistance(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kTrees) * 100 : 0); Apply(kCreatures); break;
+    case kCreatures: CreatureRangeSet(SeesFar() && SettingsMode() != GraphicsMode::Vanilla ? (std::min)(Number(kCreatures), Number(kTrees)) * 100 : 0); break;   // none act where they are not drawn
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
-    case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;
+    case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); Apply(kCreatures); break;
     }
 }
 void ApplyAll() {
@@ -139,7 +137,6 @@ int SettingFind(const char* section, const char* key) {
     return -1;
 }
 const char* SettingValue(int i) { return g_value[i].c_str(); }
-const char* SettingInUse(int i) { return Used(i); }
 const char* SettingText(int i) {
     const Setting& s = kTable[i];
     if (s.kind == C) g_text = Part(s.names, ChoiceOf(i));
@@ -178,7 +175,6 @@ const char* SettingBlocked(int i) {
     if (i == kGraphics) return nullptr;
     const GraphicsMode look = SettingsMode();
     if (look == GraphicsMode::Vanilla) return "Not in Vanilla, the original picture.";
-    if (look == GraphicsMode::Rtx && EnhancedOnly(i)) return "RTX has its own value for this. Yours comes back in Enhanced.";
     const char* note = "";
     const uint32_t have = WorldFrameUpscalers(&note);
     const uint32_t mode = UpscaleFromNames(g_value[kMode].c_str(), "native", 0) & 255;
@@ -192,7 +188,11 @@ const char* SettingBlocked(int i) {
         return g_noRays ? kNoRays : look == GraphicsMode::Rtx ? nullptr : "Only in RTX.";
     }
     switch (i) {
-    case kClouds: case kGlow: case kWater: case kRayQuality: case kMist: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
+    case kGlow: return !g_host.sky ? "Only with the new sky ([Sky] Source=engine)." : !g_host.effects ? "Only with the new effects ([Effects] Source=engine)." : nullptr;
+    case kTrees: case kCreatures:
+        if (g_host.sky && !(g_host.effects && g_host.things)) return "Only if g2render draws everything: a Source=stream in gothic_d3d12.ini is in the way.";
+        if (g_host.sky && !SeesFar()) return "Only with the modern water: the original one ends where the game's own view does."; [[fallthrough]];
+    case kClouds: case kWater: case kRayQuality: case kMist: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
     }
     return nullptr;
 }
@@ -207,6 +207,7 @@ const char* SettingNote(int i) {
     }
     if (SettingsMode() == GraphicsMode::Vanilla) return nullptr;
     if (i == kDetail && Is(i, "1") && (have & (32 | 64)) == 32) return "No high-detail files found. tools\\hd\\build.bat makes them.";
+    if (i == kCreatures && SeesFar() && Number(kCreatures) > Number(kTrees)) return "No farther than the Tree Distance: beyond it nobody is drawn.";
     if (i == kMode) {
         if (Is(i, "dlss") && !(have & 1)) return "DLSS is not available on this PC.";
         if (Is(i, "fsr") && !(have & 2)) return "FSR is not available on this PC.";

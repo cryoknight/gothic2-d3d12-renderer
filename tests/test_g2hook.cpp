@@ -1847,6 +1847,8 @@ static void test_autotest_script_parsed() {
     CHECK(!ParseAutoScript("slot 1\npos 1 2\n", &s, &e) && e.find("line 2") == 0);   // an argument is missing
     CHECK(!ParseAutoScript("wait 1\n", &s, &e));                                      // which save?
     CHECK(!ParseAutoScript("slot 1\njump\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nset Water.Source stream\n", &s, &e) && s.steps.back().kind == AutoStep::Set && !strcmp(s.steps.back().name, "Water.Source") && !strcmp(s.steps.back().value, "stream"));
+    CHECK(!ParseAutoScript("slot 1\nset Water.Colour red\n", &s, &e));                       // no such setting
     CHECK(ParseAutoScript("slot 1\nwait 2\nload 4\nrain\nshot\n", &s, &e) && s.slot == 1);   // another save, mid-session
     CHECK(s.steps.size() == 4 && s.steps[1].kind != AutoStep::Wait && s.steps[1].a[0] == 4);
     CHECK(ParseAutoScript("slot 1\nscale 0.5\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Scale && s.steps[0].a[0] == 0.5f);
@@ -4324,25 +4326,46 @@ static void test_old_ray_tracing_key_means_enhanced() {
     SettingsLoad({true, true});
     CHECK(SettingsMode() == GraphicsMode::Rtx);
 }
-static void test_rtx_uses_the_defaults_and_keeps_the_values() {
-    IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Clutter]\r\nEnable=0\r\n[Wind]\r\nAmplitude=3\r\n[Look]\r\nExposure=1.5\r\n");
+static void test_rtx_takes_the_players_values() {
+    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Clutter]\r\nDensity=20\r\nRadius=200\r\n[Effects]\r\nGlow=0.5\r\n[Wind]\r\nAmplitude=3\r\n[Look]\r\nTonemap=off\r\n[Water]\r\nSource=stream\r\n");
     ModeLink link(kKnown | kCanTrace);
     SettingsLoad({true, true});
-    const int m = Row("Graphics", "Mode"), wind = Row("Wind", "Amplitude");
-    CHECK(!SettingBlocked(wind) && !strcmp(SettingInUse(wind), "3"));
-    SettingSet(m, "rtx");
-    static const char* const kEnhanced[][2] = {{"Clutter", "Enable"}, {"Clutter", "Density"}, {"Clutter", "Radius"}, {"Wind", "Amplitude"},
-        {"Sky", "Clouds"}, {"Effects", "Glow"}, {"Look", "Tonemap"}, {"Water", "Source"}};
-    for (const auto& k : kEnhanced) {
-        const int i = Row(k[0], k[1]);
-        CHECK(SettingBlocked(i) && strstr(SettingBlocked(i), "RTX"));
-        CHECK(!strcmp(SettingInUse(i), SettingAt(i).def));
-    }
-    CHECK(!strcmp(SettingValue(wind), "3"));         // shown, and there again in Enhanced
-    const int exposure = Row("Look", "Exposure");
-    CHECK(!SettingBlocked(exposure) && !strcmp(SettingInUse(exposure), "1.5"));
-    SettingSet(m, "enhanced");
-    CHECK(!strcmp(SettingInUse(wind), "3") && !strcmp(SettingInUse(Row("Clutter", "Enable")), "0"));
+    CHECK(SettingsMode() == GraphicsMode::Rtx);
+    CHECK(WorldFrameClutter() == 20 && WorldFrameClutterRadius() == 200 && WorldFrameGlow() == 0.5f && WorldFrameTreeWind() == 3 && !WorldFrameFilmic() && !WorldFrameWater());
+    SettingSet(Row("Water", "Source"), "engine");
+    CHECK(WorldFrameWater());
+    for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model"));   // no upscaler here
+    SettingStep(Row("Clutter", "Density"), -1);
+    CHECK(WorldFrameClutter() == 19);
+    SettingSet(Row("Clutter", "Enable"), "0");
+    CHECK(WorldFrameClutter() == 0 && SettingBlocked(Row("Clutter", "Density")));
+    SettingSet(Row("Graphics", "Mode"), "enhanced");
+    CHECK(WorldFrameClutter() == 0 && WorldFrameGlow() == 0.5f);
+}
+static void test_original_water_ends_the_far_view() {   // the game's water ends where its own view does
+    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Creatures]\r\nDistance=100\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    float insert = 4500, remove = 5000;
+    CreatureRangeInit(&insert, &remove);
+    SettingsLoad({true, true});
+    const int water = Row("Water", "Source"), trees = Row("Vegetation", "Distance"), creatures = Row("Creatures", "Distance");
+    CHECK(insert == 10000 && !SettingBlocked(trees) && !SettingBlocked(creatures) && !SettingBlocked(water));
+    SettingSet(water, "stream");
+    CHECK(!WorldFrameWater() && insert == 4500);     // nobody acts out there unseen
+    CHECK(SettingBlocked(trees) && strstr(SettingBlocked(trees), "water") && SettingBlocked(creatures) && strstr(SettingBlocked(creatures), "water"));
+    SettingSet(water, "engine");
+    CHECK(insert == 10000 && !SettingBlocked(trees) && !SettingBlocked(creatures) && !strcmp(SettingValue(creatures), "100"));
+    SettingSetPosition(trees, 0);                    // 75 m: beyond it nobody would be seen
+    CHECK(insert == 7500 && SettingNote(creatures) && strstr(SettingNote(creatures), "Tree Distance"));
+    SettingSetPosition(trees, 1);
+    CHECK(insert == 10000 && !SettingNote(creatures));
+    SettingsLoad({true, true, true, false});         // the game draws objects or characters
+    CHECK(insert == 4500 && SettingBlocked(trees) && SettingBlocked(creatures) && !SettingBlocked(water));
+    SettingsLoad({true, true, false, true});
+    CHECK(insert == 4500 && SettingBlocked(trees) && SettingBlocked(Row("Effects", "Glow")));
+    SettingsLoad({true, false});
+    CHECK(insert == 4500 && SettingBlocked(trees) && strstr(SettingBlocked(trees), "sky") && SettingBlocked(creatures));
+    CreatureRangeInit(nullptr, nullptr);
 }
 static void test_high_detail_row() {
     IniFile ini("");
@@ -4351,9 +4374,9 @@ static void test_high_detail_row() {
     const int d = Row("HighDetail", "Models"), m = Row("Graphics", "Mode");
     CHECK(d == 1 && !strcmp(SettingValue(d), "1") && !SettingBlocked(d) && !SettingNote(d));
     SettingSet(d, "0");
-    CHECK(!strcmp(SettingInUse(d), "0") && !SettingNote(d));   // the player's own choice in RTX too
+    CHECK(!strcmp(SettingValue(d), "0") && !SettingNote(d));   // the player's own choice in RTX too
     SettingSet(m, "enhanced");
-    CHECK(!SettingBlocked(d) && !strcmp(SettingInUse(d), "0"));
+    CHECK(!SettingBlocked(d) && !strcmp(SettingValue(d), "0"));
     SettingSet(m, "vanilla");
     CHECK(SettingBlocked(d) && strstr(SettingBlocked(d), "Vanilla"));
 }
@@ -4386,7 +4409,7 @@ static void test_rtx_without_ray_tracing_is_enhanced() {
     const int m = Row("Graphics", "Mode"), wind = Row("Wind", "Amplitude"), q = Row("RayTracing", "Quality");
     CHECK(SettingsMode() == GraphicsMode::Enhanced && !strcmp(SettingValue(m), "rtx"));
     CHECK(SettingNote(m) && strstr(SettingNote(m), "ray tracing"));
-    CHECK(!SettingBlocked(wind) && !strcmp(SettingInUse(wind), "3"));
+    CHECK(!SettingBlocked(wind) && !strcmp(SettingValue(wind), "3"));
     CHECK(SettingBlocked(q) && strstr(SettingBlocked(q), "ray tracing"));
     g_modeBlock.upscalers = 0;                       // g2render went away: nothing flips
     SettingsFrame();
@@ -4683,7 +4706,8 @@ int main() {
     RUN(test_ray_tracing_quality_row);
     RUN(test_graphics_mode_row);
     RUN(test_old_ray_tracing_key_means_enhanced);
-    RUN(test_rtx_uses_the_defaults_and_keeps_the_values);
+    RUN(test_rtx_takes_the_players_values);
+    RUN(test_original_water_ends_the_far_view);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);

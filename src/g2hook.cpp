@@ -111,7 +111,10 @@ static void InitOnce() {
                        !memcmp((const void*)g2::oCSpawnManager_SetRemoveRange, g2::oCSpawnManager_SetRemoveRange_code, sizeof(g2::oCSpawnManager_SetRemoveRange_code));
     if (spawn) CreatureRangeInit((float*)g2::Var_SpawnInsertRange, (float*)g2::Var_SpawnRemoveRange);
     else if (engineWorld) Log("creatures: their distance is not where it should be: left as it is");
-    SettingsLoad({engineWorld, sky});   // Phase 2: everything on the settings screen (F10)
+    char modelSource[16];   // Phase 1D: [Models] Source=engine - g2render draws characters and animals
+    IniStr("Models", "Source", "engine", modelSource, sizeof(modelSource));
+    const bool engineModels = engineWorld && _stricmp(modelSource, "engine") == 0;
+    SettingsLoad({engineWorld, sky, effects, engineModels && VobFrameEnabled() && VobFrameVegetation()});   // Phase 2: everything on the settings screen (F10)
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));
     const bool previews = engineWorld && _stricmp(previewSource, "engine") == 0;
@@ -121,9 +124,6 @@ static void InitOnce() {
     const bool diagonal = known && IniInt("Movement", "Diagonal", 1) != 0;   // forward/back + strafe run diagonally
     InputHookEnable(known && (IniInt("Debug", "InputTrace", 1) != 0 || diagonal));
     if (known) DrawOriginInstall(engineWorld, IniInt("Camera", "SmoothVertical", 1) != 0, diagonal);   // [Debug] DrawOrigins
-    char modelSource[16];   // Phase 1D: [Models] Source=engine - g2render draws characters and animals
-    IniStr("Models", "Source", "engine", modelSource, sizeof(modelSource));
-    const bool engineModels = engineWorld && _stricmp(modelSource, "engine") == 0;
     ModelFrameEnable(engineModels);
     Log("models: %s", engineModels ? "g2render draws characters and animals" : "the stream draws characters and animals");
     const bool vobProbe = IniInt("Debug", "VobProbe", 0) != 0;

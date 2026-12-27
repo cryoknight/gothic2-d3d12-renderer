@@ -2641,7 +2641,7 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
                  const uint8_t* effectSlot) {
     uint32_t count = p.instanceCount;
     const VobInstance* dressed = DressWindows(p, instances, &count);
-    const bool warm = p.rays && p.air > 0 && p.fog.enabled && !AirUnderWater(p.sky);
+    const bool warm = AirIsWarm(p);
     if (dressed == instances && !warm) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
     static FramePacket q;
     q = p;

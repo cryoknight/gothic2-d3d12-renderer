@@ -179,16 +179,6 @@ void AirReset() {
     g_bad = g_known = false;
 }
 void AirNewLevel(AirGround&& ground) { g_ground = std::move(ground); g_mapNew = true; g_known = false; }
-constexpr float kGold = 0.75f;
-bool AirUnderWater(const SkyState& s) { return !s.on && (s.sunDir[0] || s.sunDir[1] || s.sunDir[2]); }
-uint32_t AirWarm(uint32_t color, float air, float rain) {
-    const float gold[3] = {1.26f, 0.97f, 0.62f}, k = kGold * fminf(air, 1) * (1 - 0.7f * rain);   // brightness 1
-    float c[3] = {(float)(color >> 16 & 255), (float)(color >> 8 & 255), (float)(color & 255)};
-    const float lum = 0.30f * c[0] + 0.59f * c[1] + 0.11f * c[2];
-    uint32_t r = color & 0xFF000000u;
-    for (int i = 0; i < 3; ++i) r |= (uint32_t)fminf(c[i] + (lum * gold[i] - c[i]) * k + 0.5f, 255) << (16 - 8 * i);
-    return r;
-}
 void AirForget() { g_known = false; }
 
 void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c) {
@@ -204,7 +194,7 @@ bool AirLight(ID3D12GraphicsCommandList* cl, RtConstants* c, const AirFrame& f, 
     // mornings and evenings are misty, nights less so, noon is nearly clear; rain hangs in the air
     c->airHaze = amount * (0.0022f + 0.0020f * Smooth(-0.2f, 0.05f, up) * (1 - day) + 0.0015f * p.sky.rain);
     c->airMist = c->airMap[2] > 0 && p.sky.on ? amount * (0.022f + 0.018f * Smooth(-0.25f, 0.0f, up) - 0.028f * day + 0.004f * p.sky.rain) : 0;
-    c->airGold = kGold * (1 - 0.7f * p.sky.rain);
+    c->airGold = kAirGold * (1 - 0.7f * p.sky.rain);
     c->airTime = (float)fmod(f.time, 36000);
     memcpy(c->airBack, f.prevViewProj, sizeof(c->airBack));
     c->airWater = f.water ? 1.0f : 0.0f;
