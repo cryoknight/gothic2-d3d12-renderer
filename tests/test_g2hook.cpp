@@ -3750,14 +3750,14 @@ static void test_objects_stay_far_away() {
     PutName(sm.m.proto, "NW_HARBOUR_CART_01.3DS");
     float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
     Ident4(view);
-    FakeVobBuf big, little, last, close_, faded;                  // a radius of 86.6 (half 50) is seen 173 m far
+    FakeVobBuf big, little, last, close_, tiny;                  // a radius of 86.6 (half 50) is seen 173 m far
     PutTree(big, sm.m.proto, 0, 28000, 0xFFC8C8C8);    PutBox(big, 0, 28000, 200);
     PutTree(little, sm.m.proto, 0, 20000, 0xFFC8C8C8);  PutBox(little, 0, 20000, 50);
     PutTree(last, sm.m.proto, 0, 16500, 0xFFC8C8C8);   PutBox(last, 0, 16500, 50);
     PutTree(close_, sm.m.proto, 0, 4000, 0xFFC8C8C8);   PutBox(close_, 0, 4000, 200);   // the game leaves it out for a reason of its own
-    PutTree(faded, sm.m.proto, 0, 9000, 0xFFC8C8C8);   PutBox(faded, 0, 9000, 20);
+    PutTree(tiny, sm.m.proto, 0, 9000, 0xFFC8C8C8);    PutBox(tiny, 0, 9000, 20);
     RayVobsSetClassReader(FakeClass);
-    for (FakeVobBuf* v : {&big, &little, &last, &close_, &faded}) RayVobAdded(kW1, v->b);
+    for (FakeVobBuf* v : {&big, &little, &last, &close_, &tiny}) RayVobAdded(kW1, v->b);
     static VobInstance slot[16];
     const FarView v = {{0, 0, 0}, view, proj, nullptr};
     uint32_t n = 0;
@@ -3780,6 +3780,44 @@ static void test_objects_stay_far_away() {
     memcpy(big.b + g2::Vob_Flags, &alphaOn, 4); memcpy(big.b + 0xCC, &half, 4);
     RayVobFar(slot, 1, 1, 1, 30000, v);
     CHECK(slot[0].transparency == 0.6f);
+    CHECK(RayVobFar(slot, 0, 0, 16, 30000, v) == 1 && slot[0].key == (uint32_t)(uintptr_t)last.b);   // nor is it shown see-through where the game ends it
+    // what the game does not draw at 50 m either dissolves until there; one with a shorter distance of its own takes over where that ends
+    auto at = [&](float z) { PutVobTrafo(last, 0, 0, z); PutBox(last, 0, z, 200); uint32_t k = 0; for (int i = 0; i < 20; ++i) k = RayVobFar(slot, 0, 0, 16, 30000, v); return k; };
+    CHECK(at(6100) == 1 && slot[0].transparency == 0);
+    CHECK(at(5200) == 1 && slot[0].transparency > 0.7f && slot[0].transparency < 0.9f);
+    CHECK(at(4900) == 0);
+    const float share = 0.5f;
+    memcpy(last.b + 0xD0, &share, 4);
+    CHECK(at(3700) == 1 && slot[0].transparency == 0);
+    CHECK(at(2900) == 0);
+    // the hand-over: what the game draws is not added, and what is added does not come again for the rays
+    CHECK(at(7000) == 1 && RayVobsCommit(slot + 1, 15, v.cam) == 2);   // close_ and tiny; the others are too far
+    float obj[16]; Ident4(obj);
+    VobFrameReset(); VobFrameSetView(view);
+    VobDraw d = DrawOf(&last, sm.m.proto, obj, view);
+    d.world[14] = 7000;
+    VobFrameNote(d); VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 16) == 1);
+    CHECK(RayVobFar(slot, 1, 1, 16, 30000, v) == 0);
+    VobFrameReset();
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+// Its mesh is there, its picture not yet: rather later than white
+static void test_far_objects_wait_for_their_textures() {
+    SentMesh sm(false);
+    PutName(sm.m.proto, "NW_HARBOUR_CART_01.3DS");
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
+    Ident4(view);
+    FakeVobBuf cart;
+    PutTree(cart, sm.m.proto, 0, 12000, 0xFFC8C8C8); PutBox(cart, 0, 12000, 200);
+    RayVobsSetClassReader(FakeClass);
+    RayVobAdded(kW1, cart.b);
+    static VobInstance slot[4];
+    const FarView v = {{0, 0, 0}, view, proj, nullptr};
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 4, 30000, v);
+    CHECK(MeshFeedRequest(sm.m.proto) != 0 && !MeshFeedTexturesSent(sm.m.proto) && n == 0);
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
@@ -3828,6 +3866,20 @@ static void test_jointed_objects_stay_far_away() {
     ModelFrameEndFrame(1016);
     CHECK(RayVobFar(slot, 0, 0, 8, 30000, v) == 2);
     ModelFrameReset();
+    PutVisual(chest, sm.m.proto);                                          // it becomes something else, and then another chest of one part
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 1);
+    FakePolyWorld::put<void*>(node[1], 0x08, nullptr);
+    PutVisual(chest, model);
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 1 && slot[0].key == (uint32_t)(uintptr_t)chest.b + 1);
+    FakeHead head;                                                         // one with a part that changes its shape is left to the game, whether that part was sent or not
+    FakePolyWorld::put<void*>(node[1], 0x08, head.obj);
+    PutVisual(chest, sm.m.proto);
+    for (int i = 0; i < 20; ++i) RayVobFar(slot, 0, 0, 8, 30000, v);
+    PutVisual(chest, model);
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 0);
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
@@ -4688,6 +4740,7 @@ int main() {
     RUN(test_tree_names);
     RUN(test_trees_stay_solid_far_away);
     RUN(test_objects_stay_far_away);
+    RUN(test_far_objects_wait_for_their_textures);
     RUN(test_jointed_objects_stay_far_away);
     RUN(test_flame_without_light_gets_one);
     RUN(test_real_fires_shine);
