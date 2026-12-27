@@ -169,6 +169,10 @@ void ModelFrameNoteLights(const void* model, uint32_t ambient, const VobLight* l
 
 static bool g_keepNear = false;
 void ModelFrameKeepNear(bool on) { g_keepNear = on; }
+bool ModelFrameDrawn(const void* model) {
+    for (const Entry& e : g_ready) if (e.model == model) return e.drawn;
+    return false;
+}
 void ModelFrameForget(const void* model) {
     for (size_t i = 0; i < g_ready.size(); ++i)
         if (g_ready[i].model == model) { g_ready.erase(g_ready.begin() + i); return; }

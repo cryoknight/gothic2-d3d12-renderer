@@ -11,20 +11,34 @@
 #include <windows.h>
 #include "common.h"
 #include "g2_addresses.h"
+#include "model_frame.h"
+#include "model_mesh.h"
+#include "model_probe.h"
 #include "vob_frame.h"
 #include "vob_mesh.h"
 #include "vob_probe.h"
 #include "world_dump.h"
 
 namespace {
-enum class Kind : uint8_t { None, Mesh, Flame };
-struct Item { void* vob; const void* visual; Kind kind; bool close, tree, inReach, shown; };   // inReach: a tree within the tree distance; shown: sent in this frame
+enum class Kind : uint8_t { None, Mesh, Flame, Model };
+struct Part { uint32_t mesh; uint16_t node; };
+struct Item {
+    void* vob; const void* visual; Kind kind; bool close, tree;
+    bool inReach, shown;          // inReach: may be seen farther than the game draws it; shown: sent in this frame
+    float size;                   // radius, cm
+    uint32_t partsOf;             // the level (MeshFeedWorldSeq) for which parts, a jointed object's meshes, were listed
+    std::vector<Part> parts;
+};
 struct World { std::vector<Item> items; std::unordered_map<void*, size_t> at; size_t next = 0; };
 std::unordered_map<void*, World> g_worlds;
 VisualClassReader g_reader = nullptr;
 constexpr float kNearer = kRayVobReach + 1000;   // looked at again every few frames: a little more than the reach
 float g_treeReach = 0;                           // with some to spare
-bool g_looked = false;                           // this frame, by RayVobTrees
+bool g_looked = false;                           // this frame, by RayVobFar
+constexpr float kSeenFor = 200;                  // an object other than a tree is seen for this many times its radius: then it is some 9 pixels tall
+constexpr float kGameDraws = 5000;               // nearer than this the game draws what is to be seen; what it leaves out it has a reason for.
+                                                 // Creatures are in the world only up to here (its spawn manager takes them out at 50 m)
+constexpr size_t kBox = 0x7C;                    // zCVob: its box in the world, min and max
 constexpr float kTreeSize = 2500;                // cm: no tree reaches farther from its middle
 const void* g_windowModels[5] = {};              // by WorldWindowKind; 0: sent, or the level has none
 constexpr size_t kShown = 1;                     // zCVob's first flag: showVisual
@@ -58,6 +72,7 @@ Kind KindOf(const void* visual) {
     char name[64];
     if (!visual || !ClassOf(visual, name, sizeof(name))) return Kind::None;
     if (!strcmp(name, ".?AVzCProgMeshProto@@")) return Kind::Mesh;
+    if (!strcmp(name, ".?AVzCModel@@")) return Kind::Model;
     return !strcmp(name, ".?AVzCParticleFX@@") && IsFlame(visual) ? Kind::Flame : Kind::None;
 }
 bool Place(const void* vob, float world[16]) {   // object -> world, row vectors; false: hidden or gone bad
@@ -72,6 +87,7 @@ bool Within(const float at[3], const float cam[3], float reach) {
     const float x = at[0] - cam[0], y = at[1] - cam[1], z = at[2] - cam[2];
     return x * x + y * y + z * z < reach * reach;
 }
+float Reach(const Item& i, float reach) { return i.tree ? reach : std::min(reach, i.size * kSeenFor); }
 World* Level() {   // the item views have small worlds of their own
     World* w = nullptr;
     for (auto& k : g_worlds) if (!w || k.second.items.size() > w->items.size()) w = &k.second;
@@ -95,7 +111,15 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
             i.visual = visual; i.kind = KindOf(visual);
             i.tree = i.kind == Kind::Mesh && ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name)) && IsTreeName(name);
         }
-        i.inReach = i.inReach && i.tree;
+        if (!i.inReach) continue;
+        if (!i.tree) {
+            float b[6];
+            i.size = Copy(b, i.vob, kBox, sizeof(b)) ? 0.5f * sqrtf((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2])) : 0;
+            if (!(i.size < 1e5f)) i.size = 0;
+        }
+        i.inReach = i.kind == Kind::Mesh || i.kind == Kind::Model;
+        const float r = Reach(i, g_treeReach);
+        i.inReach = i.inReach && r > kTreesAsTheGame && Within(pos, cam, std::min(g_treeReach, r + 1000));
     }
 }
 }  // namespace
@@ -142,17 +166,17 @@ uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]) {
     return n;
 }
 namespace {
-// How much of a tree is gone at the end of the reach: nothing until its last 15 %
+// How much of a tree or object is gone at the end of its reach: nothing until its last 15 %
 float Gone(const float world[16], const float cam[3], float reach) {
     const float x = world[12] - cam[0], y = world[13] - cam[1], z = world[14] - cam[2];
     const float t = (sqrtf(x * x + y * y + z * z) / reach - 0.85f) / 0.15f;
     return t < 0 ? 0 : t > 1 ? 1 : t;
 }
-bool InView(const float world[16], const TreeView& v) {
+bool InView(const float world[16], const FarView& v, float size) {
     const float* p = world + 12;
     const float x = p[0] * v.view[0] + p[1] * v.view[4] + p[2] * v.view[8] + v.view[12], z = p[0] * v.view[2] + p[1] * v.view[6] + p[2] * v.view[10] + v.view[14];
     const float wide = v.proj[0] > 0 ? v.proj[0] : 1;
-    return z > -kTreeSize && fabsf(x) * wide < z + kTreeSize * (1 + wide);
+    return z > -size && fabsf(x) * wide < z + size * (1 + wide);
 }
 // As the game lights an object that stands still (measured: docs/2026-12-26-tree-distance.md)
 void Light(const void* vob, const uint32_t* lut, VobInstance* o) {
@@ -171,54 +195,104 @@ void Light(const void* vob, const uint32_t* lut, VobInstance* o) {
     }
     if (sun) { o->lights[0].type = 3; o->lights[0].att[0] = 1; o->numLights = 1; }
 }
-bool Tree(Item& i, const float cam[3], float reach, VobInstance* o) {
+// The meshes of a chest or door, which are rigid, each on a joint of its own. False: it has others, or not all are sent yet
+bool Parts(Item& i) {
+    if (i.partsOf != MeshFeedWorldSeq() || i.parts.empty()) {
+        ModelMeshSet set;
+        i.parts.clear();
+        if (!ModelFeedEnsure(i.visual, MeshFeedWorldSeq(), &set) || set.skinCount || set.morph || set.extraMorphCount) return false;
+        for (uint32_t k = 0; k < set.rigidCount; ++k) i.parts.push_back({set.rigid[k].meshId, set.rigid[k].node});
+        i.partsOf = MeshFeedWorldSeq();
+    }
+    for (const Part& p : i.parts) if (!MeshFeedRequest((const void*)(uintptr_t)p.mesh)) return false;
+    return true;
+}
+bool ModelDrawn(const Item& i) { return i.kind == Kind::Model && ModelFrameDrawn(i.visual); }
+// One object as it is seen from afar: o gets its place and how much of it is gone
+bool Far(Item& i, const float cam[3], float reach, VobInstance* o) {
     const void* visual = nullptr;
     *o = {};
-    if (!Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || visual != i.visual || VobFrameCoveredVob(i.vob, visual) || !Place(i.vob, o->world) ||
-        !Within(o->world + 12, cam, reach) || !MeshFeedRequest(visual)) return false;
-    o->meshId = (uint32_t)(uintptr_t)visual;
+    if (!Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || visual != i.visual || !Place(i.vob, o->world) || !Within(o->world + 12, cam, Reach(i, reach)) ||
+        VobFrameCoveredVob(i.vob, visual) || ModelDrawn(i)) return false;
+    if (!i.tree && (Within(o->world + 12, cam, kGameDraws) || VobFaded(i.vob))) return false;
     o->key = (uint32_t)(uintptr_t)i.vob;
-    o->flags = VOB_FAR_TREE;
-    o->transparency = Gone(o->world, cam, reach);
+    o->flags = VOB_FAR;
+    o->transparency = Gone(o->world, cam, Reach(i, reach));
+    if (i.kind == Kind::Model) return Parts(i);
+    if (!MeshFeedRequest(visual)) return false;
+    o->meshId = (uint32_t)(uintptr_t)visual;
     o->wind = VobWind(i.vob, visual);
     return true;
 }
+// Writes it, as many instances as it has parts; 0: no room, or its joints cannot be read
+uint32_t Put(const Item& i, const VobInstance& in, VobInstance* slot, uint32_t room) {
+    if (i.kind != Kind::Model) { if (room) slot[0] = in; return room ? 1 : 0; }
+    static std::vector<float> nodes;
+    if (i.parts.size() > room || !ReadModelNodes(i.visual, &nodes)) return 0;
+    for (const Part& p : i.parts) if (p.node >= nodes.size() / 12) return 0;
+    for (size_t k = 0; k < i.parts.size(); ++k) {
+        const float* n = &nodes[12 * (size_t)i.parts[k].node];          // three rows, column vectors
+        VobInstance& o = slot[k] = in;
+        o.meshId = i.parts[k].mesh;
+        o.key = in.key + 1 + (uint32_t)k;                                // inside the object, so no other's
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                o.world[4 * r + c] = n[r] * in.world[c] + n[4 + r] * in.world[4 + c] + n[8 + r] * in.world[8 + c] + (r == 3 ? in.world[12 + c] : 0);
+    }
+    return (uint32_t)i.parts.size();
+}
 }  // namespace
 
-uint32_t RayVobTrees(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const TreeView& v) {
+uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const FarView& v) {
     World* w = Level();
     if (!w) return 0;
     const bool on = reach > kTreesAsTheGame;
     g_treeReach = on ? reach + 1000 : 0;         // looked at again every few frames
     LookThrough(*w, v.cam);
     g_looked = true;
-    uint32_t added = 0;
     for (Item& i : w->items) i.shown = false;
     if (!on) return 0;
     for (uint32_t k = 0; k < n; ++k) {           // the game lets them fade long before
         if (slot[k].transparency <= 0) continue;
         const auto it = w->at.find((void*)(uintptr_t)slot[k].key);
-        if (it == w->at.end() || !w->items[it->second].tree) continue;
-        const float gone = Gone(slot[k].world, v.cam, reach);
-        if (gone < slot[k].transparency) { slot[k].transparency = gone; slot[k].flags |= VOB_FAR_TREE; }
+        if (it == w->at.end()) continue;
+        const Item& i = w->items[it->second];
+        if (!i.tree && (!i.inReach || VobFaded(i.vob))) continue;
+        const float gone = Gone(slot[k].world, v.cam, Reach(i, reach));
+        if (gone < slot[k].transparency) { slot[k].transparency = gone; slot[k].flags |= VOB_FAR; }
     }
+    struct Seen { Item* item; float far_; VobInstance in; };
+    static std::vector<Seen> seen;
+    seen.clear();
+    size_t parts = 0;
     for (Item& i : w->items) {
         VobInstance in;
-        if (!i.inReach || !Tree(i, v.cam, reach, &in) || !InView(in.world, v)) continue;
-        if (have + added >= cap) { LOG_ONCE("trees: no room for every tree in view"); break; }
-        Light(i.vob, v.lut, &in);
-        i.shown = true;
-        slot[have + added++] = in;
+        if (!i.inReach || !Far(i, v.cam, reach, &in) || !InView(in.world, v, i.tree ? kTreeSize : 2 * i.size)) continue;
+        const float x = in.world[12] - v.cam[0], y = in.world[13] - v.cam[1], z = in.world[14] - v.cam[2];
+        seen.push_back({&i, sqrtf(x * x + y * y + z * z) / Reach(i, reach), in});
+        parts += i.kind == Kind::Model ? i.parts.size() : 1;
+    }
+    const uint32_t room = cap > have ? cap - have : 0;
+    if (parts > room) {                          // those that look largest
+        LOG_ONCE("far objects: no room for all that are in view (%zu, room for %u)", parts, room);
+        std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) { return a.far_ < b.far_; });
+    }
+    uint32_t added = 0;
+    for (Seen& s : seen) {
+        Light(s.item->vob, v.lut, &s.in);
+        const uint32_t put = Put(*s.item, s.in, slot + have + added, room - added);
+        s.item->shown = put != 0;
+        added += put;
     }
     return added;
 }
-uint32_t RayVobTreesBehind(VobInstance* slot, uint32_t cap, float reach, const TreeView& v) {
+uint32_t RayVobFarBehind(VobInstance* slot, uint32_t cap, float reach, const FarView& v) {
     World* w = Level();
     if (!w || reach <= kTreesAsTheGame) return 0;
     uint32_t n = 0;
     for (Item& i : w->items) {
         VobInstance in;
-        if (!i.inReach || i.shown || !Tree(i, v.cam, reach, &in) || Within(in.world + 12, v.cam, kRayVobReach)) continue;   // the near ones: RayVobsCommit
+        if (!i.inReach || !i.tree || i.shown || !Far(i, v.cam, reach, &in) || Within(in.world + 12, v.cam, kRayVobReach)) continue;   // the near ones: RayVobsCommit
         if (n == cap) break;
         in.flags = VOB_RAYS_ONLY;
         slot[n++] = in;
