@@ -22,7 +22,7 @@
 //   meet <Name_of_it> <number>         beside one of that name (0: the first) that stands somewhere; spaces as _
 //   zoom <times>                       at the head of the last one met; 1: as the game shows it
 //   key <DirectInput code>   hold this key down (inside the game only), 0: let go
-//   set <Section.Key> <value>          any row of the settings screen, as in the ini; not written there
+//   set <Section.Key> <value>          any row of the settings screen, as in the ini (written there only if the screen is closed by hand)
 //   quit
 #pragma once
 #include <string>

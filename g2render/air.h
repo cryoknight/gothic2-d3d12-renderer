@@ -2,6 +2,7 @@
 // rays (air.hlsl). Only with ray-traced light. Kept in a grid that follows the view: kAirW x kAirH columns, kAirD deep.
 #pragma once
 #include "rt_probes.h"
+#include "../src/ipc/air_warm.h"
 #include <vector>
 
 namespace g2r {
@@ -15,7 +16,6 @@ struct AirGround {                      // the level's open ground from above: h
 };
 // Per triangle of idx. ground: whether it counts (no leaves); nature: not built by people (null: nothing is)
 AirGround AirGroundOf(const WorldVertex* v, const uint32_t* idx, uint32_t ni, const std::vector<bool>& ground, const std::vector<bool>* nature = nullptr);
-bool AirUnderWater(const SkyState& s);   // as SkyLightAt knows it
 
 struct AirFrame {
     const FramePacket* p;
@@ -27,8 +27,6 @@ bool AirTargets(ID3D12Resource* depth, ID3D12Resource* waterZ);   // false: no a
 void AirReset();                        // the graphics card is idle, both
 void AirNewLevel(AirGround&& ground);
 void AirForget();                       // the next frame follows no other
-// The game's fog colour, as bright, in the brown and gold of its land: haze and mist are of one colour
-uint32_t AirWarm(uint32_t color, float air, float rain);   // rain is grey
 // First in RtLightDraw: the ground map in the pass tables, and where it lies in c.
 void AirGroundBind(ID3D12GraphicsCommandList* cl, RtConstants* c);
 // Inside RtLightDraw, everything of it bound: lights the grid. False: none in this frame.

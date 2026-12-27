@@ -4327,12 +4327,14 @@ static void test_old_ray_tracing_key_means_enhanced() {
     CHECK(SettingsMode() == GraphicsMode::Rtx);
 }
 static void test_rtx_takes_the_players_values() {
-    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Clutter]\r\nDensity=20\r\n[Effects]\r\nGlow=0.5\r\n");
+    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Clutter]\r\nDensity=20\r\nRadius=200\r\n[Effects]\r\nGlow=0.5\r\n[Wind]\r\nAmplitude=3\r\n[Look]\r\nTonemap=off\r\n[Water]\r\nSource=stream\r\n");
     ModeLink link(kKnown | kCanTrace);
     SettingsLoad({true, true});
     CHECK(SettingsMode() == GraphicsMode::Rtx);
+    CHECK(WorldFrameClutter() == 20 && WorldFrameClutterRadius() == 200 && WorldFrameGlow() == 0.5f && WorldFrameTreeWind() == 3 && !WorldFrameFilmic() && !WorldFrameWater());
+    SettingSet(Row("Water", "Source"), "engine");
+    CHECK(WorldFrameWater());
     for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model"));   // no upscaler here
-    CHECK(WorldFrameClutter() == 20 && WorldFrameGlow() == 0.5f && WorldFrameWater());
     SettingStep(Row("Clutter", "Density"), -1);
     CHECK(WorldFrameClutter() == 19);
     SettingSet(Row("Clutter", "Enable"), "0");
@@ -4353,6 +4355,14 @@ static void test_original_water_ends_the_far_view() {   // the game's water ends
     CHECK(SettingBlocked(trees) && strstr(SettingBlocked(trees), "water") && SettingBlocked(creatures) && strstr(SettingBlocked(creatures), "water"));
     SettingSet(water, "engine");
     CHECK(insert == 10000 && !SettingBlocked(trees) && !SettingBlocked(creatures) && !strcmp(SettingValue(creatures), "100"));
+    SettingSetPosition(trees, 0);                    // 75 m: beyond it nobody would be seen
+    CHECK(insert == 7500 && SettingNote(creatures) && strstr(SettingNote(creatures), "Tree Distance"));
+    SettingSetPosition(trees, 1);
+    CHECK(insert == 10000 && !SettingNote(creatures));
+    SettingsLoad({true, true, true, false});         // the game draws objects or characters
+    CHECK(insert == 4500 && SettingBlocked(trees) && SettingBlocked(creatures) && !SettingBlocked(water));
+    SettingsLoad({true, true, false, true});
+    CHECK(insert == 4500 && SettingBlocked(trees) && SettingBlocked(Row("Effects", "Glow")));
     SettingsLoad({true, false});
     CHECK(insert == 4500 && SettingBlocked(trees) && strstr(SettingBlocked(trees), "sky") && SettingBlocked(creatures));
     CreatureRangeInit(nullptr, nullptr);

@@ -11,7 +11,7 @@ struct Setting {
     const char* unit;              // %.0f-like format for the screen
     const char* def;
 };
-struct SettingsHost { bool world, sky; };   // g2render draws the world; and the sky, which effects, clouds and water need
+struct SettingsHost { bool world, sky, effects = true, things = true; };   // what g2render draws: the world; the sky, which clouds and water need; effects; objects, plants and characters
 enum class GraphicsMode { Vanilla, Enhanced, Rtx };
 void SettingsLoad(const SettingsHost& host);   // reads the ini and applies everything
 GraphicsMode SettingsMode();                   // the one in effect: RTX without ray tracing is Enhanced

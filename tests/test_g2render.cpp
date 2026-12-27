@@ -1334,11 +1334,12 @@ static std::vector<uint8_t> MeshPayload(uint32_t texId, uint32_t alphaMode, Mesh
     *r = {id, worldSeq, 4, 6, 1, (uint32_t)b.size(), MESH_STATIC, 0};
     return b;
 }
-static void PutMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, uint32_t alphaMode = WORLD_OPAQUE) {
+static void PutMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, uint32_t alphaMode = WORLD_OPAQUE, float scale = 1) {
     std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
     G2TexRingInit(ring.data(), ring.size());
     MeshRecord r;
     auto pay = MeshPayload(texId, alphaMode, &r, id, worldSeq);
+    for (int i = 0; i < 4; ++i) for (float& c : ((MeshVertex*)pay.data())[i].pos) c *= scale;
     uint8_t* data = ring.data() + sizeof(TexRingHeader);
     memcpy(data, &r, sizeof(r));
     memcpy(data + sizeof(r), pay.data(), pay.size());
@@ -3680,25 +3681,35 @@ static void test_no_memory_for_the_light_is_told_to_the_game() {   // or it woul
     CHECK(g2r::RenderFrame(p) && g2r::RaysReady());
 }
 static void test_bark_in_the_wind_does_not_shade_itself() {   // the rays know the tree only as it stands without wind
-    if (!g2r::RtAvailable()) return;
-    auto w = MakeWorld(4372, 90, 0xFF0000FF, 0);
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    auto w = MakeWorld(4372, 3000, 0xFF0000FF, 0);
     CHECK(g2r::LoadWorld(w.data(), w.size()));
-    PutMesh(0xA031, 4372, 0);
-    VobInstance in = InstanceAt(0xA031, 80, 0);
+    PutMesh(0xA031, 4372, 0, WORLD_OPAQUE, 20);       // as tall as a tree, seen near its top
+    VobInstance in = InstanceAt(0xA031, 800, 0);
+    in.world[13] = -600;
+    in.world[0] = in.world[10] = 0.371f; in.world[2] = -0.928f; in.world[8] = 0.928f;   // facing the wind
     in.wind = 0.3f;
     FramePacket p = VobPacket(4372, 1);
+    p.farPlane = 5000; p.proj[10] = 5000 / (5000 - kNear); p.proj[14] = -kNear * 5000 / (5000 - kNear);
     p.sky = SkyAt(12);
-    const float sun[3] = {0, 0.5f, -0.866f};
+    const float sun[3] = {-0.804f, 0.5f, -0.321f};
     memcpy(p.sky.sunDir, sun, 12);
+    for (float wind : {0.3f, 2.1f}) {                // [Wind] Amplitude 3 on a tree of 0.7
+    in.wind = wind; p.treeWind = wind > 1 ? 3.0f : 1.0f;
     float lo = 1e9f, hi = 0;
     for (int i = 0; i < 30; ++i) {
         g2r::SetClock(20 + i * 0.4);
-        const float l = Bright(LightAt(p, &in, nullptr, 0, {{32, 22}}, 2)[0]);
+        float l = Bright(LightAt(p, &in, nullptr, 0, {{32, 31}}, 2)[0]);
+        const GPixel g = GAt(32, 31);
+        const float toSun = g.n[0] * sun[0] + g.n[1] * sun[1] + g.n[2] * sun[2];
+        CHECK(toSun > 0.5f);                         // the bark, not the wall behind it
+        l /= toSun;                                  // the wind tilts it
         lo = fminf(lo, l); hi = fmaxf(hi, l);
     }
     g2r::SetClock(-1);
     printf("  darkest %.3f, brightest %.3f\n", lo, hi);
     CHECK(hi > 0.5f && lo > 0.8f * hi);
+    }
 }
 static void test_teleport_into_a_closed_room_brings_no_daylight() {
     if (!g2r::RtAvailable()) return;

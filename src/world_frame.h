@@ -90,11 +90,14 @@ float WorldFrameAir();                         // what the packets carry when ra
 float WorldFrameClutter();   // grass blades' density in use, 0: none
 float WorldFrameGlow();
 bool WorldFrameWater();
+float WorldFrameClutterRadius();   // m
+float WorldFrameTreeWind();
+bool WorldFrameFilmic();
 // So far as trees are drawn one sees everything: the game's haze, and where its scene ends just behind it, move back by the same share.
 // hazeEnds: where the haze ends in this level's open country; a misty place stays mistier.
 // toGame: depth of the picture so drawn -> the game's depth = [0] + [1] * depth. Under water, or for a reach as the game's, nothing changes.
 bool WorldFrameSeeFar(FramePacket* p, float reach, float hazeEnds, float toGame[2]);   // false: as the game sees it
-void WorldFrameGameFog(float* start, float* end);   // what the game itself still draws into g2render's picture gets that one's haze
+void WorldFrameGameFog(float* start, float* end, uint32_t* color);   // what the game itself still draws into g2render's picture gets that one's haze and its colour
 void WorldFrameSetTreeDistance(float cm);      // [Vegetation] Distance; 0: none beyond what the game draws
 float WorldFrameTreeDistance();
 void WorldFrameSetFloor(float amount);         // [Floor] Plants

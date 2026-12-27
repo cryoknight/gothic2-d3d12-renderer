@@ -1,5 +1,6 @@
 #include "sky_state.h"
 #include "world_frame.h"
+#include "ipc/air_warm.h"
 #include "dyn_lights.h"
 #include "ray_vobs.h"
 #include "creature_range.h"
@@ -386,6 +387,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->water = g_water ? 1 : 0;
     p->treeWind = g_treeWind;
     p->air = p->rays ? g_air : 0;
+    if (AirIsWarm(*p)) g_farFog.color = AirWarm(p->fog.color, p->air, p->sky.rain);
     p->floor = g_floorPlants;
     g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
     p->frameGen = g_frameGenSent ? 1 : 0;
@@ -660,10 +662,11 @@ bool WorldFrameSeeFar(FramePacket* p, float reach, float hazeEnds, float toGame[
     }
     return true;
 }
-void WorldFrameGameFog(float* start, float* end) {
-    if (!g_seesFar || !g_bspIsWorld || !(g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited))) return;
+void WorldFrameGameFog(float* start, float* end, uint32_t* color) {
+    if (!g_bspIsWorld || !(g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited))) return;
     if (*start != g_gameFog.start || *end != g_gameFog.end) return;   // a haze of its own
-    *start = g_farFog.start; *end = g_farFog.end;
+    if (((*color ^ g_gameFog.color) & 0xFFFFFF) == 0) *color = (*color & 0xFF000000u) | (g_farFog.color & 0xFFFFFF);
+    if (g_seesFar) { *start = g_farFog.start; *end = g_farFog.end; }
 }
 void WorldFrameSetTreeDistance(float cm) { g_treeReach = cm > 0 && cm <= 100000 ? cm : 0; }
 float WorldFrameTreeDistance() { return g_treeReach; }
@@ -672,6 +675,9 @@ float WorldFrameAir() { return g_air; }
 float WorldFrameClutter() { return g_clutterDensity; }
 float WorldFrameGlow() { return g_glow; }
 bool WorldFrameWater() { return g_water; }
+float WorldFrameClutterRadius() { return g_clutterRadius / 100; }
+float WorldFrameTreeWind() { return g_treeWind; }
+bool WorldFrameFilmic() { return g_look & 1; }
 void WorldFrameSetAir(float amount) { g_air = amount >= 0 && amount <= 4 ? amount : 1.0f; }
 void WorldFrameSetTreeWind(float scale) { g_treeWind = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 uint32_t WorldFrameUpscalers(const char** note) {

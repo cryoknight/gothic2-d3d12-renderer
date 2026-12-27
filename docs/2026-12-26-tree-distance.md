@@ -69,7 +69,7 @@ No fur or hair while they dissolve; no shadow beyond 50 % gone. Their ray-traced
 Their light (Enhanced; RTX has its own): the game keeps none for those it has not drawn, and an old one for those it has. Taken from the ground
 beneath them: halfway between its light and white, as measured on seven that the game drew. In rooms (a lightmap) without the sun; not measured there.
 Limits: see-through parts and particles (torch flames) come only when the game draws them; the shadow of one farther than 30 m goes when it leaves
-the view; with [Water], [Vobs], [Models] or [Effects] Source=stream the range is raised, but nobody is drawn beyond the game's own distance.
+the view; it is never raised beyond the tree distance, and with [Water], [Vobs], [Vegetation], [Models] or [Effects] Source=stream not at all: nobody would be drawn there.
 
 Seen: Lobart's farm (22 of 23 in view up to 98 m drawn, they work and graze), over Khorinis (63 behind walls).
 Cost over Khorinis, frame generation off: 28.5 ms a frame at 45 m (16 far ones, 0.5 ms of it to read them), 30.4 at 100 m (67, 1.8 ms).

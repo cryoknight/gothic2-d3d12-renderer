@@ -34,7 +34,7 @@ One new row at the top of the settings screen, changed while playing.
 |---|---|---|---|
 | Who draws the 3D picture | the game (through our D3D12 layer) | g2render | g2render |
 | Light | the game's | baked light plus the game's lamps | ray-traced |
-| Water, sky, grass, wind, glow, tonemapping | original | as set | the default values |
+| Water, sky, grass, wind, glow, tonemapping | original | as set | as set |
 | Ray Tracing Quality | grey | grey | as set |
 | High-Detail Models | grey | as set | as set |
 | DLSS / FSR, frame generation | grey | as set | as set |
@@ -44,6 +44,7 @@ One new row at the top of the settings screen, changed while playing.
 - The row replaces today's Ray-Traced Light row. Default: RTX if the card can, otherwise Enhanced. An existing
   `[RayTracing] Enable=0` becomes Enhanced.
 - Camera steadiness and diagonal running are not graphics: they stay in every mode.
+- (Until 2026-12-27; since then the settings apply in RTX too, and only those that cannot work with another are grey.)
 - My call: water, sky, grass and wind stay modern in RTX at their defaults. Turning them off with the other Enhanced
   settings would put the old water and sky under ray-traced light.
 

@@ -1965,11 +1965,13 @@ static void test_frame_sees_far_only_if_all_is_drawn_here() {
     d.proj[10] = 9000 / 8999.0f; d.proj[11] = 1; d.proj[14] = -d.proj[10]; d.proj[15] = 0;
     d.fog = {1, 0x42538B, 2000, 6000};               // a lower sight setting: its haze ends nearer
     float start = 2000, end = 6000, other[2] = {100, 200};
+    uint32_t color = 0, otherColor = 0;
     bool shown = false;
     auto frame = [&]() -> const FramePacket& {
         WorldFrameBspBegin(); shown = WorldFrameOnDraw(d); WorldFrameBspEnd();
         start = d.fog.start; end = d.fog.end;
-        WorldFrameGameFog(&start, &end); WorldFrameGameFog(&other[0], &other[1]);
+        color = 0xFF42538B; otherColor = 0;
+        WorldFrameGameFog(&start, &end, &color); WorldFrameGameFog(&other[0], &other[1], &otherColor);
         WorldFrameOnPresent();
         return g_fp[g_fc.frameSeq % 3];
     };
@@ -1980,7 +1982,14 @@ static void test_frame_sees_far_only_if_all_is_drawn_here() {
     CHECK(fabsf(frame().fog.end - 15000) < 10);      // a misty place
     d.fog.end = 6000;
     WorldFrameSetWater(false);                       // the game draws the water, and only as far as it sees
-    CHECK(frame().fog.end == 6000 && end == 6000);
+    CHECK(frame().fog.end == 6000 && end == 6000 && color == 0xFF42538B);
+    g_fc.upscalers |= 16; WorldFrameSetRays(RAYS_MEDIUM); WorldFrameSetAir(1);
+    frame();                                         // with mist g2render's haze is golden: the game's water gets that colour
+    CHECK(end == 6000 && color >> 24 == 0xFF && (color >> 16 & 255) > (color & 255) && otherColor == 0);
+    WorldFrameSetAir(0);
+    frame();
+    CHECK(color == 0xFF42538B);
+    WorldFrameSetAir(1); WorldFrameSetRays(RAYS_OFF); g_fc.upscalers &= ~16u;
     WorldFrameSetWater(true); VobFrameEnableVegetation(false);
     CHECK(frame().fog.end == 6000);
     VobFrameEnableVegetation(true); WorldFrameSetTreeDistance(0);

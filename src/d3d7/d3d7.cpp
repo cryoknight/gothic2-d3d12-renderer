@@ -457,8 +457,8 @@ void Device7::BuildState(rd::DrawState& s, const FvfLayout& l) {
     s.fogTable = (uint8_t)rs[D3DRENDERSTATE_FOGTABLEMODE];
     s.fogVertex = (uint8_t)rs[D3DRENDERSTATE_FOGVERTEXMODE];
     s.fogStart = F(rs[D3DRENDERSTATE_FOGSTART]); s.fogEnd = F(rs[D3DRENDERSTATE_FOGEND]); s.fogDensity = F(rs[D3DRENDERSTATE_FOGDENSITY]);
-    if (s.fog) WorldFrameGameFog(&s.fogStart, &s.fogEnd);
     s.fogColor = rs[D3DRENDERSTATE_FOGCOLOR];
+    if (s.fog) WorldFrameGameFog(&s.fogStart, &s.fogEnd, &s.fogColor);
 
     bool enabled = true;
     for (int i = 0; i < 2; i++) {
