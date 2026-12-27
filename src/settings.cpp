@@ -10,7 +10,7 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kMist, kCount };
+enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kTrees, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kMist, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
     {"HighDetail", "Models", "High-Detail Models", "Round things are drawn round. With the files that tools\\hd\\build.bat makes, also detailed trees and sharper textures.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
@@ -22,6 +22,7 @@ const Setting kTable[kCount] = {
     {"Clutter", "Enable", "Grass", "Grass on meadows and in forests.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"Clutter", "Density", "Grass Density", "How thick the grass grows.", S, nullptr, nullptr, 1, 20, 1, "%.0f", "6"},
     {"Clutter", "Radius", "Grass Distance", "How far away grass is drawn.", S, nullptr, nullptr, 10, 200, 10, "%.0f m", "120"},
+    {"Vegetation", "Distance", "Tree Distance", "How far you see trees and land. 75 m is as in the original game.", S, nullptr, nullptr, 75, 500, 25, "%.0f m", "300"},
     {"Floor", "Plants", "Forest Floor", "Ferns, sprouts, tall grass and fallen leaves under the trees, and fireflies at night.", S, nullptr, nullptr, 0, 2, 0.1f, "%.1f", "1.0"},
     {"Wind", "Amplitude", "Wind", "How far trees and plants sway.", S, nullptr, nullptr, 0, 3, 0.1f, "%.1f", "1.0"},
     {"Sky", "Clouds", "Clouds", "How cloudy a clear day is.", S, nullptr, nullptr, 0, 1, 0.1f, "%.1f", "1.0"},
@@ -81,6 +82,7 @@ void Apply(int i) {
     case kRayQuality:
         WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : Is(kRayQuality, "veryhigh") ? RAYS_VERY_HIGH : Is(kRayQuality, "ultra") ? RAYS_ULTRA : RAYS_MEDIUM);
         break;
+    case kTrees: WorldFrameSetTreeDistance(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kTrees) * 100 : 0); break;
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;

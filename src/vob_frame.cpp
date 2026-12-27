@@ -73,6 +73,7 @@ void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) 
 namespace { bool g_enabled = true, g_vegetation = false; float g_windScale = 1.0f; }
 void VobFrameSetWindScale(float scale) { g_windScale = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 void VobFrameEnableVegetation(bool on) { g_vegetation = on; }
+bool VobFrameVegetation() { return g_vegetation; }
 void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
 bool VobFrameEnabled() { return g_enabled; }
 
@@ -151,6 +152,25 @@ static void NoteGrass(const void* visual) {
 void VobFrameClutterMeshes(uint32_t out[4]) {
     const bool now = g_grass.seq == MeshFeedWorldSeq();
     for (int i = 0; i < 4; ++i) out[i] = now ? g_grass.id[i] : 0;
+}
+
+bool IsTreeName(const char* visualName) {
+    if (!visualName) return false;
+    char up[96];
+    size_t n = 0;
+    for (; visualName[n] && n + 1 < sizeof(up); ++n) up[n] = (char)toupper((unsigned char)visualName[n]);
+    up[n] = 0;
+    for (const char* low : {"STUMP", "STAMM", "TRUNK", "LOG", "ROOT"}) if (strstr(up, low)) return false;
+    for (char* p = up; (p = strstr(p, "STREET")) != nullptr; ) memset(p, '_', 6);
+    for (const char* tree : {"TREE", "TANNE", "BAUM", "FICHTE", "BIRKE", "PALM"}) if (strstr(up, tree)) return true;
+    return false;
+}
+float VobWind(const void* vob, const void* visual) {
+    if (!g_vegetation) return 0;
+    uint32_t mode = 0;
+    float strength = 0;
+    if (!ReadVobWind(vob, &mode, &strength) || mode == 0 || !(strength > 0 && strength < 100)) strength = DefaultWindFor(visual);
+    return strength > 0 ? sqrtf(strength) * g_windScale : 0;   // ruling b: 0.001 -> 3 cm, 0.5 -> 71 cm at scale 1
 }
 
 void VobFrameNote(const VobDraw& d) {

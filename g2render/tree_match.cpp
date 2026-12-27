@@ -102,7 +102,7 @@ bool Fit(const std::vector<V3>& from, const std::vector<V3>& to, Place* out) {
     return true;
 }
 struct Known { int model; uint32_t tri; int order[3]; };
-struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1, leaves = 0, wood = 0; };   // the middles of its triangles, its box, how far it gets from its trunk, areas
+struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1, leaves = 0, wood = 0, starts = 0; };   // the middles of its triangles, its box, how far it gets from its trunk, areas, Starts()
 void Grow(V3* lo, V3* hi, V3 p) {
     lo->x = (std::min)(lo->x, p.x); lo->y = (std::min)(lo->y, p.y); lo->z = (std::min)(lo->z, p.z);
     hi->x = (std::max)(hi->x, p.x); hi->y = (std::max)(hi->y, p.y); hi->z = (std::max)(hi->z, p.z);
@@ -118,10 +118,18 @@ float Most(std::vector<float>& d) {     // what nearly all reach: a stray branch
     std::nth_element(d.begin(), d.begin() + k, d.end());
     return (std::max)(d[k], 1.0f);
 }
+// Where nearly all of the leaves are above, 0 foot .. 1 top: a fir with branches down to the ground is no pine of the same size.
+float Starts(std::vector<float>& y, float foot, float high) {
+    if (y.empty() || high < 1) return 0;
+    const size_t k = y.size() / 10;
+    std::nth_element(y.begin(), y.begin() + k, y.end());
+    return (std::min)((std::max)((y[k] - foot) / high, 0.0f), 1.0f);
+}
 void Put(const Place& p, float out[16]) {
     const float m[16] = {p.x.x, p.x.y, p.x.z, 0, p.y.x, p.y.y, p.y.z, 0, p.z.x, p.z.y, p.z.z, 0, p.o.x, p.o.y, p.o.z, 1};
     memcpy(out, m, sizeof(m));
 }
+constexpr bool kTogether = true;
 constexpr float kNear = 16;              // cm: as good as the same triangle
 
 struct Trunk {
@@ -193,7 +201,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
         if (!ours(models[m])) continue;
         const std::vector<float>& o = models[m]->orig;
         Shape& s = shapes[m];
-        std::vector<float> reach;
+        std::vector<float> reach, leafY;
         s.lo = {1e9f, 1e9f, 1e9f}; s.hi = {-1e9f, -1e9f, -1e9f};
         for (uint32_t t = 0; t < o.size() / 15; ++t) {
             const float* v = &o[(size_t)t * 15];
@@ -203,12 +211,14 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             Known n = {m, t};
             uint64_t key;
             if (Key(uv, &key, n.order)) known[key].push_back(n);
+            if (t < models[m]->foliageTris) leafY.push_back(s.mid.back().y);
             float far_ = 0;
             for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(v[5 * k], v[5 * k + 2]));
             if (t < models[m]->foliageTris && far_ > 60) reach.push_back(far_);
             (t < models[m]->foliageTris ? s.leaves : s.wood) += Len(Cross(At(v + 5) - At(v), At(v + 10) - At(v))) / 2;
         }
         s.reach = Most(reach);
+        s.starts = Starts(leafY, s.lo.y, s.hi.y - s.lo.y);
     }
     std::vector<V3> mid(tris.size());
     std::vector<V3> fir;                 // the middles of its foliage and of bark
@@ -301,6 +311,46 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
         }
     }
 
+    // Firs that touch: the level counts branches of one as the other's. If many stand nearer to a neighbour's trunk, the two are looked at together.
+    if (kind == WORLD_NEEDLES && kTogether) {
+        struct Stem { uint32_t tree; V3 foot; };
+        std::vector<Stem> stems;
+        std::map<uint32_t, std::vector<uint32_t>> leaves;
+        std::map<uint32_t, uint32_t> into;   // tree -> the one it goes to
+        for (auto& kv : byTree) {
+            std::vector<uint32_t> bark, own;
+            for (uint32_t i : kv.second) {
+                if (out.gone[i]) { bark.clear(); own.clear(); break; }   // of one that was found
+                if (tris[i].part == WORLD_BARK) bark.push_back(i); else if (tris[i].part == kind) own.push_back(i);
+            }
+            if (own.empty() || bark.empty()) continue;
+            for (const Trunk& t : Trunks(tris, bark)) if (!t.bare) stems.push_back({kv.first, t.foot});
+            leaves[kv.first].swap(own);
+        }
+        auto root = [&](uint32_t t) { while (into.count(t)) t = into[t]; return t; };
+        for (auto& kv : leaves) {
+            if (stop) return false;
+            std::vector<const Stem*> near_;
+            for (const Stem& s : stems) if (hypotf(s.foot.x - mid[kv.second[0]].x, s.foot.z - mid[kv.second[0]].z) < 4000) near_.push_back(&s);
+            std::map<uint32_t, size_t> to;
+            for (uint32_t i : kv.second) {
+                const Stem* best = nullptr;
+                float d = 1e9f;
+                for (const Stem* s : near_) { const float e = hypotf(s->foot.x - mid[i].x, s->foot.z - mid[i].z); if (e < d) { d = e; best = s; } }
+                if (best && best->tree != kv.first) ++to[best->tree];
+            }
+            for (auto& t : to) {
+                const uint32_t a = root(kv.first), b = root(t.first);
+                if (t.second * 5 >= kv.second.size() && a != b) into[(std::max)(a, b)] = (std::min)(a, b);
+            }
+        }
+        for (auto& t : into) {
+            std::vector<uint32_t>& a = byTree[root(t.first)];
+            a.insert(a.end(), byTree[t.first].begin(), byTree[t.first].end());
+        }
+        for (auto& t : into) byTree.erase(t.first);
+    }
+
     // 2. what is left: each trunk with the leaves nearest to it. A trunk with enough leaves of this kind gets a tree as high
     // and wide as that one; remains of those found go too
     std::map<uint32_t, std::vector<size_t>> found;
@@ -315,6 +365,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
     for (auto& kv : byTree) {
         if (stop) return false;
         const auto here = found.find(kv.first);
+        const size_t strayed = strays.size();
         const bool had = here != found.end();
         std::vector<uint32_t> own, others, bark;
         for (uint32_t i : kv.second) {
@@ -344,7 +395,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             for (uint32_t i : own) give(i, true);
             for (uint32_t i : others) give(i, false);
             for (Trunk& t : trunks) if (!t.bare && !t.stands && t.own.size() + t.others < 12) { t.bare = true; again = true; break; }
-            if (again) strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
+            if (again) strays.resize(strayed);
         }
         if (!wood && !had && kind == WORLD_NEEDLES && others.empty()) {   // needles down to the ground: that is where it stands
             Trunk t;
@@ -353,7 +404,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             t.foot = {(lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2};
             t.own = own;
             trunks.push_back(t);
-            strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
+            strays.resize(strayed);
         }
         for (Trunk& t : trunks) {
             if (t.stands) {
@@ -378,7 +429,9 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
                 for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(tris[i].pos[k][0] - t.foot.x, tris[i].pos[k][2] - t.foot.z));
                 reach.push_back(far_);
             }
-            const float wide = Most(reach);
+            std::vector<float> leafY;
+            for (uint32_t i : t.own) leafY.push_back(mid[i].y);
+            const float wide = Most(reach), starts = Starts(leafY, t.foot.y, high);
             float leaves = 0, bark_ = 0;
             auto area = [&](uint32_t i) { return Len(Cross(At(tris[i].pos[1]) - At(tris[i].pos[0]), At(tris[i].pos[2]) - At(tris[i].pos[0]))) / 2; };
             for (uint32_t i : t.own) leaves += area(i);
@@ -397,7 +450,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
                     // neighbour's), other kinds 2.4 to 4.1 times the bark, lone pieces of crowns less than 0.3
                     if (l < 0.5f || l > 4.5f || b < 0.5f || b > 2) continue;
                 }
-                const float d = fabsf(logf(high / wide) - logf(h / w));
+                const float d = fabsf(logf(high / wide) - logf(h / w)) + 2.5f * fabsf(starts - s.starts);
                 if (d < off) { off = d; pick = m; mh = h; mw = w; }
             }
             if (pick < 0 || high < 50 || wide < 20) continue;
@@ -407,7 +460,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             p.o = t.foot - p.y * s.lo.y;
             FoundTree ft = {pick};
             Put(p, ft.world);
-            ft.tree = kv.first; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
+            ft.tree = t.wood.empty() ? kv.first : tris[t.wood[0]].tree; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
             out.trees.push_back(ft);
             for (uint32_t i : t.own) out.gone[i] = 1;
             for (uint32_t i : t.wood) out.gone[i] = 1;

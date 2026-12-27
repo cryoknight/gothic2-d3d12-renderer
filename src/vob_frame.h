@@ -23,6 +23,7 @@ void VobFrameEnableVegetation(bool on);     // [Vegetation] Source=engine: wind 
 void VobFrameSetWindScale(float scale);     // [Wind] Amplitude: sent wind = sqrt(engine strength) * scale (Task 1 ruling b)
 void VobFrameEnable(bool on);               // [Vobs] Source=engine (default on; off: the stream draws every vob)
 bool VobFrameEnabled();
+bool VobFrameVegetation();
 void VobFrameSetView(const float view[16]); // world -> camera of the current frame (from its world draws)
 // A non-blended draw of a static-mesh visual: one instance per (vob, visual) per frame, if the vob's own visual is
 // this mesh (not an item a model holds: that moves with the model's animation) and the mesh is in g2render's ring.
@@ -43,5 +44,7 @@ bool ReadVobWind(const void* vob, uint32_t* mode, float* strength);
 // Phase 1E: a wind strength (engine units, as windAniModeStrength) for a vegetation visual the level gave no wind, by
 // its name (trees and firs more than bushes, ferns and plants); 0 for anything else, stumps, trunks and logs included.
 float DefaultVegetationWind(const char* visualName);
+bool IsTreeName(const char* visualName);    // a standing tree, dead ones too; no stumps, logs, roots
+float VobWind(const void* vob, const void* visual);   // as the instances of VobFrameNote get it
 // Phase 1E grass clutter: the first 4 visuals named *GRASS* that g2render was sent in this world, as mesh ids (0: none).
 void VobFrameClutterMeshes(uint32_t out[4]);

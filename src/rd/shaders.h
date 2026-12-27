@@ -240,7 +240,7 @@ float4 PSComposite(BO i, out float depth : SV_Depth) : SV_Target {
     float4 c = T0.Load(p);
     float d = T1.Load(p).r;
     if (c.a <= 0.0) discard;   // no world here; colour is premultiplied (see-through edges, glass over the sky)
-    depth = d;
+    depth = d >= 1.0 ? 1.0 : clamp(tfactor.x + tfactor.y * d, 0.0, 0.99999994);   // the game's far plane may be nearer
     return c;
 }
 

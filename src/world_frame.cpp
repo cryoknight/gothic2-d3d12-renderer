@@ -57,6 +57,14 @@ float g_zoom = 1, g_zoomAt[3] = {};
 uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
+bool g_seesFar = false;
+FogParams g_gameFog = {}, g_farFog = {};   // of the packet that is out
+float g_hazeEnds = 0;             // cm: the farthest end of the game's haze in this level so far
+uint32_t g_hazeWorld = 0;
+constexpr uint32_t kSlotsNear = 1024, kSlotsWindows = 512;   // far trees leave that many places for near things' shadows, and for windows
+float g_toGame[2] = {0, 1};       // WorldFrameSeeFar, of the packet that is out
+uint32_t g_farTrees = 0;          // of the last packet, for the log
+float g_treeReach = 0;            // [Vegetation] Distance, cm
 float g_floorPlants = 1;           // [Floor] Plants
 float g_air = 1;                   // [Air] Mist
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
@@ -305,6 +313,14 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->look = g_look;
     p->exposure = g_exposure;
     SkyStateForFrame(&p->sky);
+    // Seen from farther away only if all of it is drawn here: water, objects and effects of the game's own end where its view does
+    const bool own = g_water && VobFrameEnabled() && VobFrameVegetation() && ModelFrameEnabled() && EffectFrameEnabled();
+    if (g_hazeWorld != c->worldSeq) { g_hazeWorld = c->worldSeq; g_hazeEnds = 0; }
+    if (p->sky.on && d.fog.enabled && d.fog.end > g_hazeEnds) g_hazeEnds = d.fog.end;   // it depends on the game's sight setting
+    const float reach = own && p->sky.on ? g_treeReach : 0;
+    g_gameFog = p->fog;
+    g_seesFar = WorldFrameSeeFar(p, reach, g_hazeEnds, g_toGame);
+    g_farFog = p->fog;
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
@@ -325,9 +341,14 @@ bool StartFrame(const WorldDrawInfo& d) {
         const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
         p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
     }
+    const TreeView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
+    g_farTrees = slot && vobs != UINT32_MAX ? RayVobTrees(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
+    p->instanceCount += g_farTrees;
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
         p->instanceCount += g_rayObjects;
+        if (slot && p->instanceCount < kG2MaxInstances - kSlotsWindows)
+            p->instanceCount += RayVobTreesBehind(slot + p->instanceCount, kG2MaxInstances - kSlotsWindows - p->instanceCount, reach, trees);
         static WorldLight flames[256];
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
@@ -411,7 +432,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_ackSum += acked; g_doneSum += done; ++g_timed;
     if (acked > g_ackMax) g_ackMax = acked;
     if (done > g_doneMax) g_doneMax = done;
-    if (!rd::CompositeWorld()) return false;
+    if (!rd::CompositeWorld(g_toGame)) return false;
     PreviewFrameCover();
     ++g_composites;
     ++g_goodFrames;
@@ -507,7 +528,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
-        Log("rays: %u objects out of view, %u flames near", g_rayObjects, g_rayFlames);
+        Log("rays: %u objects out of view, %u flames near; %u trees farther than the game draws them", g_rayObjects, g_rayFlames, g_farTrees);
         {
             const GameDrawStats gs = WorldFrameGameDrawStats(true);
             Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "
@@ -608,6 +629,32 @@ void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
 uint32_t WorldFrameRayQuality() { return g_rays; }
 void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
+bool WorldFrameSeeFar(FramePacket* p, float reach, float hazeEnds, float toGame[2]) {
+    toGame[0] = 0; toGame[1] = 1;
+    const float k = hazeEnds > 0 ? reach / hazeEnds : 0, a = p->proj[10], b = p->proj[14];
+    if (!(k > 1) || !p->sky.on || !(a > 1) || !(b < 0)) return false;
+    const float nearZ = -b / a;
+    float farZ = -b / (a - 1) * k;
+    if (!(farZ < 100000)) farZ = 100000;
+    if (!(farZ > nearZ * 2)) return false;
+    p->proj[10] = farZ / (farZ - nearZ);
+    p->proj[14] = -nearZ * p->proj[10];
+    toGame[1] = b / p->proj[14];                     // both are a + b / z
+    toGame[0] = a - toGame[1] * p->proj[10];
+    if (p->fog.enabled && p->fog.end > p->fog.start) {
+        p->fog.end *= k; p->fog.start *= sqrtf(k);
+        if (p->fog.end > farZ * 0.97f) p->fog.end = farZ * 0.97f;   // complete before the land ends
+        if (p->fog.start > p->fog.end * 0.9f) p->fog.start = p->fog.end * 0.9f;
+    }
+    return true;
+}
+void WorldFrameGameFog(float* start, float* end) {
+    if (!g_seesFar || !g_bspIsWorld || !(g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited))) return;
+    if (*start != g_gameFog.start || *end != g_gameFog.end) return;   // a haze of its own
+    *start = g_farFog.start; *end = g_farFog.end;
+}
+void WorldFrameSetTreeDistance(float cm) { g_treeReach = cm > 0 && cm <= 100000 ? cm : 0; }
+float WorldFrameTreeDistance() { return g_treeReach; }
 void WorldFrameSetFloor(float amount) { g_floorPlants = amount >= 0 && amount <= 4 ? amount : 1.0f; }
 float WorldFrameAir() { return g_air; }
 void WorldFrameSetAir(float amount) { g_air = amount >= 0 && amount <= 4 ? amount : 1.0f; }

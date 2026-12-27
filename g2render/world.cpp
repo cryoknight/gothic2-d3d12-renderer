@@ -1943,7 +1943,13 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const Mesh& m = it->second;
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
-        const HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
+        HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
+        const bool farTree = (in.flags & VOB_FAR_TREE) != 0;
+        if (farTree && in.transparency > 0) {   // at the end of the tree distance: some of its pixels, solid ones
+            if (in.transparency >= 1) continue;
+            parts.n = 1;
+            parts.bits[0] = (parts.bits[0] & ~0x03FF0000u) | HdDither(1 - in.transparency, false);
+        }
         if (IsPainted(in.meshId) && ((in.meshId - kG2PaintedMesh) / 2 & WINDOW_ROOM)   // its small room is for those in front of it: in the house it would stand in the way
             && in.world[8] * away[0] + in.world[9] * away[1] + in.world[10] * away[2] < 0) continue;
         if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
@@ -1978,7 +1984,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         memcpy(cpu + (size_t)drawn * kVobStride, &sg, sizeof(sg));
         cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)drawn * kVobStride);
         ++drawn;
-        const bool fading = in.transparency > 0;
+        const bool fading = in.transparency > 0 && !farTree;
         bool glass = false;
         for (int k = 0; k < parts.n; ++k) for (const MeshSub& sb : parts.mesh[k]->subs) glass = glass || sb.alphaMode == WORLD_BLEND;
         if (fading || glass)
