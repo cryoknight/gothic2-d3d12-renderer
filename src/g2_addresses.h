@@ -42,6 +42,7 @@ constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
+constexpr size_t Vob_GroundPoly = 0xBC;                      // zCPolygon* beneath it
 constexpr uintptr_t oCNpc_vtable = 0x0083D724;             // creatures and people
 constexpr uintptr_t Var_SpawnInsertRange = 0x008BACD0;     // float, cm: oCSpawnManager adds characters nearer than this (4500)
 constexpr uintptr_t Var_SpawnRemoveRange = 0x008BACD4;     // float, cm: and takes them away beyond this (5000)

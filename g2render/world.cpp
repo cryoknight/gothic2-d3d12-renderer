@@ -85,7 +85,7 @@ constexpr UINT kSkyMapW = 768, kSkyMapH = 256;
 constexpr UINT kConstants = 28;      // root constants (DWORDs), see world.hlsl
 constexpr size_t kTexBytesPerCall = 64u << 20;
 constexpr UINT kMotionAt = 2560;      // MotionConstants in the light slot
-constexpr float kRayModels = 5000.0f;   // cm: characters the rays see
+constexpr float kRayModels = 10500.0f;   // cm: characters the rays see
 constexpr UINT kLightCB = 4096;      // per frame: lut (2048) + ops (16), 256-aligned slots
 
 struct Constants {

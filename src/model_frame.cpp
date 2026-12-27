@@ -254,6 +254,11 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
                 src = fresh.data();
             }
             if (nodeAt + n > kG2MaxNodes) continue;
+            if (e.far_) {                    // the game draws nothing of it: all of it or none
+                size_t all = e.set.morph ? e.morphPos.size() / 3 : 0;
+                for (uint32_t x = 0; x < e.set.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) all += e.extraPos[x].size() / 3;
+                if (morphAt + all > kG2MaxMorphVerts) continue;
+            }
             ModelInstance& in = slot[count++];
             memset(&in, 0, sizeof(in));
             memcpy(in.skin, e.set.skin, sizeof(in.skin));

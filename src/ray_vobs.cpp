@@ -37,7 +37,7 @@ std::unordered_map<void*, World> g_worlds;
 VisualClassReader g_reader = nullptr;
 FarModelReader g_readModel = &ModelReadFar;
 float g_creatureReach = 0;                       // with some to spare
-constexpr float kCreatureNear = 2000;            // cm: the game draws them as far as some 30 m, large ones farther; whom it leaves out here it has a reason for
+constexpr float kCreatureNear = 1000;            // cm: the game draws them as far as half its view, 30 m or, in mist, not 20; whom it leaves out here it has a reason for
 constexpr float kCreatureSize = 500;
 constexpr float kNearer = kRayVobReach + 1000;   // looked at again every few frames: a little more than the reach
 float g_treeReach = 0;                           // with some to spare
@@ -198,15 +198,28 @@ bool InView(const float p[3], const FarView& v, float size) {
     return z > -size && fabsf(x) * wide < z + size * (1 + wide);
 }
 // As the game lights an object that stands still (measured: docs/2026-12-26-tree-distance.md)
-void Light(const void* vob, const uint32_t* lut, VobInstance* o) {
+void Light(const void* vob, const uint32_t* lut, VobInstance* o, bool creature = false) {
     uint32_t stat = 0;
     float dir[3];
     if (!Copy(&stat, vob, 0xE4, 4)) return;
+    WorldPoly ground;
+    uintptr_t poly = 0;
+    // One that walks: what is kept there is from where the game last drew it. It comes to halfway between the ground's light and white (measured)
+    const bool walks = creature && Copy(&poly, vob, g2::Vob_GroundPoly, sizeof(poly)) && poly && ReadWorldPoly((const void*)poly, &ground);
     const bool none = !(stat >> 24);         // the game works it out when it first draws the object; in the open it comes to nearly the same everywhere
     if (none) stat = 0xFFA5A5A5;
     const uint32_t day = lut && lut[255] >> 24 ? lut[255] : 0xFFFFFFFFu;
     bool sun = Copy(dir, vob, 0xEC, sizeof(dir)) && dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] > 0.25f;
+    if (walks) {
+        stat = 0xFF000000;
+        for (int k = 0; k < 24; k += 8) {
+            uint32_t sum = 0;
+            for (int n = 0; n < ground.n; ++n) sum += ground.lightStat[n] >> k & 255;
+            stat |= (sum / ground.n + 255) / 2 << k;
+        }
+    }
     if (none) { dir[0] = 0.67f; dir[1] = -0.33f; dir[2] = -0.67f; sun = true; }
+    if (walks && ground.lightmap) sun = false;   // in a room
     for (int k = 0; k < 3; ++k) {
         const float s = (stat >> (16 - 8 * k) & 255) / 255.0f, d = (day >> (16 - 8 * k) & 255) / 255.0f;
         o->ambient |= (uint32_t)(0.3f * s * d * 255 + 0.5f) << (16 - 8 * k);
@@ -407,7 +420,7 @@ uint32_t RayVobCreatures(float reach, const FarView& v) {
         ModelFar f = {};
         if (!g_readModel(s.item->visual, &f)) continue;
         VobInstance light = {};
-        Light(s.item->vob, v.lut, &light);
+        Light(s.item->vob, v.lut, &light, true);
         f.ambient = light.ambient; f.numLights = light.numLights;
         memcpy(f.lights, light.lights, sizeof(VobLight) * light.numLights);
         f.gone = Gone(f.world, v.cam, reach);

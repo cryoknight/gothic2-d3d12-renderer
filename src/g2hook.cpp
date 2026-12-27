@@ -107,10 +107,10 @@ static void InitOnce() {
     const bool effects = sky && _stricmp(effectSource, "engine") == 0;   // over the game's own sky g2render's picture has no pixels
     EffectFrameEnable(effects);   // Phase 1H
     Log("effects: %s", effects ? "g2render draws them" : "the game draws them");
-    const bool spawn = !memcmp((const void*)g2::oCSpawnManager_SetInsertRange, g2::oCSpawnManager_SetInsertRange_code, sizeof(g2::oCSpawnManager_SetInsertRange_code)) &&
+    const bool spawn = engineWorld && !memcmp((const void*)g2::oCSpawnManager_SetInsertRange, g2::oCSpawnManager_SetInsertRange_code, sizeof(g2::oCSpawnManager_SetInsertRange_code)) &&
                        !memcmp((const void*)g2::oCSpawnManager_SetRemoveRange, g2::oCSpawnManager_SetRemoveRange_code, sizeof(g2::oCSpawnManager_SetRemoveRange_code));
     if (spawn) CreatureRangeInit((float*)g2::Var_SpawnInsertRange, (float*)g2::Var_SpawnRemoveRange);
-    else Log("creatures: their distance is not where it should be: left as it is");
+    else if (engineWorld) Log("creatures: their distance is not where it should be: left as it is");
     SettingsLoad({engineWorld, sky});   // Phase 2: everything on the settings screen (F10)
     char previewSource[16];
     IniStr("Previews", "Source", "engine", previewSource, sizeof(previewSource));

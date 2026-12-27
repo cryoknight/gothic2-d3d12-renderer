@@ -3913,6 +3913,12 @@ static void test_creatures_stay_far_away() {
     CHECK(settle(10000) == 1);
     CHECK((s.inst[0].flags & MODEL_DRAWN) && s.inst[0].skin[0] == 77 && s.inst[0].gone == 0 && s.inst[0].numLights == 1 && s.inst[0].ambient);
     CHECK(s.inst[0].nodeCount == 2 && s.inst[0].world[14] == 6000 && s.nodes[3] == 5);
+    FakePolyWorld ground;                                      // lit as what it stands on: the game keeps its light only while it draws it
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, ground.poly[0]);
+    CHECK(settle(10000) == 1 && (s.inst[0].ambient & 255) == 53 && s.inst[0].numLights == 1);
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, ground.poly[1]);   // a room's floor: no sun
+    CHECK(settle(10000) == 1 && (s.inst[0].ambient & 255) == 54 && s.inst[0].numLights == 0);
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, nullptr);
     CHECK(settle(6500) == 1 && s.inst[0].gone > 0.3f && s.inst[0].gone < 0.9f);
     CHECK(settle(0) == 0);
     PutTree(wolf, model, 1000, -6000, 0xFFC8C8C8);             // behind
@@ -3922,7 +3928,9 @@ static void test_creatures_stay_far_away() {
     memcpy(&was, wolf.b + g2::Vob_Flags, 4); memcpy(wolf.b + g2::Vob_Flags, &hidden, 4);
     CHECK(settle(10000) == 0);
     memcpy(wolf.b + g2::Vob_Flags, &was, 4);
-    PutTree(wolf, model, 100, 1000, 0xFFC8C8C8);               // near: the game has a reason
+    PutTree(wolf, model, 100, 1300, 0xFFC8C8C8);               // where the game's view is short, in mist, it stops here already
+    CHECK(settle(10000) == 1);
+    PutTree(wolf, model, 100, 900, 0xFFC8C8C8);                // near: the game has a reason
     CHECK(settle(10000) == 0);
     PutTree(wolf, model, 1000, 6000, 0xFFC8C8C8);
     float w[16]; At(w, 1000, 0, 6000);
@@ -3936,6 +3944,18 @@ static void test_creatures_stay_far_away() {
     CHECK(frame(10000) == 1 && s.inst[0].skin[0] == 77);       // and from the next frame on it is ours again
     g_farRead = 0;
     CHECK(frame(10000) == 1 && g_farRead == 1);
+    ModelFrameSetPoseReader([](const void*, float*, std::vector<float>*) { return false; });   // it has its pose already
+    CHECK(frame(10000) == 1);
+    ModelFrameFresh();
+    static uint8_t who[2];
+    for (uint8_t& k : who) {                                   // no room left for the second one's face: nobody without a head
+        ModelFar f = {};
+        f.model = &k; f.set = OneSkin(5); f.set.morph = 6; f.nodes = NodeMats(2, 0); f.scale = 1;
+        At(f.world, 0, 0, 5000);
+        f.morph.assign(3 * (kG2MaxMorphVerts * 2 / 3), 0.0f);
+        ModelFrameAddFar(std::move(f));
+    }
+    CHECK(s.Commit() == 1 && s.inst[0].morph == 6);
     ModelFrameReset();
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr); RayVobsSetModelReader(nullptr);
@@ -4537,6 +4557,19 @@ static void test_creature_distance() {
     CHECK(insert == 10000 && remove == 11000);
     CreatureRangeSet(0);
     CHECK(insert == 8000 && remove == 9000);
+    CreatureRangeSet(10000);
+    insert = 7000; remove = 7500;                    // the console while ours are in place: those count from now on
+    CreatureRangeSet(0);
+    CHECK(insert == 7000 && remove == 7500);
+    insert = 4500; remove = 5000;
+    {
+        IniFile there("[Graphics]\r\nMode=rtx\r\n[Creatures]\r\nDistance=100\r\n");
+        SettingsLoad({false, false});                // without g2render nobody would see them
+        CHECK(insert == 4500 && remove == 5000);
+        SettingsLoad({true, true});
+        CHECK(insert == 10000);
+        CreatureRangeSet(0);
+    }
     insert = -3; remove = 1e20f;                     // not the two distances: hands off
     CreatureRangeSet(10000);
     CHECK(insert == -3 && remove == 1e20f);

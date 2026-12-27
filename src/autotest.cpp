@@ -171,6 +171,14 @@ void Run(const AutoStep& s) {
                 ReadZString(g_who[i] + g2::Npc_Name, name, sizeof(name));
                 const float* m = Where(g_who[i]);
                 const uint8_t* const model = *(const uint8_t**)(g_who[i] + 0xC8);
+                WorldPoly ground;
+                uint32_t sum[3] = {};
+                const uint8_t* const poly = *(const uint8_t**)(g_who[i] + g2::Vob_GroundPoly);
+                const bool on = poly && ReadWorldPoly(poly, &ground);
+                for (int v = 0; on && v < ground.n; ++v) for (int k = 0; k < 3; ++k) sum[k] += (ground.lightStat[v] >> (16 - 8 * k) & 255);
+                for (uint32_t& k : sum) k = on ? k / ground.n : 0;
+                if (*(void**)(g_who[i] + g2::Vob_HomeWorld) && model) Log("autotest: light %zu %08X ground %02X%02X%02X%s dir %.2f %.2f %.2f", i, *(const uint32_t*)(g_who[i] + 0xE4), sum[0], sum[1], sum[2],
+                    !on ? " none" : ground.lightmap ? " mapped" : "", *(const float*)(g_who[i] + 0xEC), *(const float*)(g_who[i] + 0xF0), *(const float*)(g_who[i] + 0xF4));
                 Log("autotest: who %zu at %.0f %.0f %.0f %s, share %.2f, to %.0f from %.0f%s%s", i, m[3], m[7], m[11], name, *(const float*)(g_who[i] + 0xD0), model ? *(const float*)(model + 0x2C) : 0.0f, model ? *(const float*)(model + 0x30) : 0.0f, *(void**)(g_who[i] + g2::Vob_HomeWorld) ? ", in the world" : "", model && ModelFrameDrawn(model) ? ", drawn" : "");
             }
             break;

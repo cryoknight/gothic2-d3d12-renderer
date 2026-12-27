@@ -85,7 +85,7 @@ void Apply(int i) {
         WorldFrameSetRays(SettingsMode() != GraphicsMode::Rtx ? RAYS_OFF : Is(kRayQuality, "low") ? RAYS_LOW : Is(kRayQuality, "high") ? RAYS_HIGH : Is(kRayQuality, "veryhigh") ? RAYS_VERY_HIGH : Is(kRayQuality, "ultra") ? RAYS_ULTRA : RAYS_MEDIUM);
         break;
     case kTrees: WorldFrameSetTreeDistance(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kTrees) * 100 : 0); break;
-    case kCreatures: CreatureRangeSet(SettingsMode() != GraphicsMode::Vanilla ? Number(kCreatures) * 100 : 0); break;
+    case kCreatures: CreatureRangeSet(g_host.world && SettingsMode() != GraphicsMode::Vanilla ? Number(kCreatures) * 100 : 0); break;
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Uses(kWater, "engine")); break;
