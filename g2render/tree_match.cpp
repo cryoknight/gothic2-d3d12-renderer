@@ -102,7 +102,7 @@ bool Fit(const std::vector<V3>& from, const std::vector<V3>& to, Place* out) {
     return true;
 }
 struct Known { int model; uint32_t tri; int order[3]; };
-struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1, leaves = 0, wood = 0; };   // the middles of its triangles, its box, how far it gets from its trunk, areas
+struct Shape { std::vector<V3> mid; V3 lo, hi; float reach = 1, leaves = 0, wood = 0, starts = 0; };   // the middles of its triangles, its box, how far it gets from its trunk, areas, Starts()
 void Grow(V3* lo, V3* hi, V3 p) {
     lo->x = (std::min)(lo->x, p.x); lo->y = (std::min)(lo->y, p.y); lo->z = (std::min)(lo->z, p.z);
     hi->x = (std::max)(hi->x, p.x); hi->y = (std::max)(hi->y, p.y); hi->z = (std::max)(hi->z, p.z);
@@ -117,6 +117,13 @@ float Most(std::vector<float>& d) {     // what nearly all reach: a stray branch
     const size_t k = d.size() * 9 / 10;
     std::nth_element(d.begin(), d.begin() + k, d.end());
     return (std::max)(d[k], 1.0f);
+}
+// Where nearly all of the leaves are above, 0 foot .. 1 top: a fir with branches down to the ground is no pine of the same size.
+float Starts(std::vector<float>& y, float foot, float high) {
+    if (y.empty() || high < 1) return 0;
+    const size_t k = y.size() / 10;
+    std::nth_element(y.begin(), y.begin() + k, y.end());
+    return (std::min)((std::max)((y[k] - foot) / high, 0.0f), 1.0f);
 }
 void Put(const Place& p, float out[16]) {
     const float m[16] = {p.x.x, p.x.y, p.x.z, 0, p.y.x, p.y.y, p.y.z, 0, p.z.x, p.z.y, p.z.z, 0, p.o.x, p.o.y, p.o.z, 1};
@@ -193,7 +200,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
         if (!ours(models[m])) continue;
         const std::vector<float>& o = models[m]->orig;
         Shape& s = shapes[m];
-        std::vector<float> reach;
+        std::vector<float> reach, leafY;
         s.lo = {1e9f, 1e9f, 1e9f}; s.hi = {-1e9f, -1e9f, -1e9f};
         for (uint32_t t = 0; t < o.size() / 15; ++t) {
             const float* v = &o[(size_t)t * 15];
@@ -203,12 +210,14 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             Known n = {m, t};
             uint64_t key;
             if (Key(uv, &key, n.order)) known[key].push_back(n);
+            if (t < models[m]->foliageTris) leafY.push_back(s.mid.back().y);
             float far_ = 0;
             for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(v[5 * k], v[5 * k + 2]));
             if (t < models[m]->foliageTris && far_ > 60) reach.push_back(far_);
             (t < models[m]->foliageTris ? s.leaves : s.wood) += Len(Cross(At(v + 5) - At(v), At(v + 10) - At(v))) / 2;
         }
         s.reach = Most(reach);
+        s.starts = Starts(leafY, s.lo.y, s.hi.y - s.lo.y);
     }
     std::vector<V3> mid(tris.size());
     std::vector<V3> fir;                 // the middles of its foliage and of bark
@@ -378,7 +387,9 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
                 for (int k = 0; k < 3; ++k) far_ = (std::max)(far_, hypotf(tris[i].pos[k][0] - t.foot.x, tris[i].pos[k][2] - t.foot.z));
                 reach.push_back(far_);
             }
-            const float wide = Most(reach);
+            std::vector<float> leafY;
+            for (uint32_t i : t.own) leafY.push_back(mid[i].y);
+            const float wide = Most(reach), starts = Starts(leafY, t.foot.y, high);
             float leaves = 0, bark_ = 0;
             auto area = [&](uint32_t i) { return Len(Cross(At(tris[i].pos[1]) - At(tris[i].pos[0]), At(tris[i].pos[2]) - At(tris[i].pos[0]))) / 2; };
             for (uint32_t i : t.own) leaves += area(i);
@@ -397,7 +408,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
                     // neighbour's), other kinds 2.4 to 4.1 times the bark, lone pieces of crowns less than 0.3
                     if (l < 0.5f || l > 4.5f || b < 0.5f || b > 2) continue;
                 }
-                const float d = fabsf(logf(high / wide) - logf(h / w));
+                const float d = fabsf(logf(high / wide) - logf(h / w)) + 2.5f * fabsf(starts - s.starts);
                 if (d < off) { off = d; pick = m; mh = h; mw = w; }
             }
             if (pick < 0 || high < 50 || wide < 20) continue;

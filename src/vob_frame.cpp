@@ -73,6 +73,7 @@ void Xform(const float* v, float w, const float* m, float* o) {   // o = (v, w) 
 namespace { bool g_enabled = true, g_vegetation = false; float g_windScale = 1.0f; }
 void VobFrameSetWindScale(float scale) { g_windScale = scale >= 0 && scale <= 10 ? scale : 1.0f; }
 void VobFrameEnableVegetation(bool on) { g_vegetation = on; }
+bool VobFrameVegetation() { return g_vegetation; }
 void VobFrameEnable(bool on) { g_enabled = on; if (!on) VobFrameReset(); }
 bool VobFrameEnabled() { return g_enabled; }
 

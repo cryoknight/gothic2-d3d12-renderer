@@ -57,6 +57,11 @@ float g_zoom = 1, g_zoomAt[3] = {};
 uint32_t g_rays = RAYS_OFF;
 bool g_water = false;
 float g_treeWind = 1;
+bool g_seesFar = false;
+FogParams g_gameFog = {}, g_farFog = {};   // of the packet that is out
+float g_hazeEnds = 0;             // cm: the farthest end of the game's haze in this level so far
+uint32_t g_hazeWorld = 0;
+constexpr uint32_t kSlotsNear = 1024, kSlotsWindows = 512;   // far trees leave that many places for near things' shadows, and for windows
 float g_toGame[2] = {0, 1};       // WorldFrameSeeFar, of the packet that is out
 uint32_t g_farTrees = 0;          // of the last packet, for the log
 float g_treeReach = 0;            // [Vegetation] Distance, cm
@@ -308,7 +313,14 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->look = g_look;
     p->exposure = g_exposure;
     SkyStateForFrame(&p->sky);
-    WorldFrameSeeFar(p, g_treeReach, g_toGame);
+    // Seen from farther away only if all of it is drawn here: water, objects and effects of the game's own end where its view does
+    const bool own = g_water && VobFrameEnabled() && VobFrameVegetation() && ModelFrameEnabled() && EffectFrameEnabled();
+    if (g_hazeWorld != c->worldSeq) { g_hazeWorld = c->worldSeq; g_hazeEnds = 0; }
+    if (p->sky.on && d.fog.enabled && d.fog.end > g_hazeEnds) g_hazeEnds = d.fog.end;   // it depends on the game's sight setting
+    const float reach = own && p->sky.on ? g_treeReach : 0;
+    g_gameFog = p->fog;
+    g_seesFar = WorldFrameSeeFar(p, reach, g_hazeEnds, g_toGame);
+    g_farFog = p->fog;
     // last frame's static-mesh vobs (one frame late: they are drawn during this pass, after this packet goes out)
     VobInstance* slot = g_ops->instanceSlot ? g_ops->instanceSlot(seq) : nullptr;
     const uint32_t vobs = slot ? VobFrameCommit(slot, kG2MaxInstances) : 0;
@@ -330,12 +342,13 @@ bool StartFrame(const WorldDrawInfo& d) {
         p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
     }
     const TreeView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
-    g_farTrees = slot && VobFrameEnabled() && vobs != UINT32_MAX ? RayVobTrees(slot, vobs, p->instanceCount, kG2MaxInstances, g_treeReach, trees) : 0;
+    g_farTrees = slot && vobs != UINT32_MAX ? RayVobTrees(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
     p->instanceCount += g_farTrees;
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
         p->instanceCount += g_rayObjects;
-        if (slot && VobFrameEnabled()) p->instanceCount += RayVobTreesBehind(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, g_treeReach, trees);
+        if (slot && p->instanceCount < kG2MaxInstances - kSlotsWindows)
+            p->instanceCount += RayVobTreesBehind(slot + p->instanceCount, kG2MaxInstances - kSlotsWindows - p->instanceCount, reach, trees);
         static WorldLight flames[256];
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
@@ -616,20 +629,29 @@ void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
 uint32_t WorldFrameRayQuality() { return g_rays; }
 void WorldFrameSetWater(bool on) { g_water = on; }
 void WorldFrameSetUpscale(uint32_t upscale) { g_upscale = upscale; }
-void WorldFrameSeeFar(FramePacket* p, float reach, float toGame[2]) {
+bool WorldFrameSeeFar(FramePacket* p, float reach, float hazeEnds, float toGame[2]) {
     toGame[0] = 0; toGame[1] = 1;
-    constexpr float kHazeEnds = 8500;                // cm: in most of the open country
-    const float k = reach / kHazeEnds, a = p->proj[10], b = p->proj[14];
-    if (!(k > 1) || !p->sky.on || !(a > 1) || !(b < 0)) return;
-    const float nearZ = -b / a;
-    float farZ = -b / (a - 1) * k;
+    const float k = hazeEnds > 0 ? reach / hazeEnds : 0, a = p->proj[10], b = p->proj[14];
+    if (!(k > 1) || !p->sky.on || !(a > 1) || !(b < 0)) return false;
+    float nearZ = -b / a, farZ = -b / (a - 1) * k;
     if (!(farZ < 100000)) farZ = 100000;
-    if (!(farZ > nearZ * 2)) return;
+    if (!(farZ > nearZ * 2)) return false;
+    if (nearZ < 4) nearZ = nearZ * k < 4 ? nearZ * k : 4;   // cm
     p->proj[10] = farZ / (farZ - nearZ);
     p->proj[14] = -nearZ * p->proj[10];
     toGame[1] = b / p->proj[14];                     // both are a + b / z
     toGame[0] = a - toGame[1] * p->proj[10];
-    if (p->fog.enabled && p->fog.end > p->fog.start) { p->fog.end *= k; p->fog.start *= sqrtf(k); }
+    if (p->fog.enabled && p->fog.end > p->fog.start) {
+        p->fog.end *= k; p->fog.start *= sqrtf(k);
+        if (p->fog.end > farZ * 0.97f) p->fog.end = farZ * 0.97f;   // complete before the land ends
+        if (p->fog.start > p->fog.end * 0.9f) p->fog.start = p->fog.end * 0.9f;
+    }
+    return true;
+}
+void WorldFrameGameFog(float* start, float* end) {
+    if (!g_seesFar || !g_bspIsWorld || !(g_frame == Frame::Composited || (g_afterWorldBsp && g_lastComposited))) return;
+    if (*start != g_gameFog.start || *end != g_gameFog.end) return;   // a haze of its own
+    *start = g_farFog.start; *end = g_farFog.end;
 }
 void WorldFrameSetTreeDistance(float cm) { g_treeReach = cm > 0 && cm <= 100000 ? cm : 0; }
 float WorldFrameTreeDistance() { return g_treeReach; }

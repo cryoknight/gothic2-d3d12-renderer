@@ -19,7 +19,7 @@ So trees drawn farther away alone changed nothing: they stood inside the haze. T
 - At 75 m everything is as before.
 
 ## Menu
-18 rows a page. The bar at the right can be dragged, a click beside its thumb goes one page, and Page Up / Page Down and the wheel work too
+18 rows a page. The bar at the right can be dragged, a click beside its thumb brings it there, and Page Up / Page Down and the wheel work too
 (over a value the wheel still changes that value).
 
 ## Cost (RTX 4060 Ti, RTX mode, very high rays, DLSS Quality; hill at 48544,6533,234, midday)

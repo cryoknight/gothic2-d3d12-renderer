@@ -243,6 +243,7 @@ void SettingsScreenMouse(DWORD offset, DWORD data) {
     } else if (offset == 8) {
         if (!data || g_drag || g_dragBar) return;
         if (!Most() || (!g_pointer || (RowAt(g_mx, g_my) >= 0 && g_mx >= kValueX))) { Step((int)data > 0 ? 1 : -1); return; }   // over a value: it changes; elsewhere the list moves
+        g_dir = 0;                        // another row may be the selected one now
         ScrollTo(g_top + ((int)data > 0 ? -1 : 1));
         if (RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
     } else if (offset == kFirstButton) {

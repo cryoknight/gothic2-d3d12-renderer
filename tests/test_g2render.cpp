@@ -1493,6 +1493,19 @@ static void test_match_two_touching() {   // one WorldTree for both
     CHECK(m.trees.size() == 2 && Gone(m) == 80);
     if (m.trees.size() == 2) CHECK((std::min)(Off(m.trees[0], 0, 0, 0), Off(m.trees[1], 0, 0, 0)) < 2 && (std::min)(Off(m.trees[0], 260, 20, 100), Off(m.trees[1], 260, 20, 100)) < 2);
 }
+static void test_unmatched_fir_stays_a_fir() {   // a pine as high and wide, but bare below, is no stand-in
+    const g2r::HdModel fir = MadeFir("FIR", 1000, 500, 1);
+    g2r::HdModel pine = MadeFir("PINE", 1000, 500, 2);
+    for (size_t i = 0; i < 32 * 15; i += 5) pine.orig[i + 1] = 600 + 0.4f * pine.orig[i + 1];
+    for (int which = 0; which < 2; ++which)
+        for (int order = 0; order < 2; ++order) {
+            std::vector<g2r::TreeTri> tris;
+            Plant(&tris, which ? pine : fir, 1, 1.5f, 900, 40, 800, 4, 0.9f, true);
+            const auto m = order ? g2r::MatchTrees(tris, {&fir, &pine}, g_go) : g2r::MatchTrees(tris, {&pine, &fir}, g_go);
+            CHECK(m.trees.size() == 1);
+            if (m.trees.size() == 1) CHECK(!m.trees[0].exact && (m.trees[0].model == order) == (which == 1));
+        }
+}
 static void test_unmatched_gets_same_size() {   // nobody's texture coordinates: a fir of that height and width stands there
     g2r::HdModel a = MadeFir("A", 1000, 500, 1), slim = MadeFir("B", 1000, 250, 2), grove = MadeFir("C", 1000, 340, 3);
     grove.trees = 3;
@@ -5779,6 +5792,7 @@ int main(int argc, char** argv) {
     RUN(test_new_world_evicts_textures_it_does_not_use);
     RUN(test_match_turned_and_scaled);
     RUN(test_match_two_touching);
+    RUN(test_unmatched_fir_stays_a_fir);
     RUN(test_unmatched_gets_same_size);
     RUN(test_unmatched_ignores_a_stray_branch);
     RUN(test_match_leaves_others);

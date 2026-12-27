@@ -391,9 +391,9 @@ static void test_seeing_far_moves_haze_and_far_plane() {
     float map[2];
     const FramePacket was = packet(2550, 8500, 9000);
     FramePacket p = was;
-    WorldFrameSeeFar(&p, 7500, map);
+    WorldFrameSeeFar(&p, 7500, 8500, map);
     CHECK(!memcmp(&p, &was, sizeof(p)) && map[0] == 0 && map[1] == 1);   // as the game does it
-    WorldFrameSeeFar(&p, 34000, map);
+    WorldFrameSeeFar(&p, 34000, 8500, map);
     printf("  haze %.0f to %.0f, far %.0f\n", p.fog.start, p.fog.end, farOf(p));
     CHECK(fabsf(p.fog.end - 34000) < 10 && p.fog.start > 2550 && p.fog.start < 10200 && fabsf(farOf(p) - 36000) < 600);
     for (float z : {50.0f, 500.0f, 5000.0f, 8900.0f}) {
@@ -401,14 +401,17 @@ static void test_seeing_far_moves_haze_and_far_plane() {
         CHECK(fabsf(map[0] + map[1] * here - game) < 3e-7f);
     }
     p = packet(1320, 4400, 4700);                    // a misty place stays mistier than others
-    WorldFrameSeeFar(&p, 34000, map);
+    WorldFrameSeeFar(&p, 34000, 8500, map);
     CHECK(p.fog.end > 15000 && p.fog.end < 20000);
     FramePacket wet = was; wet.sky.on = 0;           // under water
     const FramePacket wetWas = wet;
-    WorldFrameSeeFar(&wet, 50000, map);
+    WorldFrameSeeFar(&wet, 50000, 8500, map);
     CHECK(!memcmp(&wet, &wetWas, sizeof(wet)) && map[1] == 1);
+    p = packet(9000, 30000, 32000);                  // a high sight setting: the last kilometre is the end
+    WorldFrameSeeFar(&p, 50000, 8500, map);
+    CHECK(p.fog.end < farOf(p) && farOf(p) < 101000 && p.fog.start < p.fog.end);
     p = was; p.fog.enabled = 0;
-    WorldFrameSeeFar(&p, 50000, map);
+    WorldFrameSeeFar(&p, 50000, 8500, map);
     CHECK(fabsf(farOf(p) - 9000 * 50000 / 8500.0f) < 1500 && p.fog.end == 8500);
 }
 static void test_composite_blends_see_through_pixels() {   // colour is premultiplied by its coverage
@@ -1950,6 +1953,41 @@ static void test_sky_keeps_the_open_airs_fog_seen_from_a_room() {   // the room 
     g_fc.worldSeq = 12; g_reportWorld = 12;        // a level without open air
     CHECK(frame(room, room).fog.color == 0);
 }
+static void OpenSky(SkyState* s);
+static void test_frame_sees_far_only_if_all_is_drawn_here() {
+    ResetFake(21, 21);
+    static const WorldLinkOps ops = {FAlive, FControl, FNext, FSend, FWaitAck, FInstanceSlot, nullptr, nullptr, FEffectSlot};
+    WorldFrameInstall(&ops, kPatient);
+    SkyStateSetSource(&OpenSky);
+    WorldFrameSetTreeDistance(30000);
+    WorldFrameSetWater(true); VobFrameEnableVegetation(true); ModelFrameEnable(true); EffectFrameEnable(true);
+    WorldDrawInfo d = WorldDraw();
+    d.proj[10] = 9000 / 8999.0f; d.proj[11] = 1; d.proj[14] = -d.proj[10]; d.proj[15] = 0;
+    d.fog = {1, 0x42538B, 2000, 6000};               // a lower sight setting: its haze ends nearer
+    float start = 2000, end = 6000, other[2] = {100, 200};
+    bool shown = false;
+    auto frame = [&]() -> const FramePacket& {
+        WorldFrameBspBegin(); shown = WorldFrameOnDraw(d); WorldFrameBspEnd();
+        start = d.fog.start; end = d.fog.end;
+        WorldFrameGameFog(&start, &end); WorldFrameGameFog(&other[0], &other[1]);
+        WorldFrameOnPresent();
+        return g_fp[g_fc.frameSeq % 3];
+    };
+    const FramePacket& p = frame();
+    CHECK(shown && fabsf(p.fog.end - 30000) < 10 && p.proj[10] != d.proj[10]);
+    CHECK(start == p.fog.start && end == p.fog.end && other[0] == 100 && other[1] == 200);   // the game's own drawing gets the same haze
+    d.fog.end = 3000;
+    CHECK(fabsf(frame().fog.end - 15000) < 10);      // a misty place
+    d.fog.end = 6000;
+    WorldFrameSetWater(false);                       // the game draws the water, and only as far as it sees
+    CHECK(frame().fog.end == 6000 && end == 6000);
+    WorldFrameSetWater(true); VobFrameEnableVegetation(false);
+    CHECK(frame().fog.end == 6000);
+    VobFrameEnableVegetation(true); WorldFrameSetTreeDistance(0);
+    CHECK(frame().fog.end == 6000);
+    EffectFrameEnable(false); ModelFrameEnable(false); VobFrameEnableVegetation(false); WorldFrameSetWater(false);
+    SkyStateSetSource(nullptr);
+}
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
     WorldFrameInstall(&kFakeEffectOps, kPatient);
@@ -2150,6 +2188,7 @@ int main() {
     RUN(test_effect_colour_sources_and_states);
     RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
     RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
+    RUN(test_frame_sees_far_only_if_all_is_drawn_here);
     RUN(test_two_texture_level_polygons_go_with_the_level);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);

@@ -23,6 +23,7 @@ void VobFrameEnableVegetation(bool on);     // [Vegetation] Source=engine: wind 
 void VobFrameSetWindScale(float scale);     // [Wind] Amplitude: sent wind = sqrt(engine strength) * scale (Task 1 ruling b)
 void VobFrameEnable(bool on);               // [Vobs] Source=engine (default on; off: the stream draws every vob)
 bool VobFrameEnabled();
+bool VobFrameVegetation();
 void VobFrameSetView(const float view[16]); // world -> camera of the current frame (from its world draws)
 // A non-blended draw of a static-mesh visual: one instance per (vob, visual) per frame, if the vob's own visual is
 // this mesh (not an item a model holds: that moves with the model's animation) and the mesh is in g2render's ring.
