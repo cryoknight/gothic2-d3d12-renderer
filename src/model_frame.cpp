@@ -58,6 +58,8 @@ struct Entry {
     VobLight lights[kG2MaxVobLights];   // camera space while recorded, world space once ready
     bool lightsSet = false;
     bool drawn = true;
+    bool far_ = false;                  // the game leaves it out: with the pose it was given (ModelFrameAddFar)
+    float gone = 0;
     double lastSeen = 0;
     uint32_t worldSeq = 0;
 };
@@ -177,6 +179,23 @@ void ModelFrameForget(const void* model) {
     for (size_t i = 0; i < g_ready.size(); ++i)
         if (g_ready[i].model == model) { g_ready.erase(g_ready.begin() + i); return; }
 }
+void ModelFrameAddFar(ModelFar&& f) {
+    if (!g_enabled || !f.model || f.nodes.empty() || ModelFrameDrawn(f.model)) return;
+    ModelFrameForget(f.model);              // kept for its shadow
+    Entry e;
+    e.model = f.model;
+    e.set = f.set;
+    memcpy(e.world, f.world, sizeof(e.world));
+    e.nodes = std::move(f.nodes);
+    e.morphPos = std::move(f.morph);
+    for (uint32_t x = 0; x < kG2MaxModelExtraMorphs; ++x) e.extraPos[x] = std::move(f.extra[x]);
+    e.fatness = f.fatness; e.scale = f.scale; e.gone = f.gone;
+    e.ambient = f.ambient;
+    e.numLights = f.numLights < kG2MaxVobLights ? f.numLights : kG2MaxVobLights;
+    memcpy(e.lights, f.lights, sizeof(VobLight) * e.numLights);
+    e.lightsSet = e.far_ = true;
+    g_ready.push_back(std::move(e));
+}
 void ModelFrameEndFrame(double nowMs) {
     float inv[16];
     const bool haveInv = g_haveView && Invert(g_view, inv);
@@ -200,7 +219,7 @@ void ModelFrameEndFrame(double nowMs) {
         if (seen.count(e.model) || (!g_keepNear && nowMs - e.lastSeen > kKeepMs)) continue;
         const float dx = e.world[12] - cam[0], dy = e.world[13] - cam[1], dz = e.world[14] - cam[2];
         if (!haveInv || dx * dx + dy * dy + dz * dz > kKeepDist * kKeepDist) continue;
-        e.drawn = false;
+        e.drawn = e.far_ = false;
         next.push_back(std::move(e));
     }
     g_ready = std::move(next);
@@ -230,11 +249,16 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             memcpy(world, e.world, sizeof(world));
             const float* src = e.nodes.data();
             uint32_t n = (uint32_t)(e.nodes.size() / 12);
-            if (g_reader) {
+            if (g_reader && !e.far_) {
                 if (!g_reader(e.model, world, &fresh) || fresh.size() != e.nodes.size()) continue;   // gone or changed
                 src = fresh.data();
             }
             if (nodeAt + n > kG2MaxNodes) continue;
+            if (e.far_) {                    // the game draws nothing of it: all of it or none
+                size_t all = e.set.morph ? e.morphPos.size() / 3 : 0;
+                for (uint32_t x = 0; x < e.set.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) all += e.extraPos[x].size() / 3;
+                if (morphAt + all > kG2MaxMorphVerts) continue;
+            }
             ModelInstance& in = slot[count++];
             memset(&in, 0, sizeof(in));
             memcpy(in.skin, e.set.skin, sizeof(in.skin));
@@ -272,6 +296,7 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             memcpy(in.world, world, sizeof(world));
             in.fatness = e.fatness;
             in.scale = e.scale;
+            in.gone = e.gone;
             if (e.drawn) {
                 auto& parts = g_covered[e.model];
                 for (uint32_t k = 0; k < in.skinCount && k < 16; ++k) parts.insert(in.skin[k]);

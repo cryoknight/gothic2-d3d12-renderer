@@ -24,6 +24,7 @@ enum class Kind : uint8_t { None, Mesh, Flame, Model };
 struct Part { uint32_t mesh; uint16_t node; };
 struct Item {
     void* vob; const void* visual; Kind kind; bool close, tree;
+    bool creature;                // or a person: the game adds and removes them around the player
     bool inReach, shown;          // inReach: may be seen farther than the game draws it; shown: sent in this frame
     float size;                   // radius, cm
     float at[3];                  // where it was when last looked at
@@ -34,6 +35,10 @@ struct Item {
 struct World { std::vector<Item> items; std::unordered_map<void*, size_t> at; size_t next = 0; };
 std::unordered_map<void*, World> g_worlds;
 VisualClassReader g_reader = nullptr;
+FarModelReader g_readModel = &ModelReadFar;
+float g_creatureReach = 0;                       // with some to spare
+constexpr float kCreatureNear = 1000;            // cm: the game draws them as far as half its view, 30 m or, in mist, not 20; whom it leaves out here it has a reason for
+constexpr float kCreatureSize = 500;
 constexpr float kNearer = kRayVobReach + 1000;   // looked at again every few frames: a little more than the reach
 float g_treeReach = 0;                           // with some to spare
 bool g_looked = false;                           // this frame, by RayVobFar
@@ -107,7 +112,8 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
         float pos[3];
         const bool there = Copy(&pos[0], i.vob, g2::Vob_WorldPosX, 4) && Copy(&pos[1], i.vob, g2::Vob_WorldPosY, 4) && Copy(&pos[2], i.vob, g2::Vob_WorldPosZ, 4);
         i.close = there && Within(pos, cam, kNearer);
-        i.inReach = there && g_treeReach > 0 && Within(pos, cam, g_treeReach);
+        const float most = i.creature ? g_creatureReach : g_treeReach;
+        i.inReach = there && most > 0 && Within(pos, cam, most);
         if (!i.close && !i.inReach) continue;
         memcpy(i.at, pos, sizeof(pos));
         const void* visual = nullptr;
@@ -118,6 +124,7 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
             i.tree = i.kind == Kind::Mesh && ReadZString((const uint8_t*)visual + 0x10, name, sizeof(name)) && IsTreeName(name);
         }
         if (!i.inReach) continue;
+        if (i.creature) { i.inReach = i.kind == Kind::Model; continue; }
         if (!i.tree) {
             float b[6];
             i.size = Copy(b, i.vob, kBox, sizeof(b)) ? 0.5f * sqrtf((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2])) : 0;
@@ -135,7 +142,10 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
 void RayVobsSetClassReader(VisualClassReader r) { g_reader = r; }
 void RayVobAdded(void* world, void* vob) {
     World& w = g_worlds[world];
-    if (w.at.emplace(vob, w.items.size()).second) w.items.push_back({vob, nullptr, Kind::None});
+    if (!w.at.emplace(vob, w.items.size()).second) return;
+    w.items.push_back({vob, nullptr, Kind::None});
+    uintptr_t vtable = 0;
+    w.items.back().creature = Copy(&vtable, vob, 0, sizeof(vtable)) && vtable == g2::oCNpc_vtable;
 }
 void RayVobRemoved(void* world, void* vob) {
     auto k = g_worlds.find(world);
@@ -188,15 +198,28 @@ bool InView(const float p[3], const FarView& v, float size) {
     return z > -size && fabsf(x) * wide < z + size * (1 + wide);
 }
 // As the game lights an object that stands still (measured: docs/2026-12-26-tree-distance.md)
-void Light(const void* vob, const uint32_t* lut, VobInstance* o) {
+void Light(const void* vob, const uint32_t* lut, VobInstance* o, bool creature = false) {
     uint32_t stat = 0;
     float dir[3];
     if (!Copy(&stat, vob, 0xE4, 4)) return;
+    WorldPoly ground;
+    uintptr_t poly = 0;
+    // One that walks: what is kept there is from where the game last drew it. It comes to halfway between the ground's light and white (measured)
+    const bool walks = creature && Copy(&poly, vob, g2::Vob_GroundPoly, sizeof(poly)) && poly && ReadWorldPoly((const void*)poly, &ground);
     const bool none = !(stat >> 24);         // the game works it out when it first draws the object; in the open it comes to nearly the same everywhere
     if (none) stat = 0xFFA5A5A5;
     const uint32_t day = lut && lut[255] >> 24 ? lut[255] : 0xFFFFFFFFu;
     bool sun = Copy(dir, vob, 0xEC, sizeof(dir)) && dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] > 0.25f;
+    if (walks) {
+        stat = 0xFF000000;
+        for (int k = 0; k < 24; k += 8) {
+            uint32_t sum = 0;
+            for (int n = 0; n < ground.n; ++n) sum += ground.lightStat[n] >> k & 255;
+            stat |= (sum / ground.n + 255) / 2 << k;
+        }
+    }
     if (none) { dir[0] = 0.67f; dir[1] = -0.33f; dir[2] = -0.67f; sun = true; }
+    if (walks && ground.lightmap) sun = false;   // in a room
     for (int k = 0; k < 3; ++k) {
         const float s = (stat >> (16 - 8 * k) & 255) / 255.0f, d = (day >> (16 - 8 * k) & 255) / 255.0f;
         o->ambient |= (uint32_t)(0.3f * s * d * 255 + 0.5f) << (16 - 8 * k);
@@ -272,7 +295,7 @@ uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, f
         const auto it = w->at.find((void*)(uintptr_t)slot[k].key);
         if (it == w->at.end()) continue;
         const Item& i = w->items[it->second];
-        if (!i.tree && (!i.inReach || VobFaded(i.vob))) continue;
+        if (!i.tree && (!i.inReach || i.creature || VobFaded(i.vob))) continue;
         const float gone = Gone(slot[k].world, v.cam, Reach(i, reach));
         if (gone < slot[k].transparency) { slot[k].transparency = gone; slot[k].flags |= VOB_FAR; }
     }
@@ -283,7 +306,7 @@ uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, f
     size_t parts = 0;
     for (Item& i : w->items) {
         VobInstance in;
-        if (!i.inReach || !InView(i.at, v, (i.tree ? kTreeSize : 2 * i.size) + kMoved) || !Far(i, v, reach, true, &in)) continue;   // most are not: told without a look at the game's memory
+        if (!i.inReach || i.creature || !InView(i.at, v, (i.tree ? kTreeSize : 2 * i.size) + kMoved) || !Far(i, v, reach, true, &in)) continue;   // most are not: told without a look at the game's memory
         const float x = in.world[12] - v.cam[0], y = in.world[13] - v.cam[1], z = in.world[14] - v.cam[2];
         const float away = sqrtf(x * x + y * y + z * z);
         in.transparency = std::max(in.transparency, GoneNear(i, away));
@@ -373,3 +396,37 @@ uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]) {
     }
     return n;
 }
+
+uint32_t RayVobCreatures(float reach, const FarView& v) {
+    g_creatureReach = reach > 0 ? reach + 1000 : 0;
+    World* w = Level();
+    if (!w || reach <= 0) return 0;
+    struct Seen { const Item* item; float away; };
+    static std::vector<Seen> seen;
+    seen.clear();
+    for (const Item& i : w->items) {
+        float world[16];
+        const void* visual = nullptr;
+        if (!i.creature || !i.inReach || !InView(i.at, v, kCreatureSize + kMoved) || !Place(i.vob, world) || Within(world + 12, v.cam, kCreatureNear) ||
+            !Within(world + 12, v.cam, reach) || !InView(world + 12, v, kCreatureSize) || !Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || visual != i.visual ||
+            ModelFrameDrawn(visual) || VobFaded(i.vob)) continue;
+        const float x = world[12] - v.cam[0], y = world[13] - v.cam[1], z = world[14] - v.cam[2];
+        seen.push_back({&i, sqrtf(x * x + y * y + z * z)});
+    }
+    std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) { return a.away < b.away; });   // there may be no room for all
+    uint32_t n = 0;
+    for (const Seen& s : seen) {
+        if (n == kG2MaxModels) break;
+        ModelFar f = {};
+        if (!g_readModel(s.item->visual, &f)) continue;
+        VobInstance light = {};
+        Light(s.item->vob, v.lut, &light, true);
+        f.ambient = light.ambient; f.numLights = light.numLights;
+        memcpy(f.lights, light.lights, sizeof(VobLight) * light.numLights);
+        f.gone = Gone(f.world, v.cam, reach);
+        ModelFrameAddFar(std::move(f));
+        ++n;
+    }
+    return n;
+}
+void RayVobsSetModelReader(FarModelReader r) { g_readModel = r ? r : &ModelReadFar; }

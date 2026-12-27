@@ -465,3 +465,22 @@ bool ModelProbeInstall(bool diagnostics) {
     Log("modelprobe: zCModel vtable %08X render slot hooked (%p)", (unsigned)kModelVtable, g_orig);
     return true;
 }
+
+bool ModelReadFar(const void* model, ModelFar* o) {
+    ModelHeaderInfo h;
+    if (!ReadModelHeader(model, &h) || !h.homeVob || VobFaded(h.homeVob)) return false;
+    if (!ModelFeedEnsure(model, MeshFeedWorldSeq(), &o->set) || (o->set.morphMesh && !o->set.morph)) return false;   // nobody without a head
+    if (!ModelSwaps(model, &o->set)) return false;
+    bool sent = true;                        // here no drawing of the game's covers one that is white until its textures come
+    auto there = [&](uint32_t mesh) { sent = MeshFeedTexturesSent((const void*)(uintptr_t)mesh) && sent; };
+    for (uint32_t s = 0; s < o->set.skinCount; ++s) there(o->set.skin[s]);
+    for (uint32_t r = 0; r < o->set.rigidCount; ++r) there(o->set.rigid[r].meshId);
+    if (o->set.morph) there(o->set.morph);
+    for (uint32_t x = 0; x < o->set.extraMorphCount; ++x) there(o->set.extraMorph[x]);
+    if (!sent || !ReadModelNodes(model, &o->nodes) || !ReadVobWorld(h.homeVob, o->world)) return false;
+    if (o->set.morph && !MeshFeedMorphPositions((const void*)(uintptr_t)o->set.morph, &o->morph)) return false;
+    for (uint32_t x = 0; x < o->set.extraMorphCount; ++x) MeshFeedMorphPositions((const void*)(uintptr_t)o->set.extraMorph[x], &o->extra[x]);
+    o->model = model;
+    o->fatness = h.fatness; o->scale = h.scale;
+    return true;
+}

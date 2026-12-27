@@ -44,8 +44,7 @@ Khorinis: two open views at 75, 150, 300 and 500 m, night, dawn, midday, Enhance
 Not seen: walking, Jharkendar and Irdorath, the new haze in the Valley of Mines, heavy rain.
 
 ## Known limits
-- Creatures and people exist only near the player: the game puts them into the world at 45 m and takes them out at 50 m (its spawn manager).
-  Beyond that there is nothing to draw; moving those limits would let them act from farther away, which changes the game.
+- Creatures and people: see "Creatures and people" below.
 - Flags and other objects that change their shape, particles (smoke, fire) and decals still end where the game ends them.
 - Only trees throw shadows from beyond 100 m when they are out of view.
 - Far objects under a roof that the game never drew get the light of the open air until it draws them.
@@ -58,3 +57,20 @@ Not seen: walking, Jharkendar and Irdorath, the new haze in the Valley of Mines,
 Two firs that touch are joined in the level's data so that lower branches of one count as the other's. The first got a stand-in too wide, the
 second a pine (only its top was left). Branches that stand nearer to a neighbour's trunk now go to that one, and where the leaves begin counts
 when a stand-in is chosen (`g2render/tree_match.cpp`).
+
+## Creatures and people ([Creatures] Distance, 45 to 100 m; 45 = the game's own, the default)
+The game's spawn manager puts them into the world at 45 m and takes them out at 50 m (floats at 0x8BACD0 and 0x8BACD4; `src/creature_range.cpp`
+changes both and keeps the gap). This changes the game: farther ones also move, hunt and fight there.
+The game draws small things only as far as some 30 to 37 m (0x6013E0: half its view, less for what is small), so raising the range alone shows
+nothing. Those it leaves out are read from its models each frame (`RayVobCreatures`, `ModelReadFar`) and drawn by g2render, whatever the range:
+at 45 m, too, they no longer vanish at 37 m. They dissolve over the last 15 %. Never farther than the tree distance; with `[Vegetation]
+Distance=75` not beyond 75 m. Nearer than 10 m only what the game draws is drawn.
+No fur or hair while they dissolve; no shadow beyond 50 % gone. Their ray-traced shadows reach as far as they do.
+Their light (Enhanced; RTX has its own): the game keeps none for those it has not drawn, and an old one for those it has. Taken from the ground
+beneath them: halfway between its light and white, as measured on seven that the game drew. In rooms (a lightmap) without the sun; not measured there.
+Limits: see-through parts and particles (torch flames) come only when the game draws them; the shadow of one farther than 30 m goes when it leaves
+the view; with [Water], [Vobs], [Models] or [Effects] Source=stream the range is raised, but nobody is drawn beyond the game's own distance.
+
+Seen: Lobart's farm (22 of 23 in view up to 98 m drawn, they work and graze), over Khorinis (63 behind walls).
+Cost over Khorinis, frame generation off: 28.5 ms a frame at 45 m (16 far ones, 0.5 ms of it to read them), 30.4 at 100 m (67, 1.8 ms).
+Not checked: a long game with it, fights far away, quests that depend on who meets whom.

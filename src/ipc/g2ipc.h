@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 32u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 33u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -295,7 +295,8 @@ struct ModelInstance {
     uint32_t ambient, numLights, flags, modelId;
     float world[16];              // model space -> world, row-major, row vector * matrix (VobInstance convention)
     float fatness, scale;
-    uint32_t pad[2];
+    float gone;                   // 0..1: one the game does not draw, at the end of its reach: so much of it has dissolved
+    uint32_t pad;
     VobLight lights[kG2MaxVobLights];
     uint32_t texRemap[kG2MaxModelTexRemap][2];   // {prototype texture, the texture this model shows instead} (body variants)
     uint32_t texRemapCount, pad2[3];

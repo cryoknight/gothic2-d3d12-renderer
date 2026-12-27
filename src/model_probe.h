@@ -13,6 +13,9 @@ struct ModelHeaderInfo {
 bool ReadModelHeader(const void* model, ModelHeaderInfo* out);
 // The engine draws this vob see-through (visual alpha on and below 1): its model stays on the stream.
 bool VobFaded(const void* vob);
+struct ModelFar;
+// Everything of a model but its lights, without the game drawing it. False: not all of it is in g2render yet
+bool ModelReadFar(const void* model, ModelFar* out);
 // 4E9: an object whose own visual is a morph mesh (fish, flags, water plants) goes to g2render as a model of one still
 // node that carries it; its key is the object, so two that share a visual stay apart. FreeMorphSet asks for its mesh:
 // false until that is sent, while it fades, and for a visual the object does not own (a character's head).

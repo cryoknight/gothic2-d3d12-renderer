@@ -1,4 +1,5 @@
 #include "autotest.h"
+#include "model_frame.h"
 #include "common.h"
 #include "hook.h"
 #include "g2_addresses.h"
@@ -27,7 +28,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"creatures", AutoStep::Creatures, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -123,6 +124,7 @@ void ListNpcs() {
     for (size_t at = 0x6200; world && at < 0x6300 && n < 2; at += 4) n = Characters((uint8_t**)(world + at), g_who.data(), 8192);
     g_who.resize(n);
     Log("autotest: %d characters", n);
+    WorldFrameCreatureReport();
 }
 const float* Where(const uint8_t* vob) { return (const float*)(vob + g2::Vob_TrafoObjToWorld); }
 void Run(const AutoStep& s) {
@@ -154,6 +156,7 @@ void Run(const AutoStep& s) {
         case AutoStep::Mode: SettingSet(SettingFind("Graphics", "Mode"), s.a[0] == 0 ? "vanilla" : s.a[0] == 1 ? "enhanced" : "rtx"); break;   // not into the ini
         case AutoStep::Floor: { char v[16]; sprintf_s(v, "%.1f", s.a[0]); SettingSet(SettingFind("Floor", "Plants"), v); break; }
         case AutoStep::Trees: { char v[16]; sprintf_s(v, "%.0f", s.a[0]); SettingSet(SettingFind("Vegetation", "Distance"), v); break; }
+        case AutoStep::Creatures: { char v[16]; sprintf_s(v, "%.0f", s.a[0]); SettingSet(SettingFind("Creatures", "Distance"), v); break; }
         case AutoStep::Panel: SettingsScreenOpen(true); for (int k = 0; k < (int)s.a[0]; ++k) { SettingsScreenKey(0xD0, 0x80); SettingsScreenKey(0xD0, 0); } break;   // so many rows down
         case AutoStep::Mist: { char v[16]; sprintf_s(v, "%.1f", s.a[0]); SettingSet(SettingFind("Air", "Mist"), v); break; }
         case AutoStep::Detail: SettingSet(SettingFind("HighDetail", "Models"), s.a[0] ? "1" : "0"); break;
@@ -167,7 +170,16 @@ void Run(const AutoStep& s) {
                 char name[64] = {};
                 ReadZString(g_who[i] + g2::Npc_Name, name, sizeof(name));
                 const float* m = Where(g_who[i]);
-                Log("autotest: who %zu at %.0f %.0f %.0f %s", i, m[3], m[7], m[11], name);
+                const uint8_t* const model = *(const uint8_t**)(g_who[i] + 0xC8);
+                WorldPoly ground;
+                uint32_t sum[3] = {};
+                const uint8_t* const poly = *(const uint8_t**)(g_who[i] + g2::Vob_GroundPoly);
+                const bool on = poly && ReadWorldPoly(poly, &ground);
+                for (int v = 0; on && v < ground.n; ++v) for (int k = 0; k < 3; ++k) sum[k] += (ground.lightStat[v] >> (16 - 8 * k) & 255);
+                for (uint32_t& k : sum) k = on ? k / ground.n : 0;
+                if (*(void**)(g_who[i] + g2::Vob_HomeWorld) && model) Log("autotest: light %zu %08X ground %02X%02X%02X%s dir %.2f %.2f %.2f", i, *(const uint32_t*)(g_who[i] + 0xE4), sum[0], sum[1], sum[2],
+                    !on ? " none" : ground.lightmap ? " mapped" : "", *(const float*)(g_who[i] + 0xEC), *(const float*)(g_who[i] + 0xF0), *(const float*)(g_who[i] + 0xF4));
+                Log("autotest: who %zu at %.0f %.0f %.0f %s, share %.2f, to %.0f from %.0f%s%s", i, m[3], m[7], m[11], name, *(const float*)(g_who[i] + 0xD0), model ? *(const float*)(model + 0x2C) : 0.0f, model ? *(const float*)(model + 0x30) : 0.0f, *(void**)(g_who[i] + g2::Vob_HomeWorld) ? ", in the world" : "", model && ModelFrameDrawn(model) ? ", drawn" : "");
             }
             break;
         case AutoStep::Meet:

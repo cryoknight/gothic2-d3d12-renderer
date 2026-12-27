@@ -16,6 +16,8 @@ constexpr float kTreesAsTheGame = 7500.0f;
 struct FarView { float cam[3]; const float *view, *proj; const uint32_t* lut; };   // lut: lightStat -> colour (LightLut(0))
 // slot[0, n): what the game draws itself; they stay solid within their reach. From slot[have], up to slot[cap]: what it leaves out and is in view.
 uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const FarView& v);
+// After RayVobFar: creatures and people as far as reach (cm, 0: none) that the game leaves out: to the packet's models (ModelFrameAddFar). Returns how many
+uint32_t RayVobCreatures(float reach, const FarView& v);
 // After RayVobsCommit: the trees out of view beyond kRayVobReach, for their shadows
 uint32_t RayVobFarBehind(VobInstance* slot, uint32_t cap, float reach, const FarView& v);
 // The level's window models, all of them at once: when the level is sent
@@ -26,3 +28,6 @@ uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]);
 // The class name of a visual's vtable (RTTI); tests put their own
 using VisualClassReader = bool (*)(const void* visual, char* name, size_t cap);
 void RayVobsSetClassReader(VisualClassReader r);
+struct ModelFar;
+using FarModelReader = bool (*)(const void* model, ModelFar* out);   // ModelReadFar; tests put their own
+void RayVobsSetModelReader(FarModelReader r);

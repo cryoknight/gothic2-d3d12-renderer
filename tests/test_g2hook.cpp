@@ -31,6 +31,7 @@
 #include "input_gate.h"
 #include "menu_art.h"
 #include "settings.h"
+#include "creature_range.h"
 #include "settings_screen.h"
 #include "water_probe.h"
 #include "model_probe.h"
@@ -3883,6 +3884,82 @@ static void test_jointed_objects_stay_far_away() {
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
+// A creature the game leaves out because it is far away: with this frame's pose, dissolving at the end of its reach
+static int g_farRead;
+static bool FakeModelFar(const void* model, ModelFar* o) {
+    ++g_farRead;
+    o->model = model; o->set = OneSkin(77); o->nodes = NodeMats(2, 5);
+    At(o->world, 1000, 0, 6000);
+    o->fatness = 0; o->scale = 1;
+    return true;
+}
+static void test_creatures_stay_far_away() {
+    ModelFrameFresh();
+    alignas(4) static uint8_t model[0x200];
+    memset(model, 0, sizeof(model)); model[0] = 0xF2;
+    FakeVobBuf wolf;
+    PutTree(wolf, model, 1000, 6000, 0xFFC8C8C8); PutBox(wolf, 1000, 6000, 60);
+    FakePolyWorld::put<uint32_t>(wolf.b, 0, (uint32_t)g2::oCNpc_vtable);
+    RayVobsSetClassReader(FakeClassOrModel); RayVobsSetModelReader(FakeModelFar);
+    RayVobAdded(kW1, wolf.b);
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
+    Ident4(view);
+    static VobInstance slot[8];
+    FarView v = {{0, 0, 0}, view, proj, nullptr};
+    ModelSlot s;
+    auto frame = [&](float reach) { CHECK(RayVobFar(slot, 0, 0, 8, 30000, v) == 0); const uint32_t n = RayVobCreatures(reach, v); CHECK(s.Commit() == n); ModelFrameEndFrame(0); return n; };
+    auto settle = [&](float reach) { uint32_t n = 0; for (int i = 0; i < 4; ++i) n = frame(reach); return n; };
+    CHECK(settle(4500) == 0);                                  // farther than it can be
+    CHECK(settle(10000) == 1);
+    CHECK((s.inst[0].flags & MODEL_DRAWN) && s.inst[0].skin[0] == 77 && s.inst[0].gone == 0 && s.inst[0].numLights == 1 && s.inst[0].ambient);
+    CHECK(s.inst[0].nodeCount == 2 && s.inst[0].world[14] == 6000 && s.nodes[3] == 5);
+    FakePolyWorld ground;                                      // lit as what it stands on: the game keeps its light only while it draws it
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, ground.poly[0]);
+    CHECK(settle(10000) == 1 && (s.inst[0].ambient & 255) == 53 && s.inst[0].numLights == 1);
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, ground.poly[1]);   // a room's floor: no sun
+    CHECK(settle(10000) == 1 && (s.inst[0].ambient & 255) == 54 && s.inst[0].numLights == 0);
+    FakePolyWorld::put<void*>(wolf.b, g2::Vob_GroundPoly, nullptr);
+    CHECK(settle(6500) == 1 && s.inst[0].gone > 0.3f && s.inst[0].gone < 0.9f);
+    CHECK(settle(0) == 0);
+    PutTree(wolf, model, 1000, -6000, 0xFFC8C8C8);             // behind
+    CHECK(settle(10000) == 0);
+    PutTree(wolf, model, 1000, 6000, 0xFFC8C8C8);
+    const uint32_t hidden = 0; uint32_t was;
+    memcpy(&was, wolf.b + g2::Vob_Flags, 4); memcpy(wolf.b + g2::Vob_Flags, &hidden, 4);
+    CHECK(settle(10000) == 0);
+    memcpy(wolf.b + g2::Vob_Flags, &was, 4);
+    PutTree(wolf, model, 100, 1300, 0xFFC8C8C8);               // where the game's view is short, in mist, it stops here already
+    CHECK(settle(10000) == 1);
+    PutTree(wolf, model, 100, 900, 0xFFC8C8C8);                // near: the game has a reason
+    CHECK(settle(10000) == 0);
+    PutTree(wolf, model, 1000, 6000, 0xFFC8C8C8);
+    float w[16]; At(w, 1000, 0, 6000);
+    CHECK(settle(10000) == 1);
+    const auto pose = NodeMats(2, 9);                          // the game draws it: its own, and not twice
+    CHECK(ModelFrameRecord(model, OneSkin(78), w, pose.data(), 2, 0, 1));
+    ModelFrameEndFrame(0);
+    CHECK(RayVobFar(slot, 0, 0, 8, 30000, v) == 0 && RayVobCreatures(10000, v) == 0);
+    CHECK(s.Commit() == 1 && s.inst[0].skin[0] == 78 && s.inst[0].gone == 0);
+    ModelFrameEndFrame(16);
+    CHECK(frame(10000) == 1 && s.inst[0].skin[0] == 77);       // and from the next frame on it is ours again
+    g_farRead = 0;
+    CHECK(frame(10000) == 1 && g_farRead == 1);
+    ModelFrameSetPoseReader([](const void*, float*, std::vector<float>*) { return false; });   // it has its pose already
+    CHECK(frame(10000) == 1);
+    ModelFrameFresh();
+    static uint8_t who[2];
+    for (uint8_t& k : who) {                                   // no room left for the second one's face: nobody without a head
+        ModelFar f = {};
+        f.model = &k; f.set = OneSkin(5); f.set.morph = 6; f.nodes = NodeMats(2, 0); f.scale = 1;
+        At(f.world, 0, 0, 5000);
+        f.morph.assign(3 * (kG2MaxMorphVerts * 2 / 3), 0.0f);
+        ModelFrameAddFar(std::move(f));
+    }
+    CHECK(s.Commit() == 1 && s.inst[0].morph == 6);
+    ModelFrameReset();
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr); RayVobsSetModelReader(nullptr);
+}
 struct FakeFlame {                                          // vob -> effect -> emitter -> texture -> name
     FakeVobBuf vob;
     alignas(4) uint8_t fx[0x60] = {0xF1}, emitter[0x360] = {}, texture[0x30] = {};
@@ -4453,6 +4530,52 @@ static void test_tree_distance() {
     SettingSet(SettingFind("Graphics", "Mode"), "vanilla");
     CHECK(WorldFrameTreeDistance() == 0 && SettingBlocked(t));
 }
+static void test_creature_distance() {
+    float insert = 4500, remove = 5000;
+    CreatureRangeInit(&insert, &remove);
+    {
+        IniFile ini("[Graphics]\r\nMode=rtx\r\n");
+        SettingsLoad({true, true});
+        CHECK(insert == 4500 && remove == 5000);     // off unless the player asks for it
+    }
+    IniFile ini("[Graphics]\r\nMode=rtx\r\n[Creatures]\r\nDistance=300\r\n");
+    SettingsLoad({true, true});
+    const int t = SettingFind("Creatures", "Distance");
+    CHECK(t >= 0);
+    if (t < 0) return;
+    CHECK(!strcmp(SettingText(t), "100 m") && insert == 10000 && remove == 10500);   // none comes and goes at the edge
+    SettingSet(SettingFind("Graphics", "Mode"), "vanilla");
+    CHECK(insert == 4500 && remove == 5000);
+    SettingSet(SettingFind("Graphics", "Mode"), "rtx");
+    CHECK(insert == 10000 && remove == 10500);
+    SettingSetPosition(t, 0);
+    CHECK(!strcmp(SettingText(t), "45 m") && insert == 4500 && remove == 5000);
+    insert = 8000; remove = 9000;                    // the game's own console
+    CreatureRangeSet(6000);
+    CHECK(insert == 8000 && remove == 9000);         // never nearer than the game wants
+    CreatureRangeSet(10000);
+    CHECK(insert == 10000 && remove == 11000);
+    CreatureRangeSet(0);
+    CHECK(insert == 8000 && remove == 9000);
+    CreatureRangeSet(10000);
+    insert = 7000; remove = 7500;                    // the console while ours are in place: those count from now on
+    CreatureRangeSet(0);
+    CHECK(insert == 7000 && remove == 7500);
+    insert = 4500; remove = 5000;
+    {
+        IniFile there("[Graphics]\r\nMode=rtx\r\n[Creatures]\r\nDistance=100\r\n");
+        SettingsLoad({false, false});                // without g2render nobody would see them
+        CHECK(insert == 4500 && remove == 5000);
+        SettingsLoad({true, true});
+        CHECK(insert == 10000);
+        CreatureRangeSet(0);
+    }
+    insert = -3; remove = 1e20f;                     // not the two distances: hands off
+    CreatureRangeSet(10000);
+    CHECK(insert == -3 && remove == 1e20f);
+    CreatureRangeInit(nullptr, nullptr);
+    CreatureRangeSet(10000);
+}
 static void test_wild_numbers_in_the_ini_are_limited() {
     IniFile ini("[Clutter]\r\nRadius=1e35\r\n[Look]\r\nExposure=-4\r\n[Wind]\r\nAmplitude=nan\r\n");
     SettingsLoad({true, true});
@@ -4570,6 +4693,7 @@ int main() {
     RUN(test_screen_keys_and_mouse);
     RUN(test_screen_scrolls);
     RUN(test_tree_distance);
+    RUN(test_creature_distance);
     RUN(test_wild_numbers_in_the_ini_are_limited);
     RUN(test_failed_save_is_tried_again);
     RUN(test_f10_does_not_open_the_window_menu);
@@ -4742,6 +4866,7 @@ int main() {
     RUN(test_objects_stay_far_away);
     RUN(test_far_objects_wait_for_their_textures);
     RUN(test_jointed_objects_stay_far_away);
+    RUN(test_creatures_stay_far_away);
     RUN(test_flame_without_light_gets_one);
     RUN(test_real_fires_shine);
     RUN(test_fire_does_not_switch_off_beside_a_light);
