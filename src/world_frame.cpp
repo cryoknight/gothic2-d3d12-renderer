@@ -2,6 +2,7 @@
 #include "world_frame.h"
 #include "dyn_lights.h"
 #include "ray_vobs.h"
+#include "creature_range.h"
 #include "window_state.h"
 #include "probe1e.h"
 #include "render_link.h"
@@ -63,6 +64,8 @@ float g_hazeEnds = 0;             // cm: the farthest end of the game's haze in 
 uint32_t g_hazeWorld = 0;
 constexpr uint32_t kSlotsNear = 1024, kSlotsWindows = 512;   // far trees leave that many places for near things' shadows, and for windows
 float g_toGame[2] = {0, 1};       // WorldFrameSeeFar, of the packet that is out
+uint32_t g_farCreatures = 0;
+struct { double ms = 0; uint32_t frames = 0; } g_creatureCost;   // since the last WorldFrameCreatureReport
 uint32_t g_farTrees = 0;          // of the last packet, for the log
 float g_treeReach = 0;            // [Vegetation] Distance, cm
 float g_floorPlants = 1;           // [Floor] Plants
@@ -344,6 +347,9 @@ bool StartFrame(const WorldDrawInfo& d) {
     const FarView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
     g_farTrees = slot && vobs != UINT32_MAX ? RayVobFar(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
     p->instanceCount += g_farTrees;
+    const double before = NowMs();
+    g_farCreatures = RayVobCreatures(reach > 0 ? (std::min)(CreatureRange(), reach) : 0, trees);   // they exist no farther away than that
+    g_creatureCost.ms += NowMs() - before; ++g_creatureCost.frames;
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
         p->instanceCount += g_rayObjects;
@@ -506,6 +512,12 @@ bool WorldFrameDropModelDraw(const void* model, const void* surface, bool blends
     return drop;
 }
 
+void WorldFrameCreatureReport() {
+    Log("world: %u creatures farther than the game draws them, %.2f ms a frame over %u frames", g_farCreatures,
+        g_creatureCost.frames ? g_creatureCost.ms / g_creatureCost.frames : 0.0, g_creatureCost.frames);
+    g_creatureCost = {};
+}
+
 void WorldFrameBspBegin(bool publishedWorld) {
     if (Revive()) publishedWorld = false;   // this frame is the game's; the level is published again with the next
     g_afterWorldBsp = false;
@@ -528,7 +540,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
-        Log("rays: %u objects out of view, %u flames near; %u trees and objects farther than the game draws them", g_rayObjects, g_rayFlames, g_farTrees);
+        Log("rays: %u objects out of view, %u flames near; %u trees and objects, %u creatures farther than the game draws them", g_rayObjects, g_rayFlames, g_farTrees, g_farCreatures);
         {
             const GameDrawStats gs = WorldFrameGameDrawStats(true);
             Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "

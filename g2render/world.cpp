@@ -2233,7 +2233,9 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             else memcpy(was.world, old->second.world, sizeof(was.world));
         }
         if (m.modelId) g_histNext.models[m.modelId] = here;
-        if (!(m.flags & MODEL_DRAWN) || g_models.inside[i]) continue;
+        if (!(m.flags & MODEL_DRAWN) || g_models.inside[i] || m.gone >= 1) continue;
+        const uint32_t far_ = m.gone > 0 ? HdDither(1 - m.gone, false) : 0;   // some of its pixels, solid ones
+        auto veil = [far_](uint32_t bits) { return far_ ? (bits & ~0x03FF0000u) | far_ : bits; };
         ModelGpu g = {};
         memcpy(g.v.world, m.world, sizeof(g.v.world));
         FillLights(g.v, m.ambient, m.numLights, m.lights, p.alphaRef);
@@ -2259,8 +2261,8 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
         const float near_ = dx * dx + dy * dy + dz * dz < 1500.0f * 1500 ? 0.0f : 1500.0f;   // HdWhole: what it carries changes once
         for (uint32_t s = 0; s < m.skinCount && s < 16; ++s)
             if (const Mesh* mesh = find(m.skin[s], MESH_SKINNED)) {
-                DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound);
-                DrawFur(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
+                DrawModelMesh(cl, *mesh, c, 0, m, skin, 3, &bound, veil(0));
+                if (!far_) DrawFur(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
                 bound = nullptr;
             }
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r)
@@ -2268,23 +2270,23 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
                     if (!mesh->name.compare(0, 5, "PART_")) {   // of a chest or a golem: as still things
                         const HdParts parts = HdChoose(const_cast<Mesh&>(*mesh), p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz) / (m.scale > 0 ? m.scale : 1));
-                        for (int k = 0; k < parts.n; ++k) DrawModelMesh(cl, *parts.mesh[k], c, m.rigid[r][1], m, rigid, 1, &bound, parts.bits[k]);
+                        for (int k = 0; k < parts.n; ++k) DrawModelMesh(cl, *parts.mesh[k], c, m.rigid[r][1], m, rigid, 1, &bound, veil(parts.bits[k]));
                         continue;
                     }
                     uint32_t bits = 0;
                     const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
-                    DrawModelMesh(cl, whole, c, m.rigid[r][1], m, rigid, 1, &bound, bits);
+                    DrawModelMesh(cl, whole, c, m.rigid[r][1], m, rigid, 1, &bound, veil(bits));
                 }
         if (m.morph && m.morphNode < m.nodeCount)
             if (const Mesh* mesh = find(m.morph, MESH_MORPH_BASE)) {
                 cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)(base + 1) * kVobStride);
                 uint32_t bits = 0;
                 const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
-                DrawModelMesh(cl, whole, c, m.morphNode, m, rigid, 2, &bound, bits);
+                DrawModelMesh(cl, whole, c, m.morphNode, m, rigid, 2, &bound, veil(bits));
                 bool covered = m.morphNode > 255;
                 for (uint32_t s = 0; s < m.skinCount && s < 16 && !covered; ++s)
                     if (const Mesh* body = find(m.skin[s], MESH_SKINNED)) covered = body->covers[m.morphNode >> 5] >> (m.morphNode & 31) & 1;
-                if (!covered) DrawHair(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
+                if (!covered && !far_) DrawHair(cl, *mesh, p.highDetail != 0, c, m, sqrtf(dx * dx + dy * dy + dz * dz));
                 bound = nullptr;
             }
         for (uint32_t x = 0; x < m.extraMorphCount && x < kG2MaxModelExtraMorphs; ++x) {   // Phase 1E: other morph meshes
@@ -2300,7 +2302,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)at * kVobStride);
             uint32_t bits = 0;
             const Mesh& whole = HdWhole(*mesh, p.highDetail != 0, near_, &bits);
-            DrawModelMesh(cl, whole, c, xm[1], m, rigid, 2, &bound, bits);
+            DrawModelMesh(cl, whole, c, xm[1], m, rigid, 2, &bound, veil(bits));
         }
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2343,7 +2345,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     const float* nodes = modelSlot ? (const float*)(modelSlot + (size_t)kG2MaxModels * sizeof(ModelInstance)) : nullptr;
     for (const ModelInstance& m : g_models.in) {
         const float dx = m.world[12] - cam[0], dy = m.world[13] - cam[1], dz = m.world[14] - cam[2];
-        if (!m.nodeCount || m.firstNode > kG2MaxNodes || m.nodeCount > kG2MaxNodes - m.firstNode || !(dx * dx + dy * dy + dz * dz < kRayModels * kRayModels)) continue;
+        if (m.gone > 0.5f || !m.nodeCount || m.firstNode > kG2MaxNodes || m.nodeCount > kG2MaxNodes - m.firstNode || !(dx * dx + dy * dy + dz * dz < kRayModels * kRayModels)) continue;
         float world[16];
         const float s = m.scale > 0 ? m.scale : 1;
         for (int k = 0; k < 16; ++k) world[k] = k < 12 ? m.world[k] * s : m.world[k];

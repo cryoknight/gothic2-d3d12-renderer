@@ -37,6 +37,17 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph);
 // the model was not recorded this frame or count exceeds kG2MaxMorphVerts. A head that does not fit the packet's
 // budget at commit is left to the stream (morph 0).
 uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t count, uint32_t index = 0);   // 0 head, 1.. extra morphs
+// One the game leaves out because it is far away, as it stands now; its lights in world space. Before ModelFrameCommit; for that packet only.
+struct ModelFar {
+    const void* model;
+    ModelMeshSet set;
+    float world[16];
+    std::vector<float> nodes, morph, extra[kG2MaxModelExtraMorphs];
+    float fatness, scale, gone;
+    uint32_t ambient, numLights;
+    VobLight lights[kG2MaxVobLights];
+};
+void ModelFrameAddFar(ModelFar&& f);
 void ModelFrameUncover();
 bool ModelFrameCovered(const void* model);   // committed and drawn in the current packet
 // Push the draw marker for this render: recorded now, or drawn by g2render from the last record (final review 1).

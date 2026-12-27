@@ -4229,6 +4229,29 @@ static void test_camera_inside_the_head() {   // first person: the camera is 13 
     CHECK(fabsf(CentreDepth(p, nullptr, s.b.data()) - DepthAt(80)) < 1e-5f);
 }
 
+static void test_far_creature_dissolves() {   // as test_far_tree_dissolves
+    CHECK(TargetsOpen());
+    PutTexture(0x6101, 0xFFFFFFFF);
+    auto w = MakeWorld(71, 90, 0xFF0000FF, 0);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutSkinQuad(0x9101, 71, 0x6101, {{0, 1.0f}});
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(80);
+    s.inst()[0].skin[0] = 0x9101; s.inst()[0].skinCount = 1; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(71, 0);
+    p.modelCount = 1;
+    int seen[4];
+    const float gone[4] = {0, 0.25f, 0.75f, 1};
+    for (int k = 0; k < 4; ++k) {
+        s.inst()[0].gone = gone[k];
+        CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+        seen[k] = 0;
+        for (int y = 28; y < 36; ++y) for (int x = 28; x < 36; ++x) { uint32_t c = 0; float d = 0; CHECK(g2r::ReadBack(x, y, &c, &d)); seen[k] += fabsf(d - DepthAt(80)) < 0.001f; }
+    }
+    printf("  of 64 pixels: %d %d %d %d\n", seen[0], seen[1], seen[2], seen[3]);
+    CHECK(seen[0] == 64 && seen[1] == 48 && seen[2] == 16 && seen[3] == 0);
+}
 static void test_extra_morph_drawn_with_its_positions() {
     // a skull: MESH_MORPH_BASE quad far off screen at base; its positions (after nothing for the head) put it centre
     MeshRecord r;
@@ -5894,6 +5917,7 @@ int main(int argc, char** argv) {
     RUN(test_skin_applies_fatness_along_normal);
     RUN(test_morph_positions_drawn_as_given);
     RUN(test_camera_inside_the_head);
+    RUN(test_far_creature_dissolves);
     RUN(test_rigid_node_mesh_follows_its_node);
     RUN(test_extra_morph_drawn_with_its_positions);
     RUN(test_rigid_mesh_ignores_head_morph_positions);

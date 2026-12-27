@@ -112,6 +112,7 @@ void WorldFrameSetGlow(float strength);   // [Effects] Glow
 bool WorldFrameLastComposited();   // the last zCBspTree::Render's world came from g2render
 void WorldFrameSetVanilla(bool on);  // Phase 4A: the game draws every frame
 bool WorldFrameVanilla();
+void WorldFrameCreatureReport();   // to the log (autotest: who)
 void WorldFrameForceStreamOnce();  // the next zCBspTree::Render draws the stream's world (paired snapshots)
 
 // zCCamera -> connected vob's trafo -> D3D view matrix (row vectors). False if unreadable (diagnostics, tests).

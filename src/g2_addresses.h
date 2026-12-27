@@ -42,6 +42,12 @@ constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
+constexpr uintptr_t oCNpc_vtable = 0x0083D724;             // creatures and people
+constexpr uintptr_t Var_SpawnInsertRange = 0x008BACD0;     // float, cm: oCSpawnManager adds characters nearer than this (4500)
+constexpr uintptr_t Var_SpawnRemoveRange = 0x008BACD4;     // float, cm: and takes them away beyond this (5000)
+constexpr uintptr_t oCSpawnManager_SetInsertRange = 0x00777820, oCSpawnManager_SetRemoveRange = 0x00777840;   // only compared: mov eax,[esp+4]; mov [range],eax; ret
+constexpr uint8_t oCSpawnManager_SetInsertRange_code[] = {0x8B, 0x44, 0x24, 0x04, 0xA3, 0xD0, 0xAC, 0x8B, 0x00, 0xC3};
+constexpr uint8_t oCSpawnManager_SetRemoveRange_code[] = {0x8B, 0x44, 0x24, 0x04, 0xA3, 0xD4, 0xAC, 0x8B, 0x00, 0xC3};
 constexpr uintptr_t Var_DInputKeyboard = 0x008D1D64;       // IDirectInputDevice7A* (zCInput_Win32 keyboard)
 constexpr uintptr_t Var_DInputMouse = 0x008D1D70;          // IDirectInputDevice7A* (mouse)
 constexpr uintptr_t OBJ_ActiveSkyController = 0x0099AC8C;  // zCSkyControler*
