@@ -633,10 +633,10 @@ bool WorldFrameSeeFar(FramePacket* p, float reach, float hazeEnds, float toGame[
     toGame[0] = 0; toGame[1] = 1;
     const float k = hazeEnds > 0 ? reach / hazeEnds : 0, a = p->proj[10], b = p->proj[14];
     if (!(k > 1) || !p->sky.on || !(a > 1) || !(b < 0)) return false;
-    float nearZ = -b / a, farZ = -b / (a - 1) * k;
+    const float nearZ = -b / a;
+    float farZ = -b / (a - 1) * k;
     if (!(farZ < 100000)) farZ = 100000;
     if (!(farZ > nearZ * 2)) return false;
-    if (nearZ < 4) nearZ = nearZ * k < 4 ? nearZ * k : 4;   // cm
     p->proj[10] = farZ / (farZ - nearZ);
     p->proj[14] = -nearZ * p->proj[10];
     toGame[1] = b / p->proj[14];                     // both are a + b / z

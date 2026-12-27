@@ -1493,6 +1493,22 @@ static void test_match_two_touching() {   // one WorldTree for both
     CHECK(m.trees.size() == 2 && Gone(m) == 80);
     if (m.trees.size() == 2) CHECK((std::min)(Off(m.trees[0], 0, 0, 0), Off(m.trees[1], 0, 0, 0)) < 2 && (std::min)(Off(m.trees[0], 260, 20, 100), Off(m.trees[1], 260, 20, 100)) < 2);
 }
+static void test_firs_that_touch() {   // the level counts the lower branches of the second as the first's
+    const g2r::HdModel fir = MadeFir("FIR", 1000, 500, 1);
+    g2r::HdModel pine = MadeFir("PINE", 1000, 500, 2);
+    for (size_t i = 0; i < 32 * 15; i += 5) pine.orig[i + 1] = 600 + 0.4f * pine.orig[i + 1];
+    std::vector<g2r::TreeTri> tris;
+    Plant(&tris, fir, 1, 1, 0, 0, 0, 4, 0.95f, true);
+    Plant(&tris, fir, 2, 1, 450, 30, 0, 5, 0.95f, true);
+    for (int i = 40; i < 56; ++i) tris[i].tree = 4;
+    const auto m = g2r::MatchTrees(tris, {&pine, &fir}, g_go);
+    CHECK(m.trees.size() == 2 && Gone(m) == 80);
+    for (const g2r::FoundTree& t : m.trees) {
+        const float high = t.world[5], wide = sqrtf(t.world[0] * t.world[0] + t.world[2] * t.world[2]);
+        printf("  model %d of tree %u, %.2f high, %.2f wide\n", t.model, t.tree, high, wide);
+        CHECK(t.model == 1 && fabsf(high - 1) < 0.1f && fabsf(wide - 0.95f) < 0.15f && t.tree == (t.world[12] < 200 ? 4u : 5u));
+    }
+}
 static void test_unmatched_fir_stays_a_fir() {   // a pine as high and wide, but bare below, is no stand-in
     const g2r::HdModel fir = MadeFir("FIR", 1000, 500, 1);
     g2r::HdModel pine = MadeFir("PINE", 1000, 500, 2);
@@ -5792,6 +5808,7 @@ int main(int argc, char** argv) {
     RUN(test_new_world_evicts_textures_it_does_not_use);
     RUN(test_match_turned_and_scaled);
     RUN(test_match_two_touching);
+    RUN(test_firs_that_touch);
     RUN(test_unmatched_fir_stays_a_fir);
     RUN(test_unmatched_gets_same_size);
     RUN(test_unmatched_ignores_a_stray_branch);

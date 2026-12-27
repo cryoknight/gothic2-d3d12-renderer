@@ -129,6 +129,7 @@ void Put(const Place& p, float out[16]) {
     const float m[16] = {p.x.x, p.x.y, p.x.z, 0, p.y.x, p.y.y, p.y.z, 0, p.z.x, p.z.y, p.z.z, 0, p.o.x, p.o.y, p.o.z, 1};
     memcpy(out, m, sizeof(m));
 }
+constexpr bool kTogether = true;
 constexpr float kNear = 16;              // cm: as good as the same triangle
 
 struct Trunk {
@@ -310,6 +311,46 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
         }
     }
 
+    // Firs that touch: the level counts branches of one as the other's. If many stand nearer to a neighbour's trunk, the two are looked at together.
+    if (kind == WORLD_NEEDLES && kTogether) {
+        struct Stem { uint32_t tree; V3 foot; };
+        std::vector<Stem> stems;
+        std::map<uint32_t, std::vector<uint32_t>> leaves;
+        std::map<uint32_t, uint32_t> into;   // tree -> the one it goes to
+        for (auto& kv : byTree) {
+            std::vector<uint32_t> bark, own;
+            for (uint32_t i : kv.second) {
+                if (out.gone[i]) { bark.clear(); own.clear(); break; }   // of one that was found
+                if (tris[i].part == WORLD_BARK) bark.push_back(i); else if (tris[i].part == kind) own.push_back(i);
+            }
+            if (own.empty() || bark.empty()) continue;
+            for (const Trunk& t : Trunks(tris, bark)) if (!t.bare) stems.push_back({kv.first, t.foot});
+            leaves[kv.first].swap(own);
+        }
+        auto root = [&](uint32_t t) { while (into.count(t)) t = into[t]; return t; };
+        for (auto& kv : leaves) {
+            if (stop) return false;
+            std::vector<const Stem*> near_;
+            for (const Stem& s : stems) if (hypotf(s.foot.x - mid[kv.second[0]].x, s.foot.z - mid[kv.second[0]].z) < 4000) near_.push_back(&s);
+            std::map<uint32_t, size_t> to;
+            for (uint32_t i : kv.second) {
+                const Stem* best = nullptr;
+                float d = 1e9f;
+                for (const Stem* s : near_) { const float e = hypotf(s->foot.x - mid[i].x, s->foot.z - mid[i].z); if (e < d) { d = e; best = s; } }
+                if (best && best->tree != kv.first) ++to[best->tree];
+            }
+            for (auto& t : to) {
+                const uint32_t a = root(kv.first), b = root(t.first);
+                if (t.second * 5 >= kv.second.size() && a != b) into[(std::max)(a, b)] = (std::min)(a, b);
+            }
+        }
+        for (auto& t : into) {
+            std::vector<uint32_t>& a = byTree[root(t.first)];
+            a.insert(a.end(), byTree[t.first].begin(), byTree[t.first].end());
+        }
+        for (auto& t : into) byTree.erase(t.first);
+    }
+
     // 2. what is left: each trunk with the leaves nearest to it. A trunk with enough leaves of this kind gets a tree as high
     // and wide as that one; remains of those found go too
     std::map<uint32_t, std::vector<size_t>> found;
@@ -324,6 +365,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
     for (auto& kv : byTree) {
         if (stop) return false;
         const auto here = found.find(kv.first);
+        const size_t strayed = strays.size();
         const bool had = here != found.end();
         std::vector<uint32_t> own, others, bark;
         for (uint32_t i : kv.second) {
@@ -353,7 +395,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             for (uint32_t i : own) give(i, true);
             for (uint32_t i : others) give(i, false);
             for (Trunk& t : trunks) if (!t.bare && !t.stands && t.own.size() + t.others < 12) { t.bare = true; again = true; break; }
-            if (again) strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
+            if (again) strays.resize(strayed);
         }
         if (!wood && !had && kind == WORLD_NEEDLES && others.empty()) {   // needles down to the ground: that is where it stands
             Trunk t;
@@ -362,7 +404,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             t.foot = {(lo.x + hi.x) / 2, lo.y, (lo.z + hi.z) / 2};
             t.own = own;
             trunks.push_back(t);
-            strays.erase(std::remove_if(strays.begin(), strays.end(), [&](uint32_t i) { return tris[i].tree == kv.first; }), strays.end());
+            strays.resize(strayed);
         }
         for (Trunk& t : trunks) {
             if (t.stands) {
@@ -418,7 +460,7 @@ static bool MatchKind(const uint32_t kind, const std::vector<TreeTri>& tris, con
             p.o = t.foot - p.y * s.lo.y;
             FoundTree ft = {pick};
             Put(p, ft.world);
-            ft.tree = kv.first; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
+            ft.tree = t.wood.empty() ? kv.first : tris[t.wood[0]].tree; ft.color = light.Mean(); ft.exact = false; ft.minY = s.lo.y; ft.maxY = s.hi.y;
             out.trees.push_back(ft);
             for (uint32_t i : t.own) out.gone[i] = 1;
             for (uint32_t i : t.wood) out.gone[i] = 1;

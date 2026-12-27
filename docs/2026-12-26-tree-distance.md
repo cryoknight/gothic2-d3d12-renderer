@@ -10,12 +10,16 @@ So trees drawn farther away alone changed nothing: they stood inside the haze. T
 
 ## What `[Vegetation] Distance` does (75 to 500 m, default 300; off in Vanilla)
 - **Trees** (`src/ray_vobs.cpp`): the ones the game leaves out are added, lit as the game lights its objects: ambient 0.3 x static light x
-  day colour, plus the directional light 0.885 x (static light / 255)^2 x day colour. The game's own fading trees are made solid.
+  day colour, plus the directional light 0.885 x (static light / 255)^2 x day colour. An object the game never drew has no static light yet
+  (0): it gets A5A5A5 from (0.67, -0.33, -0.67), what the game works out for nearly every tree in the open (measured: 9C to CC). The game's own fading trees are made solid.
   Over the last 15 % of the distance a tree dissolves pixel by pixel instead of turning see-through.
-- **Haze and far plane** (`WorldFrameSeeFar`): the haze's end moves back by distance / 85 m, its start by the square root of that, so what is
+- **Haze and far plane** (`WorldFrameSeeFar`): the haze's end moves back by distance / H, its start by the square root of that; H is the farthest
+  end of the game's haze in this level so far (85 m here; it depends on the game's sight setting), so what is
   near keeps its haze; a misty place stays mistier than others. The far plane moves by the same share, at most to 1 km. Not under water.
 - **Depth**: the game still has its own far plane. The picture's depth is converted when it is laid into the game's scene
   (both are a + b / z, so the conversion is linear); what lies beyond the game's far plane is just in front of its end.
+- What the game still draws into the picture itself gets the same haze (`WorldFrameGameFog`).
+- If water, objects, models, vegetation or effects are left to the game (`Source=stream`), nothing of this happens: those end where its view ends.
 - At 75 m everything is as before.
 
 ## Menu
@@ -32,3 +36,11 @@ Not seen: walking, Jharkendar and Irdorath, the new haze in the Valley of Mines,
 ## Known limits
 - Objects other than trees (carts, fences, creatures) still end where the game ends them; the haze no longer hides that.
 - From places no player reaches, holes and stretched pictures at the back of the land can be seen.
+- A frame that g2render misses is drawn by the game, with its near haze: a flash. In test sessions this happens once or twice, while a level loads.
+- The shadow of a dissolving tree goes at once, at about 92 % of the distance, where haze hides most of it.
+- Long rooms and caves are seen farther along, too.
+
+## Found on the way: firs of the level
+Two firs that touch are joined in the level's data so that lower branches of one count as the other's. The first got a stand-in too wide, the
+second a pine (only its top was left). Branches that stand nearer to a neighbour's trunk now go to that one, and where the leaves begin counts
+when a stand-in is chosen (`g2render/tree_match.cpp`).

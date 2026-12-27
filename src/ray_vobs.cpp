@@ -159,8 +159,11 @@ void Light(const void* vob, const uint32_t* lut, VobInstance* o) {
     uint32_t stat = 0;
     float dir[3];
     if (!Copy(&stat, vob, 0xE4, 4)) return;
+    const bool none = !(stat >> 24);         // the game works it out when it first draws the object; in the open it comes to nearly the same everywhere
+    if (none) stat = 0xFFA5A5A5;
     const uint32_t day = lut && lut[255] >> 24 ? lut[255] : 0xFFFFFFFFu;
-    const bool sun = Copy(dir, vob, 0xEC, sizeof(dir)) && dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] > 0.25f;
+    bool sun = Copy(dir, vob, 0xEC, sizeof(dir)) && dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] > 0.25f;
+    if (none) { dir[0] = 0.67f; dir[1] = -0.33f; dir[2] = -0.67f; sun = true; }
     for (int k = 0; k < 3; ++k) {
         const float s = (stat >> (16 - 8 * k) & 255) / 255.0f, d = (day >> (16 - 8 * k) & 255) / 255.0f;
         o->ambient |= (uint32_t)(0.3f * s * d * 255 + 0.5f) << (16 - 8 * k);

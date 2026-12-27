@@ -3721,6 +3721,10 @@ static void test_trees_stay_solid_far_away() {
     CHECK(a.numLights == 1 && a.lights[0].type == 3 && a.lights[0].dir[1] == -1);
     CHECK(fabsf(a.lights[0].color[0] - 0.544f) < 0.01f && fabsf(a.lights[0].color[1] - 0.272f) < 0.01f);   // 0.885 x (C8 / FF)^2 x the day
     CHECK(RayVobsCommit(slot + 3, 13, v.cam) == 0);                        // nothing of these twice
+    memset(mid.b + 0xE4, 0, 4); memset(mid.b + 0xEC, 0, 12);               // the game never drew it, so it has no light yet
+    RayVobTrees(slot, n, n, 16, 30000, v);
+    const VobInstance& un = slot[1].world[14] < slot[2].world[14] ? slot[1] : slot[2];
+    CHECK((un.ambient >> 16 & 255) == 50 && un.numLights == 1 && un.lights[0].dir[1] < -0.3f && fabsf(un.lights[0].color[0] - 0.371f) < 0.01f);
     CHECK(RayVobTreesBehind(slot + 3, 13, 30000, v) == 2 && (slot[3].flags & VOB_RAYS_ONLY) && (slot[4].flags & VOB_RAYS_ONLY));   // behind and beside
     slot[0] = first;
     CHECK(RayVobTrees(slot, n, n, 16, kTreesAsTheGame, v) == 0 && slot[0].transparency == 0.6f);   // as the game does it
