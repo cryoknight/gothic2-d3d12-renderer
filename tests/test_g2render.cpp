@@ -2615,7 +2615,7 @@ static void test_far_tree_dissolves() {   // solid pixels, fewer and fewer: lit 
     PutTexture(0x6003, 0xFF4080FF);
     PutMesh(0x8106, 60, 0x6003);
     VobInstance in[1] = {InstanceAt(0x8106, 80, 0xFFFFFFFF)};
-    in[0].flags = VOB_FAR_TREE;
+    in[0].flags = VOB_FAR;
     int seen[4];
     const float gone[4] = {0, 0.25f, 0.75f, 1};
     for (int k = 0; k < 4; ++k) {

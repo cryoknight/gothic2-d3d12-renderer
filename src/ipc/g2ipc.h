@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 31u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 32u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -263,7 +263,7 @@ struct VobLight {
 };
 static const uint32_t kG2MaxVobLights = 8;
 enum VobFlags : uint32_t { VOB_RAYS_ONLY = 1,      // out of view: casts shadows, is not drawn (Phase 3)
-                           VOB_FAR_TREE = 2 };     // its transparency is how much of it has dissolved at the end of the tree distance: solid otherwise
+                           VOB_FAR = 2 };     // its transparency is how much of it has dissolved at the end of the distance it is seen from: solid otherwise
 // Bits 8-15 of the flags: how far a window's shutters or curtains are closed
 constexpr uint32_t G2VobPose(float closed) { return (uint32_t)(closed * 255 + 0.5f) << 8; }
 constexpr float G2VobClosed(uint32_t flags) { return (flags >> 8 & 255) / 255.0f; }
@@ -368,7 +368,7 @@ inline uint64_t G2TexRecordSize(uint32_t payload) { return (sizeof(TexRecord) + 
 inline uint64_t G2TexRingRegion(uint64_t blobSize) { return (blobSize / 4) & ~0xFFFFull; }
 inline uint64_t G2MeshRingRegion(uint64_t blobSize) { return (blobSize / 16) & ~0xFFFFull; }
 inline uint64_t G2MeshRingOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize); }
-static const uint32_t kG2MaxInstances = 4096;   // per frame; more falls back to the stream for vobs
+static const uint32_t kG2MaxInstances = 8192;   // per frame; more falls back to the stream for vobs
 inline uint64_t G2InstanceSlotBytes() { return (uint64_t)kG2MaxInstances * sizeof(VobInstance); }
 inline uint64_t G2InstanceOffset(uint64_t blobSize) { return G2TexRingRegion(blobSize) + G2MeshRingRegion(blobSize); }
 inline uint64_t G2InstanceRegion() { return (3 * G2InstanceSlotBytes() + 0xFFFF) & ~0xFFFFull; }

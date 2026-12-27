@@ -1944,7 +1944,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const float away[3] = {in.world[12] - cam[0], in.world[13] - cam[1], in.world[14] - cam[2]};
         const float size = sqrtf(in.world[0] * in.world[0] + in.world[1] * in.world[1] + in.world[2] * in.world[2]);
         HdParts parts = HdChoose(it->second, p.highDetail != 0, sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]) / (size > 1e-3f ? size : 1), G2VobClosed(in.flags));
-        const bool farTree = (in.flags & VOB_FAR_TREE) != 0;
+        const bool farTree = (in.flags & VOB_FAR) != 0;
         if (farTree && in.transparency > 0) {   // at the end of the tree distance: some of its pixels, solid ones
             if (in.transparency >= 1) continue;
             parts.n = 1;

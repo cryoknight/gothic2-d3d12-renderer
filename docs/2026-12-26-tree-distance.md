@@ -22,6 +22,16 @@ So trees drawn farther away alone changed nothing: they stood inside the haze. T
 - If water, objects, models, vegetation or effects are left to the game (`Source=stream`), nothing of this happens: those end where its view ends.
 - At 75 m everything is as before.
 
+## Objects (asked for later the same day)
+Every mesh object, and the rigid parts of jointed ones (chests, doors, levers), is seen for 200 times its radius, at most to the slider's
+distance: then it is some 9 pixels tall, and it dissolves over the last 15 %. What the game leaves out nearer than 50 m stays out: it has a
+reason for that (a room it takes for unseen); such things dissolve from 60 to 50 m. An object with a shorter distance of its own
+(zCVob +0xD0; none in Khorinis) is taken over where that ends. Nothing is shown before its textures are there. Without room for all, those that look largest are shown; there is room for 8192 instances now (it was 4096: over the roofs
+of Khorinis some 2240 far ones are in view, and 1024 places are kept for near things).
+Checked: 51 jointed objects had the same pose far away as when the game drew them.
+Cost over the roofs of Khorinis at 300 m, off and on: graphics card 12.15 / 12.39 and 10.80 / 11.43 ms, recording 1.8 / 3.1 ms.
+On the game's side 1.2 ms a frame there, 0.9 ms with few objects in view (this includes looking through the level's 23000 objects, a part each frame, as before).
+
 ## Menu
 18 rows a page. The bar at the right can be dragged, a click beside its thumb brings it there, and Page Up / Page Down and the wheel work too
 (over a value the wheel still changes that value).
@@ -34,7 +44,11 @@ Khorinis: two open views at 75, 150, 300 and 500 m, night, dawn, midday, Enhance
 Not seen: walking, Jharkendar and Irdorath, the new haze in the Valley of Mines, heavy rain.
 
 ## Known limits
-- Objects other than trees (carts, fences, creatures) still end where the game ends them; the haze no longer hides that.
+- Creatures and people exist only near the player: the game puts them into the world at 45 m and takes them out at 50 m (its spawn manager).
+  Beyond that there is nothing to draw; moving those limits would let them act from farther away, which changes the game.
+- Flags and other objects that change their shape, particles (smoke, fire) and decals still end where the game ends them.
+- Only trees throw shadows from beyond 100 m when they are out of view.
+- Far objects under a roof that the game never drew get the light of the open air until it draws them.
 - From places no player reaches, holes and stretched pictures at the back of the land can be seen.
 - A frame that g2render misses is drawn by the game, with its near haze: a flash. In test sessions this happens once or twice, while a level loads.
 - The shadow of a dissolving tree goes at once, at about 92 % of the distance, where haze hides most of it.

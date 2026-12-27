@@ -15,7 +15,7 @@ using Microsoft::WRL::ComPtr;
 namespace g2r {
 namespace {
 constexpr uint32_t kSlots = 3;                      // frames on their way (world.cpp kFrames)
-constexpr uint32_t kMaxInstances = 8192, kMaxGeometry = 65536, kMaxMoved = 600000;   // moved: character vertices a frame
+constexpr uint32_t kMaxInstances = 12288, kMaxGeometry = 65536, kMaxMoved = 600000;   // moved: character vertices a frame
 constexpr uint64_t kScratch = 32ull << 20, kBlock = 16ull << 20, kCharacters = 64ull << 20;
 constexpr uint32_t kWait = 60;                      // frames an object waits for its textures
 constexpr uint32_t kPassSlots = 24, kPassAt = kRtSlots - kRtPasses * kPassSlots;

@@ -341,14 +341,14 @@ bool StartFrame(const WorldDrawInfo& d) {
         const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
         p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
     }
-    const TreeView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
-    g_farTrees = slot && vobs != UINT32_MAX ? RayVobTrees(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
+    const FarView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
+    g_farTrees = slot && vobs != UINT32_MAX ? RayVobFar(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
     p->instanceCount += g_farTrees;
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
         p->instanceCount += g_rayObjects;
         if (slot && p->instanceCount < kG2MaxInstances - kSlotsWindows)
-            p->instanceCount += RayVobTreesBehind(slot + p->instanceCount, kG2MaxInstances - kSlotsWindows - p->instanceCount, reach, trees);
+            p->instanceCount += RayVobFarBehind(slot + p->instanceCount, kG2MaxInstances - kSlotsWindows - p->instanceCount, reach, trees);
         static WorldLight flames[256];
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
@@ -528,7 +528,7 @@ void WorldFrameBspBegin(bool publishedWorld) {
             g_timed ? g_ackSum / g_timed : 0.0, g_ackMax, g_timed ? g_doneSum / g_timed : 0.0, g_doneMax,
             g_timed ? (double)g_modelSum / g_timed : 0.0, g_modelMax, g_modelDraws.dropped, g_modelDraws.kept);
         g_modelDraws = {};
-        Log("rays: %u objects out of view, %u flames near; %u trees farther than the game draws them", g_rayObjects, g_rayFlames, g_farTrees);
+        Log("rays: %u objects out of view, %u flames near; %u trees and objects farther than the game draws them", g_rayObjects, g_rayFlames, g_farTrees);
         {
             const GameDrawStats gs = WorldFrameGameDrawStats(true);
             Log("world: 3D draws the game still made on composited frames: models %u, objects %u, see-through objects %u, "

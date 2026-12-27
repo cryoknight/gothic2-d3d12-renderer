@@ -3708,31 +3708,179 @@ static void test_trees_stay_solid_far_away() {
     first = slot[0];
     uint32_t lut[256];
     for (int i = 0; i < 256; ++i) lut[i] = 0xFF000000u | i << 16 | (i / 2) << 8 | i / 4;   // a reddish day
-    const TreeView v = {{0, 0, 0}, view, proj, lut};
+    const FarView v = {{0, 0, 0}, view, proj, lut};
     uint32_t far_ = 0;
-    for (int i = 0; i < 20; ++i) { slot[0] = first; far_ = RayVobTrees(slot, n, n, 16, 30000, v); }
+    for (int i = 0; i < 20; ++i) { slot[0] = first; far_ = RayVobFar(slot, n, n, 16, 30000, v); }
     CHECK(slot[0].transparency == 0);                                      // now it is solid
     CHECK(far_ == 2);                                                      // mid and edge; not twice what the game draws
     const VobInstance &a = slot[1].world[14] < slot[2].world[14] ? slot[1] : slot[2], &b = &a == &slot[1] ? slot[2] : slot[1];
     printf("  at %.0f gone %.2f, at %.0f gone %.2f; ambient %08X, light %.3f %.3f %.3f\n", a.world[14], a.transparency, b.world[14], b.transparency, a.ambient, a.lights[0].color[0], a.lights[0].color[1], a.lights[0].color[2]);
     CHECK(a.world[14] == 20000 && a.transparency == 0 && b.world[14] == 28000 && b.transparency > 0.4f && b.transparency < 0.7f);
-    CHECK((a.flags & VOB_FAR_TREE) && !(a.flags & VOB_RAYS_ONLY) && a.key == (uint32_t)(uintptr_t)mid.b && a.meshId == (uint32_t)(uintptr_t)sm.m.proto);
+    CHECK((a.flags & VOB_FAR) && !(a.flags & VOB_RAYS_ONLY) && a.key == (uint32_t)(uintptr_t)mid.b && a.meshId == (uint32_t)(uintptr_t)sm.m.proto);
     CHECK((a.ambient >> 16 & 255) == 60 && (a.ambient >> 8 & 255) == 30 && (a.ambient & 255) == 15);   // 0.3 x C8 x the day
     CHECK(a.numLights == 1 && a.lights[0].type == 3 && a.lights[0].dir[1] == -1);
     CHECK(fabsf(a.lights[0].color[0] - 0.544f) < 0.01f && fabsf(a.lights[0].color[1] - 0.272f) < 0.01f);   // 0.885 x (C8 / FF)^2 x the day
     CHECK(RayVobsCommit(slot + 3, 13, v.cam) == 0);                        // nothing of these twice
     memset(mid.b + 0xE4, 0, 4); memset(mid.b + 0xEC, 0, 12);               // the game never drew it, so it has no light yet
-    RayVobTrees(slot, n, n, 16, 30000, v);
+    RayVobFar(slot, n, n, 16, 30000, v);
     const VobInstance& un = slot[1].world[14] < slot[2].world[14] ? slot[1] : slot[2];
     CHECK((un.ambient >> 16 & 255) == 50 && un.numLights == 1 && un.lights[0].dir[1] < -0.3f && fabsf(un.lights[0].color[0] - 0.371f) < 0.01f);
-    CHECK(RayVobTreesBehind(slot + 3, 13, 30000, v) == 2 && (slot[3].flags & VOB_RAYS_ONLY) && (slot[4].flags & VOB_RAYS_ONLY));   // behind and beside
+    CHECK(RayVobFarBehind(slot + 3, 13, 30000, v) == 2 && (slot[3].flags & VOB_RAYS_ONLY) && (slot[4].flags & VOB_RAYS_ONLY));   // behind and beside
     slot[0] = first;
-    CHECK(RayVobTrees(slot, n, n, 16, kTreesAsTheGame, v) == 0 && slot[0].transparency == 0.6f);   // as the game does it
-    CHECK(RayVobTrees(slot, n, n, 2, 30000, v) == 1);                      // no more than there is room for
+    CHECK(RayVobFar(slot, n, n, 16, kTreesAsTheGame, v) == 0 && slot[0].transparency == 0.6f);   // as the game does it
+    CHECK(RayVobFar(slot, n, n, 2, 30000, v) == 1);                      // no more than there is room for
     RayVobRemoved(kW1, mid.b);
-    CHECK(RayVobTrees(slot, n, n, 16, 30000, v) == 1);
+    CHECK(RayVobFar(slot, n, n, 16, 30000, v) == 1);
     RayVobWorldGone(kW1);
-    CHECK(RayVobTrees(slot, n, n, 16, 30000, v) == 0);
+    CHECK(RayVobFar(slot, n, n, 16, 30000, v) == 0);
+    RayVobsSetClassReader(nullptr);
+}
+static void PutBox(FakeVobBuf& b, float x, float z, float half) {   // its box in the world: a cube around where it stands
+    const float box[6] = {x - half, -half, z - half, x + half, half, z + half};
+    memcpy(b.b + 0x7C, box, sizeof(box));
+}
+static bool FakeClassOrModel(const void* visual, char* name, size_t cap) {
+    if (*(const uint8_t*)visual != 0xF2) return FakeClass(visual, name, cap);
+    strcpy_s(name, cap, ".?AVzCModel@@");
+    return true;
+}
+// Carts, fences: seen as far as they are more than a few pixels tall, solid until shortly before
+static void test_objects_stay_far_away() {
+    SentMesh sm;
+    PutName(sm.m.proto, "NW_HARBOUR_CART_01.3DS");
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
+    Ident4(view);
+    FakeVobBuf big, little, last, close_, tiny;                  // a radius of 86.6 (half 50) is seen 173 m far
+    PutTree(big, sm.m.proto, 0, 28000, 0xFFC8C8C8);    PutBox(big, 0, 28000, 200);
+    PutTree(little, sm.m.proto, 0, 20000, 0xFFC8C8C8);  PutBox(little, 0, 20000, 50);
+    PutTree(last, sm.m.proto, 0, 16500, 0xFFC8C8C8);   PutBox(last, 0, 16500, 50);
+    PutTree(close_, sm.m.proto, 0, 4000, 0xFFC8C8C8);   PutBox(close_, 0, 4000, 200);   // the game leaves it out for a reason of its own
+    PutTree(tiny, sm.m.proto, 0, 9000, 0xFFC8C8C8);    PutBox(tiny, 0, 9000, 20);
+    RayVobsSetClassReader(FakeClass);
+    for (FakeVobBuf* v : {&big, &little, &last, &close_, &tiny}) RayVobAdded(kW1, v->b);
+    static VobInstance slot[16];
+    const FarView v = {{0, 0, 0}, view, proj, nullptr};
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 16, 30000, v);
+    CHECK(n == 2);
+    const VobInstance &a = slot[0].world[14] < slot[1].world[14] ? slot[0] : slot[1], &b = &a == &slot[0] ? slot[1] : slot[0];
+    CHECK(a.key == (uint32_t)(uintptr_t)last.b && a.transparency > 0.5f && a.transparency < 0.9f && (a.flags & VOB_FAR));   // by its own size
+    CHECK(b.key == (uint32_t)(uintptr_t)big.b && b.transparency > 0.4f && b.transparency < 0.7f);                          // by the slider
+    PutBox(last, 0, 16500, 200);
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 1, 30000, v);
+    CHECK(n == 1 && slot[0].key == (uint32_t)(uintptr_t)last.b);           // no room for all: the nearer one
+    CHECK(RayVobFarBehind(slot, 16, 30000, v) == 0);                       // only trees throw shadows from there
+    CHECK(RayVobFar(slot, 0, 0, 16, kTreesAsTheGame, v) == 0);
+    memset(slot, 0, sizeof(slot));                                         // one the game has half gone: solid, unless something else makes it see-through
+    memcpy(slot[0].world, view, 64); slot[0].world[14] = 7000; slot[0].key = (uint32_t)(uintptr_t)big.b; slot[0].transparency = 0.6f;
+    RayVobFar(slot, 1, 1, 1, 30000, v);
+    CHECK(slot[0].transparency == 0 && (slot[0].flags & VOB_FAR));
+    slot[0].transparency = 0.6f; slot[0].flags = 0;
+    const uint32_t alphaOn = 1 | 4; const float half = 0.5f;
+    memcpy(big.b + g2::Vob_Flags, &alphaOn, 4); memcpy(big.b + 0xCC, &half, 4);
+    RayVobFar(slot, 1, 1, 1, 30000, v);
+    CHECK(slot[0].transparency == 0.6f);
+    CHECK(RayVobFar(slot, 0, 0, 16, 30000, v) == 1 && slot[0].key == (uint32_t)(uintptr_t)last.b);   // nor is it shown see-through where the game ends it
+    // what the game does not draw at 50 m either dissolves until there; one with a shorter distance of its own takes over where that ends
+    auto at = [&](float z) { PutVobTrafo(last, 0, 0, z); PutBox(last, 0, z, 200); uint32_t k = 0; for (int i = 0; i < 20; ++i) k = RayVobFar(slot, 0, 0, 16, 30000, v); return k; };
+    CHECK(at(6100) == 1 && slot[0].transparency == 0);
+    CHECK(at(5200) == 1 && slot[0].transparency > 0.7f && slot[0].transparency < 0.9f);
+    CHECK(at(4900) == 0);
+    const float share = 0.5f;
+    memcpy(last.b + 0xD0, &share, 4);
+    CHECK(at(3700) == 1 && slot[0].transparency == 0);
+    CHECK(at(2900) == 0);
+    // the hand-over: what the game draws is not added, and what is added does not come again for the rays
+    CHECK(at(7000) == 1 && RayVobsCommit(slot + 1, 15, v.cam) == 2);   // close_ and tiny; the others are too far
+    float obj[16]; Ident4(obj);
+    VobFrameReset(); VobFrameSetView(view);
+    VobDraw d = DrawOf(&last, sm.m.proto, obj, view);
+    d.world[14] = 7000;
+    VobFrameNote(d); VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 16) == 1);
+    CHECK(RayVobFar(slot, 1, 1, 16, 30000, v) == 0);
+    VobFrameReset();
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+// Its mesh is there, its picture not yet: rather later than white
+static void test_far_objects_wait_for_their_textures() {
+    SentMesh sm(false);
+    PutName(sm.m.proto, "NW_HARBOUR_CART_01.3DS");
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
+    Ident4(view);
+    FakeVobBuf cart;
+    PutTree(cart, sm.m.proto, 0, 12000, 0xFFC8C8C8); PutBox(cart, 0, 12000, 200);
+    RayVobsSetClassReader(FakeClass);
+    RayVobAdded(kW1, cart.b);
+    static VobInstance slot[4];
+    const FarView v = {{0, 0, 0}, view, proj, nullptr};
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 4, 30000, v);
+    CHECK(MeshFeedRequest(sm.m.proto) != 0 && !MeshFeedTexturesSent(sm.m.proto) && n == 0);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
+// Chests and doors: their rigid parts, each where its node is
+static void test_jointed_objects_stay_far_away() {
+    SentMesh sm;
+    FakeRtti pmRtti{".?AVzCProgMeshProto@@"};
+    const uint32_t vt = pmRtti.vt();
+    memcpy(sm.m.proto, &vt, 4);
+    alignas(4) static uint8_t model[0x200], node[2][0x100];
+    memset(model, 0, sizeof(model)); memset(node, 0, sizeof(node));
+    void* nodes[2] = {node[0], node[1]};
+    FakeVobBuf chest;
+    PutTree(chest, model, 1000, 15000, 0xFFC8C8C8); PutBox(chest, 1000, 15000, 200);
+    const float lid[16] = {0, 0, 1, 0, 0, 1, 0, 100, -1, 0, 0, 30, 0, 0, 0, 1}, base[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    memcpy(node[0] + 0x0C, base, 64); memcpy(node[1] + 0x0C, lid, 64);
+    for (auto& k : node) FakePolyWorld::put<void*>(k, 0x08, sm.m.proto);
+    FakePolyWorld::put<void*>(node[1], 0x00, node[0]);
+    FakePolyWorld::put<void*>(model, 0x60, chest.b);
+    FakePolyWorld::put<void*>(model, 0x70, nodes); FakePolyWorld::put<int>(model, 0x78, 2);
+    FakePolyWorld::put<float>(model, 0x12C, 1.0f);
+    model[0] = 0xF2;
+    RayVobsSetClassReader(FakeClassOrModel);
+    RayVobAdded(kW1, chest.b);
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0};
+    Ident4(view);
+    static VobInstance slot[8];
+    const FarView v = {{0, 0, 0}, view, proj, nullptr};
+    uint32_t n = 0;
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 2);
+    if (n == 2) {
+        const VobInstance& l = slot[0].world[13] > slot[1].world[13] ? slot[0] : slot[1];
+        CHECK(l.world[12] == 1000 && l.world[13] == 100 && l.world[14] == 15030);
+        CHECK(l.world[2] == -1 && l.world[8] == 1 && l.world[5] == 1);     // turned as the node is
+        CHECK(slot[0].key != slot[1].key && l.meshId == (uint32_t)(uintptr_t)sm.m.proto && (l.flags & VOB_FAR) && l.numLights == 1);
+    }
+    CHECK(RayVobFar(slot, 0, 0, 1, 30000, v) == 0);                        // a chest without its lid is worse than none
+    ModelMeshSet set = {};                                                 // the game draws it: not twice
+    float world[16], pose[24] = {};
+    CHECK(ReadVobWorld(chest.b, world));
+    ModelFrameReset(); ModelFrameEnable(true); ModelFrameSetView(view);
+    CHECK(ModelFrameRecord(model, set, world, pose, 2, 0, 1));
+    ModelFrameEndFrame(1000);
+    CHECK(RayVobFar(slot, 0, 0, 8, 30000, v) == 0);
+    ModelFrameEndFrame(1016);
+    CHECK(RayVobFar(slot, 0, 0, 8, 30000, v) == 2);
+    ModelFrameReset();
+    PutVisual(chest, sm.m.proto);                                          // it becomes something else, and then another chest of one part
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 1);
+    FakePolyWorld::put<void*>(node[1], 0x08, nullptr);
+    PutVisual(chest, model);
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 1 && slot[0].key == (uint32_t)(uintptr_t)chest.b + 1);
+    FakeHead head;                                                         // one with a part that changes its shape is left to the game, whether that part was sent or not
+    FakePolyWorld::put<void*>(node[1], 0x08, head.obj);
+    PutVisual(chest, sm.m.proto);
+    for (int i = 0; i < 20; ++i) RayVobFar(slot, 0, 0, 8, 30000, v);
+    PutVisual(chest, model);
+    for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 8, 30000, v);
+    CHECK(n == 0);
+    RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
 struct FakeFlame {                                          // vob -> effect -> emitter -> texture -> name
@@ -4591,6 +4739,9 @@ int main() {
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_tree_names);
     RUN(test_trees_stay_solid_far_away);
+    RUN(test_objects_stay_far_away);
+    RUN(test_far_objects_wait_for_their_textures);
+    RUN(test_jointed_objects_stay_far_away);
     RUN(test_flame_without_light_gets_one);
     RUN(test_real_fires_shine);
     RUN(test_fire_does_not_switch_off_beside_a_light);

@@ -11,13 +11,13 @@ void RayVobRemoved(void* world, void* vob);
 void RayVobWorldGone(void* world);
 // Once a frame, after VobFrameCommit: instances for the rays only, of the near objects g2render does not draw anyway.
 uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]);
-// Trees farther away than the game draws them ([Vegetation] Distance). reach: cm, kTreesAsTheGame or less: none.
+// Trees and objects farther away than the game draws them ([Vegetation] Distance); objects as far as they are more than a few pixels tall. reach: cm, kTreesAsTheGame or less: none.
 constexpr float kTreesAsTheGame = 7500.0f;
-struct TreeView { float cam[3]; const float *view, *proj; const uint32_t* lut; };   // lut: lightStat -> colour (LightLut(0))
-// slot[0, n): what the game draws itself; its trees stay solid within the reach. Behind it, from slot[n]: the trees it leaves out that are in view.
-uint32_t RayVobTrees(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const TreeView& v);
-// After RayVobsCommit: those out of view beyond kRayVobReach, for their shadows
-uint32_t RayVobTreesBehind(VobInstance* slot, uint32_t cap, float reach, const TreeView& v);
+struct FarView { float cam[3]; const float *view, *proj; const uint32_t* lut; };   // lut: lightStat -> colour (LightLut(0))
+// slot[0, n): what the game draws itself; they stay solid within their reach. From slot[have], up to slot[cap]: what it leaves out and is in view.
+uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const FarView& v);
+// After RayVobsCommit: the trees out of view beyond kRayVobReach, for their shadows
+uint32_t RayVobFarBehind(VobInstance* slot, uint32_t cap, float reach, const FarView& v);
 // The level's window models, all of them at once: when the level is sent
 uint32_t RayVobWindows(WorldWindow* out, uint32_t max);
 void RayVobWindowModels();   // once a frame: has the window models of the level RayVobWindows looked through last sent, whether one is near or not
