@@ -1560,6 +1560,8 @@ struct FakeMat {
         FakePolyWorld::put<uint32_t>(m, 0x74, alphaFunc);
         FakePolyWorld::put<uint32_t>(tex, 0x88, texFlags);
     }
+    FakeString texName;
+    void TexName(const char* n) { texName = {nullptr, 0, n, (uint32_t)strlen(n), (uint32_t)strlen(n)}; memcpy(tex + 0x10, &texName, sizeof(texName)); }
 };
 static void test_material_water_info_reads_fake_material() {
     FakeMat m("WATER_SEA", 2, 0);
@@ -2000,6 +2002,23 @@ static void test_only_water_materials_extracted() {
     CHECK(wv[2].pos[0] == 100 && wv[2].pos[2] == 100);
 }
 
+static void test_waterfalls_are_water_too() {   // user 2026-12-28; by texture: their materials are of no water group
+    FakeMat rock("NW_ROCK", 1, 0), solid("OWODWFALL_WATERFALL_01", 1, 0), sheet("OWODWFALL_A0", 2, 0), foam("HIT", 2, 0), moss("NW_MISC_WATERFALL_MOSS_01", 1, 0), glass("GLASS", 2, 0);
+    solid.TexName("OWODWFALL_A0.TGA"); sheet.TexName("OWODWFALL_A0.TGA"); foam.TexName("OWODWFALL_HITSURFACE_A0.TGA"); moss.TexName("NW_MISC_WATERFALL_MOSS_01.TGA");
+    FakeMesh mesh;
+    mesh.Add(rock, 3); mesh.Add(solid, 4); mesh.Add(sheet, 4, 1000); mesh.Add(foam, 4, 2000); mesh.Add(moss, 3, 3000); mesh.Add(glass, 4, 4000);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    CHECK(h.matCount == 3 && h.vtxCount == 10);                   // the solid sheet stays for the original water's sake, marked
+    const WorldMaterial* m = (const WorldMaterial*)(blob.data() + h.matOffset);
+    uint32_t marked = 0;
+    for (uint32_t i = 0; i < h.matCount; ++i) if (m[i].fall) { ++marked; CHECK(m[i].texId == (uint32_t)(uintptr_t)solid.tex); }
+    CHECK(marked == 1 && h.waterBodyCount == 3);
+    int falls = 0, splashes = 0;
+    for (uint32_t i = 0; i < h.waterBodyCount; ++i) { falls += Bodies(blob, h)[i].kind == WATER_FALL; splashes += Bodies(blob, h)[i].kind == WATER_SPLASH; }
+    CHECK(falls == 2 && splashes == 1);
+}
 static void test_water_surface_known_once_published() {
     FakeMat rock("A", 1, 0), water("NW_WATER", 2, 0);
     WaterMat(water);
@@ -2012,13 +2031,18 @@ static void test_water_surface_known_once_published() {
     FakePolyWorld::put<void*>((uint8_t*)frame1.tex, 0xD4, &pixels1);
     FakePolyWorld::put<void*>((uint8_t*)frame2.tex, 0xD4, &pixels2);
     FakeMesh mesh;
-    mesh.Add(rock, 3); mesh.Add(water, 4);
+    FakeMat fall("OWODWFALL_A0", 2, 0);
+    int fallPixels = 0;
+    fall.TexName("OWODWFALL_A0.TGA");
+    FakePolyWorld::put<void*>((uint8_t*)fall.tex, 0xD4, &fallPixels);
+    mesh.Add(rock, 3); mesh.Add(water, 4); mesh.Add(fall, 4, 5000);
     std::vector<uint8_t> blob(1 << 16);
     ControlBlock c = {};
     WorldForget();
     CHECK(!WorldIsWaterSurface(&waterPixels));
     CHECK(WorldPublish(mesh.Tree(), blob.data(), blob.size(), &c, 1));
     CHECK(WorldIsWaterSurface(&waterPixels) && !WorldIsWaterSurface(&rockPixels) && !WorldIsWaterSurface(nullptr));
+    CHECK(!WorldIsWaterSurface(&waterPixels, true) && WorldIsWaterSurface(&fallPixels, true) && WorldIsWaterSurface(&fallPixels));
     CHECK(!WorldIsWaterSurface(&pixels1));   // the frames are linked when the texture is loaded, often after the level
     FakePolyWorld::put<uint32_t>((uint8_t*)water.tex, 0x88, 2);
     FakePolyWorld::put<void*>((uint8_t*)water.tex, 0x58, frame1.tex);
@@ -4951,6 +4975,7 @@ int main() {
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
+    RUN(test_waterfalls_are_water_too);
     RUN(test_water_surface_known_once_published);
     RUN(test_water_bodies_split_by_connectivity);
     RUN(test_water_region_tied_to_world_seq);

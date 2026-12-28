@@ -701,7 +701,10 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         if (taken) return D3D_OK;
     }
     if (!v || !nv) return D3D_OK;
-    if ((fvf == 0x144 || fvf == 0x142) && pt == D3DPT_TRIANGLELIST && EffectFrameEnabled() && CurrentDrawPhase() == DrawPhase::Flush &&
+    const bool fall = fvf == 0x142 && rs[D3DRENDERSTATE_ALPHABLENDENABLE] && tex[0] && CurrentDrawPhase() == DrawPhase::Flush && !CurrentModel() &&
+                      !CurrentStaticVisual() && WorldFrameIsFall(fvf, WorldIsWaterSurface(tex[0], true));
+    if (fall && WorldFrameLevelShown()) return D3D_OK;
+    if (!fall && (fvf == 0x144 || fvf == 0x142) && pt == D3DPT_TRIANGLELIST && EffectFrameEnabled() && CurrentDrawPhase() == DrawPhase::Flush &&
         !CurrentModel() && !CurrentStaticVisual()) {   // Phase 1H: particles, decals, trails, see-through level polygons
         EffectInput e = {v, (uint32_t)fvf, nv, index, ni};
         const float* a = &world._11; const float* b = &view._11;

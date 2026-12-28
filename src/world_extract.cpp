@@ -63,7 +63,7 @@ constexpr size_t Mat_IgnoreSun = 0x78;   // bit 0 (the game leaves the others as
 constexpr uint32_t kSunlessLight = 0x00C8C8C8;   // that light (measured at night, 1H); alpha 0: g2render uses it as it is
 constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: every water material, all blended)
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
-struct MatInfo { bool skip, water, sunless; uint32_t painted; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
+struct MatInfo { bool skip, water, sunless; uint32_t painted; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; uint32_t fall; };   // fall: 0, or its WaterBody kind
 WorldSkips g_lastSkips = {};
 struct Doorway { float plane[4], low[3], high[3]; };
 std::vector<Doorway> g_doorways;           // of the last level read
@@ -81,6 +81,11 @@ void AddDoorway(const WorldPoly& p, std::vector<Doorway>* to) {
     if (!(l > 1)) return;
     for (int k = 0; k < 3; ++k) { d.plane[k] /= l; d.plane[3] += d.plane[k] * p.pos[0][k]; }
     to->push_back(d);
+}
+// The game's waterfalls; what stands around them (…_WATERFALL_SURROUNDING, …MOSS) is rock.
+uint32_t FallKindOf(const char* tex) {
+    if (_strnicmp(tex, "OWODWFALL", 9) && _strnicmp(tex, "WATERFALL_A", 11)) return 0;
+    return strstr(tex, "HITSURFACE") ? WATER_SPLASH : WATER_FALL;
 }
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
@@ -112,7 +117,9 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     // zTRnd_AlphaBlendFunc: 0 material default, 1 none; 2.. blend/add/sub/mul stay on the stream. "P:" portals and
     // GHOSTOCCLUDER polygons (invisible occluders, session DM-3) are never drawn by the game.
     out->skip = alphaFunc > 1 || (name[0] == 'P' && name[1] == ':') || _stricmp(name, "GHOSTOCCLUDER") == 0;
-    out->water = out->skip && alphaFunc > 1 && group == MatGroup_Water;   // drawn by g2render's water pass
+    out->fall = FallKindOf(texName);
+    out->water = out->skip && alphaFunc > 1 && (group == MatGroup_Water || out->fall);   // drawn by g2render's water pass
+    out->m.fall = out->fall && !out->skip;
     out->why = !out->skip ? Keep : (name[0] == 'P' && name[1] == ':') ? Portal : alphaFunc > 1 ? Blended : Occluder;
     out->m.alphaMode = (texFlags & TexFlag_HasAlpha) ? WORLD_ALPHA_TEST : WORLD_OPAQUE;
     return true;
@@ -121,7 +128,7 @@ bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
 size_t Align16(size_t x) { return (x + 15) & ~(size_t)15; }
 
 // Water polygons, gathered in pass 1 and grouped into bodies: polygons of one material that share a vertex position.
-struct WaterPoly { uintptr_t mat; uint8_t n; WaterVertex v[kMaxPolyVerts]; };
+struct WaterPoly { uintptr_t mat; uint32_t fall; uint8_t n; WaterVertex v[kMaxPolyVerts]; };
 struct WaterBuild {
     std::vector<WaterPoly> polys;
     std::vector<uint32_t> order;            // polygon indices, body by body
@@ -181,6 +188,7 @@ void BuildWaterBodies(WaterBuild* w) {
         b.kind = (b.flow[0] != 0 || b.flow[1] != 0) ? WATER_RIVER
                : (mi.waveMode != 0 || extent > 10000.0f) ? WATER_SEA
                : extent < 2000.0f ? WATER_POND : WATER_LAKE;
+        if (const uint32_t fall = w->polys[m[0]].fall) b.kind = fall;
         w->bodies.push_back(b);
     }
 }
@@ -230,6 +238,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     std::vector<TreePart> matPart;                       // per mats entry
     std::vector<bool> matSunless;                        // per mats entry
     std::vector<uint32_t> matPainted;                    // windows on its picture: PaintedKindOf
+    std::unordered_map<uintptr_t, uint32_t> falls;       // material -> WATER_FALL or WATER_SPLASH
     std::vector<P> polys;
     polys.reserve((size_t)n);
     uint32_t bad = 0, skipped = 0;
@@ -255,10 +264,13 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
             slot = mi.water ? -2 : mi.skip ? -1 : (int)mats.size();
             if (!mi.skip) { mats.push_back(mi.m); matPart.push_back(mi.part); matSunless.push_back(mi.sunless); matPainted.push_back(mi.painted); }
             matSlot[wp.material] = slot;
+            if (mi.fall) falls[wp.material] = mi.fall;
         }
-        if (slot == -2) {
+        const auto fall = falls.empty() ? falls.end() : falls.find(wp.material);
+        if (slot == -2 || (slot >= 0 && fall != falls.end())) {   // a solid fall is also the level's: for the original water
             WaterPoly p = {};
             p.mat = wp.material;
+            p.fall = fall != falls.end() ? fall->second : 0;
             p.n = wp.n;
             for (int v = 0; v < wp.n; ++v) {
                 memcpy(p.v[v].pos, wp.pos[v], 12);
@@ -266,7 +278,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
                 p.v[v].color = wp.lightStat[v];
             }
             water.polys.push_back(p);
-            continue;
+            if (slot == -2) continue;
         }
         if (slot < 0) {
             ++skipped;
@@ -457,6 +469,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
+static std::vector<uint32_t> g_fallTex;    // those of waterfalls among them
 static std::vector<uint32_t> g_waterTex;   // the published world's water textures (the first frame of an animated one)
 static uint32_t NextAniFrame(uint32_t tex, bool first) {   // 0: not animated (only the first frame says), no more, unreadable
     __try {
@@ -492,8 +505,10 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
     const WaterBody* bodies = (const WaterBody*)(world + h.waterBodyOffset);
     g_waterTex.clear();
+    g_fallTex.clear();
     for (uint32_t i = 0; i < h.waterBodyCount; ++i) {
         if (!bodies[i].texId) continue;
+        if (bodies[i].kind >= WATER_FALL && std::find(g_fallTex.begin(), g_fallTex.end(), bodies[i].texId) == g_fallTex.end()) g_fallTex.push_back(bodies[i].texId);
         TextureFeedTrack(bodies[i].texId);
         if (std::find(g_waterTex.begin(), g_waterTex.end(), bodies[i].texId) == g_waterTex.end()) g_waterTex.push_back(bodies[i].texId);
     }
@@ -504,10 +519,10 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     return true;
 }
 
-bool WorldIsWaterSurface(void* surface) {
+bool WorldIsWaterSurface(void* surface, bool falls) {
     if (!surface || !g_published.tree) return false;
     // the game draws an animated texture with one of its frames, linked one to the next when it is loaded
-    for (uint32_t id : g_waterTex) {
+    for (uint32_t id : falls ? g_fallTex : g_waterTex) {
         uint32_t frame = id;
         for (int n = 0; frame && n < 256; ++n) {
             if (TextureSurface(frame) == surface) return true;

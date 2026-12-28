@@ -28,6 +28,7 @@ struct WaterFrame {
     float sprayLight[3];
     double time;
     uint32_t slot;                             // the frame's upload slot (0..2)
+    bool under;                                // the camera is under water
 };
 bool WaterSetup(DXGI_FORMAT scene, D3D12_CPU_DESCRIPTOR_HANDLE noiseView);
 bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView);
@@ -40,4 +41,5 @@ float WaterAbove(const float cam[3]);           // the height of the surface ove
 // Seen from under water: the finished picture through it. After WaterDraw; surfaceZ: the depth with the water in it; hue: the water's, brightest 1.
 void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f, D3D12_GPU_DESCRIPTOR_HANDLE surfaceZ, const float hue[3]);
 void WaterReset();
+bool WaterHasFalls();                           // this level's, drawn by WaterDraw; the level's own solid sheets of them are not needed then
 }  // namespace g2r

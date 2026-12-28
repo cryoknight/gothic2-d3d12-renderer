@@ -2027,6 +2027,20 @@ static void test_frame_sees_far_only_if_all_is_drawn_here() {
     SkyStateSetSource(nullptr);
 }
 static void OpenSky(SkyState* s) { s->on = 1; }
+static void test_waterfall_sheets_are_the_waters() {
+    ResetFake(11, 11);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
+    WorldFrameSetWater(true);
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameIsFall(0x142, true));              // g2render's picture is not there yet
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameIsFall(0x142, true) && WorldFrameLevelShown());   // under water the game draws them before the level's pass ends
+    WorldFrameBspEnd();
+    CHECK(WorldFrameIsFall(0x142, true) && WorldFrameLevelShown());
+    CHECK(!WorldFrameIsFall(0x142, false) && !WorldFrameIsFall(0x144, true));   // another see-through sheet; a particle with such a picture
+    WorldFrameSetWater(false);                          // [Water] Source=stream
+    CHECK(!WorldFrameIsFall(0x142, true));
+}
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
     WorldFrameInstall(&kFakeEffectOps, kPatient);
@@ -2282,6 +2296,7 @@ int main() {
     RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
     RUN(test_frame_sees_far_only_if_all_is_drawn_here);
     RUN(test_two_texture_level_polygons_go_with_the_level);
+    RUN(test_waterfall_sheets_are_the_waters);
     RUN(test_under_water_the_game_adds_no_water_or_tint);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);
