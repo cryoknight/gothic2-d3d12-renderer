@@ -27,6 +27,7 @@
 #include "preview_frame.h"
 #include "settings.h"
 #include "creature_range.h"
+#include "cauldron.h"
 #include "loot_armor.h"
 #include "world_frame.h"
 #include "texture_feed.h"
@@ -136,6 +137,7 @@ static void InitOnce() {
         ModelProbeInstall(IniInt("Debug", "ModelProbe", 0) != 0);
     if (mode == RendererMode::D3D12 && build != ExeBuild::Unknown && (vobProbe || engineWorld)) VobProbeInstall(vobProbe);
     if (known) LootArmorInstall();
+    if (known) CauldronsInstall();
     if (known) AutoTestInstall();
     G2HookInitWithChecksum(checksum);
 }

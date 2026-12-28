@@ -392,6 +392,7 @@ bool EnginePose(const void* model, float world[16], std::vector<float>* nodes) {
     return ReadModelHeader(model, &h) && h.homeVob && ReadVobWorld(h.homeVob, world) && ReadModelNodes(model, nodes);
 }
 }  // namespace
+void ModelProtoName(const void* model, char* name, size_t cap) { ProtoName(model, name, cap); }
 
 // zCVob (reference header, values only): flags +0x104 (bit 0x4 visual alpha), visual alpha +0xCC
 bool VobFaded(const void* vob) {

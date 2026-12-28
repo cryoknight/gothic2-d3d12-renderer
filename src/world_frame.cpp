@@ -1,3 +1,4 @@
+#include "cauldron.h"
 #include "sky_state.h"
 #include "world_frame.h"
 #include "ipc/air_warm.h"
@@ -385,6 +386,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     uint8_t* es = g_ops->effectSlot ? g_ops->effectSlot(seq) : nullptr;   // Phase 1H: last frame's effects
     // without a sky g2render's picture has holes (water, odd levels) that effects would not show in: the game draws them
     p->effectDraws = es && p->sky.on ? EffectFrameCommit(es, &p->effectVerts) : 0;
+    if (es && p->sky.on && EffectFrameEnabled()) p->effectDraws += CauldronsSteam(es, p->effectDraws, &p->effectVerts, p->view, NowMs() / 1000);
     p->glow = g_glow;
     p->highDetail = g_highDetail;
     p->renderScale = g_renderScale;

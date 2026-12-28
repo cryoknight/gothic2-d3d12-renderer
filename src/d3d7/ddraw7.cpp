@@ -1,4 +1,5 @@
 #include "autotest.h"
+#include "cauldron.h"
 #define NOMINMAX
 #include "settings_screen.h"
 #include "draw_origin.h"
@@ -82,6 +83,7 @@ static void PresentFrame() {
             shown ? s.gapSum / shown : 0.0, s.gapMax);
     }
     AutoTestOnFrame();
+    CauldronsOnFrame();    // the world may be changed here: nothing is being drawn
     HangWatchBeat();       // a frame: the hang watchdog sees the game alive
     WorldFrameOnPresent();   // rd is done with the world targets: g2render may draw the next frame into them
     { ProfileScope p(kProfTexFeed); TextureFeedFlush(); }   // [World] Source=engine: re-filled world textures go to g2render

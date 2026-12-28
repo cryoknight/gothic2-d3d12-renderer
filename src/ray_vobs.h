@@ -27,6 +27,9 @@ uint32_t RayVobWindows(WorldWindow* out, uint32_t max);
 void RayVobWindowModels();   // once a frame: has the window models of the level RayVobWindows looked through last sent, whether one is near or not
 // The flames found so far within the reach, as lights
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]);
+// All objects of the level, or those within some 110 m of the camera; visual may be null
+void RayVobEach(void (*look)(void* ctx, void* vob, const void* visual), void* ctx, bool nearOnly);
+bool RayIsFlame(const void* particleFx);
 // The class name of a visual's vtable (RTTI); tests put their own
 using VisualClassReader = bool (*)(const void* visual, char* name, size_t cap);
 void RayVobsSetClassReader(VisualClassReader r);

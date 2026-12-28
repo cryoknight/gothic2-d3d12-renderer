@@ -380,6 +380,14 @@ uint32_t RayVobWindows(WorldWindow* out, uint32_t max) {
     }
     return n;
 }
+bool RayIsFlame(const void* fx) { return IsFlame(fx); }
+void RayVobEach(void (*look)(void*, void*, const void*), void* ctx, bool nearOnly) {
+    if (World* w = Level())
+        for (const Item& i : w->items) {
+            const void* visual = nullptr;
+            if ((!nearOnly || i.close) && Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual))) look(ctx, i.vob, visual);
+        }
+}
 uint32_t RayFlames(WorldLight* out, uint32_t max, const float cam[3]) {
     World* w = Level();
     static std::vector<std::pair<float, WorldLight>> found;

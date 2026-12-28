@@ -15,5 +15,5 @@ uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], cons
 void WindowsPoses(uint8_t* out, uint32_t n);                   // FramePacket::windowClosed: as they were given to WindowsSet
 void WindowsBoth(const uint8_t* bits);                         // ControlBlock::windowBoth: these can be reached from the wall's other side too
 bool WindowsScheduledShut(uint32_t id, float hour);
-void WindowsHandFrom(bool (*source)(WindowHand*));             // who tells about the player (draw_origin.cpp); none in tests
+void WindowsHandFrom(bool (*source)(WindowHand*, bool busy));           // who tells about the player (draw_origin.cpp); none in tests
 void WindowsFrame(float dayTime, double seconds, bool busy);   // WindowsStep with that; busy: the player looks at their things, a chest or a trader's: no hand

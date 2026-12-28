@@ -5555,6 +5555,75 @@ static uint32_t EffectPixel(FramePacket p, const EffectScene& e, uint32_t x = 64
     CHECK(g2r::ReadBack(x, y, &c, &d));
     return c;
 }
+// Cauldrons: the broth, the last part of its model, is seen through, whatever the game's material says; so it is in a jointed model
+static void PutBrothMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const char* name, float opacity = 1) {
+    MeshRecord r;
+    auto pay = MeshPayload(texId, WORLD_BLEND, &r, id, worldSeq);   // its front to the camera
+    MeshSub s;
+    memcpy(&s, pay.data() + pay.size() - sizeof(s), sizeof(s));
+    s.alphaMode = WORLD_OPAQUE;
+    MeshSub none = s;
+    none.indexCount = 0;
+    s.opacity = opacity;
+    if (opacity > 1) s.alphaMode = WORLD_BLEND;
+    pay.resize(pay.size() - sizeof(s));
+    for (const MeshSub& x : {none, none, s}) pay.insert(pay.end(), (const uint8_t*)&x, (const uint8_t*)(&x + 1));
+    r.subCount = 3; r.bytes = (uint32_t)pay.size();
+    strcpy_s(r.name, name);
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    memcpy(ring.data() + sizeof(TexRingHeader), &r, sizeof(r));
+    memcpy(ring.data() + sizeof(TexRingHeader) + sizeof(r), pay.data(), pay.size());
+    ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
+    g2r::ConsumeMeshes(ring.data());
+}
+static void test_broth_is_seen_through() {
+    static Targets t = MakeTargets(6420, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6420, 64, 64));
+    PutTexture(0x6424, 0xFF0000FF);
+    auto w = MakeWorld(6420, 90, 0xFFFFFFFF, 0x6424);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6420, 0xFF408040);
+    PutBrothMesh(0x9420, 6420, 0x6420, "OC_FIREPLACE_V5");
+    PutBrothMesh(0x9421, 6420, 0x6420, "OC_WELL_V1");
+    PutBrothMesh(0x9422, 6420, 0x6420, "", 2.5f);
+    uint32_t c[3] = {}; float d[3] = {};
+    for (int k = 0; k < 2; ++k) {
+        const VobInstance in = InstanceAt(0x9420 + k, 80, 0xFFFFFFFF);
+        CHECK(g2r::RenderFrame(VobPacket(6420, 1), &in));
+        CHECK(g2r::ReadBack(32, 32, &c[k], &d[k]));
+    }
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(70);
+    s.inst()[0].rigid[0][0] = 0x9422; s.inst()[0].rigid[0][1] = 0; s.inst()[0].rigidCount = 1; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 10);
+    FramePacket p = VobPacket(6420, 0);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+    CHECK(g2r::ReadBack(32, 32, &c[2], &d[2]));
+    printf("  broth over blue %08X, another object %08X, in a jointed model %08X\n", c[0], c[1], c[2]);
+    CHECK(fabsf(d[1] - DepthAt(80)) < 1e-4f && Ch(c[1], 2) < 100);
+    for (int k : {0, 2}) CHECK(fabsf(d[k] - DepthAt(90)) < 1e-4f && Ch(c[k], 2) > 80 && Ch(c[k], 2) < 200 && Ch(c[k], 1) > 25);
+    NodeAt(s.nodes(), 1000, 0, 0);               // it goes with its node
+    CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+    CHECK(g2r::ReadBack(32, 32, &c[2], &d[2]));
+    CHECK(Ch(c[2], 1) < 10 && Ch(c[2], 2) > 240);
+}
+static void test_steam_is_a_soft_puff() {
+    static Targets t = MakeTargets(6421, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6421, 128, 128));
+    const FramePacket p = EffectPacket(6421);
+    EffectScene none, puff;
+    puff.Quad(0, 0, 40, 12, 0xFF40C040, 5, 6, 0, 0, EFFECT_PUFF);
+    const uint32_t wall = EffectPixel(p, none);
+    std::vector<int> g;
+    for (uint32_t x = 64; x < 128; x += 2) g.push_back(Ch(EffectPixel(p, puff, x), 1));
+    int step = 0;
+    for (size_t i = 1; i < g.size(); ++i) step = (std::max)(step, abs(g[i] - g[i - 1]));
+    printf("  wall %08X, puff from its middle %d %d %d .. %d, largest step %d\n", wall, g[0], g[4], g[8], g.back(), step);
+    CHECK(g[0] > Ch(wall, 1) + 25 && step < 40 && abs(g.back() - Ch(wall, 1)) <= 2);
+    CHECK(Ch(EffectPixel(p, puff), 0) < Ch(EffectPixel(p, puff), 1));
+}
 static void test_smoke_takes_the_light_of_its_place() {
     if (!g2r::RtAvailable()) return;
     static Targets t = MakeTargets(291, 128, 128);
@@ -6367,6 +6436,8 @@ int main(int argc, char** argv) {
     RUN(test_snow_falls_in_flakes_not_streaks);
     RUN(test_effects_blend_as_the_engine_asked);
     RUN(test_smoke_takes_the_light_of_its_place);
+    RUN(test_broth_is_seen_through);
+    RUN(test_steam_is_a_soft_puff);
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);

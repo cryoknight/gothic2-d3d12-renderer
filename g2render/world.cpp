@@ -139,6 +139,7 @@ ComPtr<ID3D12RootSignature> g_rayRoot;                 // g_root and rt_draw.hls
 ComPtr<ID3D12PipelineState> g_vobRayPso[4];            // the same four, lit by rays
 struct Mesh;
 struct SeeThrough { const Mesh* mesh; uint32_t cb; bool fading, faint; float viewZ; uint32_t detailed; };   // cb: its constants' index in the frame's slot; detailed: kHdDetailed or 0
+uint32_t g_vobsDrawn = 0;                // how many of the frame's slots for their constants are taken
 std::vector<SeeThrough> g_seeThrough;   // this frame's objects with see-through pixels, drawn after everything solid
 // Phase 1E: inventory previews - the shared atlas (Rtv(3)), its private depth (second DSV), their own PSO and constants
 ComPtr<ID3D12PipelineState> g_previewPso, g_previewSolidPso;   // both sides (with holes); as the engine, only the near one
@@ -358,6 +359,9 @@ bool g_cutNow = false;                                  // what the rays and the
 uint32_t g_ownIndices = 0;                              // the level's as it was sent
 constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
 size_t PaneOf(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") ? ~(size_t)0 : 1; }   // the part that is glass: the second of all four window models
+// The broth in a cauldron is the last part of its model: over 2, how much of it hides what is under it (vobs.hlsl)
+constexpr float kBroth = 2.5f;
+bool HasBroth(const std::string& mesh, size_t subs) { return (subs == 3 && !mesh.compare(0, 15, "OC_FIREPLACE_V5")) || (subs == 2 && mesh == "PART_10C6F174"); }   // that one is CAULDRON_OC
 const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
 const std::vector<WorldGroup>& RaysNow() { return g_cutNow && !g_rayGroups.empty() ? g_rayGroups : g_groups; }
 const std::vector<WorldGroup>& LevelNow() { return g_cutNow ? CutGroups() : g_groups; }
@@ -1989,6 +1993,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         const bool fading = in.transparency > 0 && !farTree;
         bool glass = false;
         for (int k = 0; k < parts.n; ++k) for (const MeshSub& sb : parts.mesh[k]->subs) glass = glass || sb.alphaMode == WORLD_BLEND;
+        if (glass && !(sg.wind[2] > 0)) { sg.wind[3] = windTime; memcpy(cpu + (size_t)(drawn - 1) * kVobStride, &sg, sizeof(sg)); }   // broth moves
         if (fading || glass)
             g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & (kHdDetailed | 0xF8)});
         if (fading) continue;
@@ -2012,6 +2017,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         }
         }
     }
+    g_vobsDrawn = drawn;
     if (bound != plain) cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     static uint64_t frames = 0, sum = 0;   // diagnostics: proof the sway runs (Phase 1E)
     static uint32_t peak = 0;
@@ -2202,6 +2208,22 @@ void CopyModels(const FramePacket& p, const uint8_t* slot) {
     memcpy(g_morphCpu + (size_t)g_fi * 12 * kG2MaxMorphVerts, morph, (size_t)morphEnd * 12);
     g_models.nodeEnd = nodeEnd; g_models.morphEnd = morphEnd;
 }
+// The broth in a jointed cauldron: with the see-through things, as a still object that stands where its node does
+void BrothInModel(const FramePacket& p, const Constants& c, const ModelInstance& m, uint32_t node, const Mesh& mesh, uint32_t detailed) {
+    if (mesh.subs.empty() || mesh.subs.back().alphaMode != WORLD_BLEND || mesh.subs.back().opacity <= 2 || g_vobsDrawn >= kG2MaxInstances) return;
+    float n[12];
+    memcpy(n, g_nodeCpu + ((size_t)g_fi * kG2MaxNodes + m.firstNode + node) * 48, sizeof(n));
+    StaticGpu sg = {};
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k)
+        sg.v.world[4 * r + k] = n[r] * m.world[k] + n[4 + r] * m.world[4 + k] + n[8 + r] * m.world[8 + k] + (r == 3 ? m.world[12 + k] : 0);
+    FillLights(sg.v, m.ambient, m.numLights, m.lights, p.alphaRef);
+    sg.wind[0] = mesh.minY; sg.wind[1] = mesh.maxY; sg.wind[3] = (float)g_now;
+    CameraOf(p, sg.camera);
+    memcpy(sg.prevWorld, sg.v.world, sizeof(sg.prevWorld));
+    memcpy(g_vobCpu + ((size_t)g_fi * kG2MaxInstances + g_vobsDrawn) * kVobStride, &sg, sizeof(sg));
+    const float* w = sg.v.world;
+    g_seeThrough.push_back({&mesh, g_vobsDrawn++, false, false, w[12] * c.viewZ[0] + w[13] * c.viewZ[1] + w[14] * c.viewZ[2] + c.viewZ[3], detailed});
+}
 void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c) {
     const std::vector<ModelInstance>& in = g_models.in;
     const uint32_t nodeEnd = g_models.nodeEnd, morphEnd = g_models.morphEnd, n = (uint32_t)in.size();
@@ -2273,6 +2295,7 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
                     if (!mesh->name.compare(0, 5, "PART_")) {   // of a chest or a golem: as still things
                         const HdParts parts = HdChoose(const_cast<Mesh&>(*mesh), p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz) / (m.scale > 0 ? m.scale : 1));
                         for (int k = 0; k < parts.n; ++k) DrawModelMesh(cl, *parts.mesh[k], c, m.rigid[r][1], m, rigid, 1, &bound, veil(parts.bits[k]));
+                        if (!far_) BrothInModel(p, c, m, m.rigid[r][1], *parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], parts.bits[0] & (kHdDetailed | 0xF8));
                         continue;
                     }
                     uint32_t bits = 0;
@@ -2851,6 +2874,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             DrawFirs(cl, p, c, cam);
             DrawClutter(cl, p, c);
             DrawFloor(cl, p, c, cam);
+            g_vobsDrawn = 0; g_seeThrough.clear();
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
             GpuStepDone(cl, STEP_SOLID);
@@ -2895,14 +2919,14 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
-            if (instances && p.instanceCount) {   // after the water: a fading object's depth would cut a hole in it
+            if (!g_seeThrough.empty()) {         // after the water: a fading object's depth would cut a hole in it
                 cl->SetGraphicsRootSignature((RtLit() ? g_rayRoot : g_root).Get());   // the see-through objects' bindings again
                 if (RtLit()) RtBindDraw(cl, 9);
                 cl->SetGraphicsRootShaderResourceView(4, g_trees->GetGPUVirtualAddress());
                 cl->SetGraphicsRootConstantBufferView(3, g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB);
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
                 cl->SetGraphicsRootConstantBufferView(8, motionCB);
-                if (instances && p.instanceCount) DrawSeeThrough(cl, c);
+                DrawSeeThrough(cl, c);
             }
             if (g_under && g_waterDrawn) {
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -3504,6 +3528,7 @@ void ConsumeMeshes(uint8_t* region) {
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
+                if (HasBroth(m.name, m.subs.size())) { MeshSub& b = m.subs.back(); b.alphaMode = WORLD_BLEND; b.opacity = kBroth; b.shine = 0.45f; }
                 m.minY = m.maxY = mv[0].pos[1];
                 for (uint32_t k = 1; k < r.vtxCount; ++k) {
                     m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;

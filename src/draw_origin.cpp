@@ -5,6 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "cauldron.h"
 #include "input_hook.h"
 #include "window_state.h"
 #include "input_trace.h"
@@ -130,20 +131,22 @@ static bool Talking() {
         return m && !*(const int*)(m + g2::Info_IsDone);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-static bool ReadPlayer(WindowHand* h, bool pressed) {
+static bool ReadPlayer(WindowHand* h, bool pressed, bool busy) {
     __try {
         const uint8_t* player = *(const uint8_t* const*)g2::Var_Player;
         if (!player) return false;
         const float* m = (const float*)(player + g2::Vob_TrafoObjToWorld);   // columns: x, y, z, place
         for (int k = 0; k < 3; ++k) { h->at[k] = m[4 * k + 3]; h->ahead[k] = m[4 * k + 2]; }
         // nothing in focus, no weapon or spell drawn, alive, not talking: then the key means the window
-        h->pressed = pressed && !*(void* const*)(player + g2::Npc_FocusVob) && *(const int*)(player + g2::Npc_FightMode) == 0 &&
-                     *(const int*)(player + g2::Npc_HitPoints) > 0 && !Talking();
+        const void* const focus = *(void* const*)(player + g2::Npc_FocusVob);
+        h->pressed = pressed && !busy && *(const int*)(player + g2::Npc_FightMode) == 0 && *(const int*)(player + g2::Npc_HitPoints) > 0 && !Talking();
+        if (h->pressed && !*(void* const*)(player + g2::Npc_InteractMob) && CauldronTake(*h, focus)) h->pressed = false;   // the fire under a pot, which may be in focus
+        if (focus) h->pressed = false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The player for the windows: the game's own action key, when nothing of the game's is in focus
-static bool HandAtWindows(WindowHand* h) {
+static bool HandAtWindows(WindowHand* h, bool busy) {
     static KeyBinding action = [] {
         wchar_t w[64] = {};
         char a[64] = {};
@@ -155,7 +158,7 @@ static bool HandAtWindows(WindowHand* h) {
     static bool was = true;
     const bool down = KeyBindingHeld(action, InputKeysDown(), InputMouseButtons()), pressed = down && !was;
     was = down;
-    return ReadPlayer(h, pressed);
+    return ReadPlayer(h, pressed, busy);
 }
 void WindowsHandEnable() { WindowsHandFrom(&HandAtWindows); }
 void DiagonalRunEnable(bool on) {
