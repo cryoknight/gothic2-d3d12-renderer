@@ -51,6 +51,8 @@ uint8_t* g_frameCpu = nullptr;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
 D3D12_INDEX_BUFFER_VIEW g_ibv = {};
 std::vector<WaterBody> g_bodies;
+std::vector<WaterVertex> g_corners;        // and what WaterAbove needs of them
+std::vector<uint32_t> g_order;
 std::vector<ShorePoint> g_shore;
 constexpr UINT64 kSlotBytes = kConstantBytes + sizeof(SprayBurst) * kMaxBursts;
 constexpr UINT64 kSlotStride = (kSlotBytes + 255) & ~255ull;
@@ -395,6 +397,7 @@ bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView) 
 
 bool WaterLoad(const uint8_t* region, size_t cap) {
     g_bodies.clear();
+    g_corners.clear(); g_order.clear();
     g_shore.clear();
     g_buf.Reset();
     g_vbv = {}; g_ibv = {};
@@ -429,6 +432,8 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
         FindShore(wv.data(), h.waterVtxCount, wi.data(), bodies.data(), h.waterBodyCount, (const WorldVertex*)(region + h.vtxOffset), h.vtxCount,
                   (const uint32_t*)(region + h.idxOffset), h.idxCount, &g_shore);
     g_bodies.swap(bodies);
+    g_corners.swap(wv);
+    g_order.swap(wi);
     uint32_t kinds[4] = {}, runs = 0;
     for (const WaterBody& b : g_bodies) ++kinds[b.kind & 3];
     for (const Vertex& q : v) runs += q.flow[0] != 0 || q.flow[1] != 0;
@@ -455,6 +460,23 @@ static void CopyPicture(ID3D12GraphicsCommandList* cl, ID3D12Resource* scene) {
     for (auto& b : br) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     cl->ResourceBarrier(2, br);
 }
+float WaterAbove(const float cam[3]) {
+    float best = 1e9f;
+    for (const WaterBody& b : g_bodies) {
+        if (cam[0] < b.boundsMin[0] || cam[0] > b.boundsMax[0] || cam[2] < b.boundsMin[2] || cam[2] > b.boundsMax[2]) continue;
+        for (uint32_t i = b.firstIndex; i + 2 < b.firstIndex + b.indexCount; i += 3) {
+            const float *p = g_corners[g_order[i]].pos, *q = g_corners[g_order[i + 1]].pos, *r = g_corners[g_order[i + 2]].pos;
+            const float ax = q[0] - p[0], az = q[2] - p[2], bx = r[0] - p[0], bz = r[2] - p[2], x = cam[0] - p[0], z = cam[2] - p[2];
+            const float d = ax * bz - bx * az;
+            if (fabsf(d) < 1) continue;                         // standing upright: a fall
+            const float s = (x * bz - bx * z) / d, t = (ax * z - x * az) / d;
+            if (s < -1e-4f || t < -1e-4f || s + t > 1.0001f) continue;
+            const float y = p[1] + s * (q[1] - p[1]) + t * (r[1] - p[1]);
+            if (y > cam[1] - 30 && y < best) best = y;
+        }
+    }
+    return best < cam[1] + 20000 ? best : cam[1] + 200;
+}
 void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f, D3D12_GPU_DESCRIPTOR_HANDLE surfaceZ, const float hue[3]) {
     CopyPicture(cl, f.sceneRes);
     UnderConstants u = {};
@@ -462,10 +484,7 @@ void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Water
         u.x[i] = p.view[i * 4] / p.proj[0]; u.y[i] = p.view[i * 4 + 1] / p.proj[5]; u.z[i] = p.view[i * 4 + 2];
         u.light[i] = f.sprayLight[i]; u.hue[i] = hue[i];
     }
-    u.level = 1e9f;                                             // the nearest surface above the camera
-    for (const WaterBody& b : g_bodies)
-        if (b.level > f.cam[1] - 30 && b.level < u.level && f.cam[0] >= b.boundsMin[0] && f.cam[0] <= b.boundsMax[0] && f.cam[2] >= b.boundsMin[2] && f.cam[2] <= b.boundsMax[2]) u.level = b.level;
-    if (u.level > f.cam[1] + 20000) u.level = f.cam[1] + 200;
+    u.level = WaterAbove(f.cam);
     cl->OMSetRenderTargets(1, &f.scene, FALSE, nullptr);
     ID3D12DescriptorHeap* heaps[] = {f.heap};
     cl->SetDescriptorHeaps(1, heaps);

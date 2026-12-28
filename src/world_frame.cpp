@@ -589,6 +589,7 @@ void WorldFrameBspEnd() {
 }
 bool WorldFrameInWorldBsp() { return g_inWorldBsp; }
 bool WorldFrameAfterWorldBsp() { return g_afterWorldBsp; }
+bool WorldFrameLevelShown() { return g_afterWorldBsp ? g_lastComposited : g_inWorldBsp && g_bspIsWorld && g_frame == Frame::Composited; }
 bool WorldFrameLastComposited() { return g_lastComposited; }
 void WorldFrameForceStreamOnce() { g_forceStream = true; }
 void WorldFrameSetVanilla(bool on) {
@@ -598,16 +599,13 @@ void WorldFrameSetVanilla(bool on) {
 }
 bool WorldFrameVanilla() { return g_vanilla; }
 
-// g2render's level is in this frame's picture. Under water the engine draws its late polygons before the level's pass ends
-static bool LevelShown() { return g_afterWorldBsp ? g_lastComposited : g_inWorldBsp && g_bspIsWorld && g_frame == Frame::Composited; }
-
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
     // late: water, with a second, shining texture, and solid polygons that shine (iron pipes). Those are in the level's picture already;
     // the game's own would fight with it wherever its depth is upscaled
-    if (d.fvf == 0x252 && !d.inBsp && (g_afterWorldBsp || LevelShown())) {
-        const bool on = WorldFrameEnabled() && LevelShown();
+    if (d.fvf == 0x252 && !d.inBsp && (g_afterWorldBsp || WorldFrameLevelShown())) {
+        const bool on = WorldFrameEnabled() && WorldFrameLevelShown();
         if (!blends) { g_late = LATE_SOLID; return on; }
         if (g_late == LATE_SOLID && d.onTop) return on;
         // the first pass (source alpha over what is there) has the material's texture; detail and shine passes have others
@@ -653,7 +651,7 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]) {
-    if (!g_sunken || !g_water || !WorldFrameEnabled() || !LevelShown() || in.texId || in.zEnable || !in.blend || in.fvf != 0x144 || !in.verts || in.count < 3) return false;
+    if (!g_sunken || !g_water || !WorldFrameEnabled() || !WorldFrameLevelShown() || in.texId || in.zEnable || !in.blend || in.fvf != 0x144 || !in.verts || in.count < 3) return false;
     float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
     for (uint32_t i = 0; i < in.count; ++i) {
         float at[2];

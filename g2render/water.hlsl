@@ -280,7 +280,7 @@ float4 Surface(VOut i) {
     const float day = smoothstep(-0.10, 0.20, sunDir.y);
 #ifdef RAYS
     const float3 lamps = rt::LampsOn(here, false);
-    const float outside = rt::seep > 0 ? i.open : rt::Blocked(i.wp + float3(0, 2, 0), float3(0, 1, 0), 1e6, 7) ? 0 : 1;   // the sky above
+    const float outside = rt::seep > 0 ? i.open : 1;      // the level's own mark for caves; without it the rays to sun and moon tell, and the mirrored one
 #else
     const float outside = i.open;
     const float3 lamps = PointLights(i.wp, float3(0, 1, 0));
@@ -341,12 +341,16 @@ float4 Surface(VOut i) {
     r = normalize(r);
     const float nv = saturate(dot(nf, v));
     const float fresnel = 0.02 + 0.98 * pow(1 - nv, 5) / (1 + 9 * rough);
-    float3 mirror = SkyAt(r, outside, light);
+    float open0 = outside;
+#ifdef RAYS
+    if (rt::seep <= 0 && mirrors == 0) open0 = rt::Blocked(i.wp + float3(0, 1, 0), r, 1e6, 7) ? 0 : 1;
+#endif
+    float3 mirror = SkyAt(r, open0, light);
     float seen = 0;
-    if (fresnel > 0.0201) {   // nowhere a step, however dark the ground is
+    {   // straight down too: a step shows on dark ground
         const float4 hit = Mirror(i.wp + float3(0, 1, 0), r);
 #ifdef RAYS
-        if (mirrors > 0 && hit.a < 0.98 && fresnel > 0.0201) {   // not on the screen: a ray finds it, or the open sky
+        if (mirrors > 0 && hit.a < 0.98) {   // not on the screen: a ray finds it, or the open sky
             const float4 far = rt::Along(i.wp + float3(0, 1, 0), r);
             mirror = far.a < 0 ? SkyAt(r, 1, light) : Fogged(far.rgb, z + far.a);
         }

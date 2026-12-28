@@ -2086,12 +2086,15 @@ static void test_under_water_the_game_adds_no_water_or_tint() {
     EffectInput sheet = SmokeDraw(v, 6);
     sheet.zEnable = 0; sheet.op[0] = sheet.op[1] = 3;   // the corners' colour alone
     WorldFrameBspBegin();
+    CHECK(!WorldFrameLevelShown());
     CHECK(!WorldFrameOnDraw(late));                     // nothing of g2render's on screen yet
     CHECK(!WorldFrameWaterSheet(sheet, full));
     CHECK(WorldFrameOnDraw(WorldDraw()));
     CHECK(WorldFrameOnDraw(late));
     CHECK(WorldFrameWaterSheet(sheet, full));
+    CHECK(WorldFrameLevelShown() && !WorldFrameAfterWorldBsp());   // fading objects come here too, and are g2render's
     WorldFrameBspEnd();
+    CHECK(WorldFrameLevelShown());
     CHECK(WorldFrameOnDraw(late) && WorldFrameWaterSheet(sheet, full));
     for (RhwVertex& c : v) c.color = 0xA9000000;      // a fade to black stays
     CHECK(!WorldFrameWaterSheet(sheet, full));

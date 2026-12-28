@@ -563,7 +563,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
             // Phase 1E: the late poly flush after the world's BSP (fading trees, ferns, bushes) - world vobs too
             UINT screenW = 0, screenH = 0;
             rd::GetRTSize(screenW, screenH);
-            if (!vd.worldPass && CurrentDrawPhase() == DrawPhase::Flush && WorldFrameAfterWorldBsp() && PreviewIsWorldView(vp.dwWidth, screenW))
+            if (!vd.worldPass && CurrentDrawPhase() == DrawPhase::Flush && (WorldFrameAfterWorldBsp() || WorldFrameLevelShown()) && PreviewIsWorldView(vp.dwWidth, screenW))
                 vd.worldPass = true;
             if (!vd.worldPass && Probe1EEnabled() && PreviewIsWorldView(vp.dwWidth, screenW)) {   // diagnostics: world objects outside the world pass
                 static std::set<const void*> seen;

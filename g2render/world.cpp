@@ -2882,13 +2882,13 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 wf.slot = g_fi;
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
-                WaterDraw(cl, p, wf);
+                const bool water = WaterDraw(cl, p, wf);
                 Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
                 cl->CopyResource(g_waterZ.Get(), g_dsv.Get());
                 Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
                 Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                g_waterDrawn = true;
+                g_waterDrawn = water;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }

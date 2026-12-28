@@ -81,6 +81,7 @@ uint32_t WorldFrameComposites();
 // Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
 // fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
 bool WorldFrameAfterWorldBsp();
+bool WorldFrameLevelShown();   // g2render's level is in this frame's picture: under water late draws come before the pass ends
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 void WorldFrameSetHero(const void* (*hero)());   // the player's vob
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);

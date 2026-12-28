@@ -36,6 +36,7 @@ D3D12_VERTEX_BUFFER_VIEW WaterVertices();
 D3D12_INDEX_BUFFER_VIEW WaterIndices();
 uint32_t WaterShorePoints();
 bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f);
+float WaterAbove(const float cam[3]);           // the height of the surface over this place, 2 m up if there is none
 // Seen from under water: the finished picture through it. After WaterDraw; surfaceZ: the depth with the water in it; hue: the water's, brightest 1.
 void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f, D3D12_GPU_DESCRIPTOR_HANDLE surfaceZ, const float hue[3]);
 void WaterReset();
