@@ -32,7 +32,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"creatures", AutoStep::Creatures, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"defeat", AutoStep::Defeat, 1}, {"loot", AutoStep::Loot, 1}, {"take", AutoStep::Take, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"creatures", AutoStep::Creatures, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -62,6 +62,7 @@ int g_active = -1;
 size_t g_step = 0;
 double g_until = 0;
 float g_met[3] = {};
+uint8_t* g_metNpc = nullptr;
 bool g_loaded = false, g_shot = false;
 int g_key = 0, g_keySent = 0;   // held by the script; what the game has been told
 
@@ -208,10 +209,41 @@ void Run(const AutoStep& s) {
             if (at < g_who.size()) {
                 const float* m = Where(g_who[at]);
                 const float x = m[3], y = m[7], z = m[11];
-                g_met[0] = x; g_met[1] = y + 72; g_met[2] = z;
+                g_metNpc = g_who[at]; g_met[0] = x; g_met[1] = y + 72; g_met[2] = z;
                 Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
                 Run({AutoStep::Look, {x + 40, z + 1000}});
             }
+            break;
+        }
+        case AutoStep::Defeat:
+            if (!g_metNpc) break;
+            if (s.a[0]) ((void(__fastcall*)(void*, void*, void*))g2::oCNpc_DoDie)(g_metNpc, nullptr, hero);
+            else ((void(__fastcall*)(void*, void*, float, void*))g2::oCNpc_DropUnconscious)(g_metNpc, nullptr, 0, hero);
+            Log("autotest: defeated, %d hit points", *(int*)(g_metNpc + g2::Npc_HitPoints));
+            break;
+        case AutoStep::Loot:
+            if (!g_metNpc) break;
+            if (!s.a[0]) { ((void(__fastcall*)(void*, void*))g2::oCNpc_CloseDeadNpc)(hero, nullptr); break; }
+            if (*(void**)g2::Var_DeadNpcContainer) { Log("autotest: belongings still open"); break; }
+            ((void(__fastcall*)(void*, void*, void*))g2::oCNpc_SetFocusVob)(hero, nullptr, g_metNpc);
+            ((void(__fastcall*)(void*, void*))g2::oCNpc_OpenDeadNpc)(hero, nullptr);
+            [[fallthrough]];
+        case AutoStep::Take: {
+            const auto worn = (void*(__fastcall*)(void*, void*))g2::oCNpc_GetEquippedArmor;
+            uint8_t* const list = *(uint8_t**)g2::Var_DeadNpcContainer;
+            if (!list || !g_metNpc) { Log("autotest: no belongings open"); break; }
+            int n = 0, armor = -1;
+            for (uint8_t* node = *(uint8_t**)(*(uint8_t**)(list + 4) + 8); node; node = *(uint8_t**)(node + 8), ++n)
+                if (*(uint32_t*)(*(uint8_t**)(node + 4) + 0x158) & 0x10) armor = n;
+            Log("autotest: %d kinds of belongings, armour is number %d; worn %p, the hero's %p", n, armor, worn(g_metNpc, nullptr), worn(hero, nullptr));
+            if (armor < 0) break;
+            void* const item = worn(g_metNpc, nullptr);
+            *(int*)(list + 0x24) = armor;                // the selected one
+            if (s.kind == AutoStep::Loot) break;
+            (*(int(__fastcall***)(void*, void*, int))list)[0](list, nullptr, 0x20C);   // the left mouse button
+            int mine = 0;
+            for (uint8_t* node = *(uint8_t**)(hero + 0x668 + 0xB0); node; node = *(uint8_t**)(node + 8)) mine += *(void**)(node + 4) == item;
+            Log("autotest: took it; worn %p, list %s, the hero has it %d times", worn(g_metNpc, nullptr), *(void**)g2::Var_DeadNpcContainer ? "still open" : "closed", mine);
             break;
         }
         case AutoStep::Zoom: WorldFrameZoom(s.a[0], g_met); break;

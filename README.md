@@ -57,6 +57,7 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Debug]` | `EngineProbe` | `1` (default), `0` | read-only engine probe (camera, vobs, lights) |
 | `[Debug]` | `ProbeEveryFrames` | number | how often the probe logs |
 | `[Debug]` | `InputTrace` | `1` (default), `0` | record the keys and mouse movement the game reads (snapshot `-camera.csv`); read-only |
+| `[Gameplay]` | `LootArmor` | `1` (default), `0` | the armour a defeated person wears is among their belongings, whether they are dead or knocked out; once taken, their body is shown without it. `0`: as in the original game, where it cannot be taken. Works in every graphics mode |
 | `[Movement]` | `Diagonal` | `1` (default), `0` | holding forward (or back) together with strafe left/right runs diagonally: the hero turns 45 deg toward the combined direction with the normal run animation, and the camera keeps facing where you aim; also with a weapon drawn. Strafe alone still side-steps. Bindings are read from Gothic.ini `[KEYS]`. Needs the d3d12 mode and the 2.6 fix exe |
 | `[Debug]` | `TraceD3D7` | `0` (default), `1` | count DirectDraw / Direct3D 7 calls; totals in the log at exit |
 | `[Debug]` | `DrawOrigins` | `0` (default), `1` | log which engine code issues each draw, and write the level's world mesh to `gothic_d3d12_world.bin` (read it with `tools/world_dump.py`) |
