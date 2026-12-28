@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 35u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 36u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -324,6 +324,7 @@ struct PreviewInstance {
 // triangle lists, in drawing order. Per packet slot: EffectDraw[kG2MaxEffectDraws], then EffectVertex[kG2MaxEffectVerts].
 static const uint32_t kG2MaxEffectDraws = 1024, kG2MaxEffectVerts = 49152;
 enum EffectFlags : uint32_t { EFFECT_TEX_COLOR = 1, EFFECT_TEX_ALPHA = 2, EFFECT_FOG = 4,
+                              EFFECT_PUFF = 128,    // no picture: a soft puff of steam; uv -1..1, u + 8 k for the k-th kind
                               EFFECT_STRIP = 32,    // adds light on a surface that leans: the trail of a weapon, lightning. (16: g2render's own)
                               EFFECT_LEVEL = 8 };   // a polygon of the level, often laid exactly on a solid one: wins that tie
 struct EffectVertex {

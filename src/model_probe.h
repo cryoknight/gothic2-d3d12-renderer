@@ -21,5 +21,6 @@ bool ModelReadFar(const void* model, ModelFar* out);
 // false until that is sent, while it fades, and for a visual the object does not own (a character's head).
 bool FreeMorphSet(const void* vob, const void* morphMesh, uint32_t worldSeq, struct ModelMeshSet* set);
 bool FreeMorphPose(const void* vob, float world[16], std::vector<float>* nodes);
+void ModelProtoName(const void* model, char* name, size_t cap);   // the file it was made from; empty: unreadable
 // Hooks zCModel::Render (vtable slot 4) after checking the vtable's RTTI name; diagnostics: log and dump models.
 bool ModelProbeInstall(bool diagnostics);

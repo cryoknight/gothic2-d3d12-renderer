@@ -10,7 +10,7 @@ std::unordered_map<uint32_t, Window> g_windows;
 std::vector<uint32_t> g_order;             // their ids as they were given
 bool g_fresh = true;                       // the first frame of a level: no movement, they are as the hour has them
 float g_lastHour = -1;
-bool (*g_source)(WindowHand*) = nullptr;
+bool (*g_source)(WindowHand*, bool) = nullptr;
 constexpr float kSwing = 1.3f;             // seconds from open to closed
 constexpr float kReach = 230;              // cm
 
@@ -127,10 +127,10 @@ uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], cons
     }
     return n;
 }
-void WindowsHandFrom(bool (*source)(WindowHand*)) { g_source = source; }
+void WindowsHandFrom(bool (*source)(WindowHand*, bool)) { g_source = source; }
 void WindowsFrame(float dayTime, double seconds, bool busy) {
     WindowHand hand = {};
-    const bool there = g_source && g_source(&hand);
+    const bool there = g_source && g_source(&hand, busy);
     if (busy) hand.pressed = false;
     WindowsStep(dayTime, seconds, there ? &hand : nullptr);
 }

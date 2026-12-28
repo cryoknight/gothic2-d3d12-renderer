@@ -3,7 +3,7 @@ python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')         # each worker is one of many: threads of its own only cost memory
 import numpy as np
-import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
+import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, kettle, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -75,11 +75,12 @@ def legible(names):
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(GRILLES + WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
-_known = set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
+KETTLES = [n for n in kettle.MODELS if (kettle.kind(mrm.Mesh(n)) if n in parts.MODELS else able(kettle.kind, n))]
+_known = set(KETTLES) | set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
-PARTS = parts.MODELS
-PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS)
-MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS
+PARTS = [n for n in parts.MODELS if n not in KETTLES]
+PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS + KETTLES)
+MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS + KETTLES
 def textures_of(name): return odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 TEXTURES = list(dict.fromkeys(t for n in MODELS for t in textures_of(n)))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -239,7 +240,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else bow.faults(*r[1:3]) if name in BOWS else grille.faults(*r[1:3]) if name in GRILLES else []       # made from any shape, so looked at every time
+        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else kettle.faults(*r[1:3]) if name in KETTLES else bow.faults(*r[1:3]) if name in BOWS else grille.faults(*r[1:3]) if name in GRILLES else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -287,6 +288,7 @@ def one(name):
     elif name in ROOTS: versions, trees = roots.build(m)
     elif name in ODDS: versions, trees = odds.build(m)
     elif name in PLANTS: versions, trees = plants.build(m)
+    elif name in KETTLES: versions, trees = kettle.build(m)
     elif name in PARTS: versions, trees = part_best(m), 0
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
@@ -905,6 +907,7 @@ def outline(name, m, versions):
     bad = []
     if name in ROCKS: return rocks(name, m, versions)
     if name in ODDS: return refined(name, m, versions)
+    if name in KETTLES: return kettle.faults(m, versions)
     if name in GRILLES: return grille.faults(m, versions)
     if name in PARTS: return part_faults(name, m, versions)
     if name in WINDOWS + PAINTED + POSED: return shades(name, m, versions)
@@ -1014,6 +1017,11 @@ def plant_faults():
             if not grown(n, m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
     def flipped(v, i, k): j = i.reshape(-1, 3).copy(); f = rng.random(len(j)) < .1; j[f] = j[f][:, ::-1]; return v, j.reshape(-1)
     bad += ['%s is in the pack' % n for n in MODELS if n in ODDS and odds.left(n)]
+    def sunk(v, i, k): j = i.reshape(-1, 3); q = np.unique(j[(v[j, 4] > .5).all(1) & (np.ptp(v[j, 1], axis=1) < .6)]); v[q, 1] -= 30; return v, i
+    for n in KETTLES:
+        m = mrm.Mesh(n); V = kettle.build(m)[0]; bad += kettle.faults(m, V)
+        for f in (smaller, dark, inside_out, flipped, sunk):
+            if not kettle.faults(m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
     for n, F in (('NW_CITY_CANDLE_01', every + (dark, inside_out, flipped, thinned, apart)), ('ORC_SKULLSONFLOOR', every + (dark, inside_out, flipped, thinned, apart)), ('NW_CITY_CARPET_01', (moved, one_colour, dark, inside_out)), ('NW_MISC_STRAW_01', (moved, one_colour, dark, inside_out)), (rope.COIL, (dark, inside_out)), (rope.HOLDER, (dark, inside_out))):
         if n not in ODDS: continue
         m = mrm.Mesh(n); V = odds.build(m)[0]; bad += refined(n, m, V)
@@ -1151,7 +1159,7 @@ def stamp(out):
         if os.path.basename(f) == 'enlarge.py': continue     # has marks of its own
         with open(f, 'rb') as x: h.update(x.read().replace(b'\r\n', b'\n'))     # git may change the line ends
     for n in MODELS:
-        if n in PARTS: h.update(n.encode() + mrm.Mesh(n).pay)
+        if n in parts.MODELS: h.update(n.encode() + mrm.Mesh(n).pay)
         elif n not in POSED + PAINTED: h.update(mrm.read(n + ('.MMB' if n in BOWS + WEEDS else '.MRM')))
     for f in fur.files() + [n + '.MMB' for n in hair.heads()] + [n + '-C.TEX' for n in hair.faces()]: h.update(mrm.read(f))
     for n in sorted({p for n in MODELS for p in pictures_of(n)} | {t for t in fur.FUR if t + '-C.TEX' in mrm.catalog()}): h.update(mrm.read(n + '-C.TEX'))

@@ -69,6 +69,9 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Look]` | `Exposure` | `1.0` (0.5 to 2) | Brightness multiplier applied before the tone curve |
 | `[Debug]` | `D3D12DebugLayer` | `0` (default), `1` | D3D12 validation layer (needs Graphics Tools) |
 
+### Cauldrons
+Face a cauldron and use it (action key): the fire under it goes out, or is lit if there are logs. Its broth is see-through and steams while the fire burns. Not in Vanilla mode.
+
 ### Settings screen
 Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, tree distance, wind, clouds, glow, water and
 more. Arrow keys or the mouse change them (the list scrolls: page keys, mouse wheel, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and

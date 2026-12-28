@@ -59,6 +59,27 @@ constexpr uintptr_t oCNpc_CloseDeadNpc = 0x00762B40;          // void () (thisca
 constexpr uintptr_t Var_DeadNpcContainer = 0x00AB27E0;        // oCNpcContainer*
 constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
 
+// ---- fires under cauldrons (cauldron.cpp)
+constexpr uintptr_t oCWorld_MergeVobSubtree = 0x006273E0;   // zCVob* (zSTRING& file, zCVob* parent, int) (thiscall): puts the objects of a small level file into the world
+constexpr uint8_t oCWorld_MergeVobSubtree_head[] = {0x8B, 0x44, 0x24, 0x0C, 0x53, 0x33, 0xDB, 0x57, 0xA3, 0x64, 0x43, 0x9A};
+constexpr uintptr_t zCVob_AddRefSubtree = 0x00601CC0;   // void (zCTree*, int) (thiscall): keeps it and its children while they are in no world
+constexpr uint8_t zCVob_AddRefSubtree_head[] = {0x56, 0x8B, 0x74, 0x24, 0x08, 0x85, 0xF6, 0x57, 0x8B, 0xF9, 0x75, 0x07};
+constexpr uintptr_t zCVob_ReleaseSubtree = 0x00601D40;   // void (zCTree*) (thiscall)
+constexpr uint8_t zCVob_ReleaseSubtree_head[] = {0x53, 0x8B, 0x5C, 0x24, 0x08, 0x85, 0xDB, 0x57, 0x8B, 0xF9, 0x75, 0x07};
+constexpr uintptr_t zCVob_SetPositionWorld = 0x0061BB70;   // void (zVEC3&) (thiscall)
+constexpr uint8_t zCVob_SetPositionWorld_head[] = {0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x08, 0x01, 0x00, 0x00, 0x24, 0x03, 0xF6};
+constexpr uintptr_t zCWorld_AddVobAsChild = 0x006247F0;   // void (zCVob*, zCVob* parent) (thiscall)
+constexpr uint8_t zCWorld_AddVobAsChild_head[] = {0x8B, 0x44, 0x24, 0x08, 0x85, 0xC0, 0x74, 0x10, 0x8B, 0x40, 0x24, 0x85};
+constexpr uintptr_t zCVobLight_OnTrigger = 0x00608050;   // void (zCVob*, zCVob*) (thiscall): full range again; OnUntrigger, 608120: none
+constexpr uint8_t zCVobLight_OnTrigger_head[] = {0x83, 0xEC, 0x24, 0x56, 0x8B, 0xF1, 0xF6, 0x86, 0x64, 0x01, 0x00, 0x00};
+constexpr uintptr_t zCVobSound_OnTrigger = 0x0063E350;   // void (zCVob*, zCVob*) (thiscall): plays; OnUntrigger, 63E370: stops
+constexpr uint8_t zCVobSound_OnTrigger_head[] = {0x8A, 0x91, 0x40, 0x01, 0x00, 0x00, 0x80, 0xCA, 0x20, 0x6A, 0x01, 0x88};
+constexpr uintptr_t zCVobLight_vtable = 0x00839A74, zCVobSound_vtable = 0x0083ACEC, zCVobSoundDaytime_vtable = 0x0083AC54, oCMobFire_vtable = 0x0083D19C;
+constexpr uintptr_t Light_RangeFull = 0x14C;   // float: Light_Range is 0 while it is switched off
+constexpr uintptr_t Sound_Name = 0x124, Sound_Flags = 0x140;   // zSTRING; byte
+constexpr uint8_t Sound_Wanted = 0x20;
+constexpr uintptr_t Mob_State = 0x1F4;         // int, oCMobInter; a hearth's: 1 burns
+
 // ---- globals
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
@@ -78,6 +99,7 @@ constexpr uintptr_t ClassDef_oCItem = 0x00AB1168;
 
 // ---- zCWorld
 constexpr uintptr_t World_GlobalVobTree = 0x24;
+constexpr uintptr_t Vob_TreeNode = 0x24;
 constexpr uintptr_t World_SkyControllerOutdoor = 0xE4;
 constexpr uintptr_t World_BspTree = 0x1AC;
 // ---- zCBspTree
@@ -95,6 +117,7 @@ constexpr uintptr_t Vob_Flags = 0x104;
 constexpr uintptr_t Npc_HitPoints = 0x1B8;     // int, now; the most: 0x1BC
 constexpr uintptr_t Npc_FightMode = 0x250;     // int: 0 nothing drawn; 4 two-handed sword
 constexpr uintptr_t Npc_FocusVob = 0x9AC;
+constexpr uintptr_t Npc_InteractMob = 0x964;  // what they are using
 constexpr uintptr_t oCInformationManager_Get = 0x0065F790;   // cdecl, no arguments
 constexpr uintptr_t Info_IsDone = 0x2C;        // int: no conversation
 // ---- zCVobLight

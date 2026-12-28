@@ -32,6 +32,8 @@
 #include "menu_art.h"
 #include "settings.h"
 #include "creature_range.h"
+#include <array>
+#include "cauldron.h"
 #include "loot_armor.h"
 #include "settings_screen.h"
 #include "water_probe.h"
@@ -4491,6 +4493,148 @@ static void test_worn_armor_can_be_looted() {
     CHECK(loot::Open(&dead) == 1);
     LootArmorEnable(true);
 }
+namespace pots {   // a pot on its tripod over logs, turned a quarter round, as at Khorinis; what else is there
+PotThing Thing(PotRole role, float x, float y, float z, bool on = true) {
+    static uint8_t vobs[64]; static int n = 0;
+    PotThing t = {&vobs[n++ % 64], role, {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, x, y, z, 1}, on};
+    return t;
+}
+std::vector<std::pair<void*, bool>> set;
+std::vector<std::array<float, 3>> kindled;
+const PotEngine kGame = {[](const PotThing& t, bool on) { set.push_back({t.vob, on}); }, [](void*, const float at[3]) { kindled.push_back({at[0], at[1], at[2]}); }};
+void Use(const std::vector<PotThing>& all) {
+    std::vector<Pot> found;
+    PotsFind(all, &found);
+    set.clear(); kindled.clear();
+    if (!found.empty()) PotSwitch(found[0], all, kGame);
+}
+bool Was(const PotThing& t, bool on) { return std::count(set.begin(), set.end(), std::make_pair(t.vob, on)) == 1; }
+}  // namespace pots
+static void test_pot_knows_its_hearth_and_fire() {
+    using namespace pots;
+    std::vector<Pot> p;
+    std::vector<PotThing> all = {Thing(PotRole::HangingPot, 1000, 500, 0), Thing(PotRole::Hearth, 1010, 350, 5)};
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && p[0].logs && !p[0].burns && p[0].broth[1] > 440 && p[0].broth[1] < 470 && p[0].hearth[1] == 350 && p[0].radius > 25);
+    all.push_back(Thing(PotRole::Flame, 1000, 340, 10));
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && p[0].burns);
+    all.back().on = false;
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && !p[0].burns);
+    all.back() = Thing(PotRole::Flame, 1000, 340, 300);          // another fire, 3 m away
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && !p[0].burns);
+    all.back() = Thing(PotRole::Flame, 1000, 700, 0);            // a lamp above it
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && !p[0].burns);
+    all = {Thing(PotRole::HangingPot, 0, 0, 0)};                 // over bare ground
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && !p[0].logs && !p[0].burns);
+    all = {Thing(PotRole::StandingPot, 0, 0, 0), Thing(PotRole::Hearth, 65, 0, 0), Thing(PotRole::MobFire, 65, 0, 0)};   // its middle is 71 cm before its place: here towards x
+    PotsFind(all, &p);
+    CHECK(p.size() == 1 && p[0].burns && fabsf(p[0].broth[0] - 71) < 2 && fabsf(p[0].broth[2]) < 2 && p[0].broth[1] > 60);
+}
+static void test_pot_in_reach_is_taken() {
+    using namespace pots;
+    std::vector<Pot> p;
+    std::vector<PotThing> all = {Thing(PotRole::HangingPot, 0, 190, 0), Thing(PotRole::Hearth, 0, 20, 0), Thing(PotRole::HangingPot, 0, 190, 600)};
+    PotsFind(all, &p);
+    CHECK(p.size() == 2);
+    auto at = [&](float x, float z, float az, float y = 90) { const WindowHand h = {{x, y, z}, {0, 0, az}, true}; return PotAtHand(p, h); };
+    CHECK(at(0, -150, 1) && at(0, -150, 1)->vob == all[0].vob);
+    CHECK(!at(0, -150, -1));                                     // their back to it
+    CHECK(!at(0, -400, 1));
+    CHECK(!at(0, -150, 1, 600));                                 // a floor above
+    CHECK(!at(0, 450, 1));                                       // nothing to burn under that one
+}
+static void test_using_a_pot_switches_its_fire() {
+    using namespace pots;
+    PotThing pot = Thing(PotRole::HangingPot, 0, 190, 0), hearth = Thing(PotRole::Hearth, 0, 20, 0), flame = Thing(PotRole::Flame, 5, 15, 0), smoke = Thing(PotRole::Effect, 0, 100, 0),
+             light = Thing(PotRole::Light, 40, 60, 0), glow = Thing(PotRole::Glow, 60, 70, 0), sound = Thing(PotRole::Sound, 0, 200, 0),
+             lamp = Thing(PotRole::Light, 160, 190, 0), other = Thing(PotRole::Flame, 0, 15, 400), high = Thing(PotRole::Glow, 100, 380, 0);
+    std::vector<PotThing> all = {pot, hearth, flame, smoke, light, glow, sound, lamp, other, high};
+    Use(all);
+    CHECK(set.size() == 5 && kindled.empty());
+    for (const PotThing& t : {flame, smoke, light, glow, sound}) CHECK(Was(t, false));
+    for (PotThing& t : all) t.on = t.vob == lamp.vob || t.vob == other.vob || t.vob == high.vob;
+    Use(all);                                                    // the same ones again, and no second fire
+    CHECK(set.size() == 5 && kindled.empty());
+    for (const PotThing& t : {flame, smoke, light, glow, sound}) CHECK(Was(t, true));
+    const PotThing candle = Thing(PotRole::Flame, 150, 60, 150), its = Thing(PotRole::Glow, 145, 70, 140);
+    all = {pot, hearth, flame, light, glow, candle, its};        // a candle beside it, with a glow of its own
+    Use(all);
+    CHECK(set.size() == 3 && Was(glow, false) && !Was(its, false));
+    all = {pot, hearth, lamp};                                   // there never was one
+    Use(all);
+    CHECK(set.empty() && kindled.size() == 1 && kindled[0][0] == 0 && kindled[0][1] > -20 && kindled[0][1] < 20);
+    PotThing mob = Thing(PotRole::MobFire, 0, 20, 0);            // the game's own hearth: it takes its flames with it, so it comes last, and lights itself
+    all = {pot, hearth, mob, flame};
+    Use(all);
+    CHECK(set.size() == 2 && set.back().first == mob.vob && !set.back().second);
+    all = {pot, hearth, mob};
+    all[2].on = false;
+    Use(all);
+    CHECK(Was(mob, true) && kindled.empty());
+    all = {pot};
+    Use(all);
+    CHECK(set.empty() && kindled.empty());                       // bare ground
+}
+// After loading a save the game has every light at its full range again, whether its fire burns or not
+static void test_light_of_a_dead_fire_stays_out() {
+    using namespace pots;
+    PotThing flame = Thing(PotRole::Flame, 5, 15, 0);
+    const PotThing pot = Thing(PotRole::HangingPot, 0, 190, 0), hearth = Thing(PotRole::Hearth, 0, 20, 0), light = Thing(PotRole::Light, 40, 60, 0), glow = Thing(PotRole::Glow, 60, 70, 0),
+                   sound = Thing(PotRole::Sound, 0, 200, 0), candle = Thing(PotRole::Flame, 150, 60, 150), its = Thing(PotRole::Glow, 145, 70, 140);
+    auto keep = [&](const std::vector<PotThing>& all) { std::vector<Pot> p; PotsFind(all, &p); set.clear(); kindled.clear(); PotsKeepDark(p, all, kGame); };
+    keep({pot, hearth, flame, light, glow, sound, candle, its});
+    CHECK(set.empty());                                          // it burns
+    flame.on = false;
+    keep({pot, hearth, flame, light, glow, sound, candle, its});
+    CHECK(set.size() == 2 && Was(light, false) && Was(glow, false) && kindled.empty());
+    PotThing out = light;
+    out.on = false;
+    keep({pot, hearth, flame, out});
+    CHECK(set.empty());
+    keep({pot, hearth, light, glow});                            // no fire was ever there: the light is something else's
+    CHECK(set.empty());
+}
+static void test_broth_steams_while_it_burns() {
+    using namespace pots;
+    std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
+    std::vector<Pot> p;
+    std::vector<PotThing> all = {Thing(PotRole::HangingPot, 0, 190, 0), Thing(PotRole::Hearth, 0, 20, 0), Thing(PotRole::Flame, 0, 15, 0)};
+    const float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 300, 1};
+    auto most = [&](uint32_t* draws) {                           // the strongest puff
+        uint32_t verts = 6, a = 0;
+        *draws = SteamPut(slot.data(), 1, &verts, view, 100);
+        const EffectVertex* v = (const EffectVertex*)(slot.data() + kG2MaxEffectDraws * sizeof(EffectDraw));
+        for (uint32_t i = 6; i < verts; ++i) {
+            a = (std::max)(a, v[i].color >> 24);
+            CHECK(v[i].pos[1] > 90 && v[i].pos[1] < 400 && fabsf(v[i].pos[0]) < 120 && fabsf(v[i].pos[2]) < 120);
+            const int r = v[i].color >> 16 & 255, g = v[i].color >> 8 & 255, b = v[i].color & 255;
+            CHECK(g > r && g > b);                               // green, as the broth
+        }
+        if (*draws) { const EffectDraw& d = ((const EffectDraw*)slot.data())[1]; CHECK(d.first == 6 && d.count == verts - 6 && (d.flags & EFFECT_PUFF) && !d.texId); }
+        return a;
+    };
+    uint32_t n = 0;
+    PotsFind(all, &p);
+    SteamStep(p, 0);
+    CHECK(most(&n) == 0 && n == 0);
+    SteamStep(p, 0.5f);
+    const uint32_t little = most(&n);
+    SteamStep(p, 10);
+    const uint32_t full = most(&n);
+    CHECK(n == 1 && little > 0 && full > little + 10 && full < 200);
+    all[2].on = false;
+    PotsFind(all, &p);
+    SteamStep(p, 0.5f);
+    CHECK(most(&n) < full && n == 1);                            // it does not stop at once
+    SteamStep(p, 10);
+    CHECK(most(&n) == 0 && n == 0);
+    SteamStep({}, 1);
+}
 static void test_loot_armor_row() {
     int armor = 0;
     loot::Body dead = {1, 1, 0, &armor};
@@ -4903,6 +5047,11 @@ int main() {
     RUN(test_original_water_ends_the_far_view);
     RUN(test_worn_armor_can_be_looted);
     RUN(test_loot_armor_row);
+    RUN(test_pot_knows_its_hearth_and_fire);
+    RUN(test_pot_in_reach_is_taken);
+    RUN(test_using_a_pot_switches_its_fire);
+    RUN(test_light_of_a_dead_fire_stays_out);
+    RUN(test_broth_steams_while_it_burns);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);

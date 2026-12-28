@@ -38,11 +38,24 @@ VOut VSMain(VIn i) {
     return o;
 }
 
+// A puff of steam (EFFECT_PUFF), no picture: thin and torn at its edge. uv: -1..1 over the quad, u + 8 k for the k-th kind
+float Speck(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+float Cloud(float2 p) {
+    const float2 c = floor(p), f = p - c, s = f * f * (3 - 2 * f);
+    return lerp(lerp(Speck(c), Speck(c + float2(1, 0)), s.x), lerp(Speck(c + float2(0, 1)), Speck(c + 1), s.x), s.y);
+}
+float Puff(float2 uv) {
+    const float k = round(uv.x / 8);
+    const float2 q = uv - float2(8 * k, 0), at = q * 1.7 + float2(k * 17.3, k * 5.1);
+    const float torn = Cloud(at) * 0.55 + Cloud(at * 2.1 + 9) * 0.3 + Cloud(at * 4.3 + 4) * 0.15, edge = saturate(1 - dot(q, q));
+    return edge * edge * saturate(0.25 + 1.5 * (torn - 0.2));
+}
 POut PSMain(VOut i) {
     const float4 t = tex.Sample(texSampler, i.uv);
     float4 c = i.col;
     if (flags & 1) c.rgb *= t.rgb;
     if (flags & 2) c.a *= t.a;
+    if (flags & 128) c.a *= Puff(i.uv);
     const float z = i.pos.w;
     if (flags & 4) c.rgb = lerp(fogColor.rgb, c.rgb, saturate((fogRange.y - z) / max(fogRange.y - fogRange.x, 1e-4)));
     if (i.soft > 0) {

@@ -128,7 +128,16 @@ POut PSMain(VOut i) {
     float3 c = t.rgb * light;
     float cover = blendAlpha * t.a;
     float lead = 0;
-    if (blendAlpha > 1) {   // a window pane (world.cpp: kGlass): clear glass in a lattice of lead, diamonds of 14 x 17 cm
+    float3 ripple = 0;
+    if (blendAlpha > 2) {   // the broth in a cauldron (world.cpp: HasBroth): what is over 2 is how much of it hides the pot, looking straight down
+        const float2 at = (camera.xyz - i.toEye).xz;
+        const float s = wind.w;
+        const float2 g = float2(cos(at.x * 0.31 + s * 1.7) + 0.7 * cos(at.x * 0.19 - at.y * 0.42 - s * 2.3), cos(at.y * 0.35 - s * 1.9) - 0.9 * cos(at.x * 0.19 - at.y * 0.42 - s * 2.3));
+        ripple = float3(g.x, 0, g.y) * 0.035;
+        const float down = saturate(abs(dot(normalize(i.nrm), normalize(i.toEye))));
+        c = t.rgb * (blendAlpha > 2.33 ? float3(1.3, 1.6, 1.05) : 1.15) * light;      // the soup is green, as it looks in the game
+        cover = 1 - pow(abs(3 - blendAlpha), 1 / max(down, 0.3));    // a slanting look goes through more of it
+    } else if (blendAlpha > 1) {   // a window pane (world.cpp: kGlass): clear glass in a lattice of lead, diamonds of 14 x 17 cm
         const float2 q = float2(i.uv.x * 3 + i.uv.y * 6, i.uv.x * 3 - i.uv.y * 6), w = max(fwidth(q), 1e-4);
         const float2 off = 0.5 - abs(frac(q) - 0.5), line_ = lerp(1 - smoothstep(0.028, 0.028 + w, off), 0.06, saturate(w * 2 - 0.5));   // far away: how much of it is lead
         lead = max(line_.x, line_.y);
@@ -140,7 +149,7 @@ POut PSMain(VOut i) {
     const float shine = ((alphaTest >> 8) & 255) / 255.0;
     if (shine > 0) {   // the open sky (the fog's colour, brighter upwards) or dark ground, stronger at glancing angles
         const float3 v = normalize(i.toEye);
-        float3 n = normalize(i.nrm);
+        float3 n = normalize(i.nrm + ripple);
         if (dot(n, v) < 0) n = -n;
         const float up = reflect(-v, n).y;
         const float3 env = lerp(fogColor.rgb * 0.25, fogColor.rgb * 1.2 + 0.1, smoothstep(-0.3, 0.6, up)) *
