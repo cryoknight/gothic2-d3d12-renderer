@@ -32,6 +32,7 @@
 #include "menu_art.h"
 #include "settings.h"
 #include "creature_range.h"
+#include "loot_armor.h"
 #include "settings_screen.h"
 #include "water_probe.h"
 #include "model_probe.h"
@@ -1859,6 +1860,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
     CHECK(ParseAutoScript("slot 1\nlevel 2\n", &s, &e) && s.steps[0].kind == AutoStep::Level && s.steps[0].a[0] == 2);
     CHECK(!ParseAutoScript("slot 1\nlevel 3\n", &s, &e) && !ParseAutoScript("slot 1\nlevel -1\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\ndefeat 1\nloot 1\ntake\n", &s, &e) && s.steps.size() == 3 && s.steps[0].kind == AutoStep::Defeat && s.steps[0].a[0] == 1 && s.steps[1].kind == AutoStep::Loot && s.steps[2].kind == AutoStep::Take);
     CHECK(ParseAutoScript("slot 1\nzoom 6\n", &s, &e) && s.steps[0].kind == AutoStep::Zoom && s.steps[0].a[0] == 6);
     CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
     CHECK(ParseAutoScript("slot 1\nwho\nmeet 12\n", &s, &e) && s.steps.size() == 2 && s.steps[1].kind == AutoStep::Meet && s.steps[1].a[0] == 12);
@@ -4421,7 +4423,7 @@ static void test_rtx_takes_the_players_values() {
     CHECK(WorldFrameClutter() == 20 && WorldFrameClutterRadius() == 200 && WorldFrameGlow() == 0.5f && WorldFrameTreeWind() == 3 && !WorldFrameFilmic() && !WorldFrameWater());
     SettingSet(Row("Water", "Source"), "engine");
     CHECK(WorldFrameWater());
-    for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model"));   // no upscaler here
+    for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model") || i == Row("Gameplay", "LootArmor"));   // no upscaler here
     SettingStep(Row("Clutter", "Density"), -1);
     CHECK(WorldFrameClutter() == 19);
     SettingSet(Row("Clutter", "Enable"), "0");
@@ -4454,6 +4456,57 @@ static void test_original_water_ends_the_far_view() {   // the game's water ends
     CHECK(insert == 4500 && SettingBlocked(trees) && strstr(SettingBlocked(trees), "sky") && SettingBlocked(creatures));
     CreatureRangeInit(nullptr, nullptr);
 }
+namespace loot {   // a body as the game's functions see it
+struct Body { int human, dead, down; void* armor; };
+std::vector<void*> shown;
+int asked = 0, bread = 0;
+Body* Of(void* n) { return (Body*)n; }
+void __fastcall Create(void*, void*) { ++asked; shown.push_back(&bread); }
+int __fastcall Human(void* n, void*) { return Of(n)->human; }
+int __fastcall Dead(void* n, void*) { return Of(n)->dead; }
+int __fastcall Down(void* n, void*) { return Of(n)->down; }
+void* __fastcall Armor(void* n, void*) { return Of(n)->armor; }
+void* __fastcall Insert(void*, void*, void* item) { shown.push_back(item); return item; }
+const LootEngine kGame = {Create, Human, Dead, Down, Armor, Insert};
+size_t Open(Body* b) {
+    alignas(4) uint8_t list[0xA4] = {};
+    *(Body**)(list + kLootListOwner) = b;
+    shown.clear(); asked = 0;
+    LootCreateList(kGame, list);
+    CHECK(asked == 1 && shown.size() >= 1 && shown[0] == &bread);   // the game's own list always comes first
+    return shown.size();
+}
+}  // namespace loot
+static void test_worn_armor_can_be_looted() {
+    int armor = 0;
+    loot::Body dead = {1, 1, 0, &armor}, down = {1, 0, 1, &armor}, bare = {1, 1, 0, nullptr}, orc = {0, 1, 0, &armor}, up = {1, 0, 0, &armor};
+    LootArmorEnable(true);
+    CHECK(loot::Open(&dead) == 2 && loot::shown[1] == &armor);
+    CHECK(loot::Open(&down) == 2 && loot::shown[1] == &armor);
+    CHECK(loot::Open(&bare) == 1);
+    CHECK(loot::Open(&orc) == 1);
+    CHECK(loot::Open(&up) == 1);          // nobody is undressed on their feet
+    CHECK(loot::Open(nullptr) == 1);
+    LootArmorEnable(false);
+    CHECK(loot::Open(&dead) == 1);
+    LootArmorEnable(true);
+}
+static void test_loot_armor_row() {
+    int armor = 0;
+    loot::Body dead = {1, 1, 0, &armor};
+    IniFile ini("[Graphics]\r\nMode=vanilla\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    SettingsLoad({true, true});
+    const int r = Row("Gameplay", "LootArmor");
+    CHECK(r >= 0 && !strcmp(SettingValue(r), "1") && loot::Open(&dead) == 2);
+    CHECK(SettingBlocked(r) && strstr(SettingBlocked(r), "version"));   // the hook is not in: here there is no game
+    SettingSet(r, "0");
+    CHECK(loot::Open(&dead) == 1);
+    SettingSet(Row("Graphics", "Mode"), "rtx");
+    CHECK(loot::Open(&dead) == 1);        // it is not part of a picture
+    SettingSet(r, "1");
+    CHECK(loot::Open(&dead) == 2);
+}
 static void test_high_detail_row() {
     IniFile ini("");
     ModeLink link(kKnown | kCanTrace | 64);          // 64: g2render found a pack
@@ -4484,7 +4537,7 @@ static void test_vanilla_greys_all_but_vsync() {
     SettingsLoad({true, true});
     for (int i = 0; i < SettingCount(); ++i) {
         const bool free = i == Row("Graphics", "Mode") || i == Row("Renderer", "VSync");
-        CHECK(free ? !SettingBlocked(i) : SettingBlocked(i) && strstr(SettingBlocked(i), "Vanilla"));
+        CHECK(free ? !SettingBlocked(i) : SettingBlocked(i) && strstr(SettingBlocked(i), i == Row("Gameplay", "LootArmor") ? "version" : "Vanilla"));
         CHECK(!SettingNote(i));
     }
 }
@@ -4848,6 +4901,8 @@ int main() {
     RUN(test_old_ray_tracing_key_means_enhanced);
     RUN(test_rtx_takes_the_players_values);
     RUN(test_original_water_ends_the_far_view);
+    RUN(test_worn_armor_can_be_looted);
+    RUN(test_loot_armor_row);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);

@@ -4,6 +4,7 @@
 #include "settings.h"
 #include <algorithm>
 #include "creature_range.h"
+#include "loot_armor.h"
 #include "sky_state.h"
 #include "vob_frame.h"
 #include "world_frame.h"
@@ -12,7 +13,7 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kTrees, kCreatures, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kClarity, kRayQuality, kPure, kMist, kCount };
+enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kTrees, kCreatures, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kClarity, kRayQuality, kPure, kMist, kLoot, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
     {"HighDetail", "Models", "High-Detail Models", "Round things are drawn round. With the files that tools\\hd\\build.bat makes, also detailed trees and sharper textures.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
@@ -37,6 +38,7 @@ const Setting kTable[kCount] = {
     {"RayTracing", "Quality", "Ray Tracing Quality", "Very High: soft shading where things touch, real reflections in armour. Ultra: more of it, for the strongest cards.", C, "low|medium|high|veryhigh|ultra", "Low|Medium|High|Very High|Ultra", 0, 0, 0, nullptr, "medium"},
     {"RayTracing", "Full", "Ray-Traced Light Only", "On: all light is found by rays. Off: a faint light is added in caves, rooms and forests, so that nowhere is quite black.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"Air", "Mist", "Mist and Light Shafts", "Haze that shows the light of sun, moon and fires. Mist lies in hollows, most in the morning and at night.", S, nullptr, nullptr, 0, 2, 0.1f, "%.1f", "1.0"},
+    {"Gameplay", "LootArmor", "Loot Armour", "The armour of a defeated person is among their belongings. Take it, and they lie there without it. In the original game it stays on.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
 };
 constexpr const char* kNoRays = "This graphics card or its driver has no ray tracing (DXR 1.1).";
 SettingsHost g_host = {};
@@ -88,6 +90,7 @@ void Apply(int i) {
     case kCreatures: CreatureRangeSet(SeesFar() && SettingsMode() != GraphicsMode::Vanilla ? (std::min)(Number(kCreatures), Number(kTrees)) * 100 : 0); break;   // none act where they are not drawn
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
+    case kLoot: LootArmorEnable(Is(kLoot, "1")); break;
     case kPure: WorldFrameSetPureRays(Is(kPure, "1")); break;
     case kClarity: WorldFrameSetClarity(Number(kClarity)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); Apply(kCreatures); break;
@@ -175,6 +178,7 @@ void SettingSetPosition(int i, float at) {
 }
 const char* SettingBlocked(int i) {
     if (i == kVSync) return nullptr;
+    if (i == kLoot) return LootArmorInstalled() ? nullptr : "Not with this version of the game.";   // no part of the picture
     if (!g_host.world) return "The new renderer (g2render.exe) is not running.";
     if (i == kGraphics) return nullptr;
     const GraphicsMode look = SettingsMode();

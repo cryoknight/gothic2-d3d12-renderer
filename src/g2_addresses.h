@@ -38,6 +38,25 @@ constexpr uintptr_t Var_ResourceManager = 0x0099AB30;         // zCResourceManag
 constexpr uintptr_t oCGame_SetTime = 0x006C4DE0;              // void oCGame::SetTime(int day, int hour, int minute) (thiscall)
 constexpr uintptr_t oCNpc_ResetPos = 0x006824D0;              // void oCNpc::ResetPos(zVEC3&) (thiscall): moves an npc and resets its physics
 constexpr uintptr_t zCVob_SetHeadingYWorld = 0x0061C450;      // void zCVob::SetHeadingYWorld(zCVob* at) (thiscall): reads only at's position
+// ---- looting (read out of the exe 2026-12-28)
+constexpr uintptr_t oCNpcContainer_CreateList = 0x0070B570;   // void (thiscall): the belongings of a body, without armour and worn things
+constexpr uint8_t oCNpcContainer_CreateList_prologue[10] = {0x83, 0xEC, 0x0C, 0x55, 0x8B, 0xA9, 0xA0, 0x00, 0x00, 0x00};
+constexpr uintptr_t oCItemContainer_Insert = 0x00709360;      // oCItem* (oCItem*) (thiscall)
+constexpr uint8_t oCItemContainer_Insert_head[12] = {0x51, 0x53, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x14, 0x85, 0xF6, 0x8B, 0xE9};
+constexpr uintptr_t oCNpc_GetEquippedArmor = 0x00737B50;      // oCItem* () (thiscall)
+constexpr uint8_t oCNpc_GetEquippedArmor_head[12] = {0x56, 0x57, 0x8B, 0xF9, 0x8B, 0x87, 0xB8, 0x09, 0x00, 0x00, 0x33, 0xF6};
+constexpr uintptr_t oCNpc_IsHuman = 0x00742640;               // int () (thiscall): guild 16 or less
+constexpr uint8_t oCNpc_IsHuman_head[15] = {0x8A, 0x91, 0x66, 0x07, 0x00, 0x00, 0x33, 0xC0, 0x80, 0xFA, 0x10, 0x0F, 0x9E, 0xC0, 0xC3};
+constexpr uintptr_t oCNpc_IsDead = 0x00736740, oCNpc_IsUnconscious = 0x00736750;   // int () (thiscall)
+constexpr uint8_t oCNpc_IsDead_head[14] = {0x8B, 0x91, 0xB8, 0x01, 0x00, 0x00, 0x33, 0xC0, 0x85, 0xD2, 0x0F, 0x9E, 0xC0, 0xC3};
+constexpr uint8_t oCNpc_IsUnconscious_head[8] = {0x6A, 0xFC, 0x81, 0xC1, 0x88, 0x05, 0x00, 0x00};
+// tests only (autotest.cpp)
+constexpr uintptr_t oCNpc_DoDie = 0x00736760;                 // void (oCNpc* by) (thiscall)
+constexpr uintptr_t oCNpc_DropUnconscious = 0x00735EB0;       // void (float, oCNpc* by) (thiscall)
+constexpr uintptr_t oCNpc_SetFocusVob = 0x00732B60;           // void (zCVob*) (thiscall)
+constexpr uintptr_t oCNpc_OpenDeadNpc = 0x00762970;           // void () (thiscall): of the one in focus
+constexpr uintptr_t oCNpc_CloseDeadNpc = 0x00762B40;          // void () (thiscall)
+constexpr uintptr_t Var_DeadNpcContainer = 0x00AB27E0;        // oCNpcContainer*
 constexpr uintptr_t Var_Game = 0x00AB0884;                    // oCGame*
 
 // ---- globals
