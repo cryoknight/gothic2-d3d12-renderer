@@ -9,6 +9,7 @@ constexpr char kFunction[] = "B_GIVEPLAYERXP";
 int g_times = 5;
 bool g_installed = false, g_refused = false, g_dirty = true;
 int g_function = -1;
+uint32_t g_at = 0;                                           // where it begins in the code
 uint8_t g_stub[kXpStub];
 
 uint8_t* Put(uint8_t* p, uint8_t op) { *p = op; return p + 1; }
@@ -37,6 +38,7 @@ int Apply(const Scripts& s) {
             const uint32_t kind = *(uint32_t*)(symbol + g2::Symbol_Kind);
             if ((kind & 0xFFF) != 1 || (kind >> 12 & 15) != 5) return 0;    // a function with one parameter, the next symbol
             g_function = i;
+            g_at = *(uint32_t*)(symbol + g2::Symbol_Content);
             return XpHook(s.code, s.size, *(uint32_t*)(symbol + g2::Symbol_Content), (uint32_t)i + 1, g_stub, g_times);
         }
         return 0;
@@ -61,6 +63,14 @@ bool XpHook(uint8_t* code, size_t size, uint32_t at, uint32_t param, uint8_t* st
     return true;
 }
 
+bool XpHooked(const uint8_t* code, size_t size, uint32_t at, const uint8_t* stub) {
+    uint32_t to;
+    if (!code || size < 6 || at > size - 6 || code[at] != kJump) return false;
+    memcpy(&to, code + at + 1, 4);
+    return to == (uint32_t)((uintptr_t)stub - (uintptr_t)code);
+}
+
+int ExperienceTimes() { return g_times; }
 void ExperienceSet(int times) {
     times = times < 1 ? 1 : times > 10 ? 10 : times;
     if (times != g_times) g_dirty = true;
@@ -80,7 +90,7 @@ void ExperienceOnFrame() {
     static uint64_t tried = 0;
     Scripts now;
     if (!g_installed || !Read(&now)) return;
-    if (!memcmp(&now, &was, sizeof(now)) && !g_dirty) return;
+    if (!memcmp(&now, &was, sizeof(now)) && !g_dirty && (g_refused || XpHooked(now.code, now.size, g_at, g_stub))) return;
     if (GetTickCount64() - tried < 200) return;                              // they may be loading
     tried = GetTickCount64();
     const int r = Apply(now);

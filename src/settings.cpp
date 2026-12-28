@@ -93,7 +93,7 @@ void Apply(int i) {
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
     case kLoot: LootArmorEnable(Is(kLoot, "1")); break;
-    case kXp: ExperienceSet((int)Number(kXp)); break;
+    case kXp: ExperienceSet((int)lroundf(Number(kXp))); break;
     case kPure: WorldFrameSetPureRays(Is(kPure, "1")); break;
     case kClarity: WorldFrameSetClarity(Number(kClarity)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); Apply(kCreatures); break;

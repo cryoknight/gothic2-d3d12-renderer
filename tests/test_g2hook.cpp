@@ -4702,6 +4702,16 @@ static void test_experience_is_multiplied() {
     CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 3) && xp::Give(c, 30) == 90);
     CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 1) && xp::Give(c, 30) == 30);
 }
+static void test_experience_sees_scripts_loaded_again() {
+    uint8_t stub[kXpStub] = {};
+    std::vector<uint8_t> c = xp::Script();
+    CHECK(!XpHooked(c.data(), c.size(), xp::kAt, stub));
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 5) && XpHooked(c.data(), c.size(), xp::kAt, stub));
+    const std::vector<uint8_t> fresh = xp::OnDisk(5);
+    c.resize(fresh.size());
+    memcpy(c.data(), fresh.data(), fresh.size());                // the same place and size, but the file's own number again
+    CHECK(!XpHooked(c.data(), c.size(), xp::kAt, stub) && !XpHooked(c.data(), 5, xp::kAt, stub));
+}
 static void test_experience_leaves_other_scripts_alone() {
     uint8_t stub[kXpStub] = {};
     auto refused = [&](std::vector<uint8_t> c, uint32_t at, uint32_t param) {
@@ -4732,7 +4742,12 @@ static void test_experience_row() {
     SettingSetPosition(r, 1);
     CHECK(!strcmp(SettingValue(r), "10"));
     SettingStep(r, -1);
-    CHECK(!strcmp(SettingValue(r), "9"));
+    CHECK(!strcmp(SettingValue(r), "9") && ExperienceTimes() == 9);
+    SettingSet(r, "2.7");                                         // by hand in the ini: as the row shows it
+    CHECK(!strcmp(SettingText(r), "3x") && ExperienceTimes() == 3);
+    SettingSet(r, "99");
+    CHECK(ExperienceTimes() == 10);
+    SettingSet(r, "5");
 }
 static void test_high_detail_row() {
     IniFile ini("");
@@ -5137,6 +5152,7 @@ int main() {
     RUN(test_broth_steams_while_it_burns);
     RUN(test_experience_is_multiplied);
     RUN(test_experience_leaves_other_scripts_alone);
+    RUN(test_experience_sees_scripts_loaded_again);
     RUN(test_experience_row);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);
