@@ -1087,7 +1087,7 @@ static std::vector<uint8_t> MakeSea(uint32_t seq, uint32_t kind, float amp, uint
 // Two sheets of one waterfall side by side, 4 m wide and 6 m high in all, seen from -z; the left one is cut in half where the right one
 // is not, and its texture starts anew. A pool lies at y = 20.
 struct FallScene { std::vector<WaterVertex> v; std::vector<uint32_t> i; std::vector<WaterBody> b; };
-static FallScene MakeFall(bool pool = true, float z = 1000) {
+static FallScene MakeFall(bool pool = true, float z = 1000, float skirt = -1e9f) {   // skirt: the game's collar of painted foam before it, from this height
     FallScene s;
     auto quad = [&](const float (&p)[4][3], const float (&uv)[4][2]) {
         const uint32_t at = (uint32_t)s.v.size();
@@ -1115,6 +1115,11 @@ static FallScene MakeFall(bool pool = true, float z = 1000) {
         const uint32_t third = (uint32_t)s.i.size();
         quad({{-3000, 20, 0}, {-3000, 20, z + 50}, {3000, 20, z + 50}, {3000, 20, 0}}, {{0, 0}, {0, 1}, {1, 1}, {1, 0}});
         body(WATER_POND, third, 20);
+    }
+    if (skirt > -1e8f) {
+        const uint32_t from = (uint32_t)s.i.size();
+        quad({{-230, skirt, z - 60}, {-230, skirt + 150, z - 40}, {230, skirt + 150, z - 40}, {230, skirt, z - 60}}, {{0, 1}, {0, 0}, {2, 0}, {2, 1}});
+        body(WATER_SPLASH, from, skirt);
     }
     return s;
 }
@@ -1152,11 +1157,14 @@ static void test_falls_know_their_sides_and_their_pool() {
     }
     CHECK(m.bases.size() >= 4 && m.bases.size() <= 7);
     for (const g2r::FallBase& b : m.bases) CHECK(fabsf(b.pos[1] - 20) < 1 && fabsf(b.pos[2] - 1000) < 1 && fabsf(b.pos[0]) <= 200 && b.dir[1] < -0.99f);
+    int behind = 0;
     for (const g2r::FallPart& p : m.parts) if (p.kind == g2r::FALL_FROTH)
         for (uint32_t i = p.firstIndex; i < p.firstIndex + p.indexCount; ++i) {
             const g2r::FallVertex& v = m.v[m.idx[i]];
             CHECK(v.pos[1] > 20 && v.pos[1] < 40 && v.rim < g2r::kFrothReach + 150);
+            if (v.pos[2] > 1045 && fabsf(v.pos[0]) < 150) { ++behind; CHECK(v.rim > 130); }   // it drifts away in front, and does not gather behind
         }
+    CHECK(behind > 0);
     FallScene stands = MakeFall();                      // its foot just touches the pool, as the game's do
     for (WaterVertex& v : stands.v) if (v.pos[1] == 20) v.pos[1] = 0;
     g2r::BuildFalls(stands.v.data(), stands.i.data(), stands.b.data(), (uint32_t)stands.b.size(), &m);
@@ -1170,6 +1178,18 @@ static void test_falls_know_their_sides_and_their_pool() {
             const g2r::FallVertex &a = m.v[m.idx[p.firstIndex]], &b = m.v[m.idx[i + 1]];
             CHECK(fabsf((b.st[1] - a.st[1]) - (a.pos[1] - b.pos[1]) / 100) < 0.05f);
         }
+    const FallScene skirted = MakeFall(true, 1000, 0);  // the painted foam is not drawn: soft particles rise where it stands
+    g2r::BuildFalls(skirted.v.data(), skirted.i.data(), skirted.b.data(), (uint32_t)skirted.b.size(), &m);
+    for (const g2r::FallPart& p : m.parts) CHECK(p.kind == g2r::FALL_SHEET || p.kind == g2r::FALL_FROTH);
+    for (const g2r::FallVertex& v : m.v) CHECK(fabsf(v.nrm[1]) < 0.05f && (v.pos[2] > 999 || v.pos[1] < 40));
+    CHECK(m.bases.size() >= 5);
+    for (const g2r::FallBase& b : m.bases) CHECK(b.force > 0.9f && b.force <= 1 && b.color == 0xFFC0C0C0);
+    const FallScene ledge = MakeFall(true, 1000, 250);  // it falls on a rock on its way: mist there too
+    g2r::BuildFalls(ledge.v.data(), ledge.i.data(), ledge.b.data(), (uint32_t)ledge.b.size(), &m);
+    int high = 0;
+    for (const g2r::FallBase& b : m.bases) if (fabsf(b.pos[1] - 250) < 1) { ++high; CHECK(b.dir[1] < -0.9f && b.force > 0.4f && b.force < 0.7f); }
+    printf("  %d places on the ledge, %zu in all\n", high, m.bases.size());
+    CHECK(high >= 4 && high <= 7);
     const FallScene dry = MakeFall(false);
     g2r::BuildFalls(dry.v.data(), dry.i.data(), dry.b.data(), (uint32_t)dry.b.size(), &m);
     CHECK(m.bases.empty() && !m.parts.empty());
@@ -1177,9 +1197,11 @@ static void test_falls_know_their_sides_and_their_pool() {
     CHECK(m.v.empty() && m.parts.empty());
 }
 // The same waterfall before a dark red wall, all of it in a level; the wall and the bed of the pool are the level's.
-static std::vector<uint8_t> MakeFallWorld(uint32_t seq, bool fall = true) {
-    FallScene s = MakeFall(true, 900);
-    if (!fall) s.b.erase(s.b.begin(), s.b.begin() + 2);
+static std::vector<uint8_t> MakeFallWorld(uint32_t seq, bool fall = true, bool onlyFoam = false, uint32_t light = 0xFFC0C0C0) {
+    FallScene s = onlyFoam ? MakeFall(false, 900, 0) : MakeFall(true, 900);
+    if (onlyFoam) s.b.erase(s.b.begin(), s.b.begin() + 2);
+    for (WaterVertex& v : s.v) v.color = light;
+    if (!fall && !onlyFoam) s.b.erase(s.b.begin(), s.b.begin() + 2);
     WorldHeader h = {};
     h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
     h.vtxCount = 12; h.idxCount = 18; h.matCount = 2; h.groupCount = 2;
@@ -1256,6 +1278,64 @@ static void test_waterfall_is_white_water_that_runs() {
         printf("  rays %d: %d pale, %d moved, %d green, %d pale at its sides, %d on the wall\n", rays, white, moved, green, sides, wall);
         CHECK(white > 80 && moved > 40 && green == 0 && broken == 0 && (rays || wall == 0));   // by rays the wall is white, too
     }
+}
+static void test_mist_stands_at_the_foot_of_a_waterfall() {   // soft, and past the sides of the sheet
+    Targets t = MakeTargets(6408, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6408, 256, 256));
+    FramePacket p = FallPacket(6408);
+    for (int rays = 0; rays <= (g2r::RtAvailable() ? 1 : 0); ++rays) {
+        p.rays = rays;
+        p.sky.on = 1; p.sky.sunDir[1] = 0.6f; p.sky.sunDir[2] = 0.8f;   // from behind the wall, or by rays all is white
+        int low = 0, high = 0, of = 0, steps = 0, moved = 0;
+        std::vector<uint32_t> bare, was;
+        for (int k = 0; k < 4; ++k) {
+            auto w = MakeFallWorld(6408 + (k > 0), k > 0);
+            p.worldSeq = 6408 + (k > 0);
+            if (k < 2) CHECK(g2r::LoadWorld(w.data(), w.size()));
+            for (int f = 0; f < (k < 2 ? 3 : 1); ++f) CHECK(g2r::RenderFrame(p));
+            size_t at = 0;
+            std::vector<uint32_t> now;
+            for (int y : {104, 110, 116, 158, 161, 164}) {
+                int last = -1;
+                for (int s : {-1, 1}) for (int x = 30; x < 36; ++x, ++at) {
+                    uint32_t c = 0; float d;
+                    CHECK(g2r::ReadBack(128 + s * x, y, &c, &d));
+                    now.push_back(c);
+                    if (!k) { bare.push_back(c); continue; }
+                    const int more = (int)Ch(c, 1) - (int)Ch(bare[at], 1);
+                    if (y < 120) high += abs(more) > 12; else { low += abs(more) > (rays ? 2 : 8); ++of; if (x > 30 && last >= 0) steps += abs((int)Ch(c, 1) - last) > 60; }
+                    last = Ch(c, 1);
+                    if (k > 1 && y > 120) moved += abs((int)Ch(c, 1) - (int)Ch(was[at], 1)) > 2;
+                }
+            }
+            was.swap(now);
+            Sleep(250);
+        }
+        printf("  bare %08X, with it %08X\n", bare[40], was[40]);
+        printf("  rays %d: mist on %d of %d pixels beside the foot, %d higher up, %d hard steps, %d moved\n", rays, low, of, high, steps, moved);
+        CHECK(low > of * (rays ? 0.3f : 0.7f) && steps < of / 10 && moved > of / 4 && (rays || high == 0));
+    }
+}
+static void test_mist_is_as_dark_as_its_place() {       // a dark gorge without rays; and a level with painted foam but no pool or sheet
+    Targets t = MakeTargets(6409, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6409, 256, 256));
+    FramePacket p = FallPacket(6409);
+    p.rays = 0; p.sky.on = 1; p.sky.sunDir[1] = 0.6f; p.sky.sunDir[2] = 0.8f;
+    int green[3] = {};
+    for (int k = 0; k < 3; ++k) {
+        auto w = MakeFallWorld(6410 + k, k < 2, k == 2, k == 1 ? 0xFF181818 : 0xFFC0C0C0);
+        p.worldSeq = 6410 + k;
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        for (int f = 0; f < 3; ++f) CHECK(g2r::RenderFrame(p));
+        for (int y : {158, 161, 164}) for (int s : {-1, 1}) for (int x = 24; x < 34; ++x) {
+            uint32_t c = 0; float d;
+            CHECK(g2r::ReadBack(128 + s * x, y, &c, &d));
+            green[k] += (int)Ch(c, 1);
+        }
+    }
+    printf("  mist, green: %d in the light, %d in the dark, %d over painted foam alone\n", green[0] / 60, green[1] / 60, green[2] / 60);
+    CHECK(green[1] < green[0] * 0.8f);
+    CHECK(green[2] > 60 * 36);                          // the wall has 32
 }
 static void test_diver_sees_no_end_of_a_waterfall() {   // the sheet goes 20 cm under the surface
     Targets t = MakeTargets(6407, 256, 256);
@@ -6090,6 +6170,8 @@ int main(int argc, char** argv) {
     RUN(test_falls_know_their_sides_and_their_pool);
     RUN(test_waterfall_is_white_water_that_runs);
     RUN(test_pool_mirrors_its_waterfall);
+    RUN(test_mist_stands_at_the_foot_of_a_waterfall);
+    RUN(test_mist_is_as_dark_as_its_place);
     RUN(test_diver_sees_no_end_of_a_waterfall);
     RUN(test_view_under_water);
     RUN(test_surface_above_a_diver_in_a_falling_river);

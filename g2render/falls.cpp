@@ -204,37 +204,37 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
 
     for (const auto& one : whole) {
         const std::vector<uint32_t>& in = one.second;
-        float top = -3e38f, splashTop = -3e38f;
-        for (uint32_t i : in) (t[i].splash ? splashTop : top) = std::max(t[i].splash ? splashTop : top, t[i].hi.y);
-        std::vector<Edge> open[2];
+        float top = -3e38f;
+        for (uint32_t i : in) if (!t[i].splash) top = std::max(top, t[i].hi.y);
+        std::vector<Edge> open;
         for (uint32_t i : in)
-            for (int c = 0; c < 3; ++c) {
+            for (int c = 0; !t[i].splash && c < 3; ++c) {
                 const V3 a = t[i].p[c], b = t[i].p[(c + 1) % 3], e = b - a;
                 const float l = Len(e);
-                if (l < 1 || (!t[i].splash && fabsf(e.y) < 0.5f * l)) continue;      // a lip or a foot, not a side
+                if (l < 1 || fabsf(e.y) < 0.5f * l) continue;      // a lip or a foot, not a side
                 V3 away = Cross(e, t[i].n) * (1 / l);
                 if (Dot(away, t[i].p[(c + 2) % 3] - a) > 0) away = away * -1;
                 int covered = 0;
                 for (float s : {0.2f, 0.5f, 0.8f}) {
                     const V3 q = a + e * s + away * 5;
                     for (uint32_t k : in) {
-                        if (k == i || t[k].splash != t[i].splash || Dot(t[k].n, t[i].n) < -0.3f) continue;
+                        if (k == i || t[k].splash || Dot(t[k].n, t[i].n) < -0.3f) continue;
                         if (q.x < t[k].lo.x - 5 || q.x > t[k].hi.x + 5 || q.y < t[k].lo.y - 5 || q.y > t[k].hi.y + 5 || q.z < t[k].lo.z - 5 || q.z > t[k].hi.z + 5) continue;
                         if (Len(q - Nearest(q, t[k].p[0], t[k].p[1], t[k].p[2])) < 4.5f) { ++covered; break; }
                     }
                 }
-                if (covered < 2) open[t[i].splash].push_back({a, b, t[i].n});
+                if (covered < 2) open.push_back({a, b, t[i].n});
             }
-        for (uint32_t kind : {FALL_SHEET, FALL_SPLASH}) {
-            FallPart part = {kind, (uint32_t)out->idx.size()};
+        {
+            FallPart part = {FALL_SHEET, (uint32_t)out->idx.size()};
             const uint32_t firstV = (uint32_t)out->v.size();
             Cutter cut = {out, kFallCut};
             for (uint32_t i : in) {
-                if (t[i].splash != (kind == FALL_SPLASH)) continue;
+                if (t[i].splash) continue;                // painted foam: mist stands there instead
                 uint32_t v[3];
                 for (int k = 0; k < 3; ++k) {
                     V3 n = {0, 0, 0};                    // smooth with what looks the same way
-                    for (uint32_t o : at[Key(t[i].p[k])]) if (t[o].splash == t[i].splash && Dot(t[o].n, t[i].n) > 0.1f) n = n + t[o].n * Len(Cross(t[o].p[1] - t[o].p[0], t[o].p[2] - t[o].p[0]));
+                    for (uint32_t o : at[Key(t[i].p[k])]) if (!t[o].splash && Dot(t[o].n, t[i].n) > 0.1f) n = n + t[o].n * Len(Cross(t[o].p[1] - t[o].p[0], t[o].p[2] - t[o].p[0]));
                     n = n * (1 / std::max(Len(n), 1e-3f));
                     FallVertex f = {{t[i].p[k].x, t[i].p[k].y, t[i].p[k].z}, {n.x, n.y, n.z}, {t[i].st[k][0], t[i].st[k][1]}, 0, 0, t[i].color[k]};
                     v[k] = (uint32_t)out->v.size();
@@ -248,15 +248,25 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
                 FallVertex& f = out->v[i];
                 const V3 p = At(f.pos), n = At(f.nrm);
                 f.rim = kFallRim;
-                for (const Edge& e : open[kind == FALL_SPLASH]) if (Dot(e.n, n) > -0.3f) f.rim = std::min(f.rim, ToSegment(p, e.a, e.b));
-                f.drop = (kind == FALL_SPLASH ? splashTop : top) - p.y;
+                for (const Edge& e : open) if (Dot(e.n, n) > -0.3f) f.rim = std::min(f.rim, ToSegment(p, e.a, e.b));
+                f.drop = top - p.y;
             }
             Bounds(*out, &part);
             out->parts.push_back(part);
         }
     }
 
-    // ---- where they meet the water below
+    // ---- where they meet the water below, or stand on a ledge
+    auto lipOver = [&](const V3& p) {                    // the highest sheet over a place, its own or one beside it
+        float y = p.y;
+        for (const Tri& a : t) if (!a.splash && a.lo.x - 120 < p.x && a.hi.x + 120 > p.x && a.lo.z - 120 < p.z && a.hi.z + 120 > p.z) y = std::max(y, a.hi.y);
+        return y;
+    };
+    auto addBase = [&](const V3& p, float x, float z, uint32_t color) {
+        if (std::any_of(out->bases.begin(), out->bases.end(), [&](const FallBase& o) { return Len(At(o.pos) - p) < kFallStep * 0.9f; })) return;
+        const float l = std::max(sqrtf(x * x + z * z), 1e-3f);
+        out->bases.push_back({{p.x, p.y, p.z}, {x / l, z / l}, Hash01((uint32_t)out->bases.size() * 2654435761u + 77), std::min(1.0f, std::max(0.15f, (lipOver(p) - p.y) / kFallFull)), color});
+    };
     for (uint32_t i = 0; i < t.size(); ++i) {
         if (fabsf(t[i].n.y) > 0.8f) continue;
         V3 mid = {0, 0, 0};                              // of its waterfall: the foam's sheets are seen from both sides, and the drops fly outwards
@@ -271,14 +281,34 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
                 if ((da < 0) != (db < 0)) cut[n++] = a + (b - a) * (da / (da - db));
             }
             if (n < 2) continue;
-            const float flat = sqrtf(t[i].n.x * t[i].n.x + t[i].n.z * t[i].n.z), l = Len(cut[1] - cut[0]);
+            const float l = Len(cut[1] - cut[0]);
             const int points = std::max(1, (int)(l / (kFallStep * 0.5f)));
             for (int k = 0; k < points; ++k) {
                 const V3 p = cut[0] + (cut[1] - cut[0]) * ((k + 0.5f) / points) - w.n * (w.n.y < 0 ? -6.0f : 6.0f);
                 if (Len(p - Nearest(p, w.p[0], w.p[1], w.p[2])) > 2) continue;
-                if (std::any_of(out->bases.begin(), out->bases.end(), [&](const FallBase& o) { return Len(At(o.pos) - p) < kFallStep * 0.9f; })) continue;
                 const float out1 = t[i].splash && t[i].n.x * (p.x - mid.x) + t[i].n.z * (p.z - mid.z) < 0 ? -1.0f : 1.0f;
-                out->bases.push_back({{p.x, p.y, p.z}, {out1 * t[i].n.x / flat, out1 * t[i].n.z / flat}, Hash01((uint32_t)out->bases.size() * 2654435761u + 77)});
+                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z, t[i].color[0]);
+            }
+        }
+    }
+    const size_t wet = out->bases.size();
+    for (uint32_t i = 0; i < t.size(); ++i) {            // painted foam with no pool at its foot
+        if (!t[i].splash || fabsf(t[i].n.y) > 0.8f) continue;
+        for (int c = 0; c < 3; ++c) {
+            const V3 a = t[i].p[c], b = t[i].p[(c + 1) % 3], e = b - a, over = t[i].p[(c + 2) % 3];
+            const float l = Len(e);
+            if (l < 10 || fabsf(e.y) > 0.5f * l || over.y < std::max(a.y, b.y) + 5) continue;   // its lower side
+            const int points = std::max(1, (int)(l / (kFallStep * 0.5f)));
+            for (int k = 0; k < points; ++k) {
+                const V3 p = a + e * ((k + 0.5f) / points);
+                bool near1 = false;                      // a pool's own is there, or its water stands over this
+                for (size_t o = 0; o < wet && !near1; ++o) near1 = hypotf(out->bases[o].pos[0] - p.x, out->bases[o].pos[2] - p.z) < 150 && fabsf(out->bases[o].pos[1] - p.y) < 150;
+                for (const Tri& w : pool) near1 = near1 || (w.n.y > 0.8f && w.lo.y > p.y && w.lo.y < p.y + 150 && w.lo.x < p.x && w.hi.x > p.x && w.lo.z < p.z && w.hi.z > p.z);
+                if (near1) continue;
+                V3 mid = {0, 0, 0};
+                for (uint32_t q : whole[t[i].root]) mid = mid + (t[q].lo + t[q].hi) * (0.5f / whole[t[i].root].size());
+                const float out1 = t[i].n.x * (p.x - mid.x) + t[i].n.z * (p.z - mid.z) < 0 ? -1.0f : 1.0f;
+                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z, t[i].color[c]);
             }
         }
     }
@@ -309,7 +339,8 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
                 for (const FallBase& b : out->bases) {
                     const V3 d = p - At(b.pos);
                     const float l = Len(d), near1 = std::max(0.0f, 1 - l / kFrothReach);
-                    f.rim = std::min(f.rim, l);
+                    const float back = std::max(0.0f, -(d.x * b.dir[0] + d.z * b.dir[1]));   // behind the sheet there is little of it
+                    f.rim = std::min({f.rim, l + back * 3, kFrothReach + 100});
                     dir = dir + (d * (1 / std::max(l, 1.0f)) + V3{b.dir[0], 0, b.dir[1]} * 0.5f) * (near1 * near1);
                 }
                 dir.y = 0;
