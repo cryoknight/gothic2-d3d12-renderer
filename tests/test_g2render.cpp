@@ -1242,11 +1242,6 @@ static void test_waterfall_is_white_water_that_runs() {
             for (int y = 40; y < 200; y += 4) for (int x = 40; x < 216; x += 4) { uint32_t c = 0; CHECK(g2r::ReadBack(x, y, &c, &d)); pic[k].push_back(c); }
             Sleep(150);
         }
-        if (FILE* f = getenv("G2_PIC") ? fopen(rays ? "build/rv1227/fall1.ppm" : "build/rv1227/fall0.ppm", "wb") : nullptr) {
-            fprintf(f, "P6 128 128 255\n");
-            for (int y = 0; y < 256; y += 2) for (int x = 0; x < 256; x += 2) { uint32_t c = 0; g2r::ReadBack(x, y, &c, &d); fputc(Ch(c, 0), f); fputc(Ch(c, 1), f); fputc(Ch(c, 2), f); }
-            fclose(f);
-        }
         int white = 0, green = 0, moved = 0, broken = 0, at = 0, sides = 0, wall = 0;
         for (int y = 40; y < 200; y += 4) for (int x = 40; x < 216; x += 4, ++at) {
             const uint32_t c = pic[0][at];
