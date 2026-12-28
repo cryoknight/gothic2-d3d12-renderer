@@ -27,6 +27,10 @@
 #include "fall_ps.h"
 #include "fall_r_vs.h"
 #include "fall_r_ps.h"
+#include "mist_vs.h"
+#include "mist_ps.h"
+#include "mist_r_vs.h"
+#include "mist_r_ps.h"
 #include "under_vs.h"
 #include "under_ps.h"
 #include "under_r_vs.h"
@@ -45,6 +49,7 @@ struct FrameConstants {   // water.hlsl, cbuffer Water
 static_assert(sizeof(FrameConstants) <= kConstantBytes, "constant buffer slot too small");
 struct BodyConstants { float amp, slope, foamy, density; };
 struct FallConstants { uint32_t kind; float pad[3]; };
+constexpr uint32_t kPuffsPerBase = 18;              // as in water.hlsl
 struct SprayConstants { float right[3], pad0, up[3], pad1, light[3], pad2; };
 struct UnderConstants { float x[3], level, y[3], pad0, z[3], pad1, light[3], pad2, hue[3], pad3; };
 DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
@@ -52,9 +57,10 @@ ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso, g_sprayPso;
 ComPtr<ID3D12RootSignature> g_rayRoot;                  // with rt_draw.hlsli's parameters
 ComPtr<ID3D12PipelineState> g_rayPso, g_raySprayPso, g_underPso, g_rayUnderPso;
-ComPtr<ID3D12PipelineState> g_fallPso, g_rayFallPso;
+ComPtr<ID3D12PipelineState> g_fallPso, g_rayFallPso, g_mistPso, g_rayMistPso;
 ComPtr<ID3D12DescriptorHeap> g_copyRtv;
-ComPtr<ID3D12Resource> g_fallBuf;            // vertices, then indices
+ComPtr<ID3D12Resource> g_fallBuf;            // vertices, indices, then the bases
+UINT64 g_fallBasesAt = 0;
 D3D12_VERTEX_BUFFER_VIEW g_fallVbv = {};
 D3D12_INDEX_BUFFER_VIEW g_fallIbv = {};
 std::vector<FallPart> g_fallParts;
@@ -403,6 +409,15 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     q.InputLayout = {};
     q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     q.pRootSignature = g_root.Get();
+    q.VS = {g_mistVS, sizeof(g_mistVS)};
+    q.PS = {g_mistPS, sizeof(g_mistPS)};
+    if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_mistPso)))) return false;
+    if (rays) {
+        q.pRootSignature = g_rayRoot.Get();
+        q.VS = {g_mistRVS, sizeof(g_mistRVS)}; q.PS = {g_mistRPS, sizeof(g_mistRPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_rayMistPso)))) RtRefuse("mist shaders refused");
+    }
+    q.pRootSignature = g_root.Get();
     q.VS = {g_underVS, sizeof(g_underVS)};
     q.PS = {g_underPS, sizeof(g_underPS)};
     b.BlendEnable = FALSE;
@@ -438,12 +453,15 @@ static void LoadFalls(const std::vector<WaterVertex>& wv, const std::vector<uint
     const ULONGLONG t0 = GetTickCount64();
     BuildFalls(wv.data(), wi.data(), bodies.data(), (uint32_t)bodies.size(), &m);
     if (m.idx.empty()) return;
-    const UINT64 vb = m.v.size() * sizeof(FallVertex), ib = m.idx.size() * 4;
-    g_fallBuf = Upload(vb + ib);
+    const UINT64 vb = m.v.size() * sizeof(FallVertex), ib = m.idx.size() * 4, bb = m.bases.size() * sizeof(FallBase);
+    static_assert(sizeof(FallBase) == 28, "as in water.hlsl");
+    g_fallBasesAt = (vb + ib + 255) & ~255ull;
+    g_fallBuf = Upload(g_fallBasesAt + bb + 4);
     uint8_t* cpu = nullptr;
     if (!g_fallBuf || FAILED(g_fallBuf->Map(0, nullptr, (void**)&cpu))) { RLog("world %u: no buffer for the waterfalls", seq); g_fallBuf.Reset(); return; }
     memcpy(cpu, m.v.data(), (size_t)vb);
     memcpy(cpu + vb, m.idx.data(), (size_t)ib);
+    if (bb) memcpy(cpu + g_fallBasesAt, m.bases.data(), (size_t)bb);
     g_fallBuf->Unmap(0, nullptr);
     g_fallVbv = {g_fallBuf->GetGPUVirtualAddress(), (UINT)vb, sizeof(FallVertex)};
     g_fallIbv = {g_fallBuf->GetGPUVirtualAddress() + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
@@ -579,17 +597,22 @@ static bool InView(const FallPart& q, const float* m) {
 static bool FallsSeen(const float* viewProj) {
     return g_fallBuf && std::any_of(g_fallParts.begin(), g_fallParts.end(), [&](const FallPart& q) { return InView(q, viewProj); });
 }
-static void DrawFalls(ID3D12GraphicsCommandList* cl, const float* viewProj, bool lit, bool froth) {
+static void DrawFalls(ID3D12GraphicsCommandList* cl, const float* viewProj, bool lit, bool froth, const SprayConstants& view) {
     cl->SetPipelineState((lit && g_rayFallPso ? g_rayFallPso : g_fallPso).Get());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->IASetVertexBuffers(0, 1, &g_fallVbv);
     cl->IASetIndexBuffer(&g_fallIbv);
-    for (uint32_t kind : {FALL_FROTH, FALL_SHEET, FALL_SPLASH}) {   // the pool's first: the sheet stands before it
+    for (uint32_t kind : {FALL_FROTH, FALL_SHEET}) {   // the pool's first: the sheet stands before it
         if (kind == FALL_FROTH && !froth) continue;
         const FallConstants c = {kind};
         cl->SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         for (const FallPart& q : g_fallParts) if (q.kind == kind && InView(q, viewProj)) cl->DrawIndexedInstanced(q.indexCount, 1, q.firstIndex, 0, 0);
     }
+    if (g_fallBases.empty() || !froth) return;   // not in the copy: the pool behind it would show it once more
+    cl->SetPipelineState((lit && g_rayMistPso ? g_rayMistPso : g_mistPso).Get());
+    cl->SetGraphicsRoot32BitConstants(1, sizeof(view) / 4, &view, 0);
+    cl->SetGraphicsRootShaderResourceView(6, g_fallBuf->GetGPUVirtualAddress() + g_fallBasesAt);
+    cl->DrawInstanced(6, (UINT)g_fallBases.size() * kPuffsPerBase, 0, 0);
 }
 // Drops thrown up at the foot, all the time; the same places from frame to frame, fewer of them when many are near
 static uint32_t FallBursts(const std::vector<FallBase>& bases, const float cam[3], double time, SprayBurst* out, uint32_t max) {
@@ -648,13 +671,15 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     cl->SetGraphicsRootShaderResourceView(5, f.pointLights);
     cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
     const bool falls = FallsSeen(f.viewProj);
+    SprayConstants s = {};
+    for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
     if (falls) {                                         // first into the copy, so that the pools show them and mirror them
         D3D12_RESOURCE_BARRIER br = {};
         br.Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET};
         cl->ResourceBarrier(1, &br);
         const D3D12_CPU_DESCRIPTOR_HANDLE into[2] = {g_copyRtv->GetCPUDescriptorHandleForHeapStart(), f.reactive};
         cl->OMSetRenderTargets(2, into, FALSE, &f.dsv);
-        DrawFalls(cl, f.viewProj, lit, false);
+        DrawFalls(cl, f.viewProj, lit, false, s);
         std::swap(br.Transition.StateBefore, br.Transition.StateAfter);
         cl->ResourceBarrier(1, &br);
         cl->OMSetRenderTargets(2, rtv, FALSE, &f.dsv);
@@ -673,10 +698,9 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
         cl->DrawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    if (falls && !f.under) DrawFalls(cl, f.viewProj, lit, true);   // from below they are seen through the surface
+    if (falls && !f.under) DrawFalls(cl, f.viewProj, lit, true, s);   // from below they are seen through the surface
     if (n) {
-        SprayConstants s = {};
-        for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
+        cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
         cl->SetPipelineState((lit ? g_raySprayPso : g_sprayPso).Get());
         cl->SetGraphicsRoot32BitConstants(1, sizeof(s) / 4, &s, 0);
         cl->DrawInstanced(6, n * kDropsPerBurst, 0, 0);
@@ -690,7 +714,7 @@ void WaterReset() {
     g_noise.Reset(); g_noiseUpload.Reset();
     g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_rayRoot.Reset(); g_rayPso.Reset(); g_raySprayPso.Reset(); g_underPso.Reset(); g_rayUnderPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
     g_bodies.clear(); g_shore.clear();
-    g_fallPso.Reset(); g_rayFallPso.Reset(); g_copyRtv.Reset(); g_fallBuf.Reset();
+    g_fallPso.Reset(); g_rayFallPso.Reset(); g_mistPso.Reset(); g_rayMistPso.Reset(); g_copyRtv.Reset(); g_fallBuf.Reset();
     g_fallParts.clear(); g_fallBases.clear();
     g_fallVbv = {}; g_fallIbv = {};
     g_vbv = {}; g_ibv = {};

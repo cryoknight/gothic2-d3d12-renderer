@@ -571,6 +571,69 @@ FOut VSFall(FIn i) {
 #endif
     return o;
 }
+// Soft mist at the foot: puffs are thrown up, hang and thin out, for ever; each comes out of nothing and goes into nothing
+struct Base { float3 pos; float2 dir; float seed; float force; };
+StructuredBuffer<Base> bases : register(t5);
+static const uint kPuffsPerBase = 18, kBillows = 11;      // water.cpp draws as many; the others are the wide, thin haze above
+struct MOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+    float2 at : TEXCOORD1;       // in the noise
+    float height : TEXCOORD2;    // cm over the foot
+    nointerpolation float alpha : ALPHA;
+    nointerpolation float size : TEXCOORD3;
+    nointerpolation float3 light : COLOR;
+};
+MOut VSMist(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    const Base b = bases[iid / kPuffsPerBase];
+    const int k = (int)(iid % kPuffsPerBase), s = (int)(b.seed * 9973);
+    const bool billow = k < (int)kBillows;
+    const float life = (billow ? 1.25 : 3.2) * (0.8 + 0.5 * Hash(int2(k + 17, s)));
+    const float turn = time / life + Hash(int2(k, s + 5)), u = frac(turn), t = u * life;
+    const int own = (int)floor(turn) * 31 + k;
+    const float r0 = Hash(int2(own, s)), r1 = Hash(int2(own + 101, s)), r2 = Hash(int2(own + 203, s)), r3 = Hash(int2(own + 307, s));
+    const float grown = 0.45 + 0.55 * b.force;
+    const float2 side = float2(-b.dir.y, b.dir.x);
+    float3 p = b.pos + float3(side.x, 0, side.y) * (r0 - 0.5) * 100 + float3(b.dir.x, 0, b.dir.y) * (4 + 26 * r3);
+    float size;
+    if (billow) {
+        p += (float3(b.dir.x, 0, b.dir.y) * (15 + 60 * r1) + float3(side.x, 0, side.y) * (r2 - 0.5) * 80) * t * grown;
+        p.y += (10 + (90 + 190 * r1 * r2) * t - 85 * t * t) * grown;
+        size = (30 + 18 * r3 + 46 * sqrt(u)) * grown;
+    } else {
+        p += (float3(b.dir.x, 0, b.dir.y) * (20 + 30 * r1) + float3(side.x, 0, side.y) * (r2 - 0.5) * 50) * t * grown;
+        p.y += (25 + (28 + 26 * r1) * t) * grown;
+        size = (75 + 105 * u + 25 * r3) * grown;
+    }
+    const float2 q = float2(vid == 1 || vid == 2 || vid == 4 ? 1 : -1, vid == 2 || vid == 4 || vid == 5 ? 1 : -1);
+    const float3 wp = p + (right * q.x + upv * q.y) * size;
+    MOut o;
+    o.pos = mul(float4(wp, 1), viewProj);
+    o.uv = q;
+    o.at = float2(r0, r3) * 64 + (q * size + float2(0, -14 * t)) / 13;
+    o.height = wp.y - b.pos.y;
+    o.size = size;
+    o.alpha = (billow ? 0.74 : 0.20) * (0.5 + 0.5 * b.force) * smoothstep(0, 0.22, u) * smoothstep(1, 0.35, u);
+    o.light = sprayLight;
+#ifdef RAYS
+    const float4 c = mul(float4(p, 1), viewProj);
+    if (c.w > -200 && all(abs(c.xy) < c.w * 1.3 + 300)) o.light = rt::Shown(rt::LightIn(b.pos + float3(b.dir.x, 0, b.dir.y) * 30 + float3(0, 50, 0), max(c.w, 1)));
+#endif
+    return o;
+}
+POut PSMist(MOut i) {
+    const float r = length(i.uv), z = i.pos.w;
+    const float thick = Noise(i.at) * 0.6 + Noise(i.at * 2.3 + 11) * 0.3 + Noise(i.at * 5.1) * 0.1;
+    const float round1 = smoothstep(1, 0, r + (thick - 0.5) * 0.5 * smoothstep(0, 0.5, r));
+    // no line where it stands on the water or before the rock, none when the camera goes through it
+    const float a = i.alpha * round1 * lerp(0.60, 1.30, thick) * smoothstep(-6, 26, i.height) *
+                    saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - z) / (i.size * 0.6)) * saturate((z - 25) / 90) * saturate((1 - r) * 2.5);
+    if (a < 0.003) discard;
+    POut o;
+    o.color = float4(Fogged(saturate(i.light * float3(1.02, 1.10, 1.14) * (0.90 + 0.14 * i.uv.y + (thick - 0.5) * 0.25)), z), a);
+    o.reactive = float4(0.6, 0, 0, a);
+    return o;
+}
 float Lum3(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
 // The random field, never finer than the pixels; step: metres between two of them, across and down
 float Field(float2 p, float2 per, float2 step) {
@@ -595,15 +658,6 @@ POut PSFall(FOut i) {
         foam = saturate((lace * 0.75 + big * 0.55 + near1 * 1.15 - 1.16) * 2.6);
         alpha = foam * 0.88 * saturate(near1 * 3) * saturate(room / 6);
         relief = lace - 0.5;
-    } else if (fallKind == 1) {  // ---- the foam at the foot: it boils up and falls back
-        const float2 st = i.st;
-        const float t = time;
-        const float a = Field(st + float2(0.15 * sin(t * 1.3), t * 0.9), float2(2.1, 1.9), step), b = Field(st - float2(0.1, t * 1.7), float2(4.7, 3.9), step),
-                    c = Field(st + float2(t * 0.5, -t * 2.6), float2(11, 9), step);
-        const float puff = a * 0.45 + b * 0.35 + c * 0.20;
-        foam = smoothstep(0.30, 0.62, puff);
-        alpha = smoothstep(0.42, 0.95, puff * 0.9 + saturate(i.rd.x / 75) * 0.62) * 0.85 * saturate(room / 18) * smoothstep(0.05, 0.6, i.rd.x / 45 + (b - 0.60) * 0.9);
-        relief = (puff - 0.5) * 1.6;
     } else {
         const float fallen = i.rd.y, white = smoothstep(10, 620, fallen), t = time;
         float2 st = i.st;
