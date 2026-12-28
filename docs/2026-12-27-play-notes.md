@@ -13,7 +13,7 @@
 ## Under water
 The game draws its late polygons there *before* the level's pass ends, so the rule that leaves out its water missed them: all three passes
 lay over g2render's picture. It also laid a sheet of 66 % teal (A9003131) over everything. Both stay off now when the water is modern
-(`LevelShown`, `WorldFrameWaterSheet`; a fade to black still shows). In their place (`PSUnder`): haze that takes red first, sun shafts with
+(`WorldFrameLevelShown`, `WorldFrameWaterSheet`; a fade to black still shows). In their place (`PSUnder`): haze that takes red first, sun shafts with
 shadows, light nets on the ground, specks, and the surface as a round window with a mirror around it.
 
 ## Settings
@@ -25,3 +25,5 @@ shadows, light nets on the ground, specks, and the surface as a round window wit
 - For about a second after a jump to a far place (teleport) water is too bright, until the light there is worked out.
 - In deep shade (under the quay) shallow water shows black ground beside blue deep water.
 - Bubbles and wakes under water are still drawn by the game, without the haze.
+- If g2render cannot load the level's water (out of memory only), the game's teal sheet stays off all the same.
+- Not photographed: the camera before and after a real conversation, and anything while walking.
