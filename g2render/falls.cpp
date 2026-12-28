@@ -262,10 +262,10 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
         for (const Tri& a : t) if (!a.splash && a.lo.x - 120 < p.x && a.hi.x + 120 > p.x && a.lo.z - 120 < p.z && a.hi.z + 120 > p.z) y = std::max(y, a.hi.y);
         return y;
     };
-    auto addBase = [&](const V3& p, float x, float z) {
+    auto addBase = [&](const V3& p, float x, float z, uint32_t color) {
         if (std::any_of(out->bases.begin(), out->bases.end(), [&](const FallBase& o) { return Len(At(o.pos) - p) < kFallStep * 0.9f; })) return;
         const float l = std::max(sqrtf(x * x + z * z), 1e-3f);
-        out->bases.push_back({{p.x, p.y, p.z}, {x / l, z / l}, Hash01((uint32_t)out->bases.size() * 2654435761u + 77), std::min(1.0f, std::max(0.15f, (lipOver(p) - p.y) / kFallFull))});
+        out->bases.push_back({{p.x, p.y, p.z}, {x / l, z / l}, Hash01((uint32_t)out->bases.size() * 2654435761u + 77), std::min(1.0f, std::max(0.15f, (lipOver(p) - p.y) / kFallFull)), color});
     };
     for (uint32_t i = 0; i < t.size(); ++i) {
         if (fabsf(t[i].n.y) > 0.8f) continue;
@@ -287,7 +287,7 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
                 const V3 p = cut[0] + (cut[1] - cut[0]) * ((k + 0.5f) / points) - w.n * (w.n.y < 0 ? -6.0f : 6.0f);
                 if (Len(p - Nearest(p, w.p[0], w.p[1], w.p[2])) > 2) continue;
                 const float out1 = t[i].splash && t[i].n.x * (p.x - mid.x) + t[i].n.z * (p.z - mid.z) < 0 ? -1.0f : 1.0f;
-                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z);
+                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z, t[i].color[0]);
             }
         }
     }
@@ -308,7 +308,7 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
                 V3 mid = {0, 0, 0};
                 for (uint32_t q : whole[t[i].root]) mid = mid + (t[q].lo + t[q].hi) * (0.5f / whole[t[i].root].size());
                 const float out1 = t[i].n.x * (p.x - mid.x) + t[i].n.z * (p.z - mid.z) < 0 ? -1.0f : 1.0f;
-                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z);
+                addBase(p, out1 * t[i].n.x, out1 * t[i].n.z, t[i].color[c]);
             }
         }
     }

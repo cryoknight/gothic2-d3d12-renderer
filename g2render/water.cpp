@@ -65,6 +65,7 @@ D3D12_VERTEX_BUFFER_VIEW g_fallVbv = {};
 D3D12_INDEX_BUFFER_VIEW g_fallIbv = {};
 std::vector<FallPart> g_fallParts;
 std::vector<FallBase> g_fallBases;
+FallPart g_mistBox;                                      // all that the mist can reach
 ComPtr<ID3D12Resource> g_copy, g_buf, g_frameBuf;   // g_buf: vertices, then indices
 uint8_t* g_frameCpu = nullptr;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
@@ -447,14 +448,14 @@ bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView) 
     return true;
 }
 
-bool WaterHasFalls() { return !g_fallParts.empty(); }
+bool WaterHasFalls() { return !g_fallParts.empty() || !g_fallBases.empty(); }
 static void LoadFalls(const std::vector<WaterVertex>& wv, const std::vector<uint32_t>& wi, const std::vector<WaterBody>& bodies, uint32_t seq) {
     FallMesh m;
     const ULONGLONG t0 = GetTickCount64();
     BuildFalls(wv.data(), wi.data(), bodies.data(), (uint32_t)bodies.size(), &m);
-    if (m.idx.empty()) return;
+    if (m.idx.empty() && m.bases.empty()) return;
     const UINT64 vb = m.v.size() * sizeof(FallVertex), ib = m.idx.size() * 4, bb = m.bases.size() * sizeof(FallBase);
-    static_assert(sizeof(FallBase) == 28, "as in water.hlsl");
+    static_assert(sizeof(FallBase) == 32, "as in water.hlsl");
     g_fallBasesAt = (vb + ib + 255) & ~255ull;
     g_fallBuf = Upload(g_fallBasesAt + bb + 4);
     uint8_t* cpu = nullptr;
@@ -467,7 +468,9 @@ static void LoadFalls(const std::vector<WaterVertex>& wv, const std::vector<uint
     g_fallIbv = {g_fallBuf->GetGPUVirtualAddress() + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
     g_fallParts.swap(m.parts);
     g_fallBases.swap(m.bases);
-    RLog("world %u: waterfalls: %zu parts, %zu triangles, %zu places where they meet a pool (%llu ms)", seq, g_fallParts.size(), m.idx.size() / 3, g_fallBases.size(), GetTickCount64() - t0);
+    for (int k = 0; k < 3; ++k) { g_mistBox.lo[k] = 3e38f; g_mistBox.hi[k] = -3e38f; }
+    for (const FallBase& b : g_fallBases) for (int k = 0; k < 3; ++k) { g_mistBox.lo[k] = std::min(g_mistBox.lo[k], b.pos[k] - 400); g_mistBox.hi[k] = std::max(g_mistBox.hi[k], b.pos[k] + 400); }
+    RLog("world %u: waterfalls: %zu parts, %zu triangles, %zu places where mist rises (%llu ms)", seq, g_fallParts.size(), m.idx.size() / 3, g_fallBases.size(), GetTickCount64() - t0);
 }
 
 bool WaterLoad(const uint8_t* region, size_t cap) {
@@ -594,7 +597,9 @@ static bool InView(const FallPart& q, const float* m) {
     for (int k : out) if (k == 8) return false;
     return true;
 }
+static bool MistSeen(const float* viewProj) { return g_fallBuf && !g_fallBases.empty() && InView(g_mistBox, viewProj); }
 static bool FallsSeen(const float* viewProj) {
+    if (MistSeen(viewProj)) return true;
     return g_fallBuf && std::any_of(g_fallParts.begin(), g_fallParts.end(), [&](const FallPart& q) { return InView(q, viewProj); });
 }
 static void DrawFalls(ID3D12GraphicsCommandList* cl, const float* viewProj, bool lit, bool froth, const SprayConstants& view) {
@@ -608,7 +613,7 @@ static void DrawFalls(ID3D12GraphicsCommandList* cl, const float* viewProj, bool
         cl->SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         for (const FallPart& q : g_fallParts) if (q.kind == kind && InView(q, viewProj)) cl->DrawIndexedInstanced(q.indexCount, 1, q.firstIndex, 0, 0);
     }
-    if (g_fallBases.empty() || !froth) return;   // not in the copy: the pool behind it would show it once more
+    if (!froth || !MistSeen(viewProj)) return;   // not in the copy: the pool behind it would show it once more
     cl->SetPipelineState((lit && g_rayMistPso ? g_rayMistPso : g_mistPso).Get());
     cl->SetGraphicsRoot32BitConstants(1, sizeof(view) / 4, &view, 0);
     cl->SetGraphicsRootShaderResourceView(6, g_fallBuf->GetGPUVirtualAddress() + g_fallBasesAt);
@@ -633,7 +638,7 @@ static uint32_t FallBursts(const std::vector<FallBase>& bases, const float cam[3
     return n;
 }
 bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f) {
-    if (!g_copy || !g_buf || (g_bodies.empty() && g_fallParts.empty())) return false;
+    if (!g_copy || !g_buf || (g_bodies.empty() && !WaterHasFalls())) return false;
     if (!g_noiseSent) SendNoise(cl);
     CopyPicture(cl, f.sceneRes);
 

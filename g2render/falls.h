@@ -1,5 +1,5 @@
 #pragma once
-// Waterfalls: the level's own sheets (WaterBody kinds WATER_FALL), cut finely, with what the shader needs at every
+// Waterfalls: the level's own sheets (WaterBody kind WATER_FALL; WATER_SPLASH only shows where mist rises), cut finely, with what the shader needs at every
 // corner; and the froth on the pool below. Drawn by water.cpp, see water.hlsl (PSFall).
 #include <stdint.h>
 #include <vector>
@@ -14,8 +14,8 @@ struct FallVertex {
 };
 struct FallPart { uint32_t kind, firstIndex, indexCount; float lo[3], hi[3]; };
 // Where a sheet meets its pool or a ledge, every kFallStep: mist and drops rise here (as in water.hlsl). dir: away from the sheet;
-// force: 1 below a fall of kFallFull and more
-struct FallBase { float pos[3]; float dir[2]; float seed, force; };
+// force: 1 below a fall of kFallFull and more; color: the game's own light there
+struct FallBase { float pos[3]; float dir[2]; float seed, force; uint32_t color; };
 constexpr float kFallFull = 600;
 constexpr float kFallStep = 80, kFallCut = 45, kFrothReach = 350, kFallRim = 400;   // cm; no edge is longer than kFallCut, no rim is more than kFallRim
 struct FallMesh {

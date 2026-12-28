@@ -528,7 +528,7 @@ POut PSSpray(SOut i) {
     return o;
 }
 
-// ---- waterfalls (falls.cpp): sheets that run down, glassy at the lip and whiter the deeper they fall, frayed at their sides; the foam at
+// ---- waterfalls (falls.cpp): sheets that run down, glassy at the lip and whiter the deeper they fall, frayed at their sides; the mist at
 // their foot, and the froth that drifts away from it over the pool. Laid over the picture.
 cbuffer FallView : register(b1) { uint fallKind; float3 fallPad; };
 struct FIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 st : TEXCOORD0; float2 rd : TEXCOORD1; float4 col : COLOR; };
@@ -572,7 +572,7 @@ FOut VSFall(FIn i) {
     return o;
 }
 // Soft mist at the foot: puffs are thrown up, hang and thin out, for ever; each comes out of nothing and goes into nothing
-struct Base { float3 pos; float2 dir; float seed; float force; };
+struct Base { float3 pos; float2 dir; float seed; float force; uint color; };
 StructuredBuffer<Base> bases : register(t5);
 static const uint kPuffsPerBase = 18, kBillows = 11;      // water.cpp draws as many; the others are the wide, thin haze above
 struct MOut {
@@ -582,15 +582,15 @@ struct MOut {
     float height : TEXCOORD2;    // cm over the foot
     nointerpolation float alpha : ALPHA;
     nointerpolation float size : TEXCOORD3;
-    nointerpolation float3 light : COLOR;
+    float3 light : COLOR;
 };
 MOut VSMist(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const Base b = bases[iid / kPuffsPerBase];
     const int k = (int)(iid % kPuffsPerBase), s = (int)(b.seed * 9973);
     const bool billow = k < (int)kBillows;
-    const float life = (billow ? 1.25 : 3.2) * (0.8 + 0.5 * Hash(int2(k + 17, s)));
+    const float rounds = round(3600 / ((billow ? 1.25 : 3.2) * (0.8 + 0.5 * Hash(int2(k + 17, s))))), life = 3600 / rounds;   // whole ones: the clock starts anew every hour
     const float turn = time / life + Hash(int2(k, s + 5)), u = frac(turn), t = u * life;
-    const int own = (int)floor(turn) * 31 + k;
+    const int own = ((int)floor(turn) % (int)rounds) * 31 + k;
     const float r0 = Hash(int2(own, s)), r1 = Hash(int2(own + 101, s)), r2 = Hash(int2(own + 203, s)), r3 = Hash(int2(own + 307, s));
     const float grown = 0.45 + 0.55 * b.force;
     const float2 side = float2(-b.dir.y, b.dir.x);
@@ -614,20 +614,25 @@ MOut VSMist(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.height = wp.y - b.pos.y;
     o.size = size;
     o.alpha = (billow ? 0.74 : 0.20) * (0.5 + 0.5 * b.force) * smoothstep(0, 0.22, u) * smoothstep(1, 0.35, u);
+#ifndef RAYS
+    o.light = StaticLight(float3((b.color >> 16) & 255, (b.color >> 8) & 255, b.color & 255) / 255.0);
+#else
+    // Every corner of every puff asks at a place of its own: a shadow passes through the mist, it does not switch it
     o.light = sprayLight;
-#ifdef RAYS
     const float4 c = mul(float4(p, 1), viewProj);
-    if (c.w > -200 && all(abs(c.xy) < c.w * 1.3 + 300)) o.light = rt::Shown(rt::LightIn(b.pos + float3(b.dir.x, 0, b.dir.y) * 30 + float3(0, 50, 0), max(c.w, 1)));
+    const float3 ask = b.pos + float3(b.dir.x, 0, b.dir.y) * (25 + 30 * r3) + float3(side.x, 0, side.y) * ((r0 - 0.5) * 100 + 45 * q.x * dot(right.xz, side)) + float3(0, 65 + 35 * q.y + 30 * r1, 0);
+    if (c.w > -200 && all(abs(c.xy) < c.w * 1.3 + 300)) o.light = rt::Shown(rt::LightIn(ask, max(c.w, 1)));
 #endif
     return o;
 }
 POut PSMist(MOut i) {
     const float r = length(i.uv), z = i.pos.w;
+    // no line where it stands on the water or before the rock, none when the camera goes through it
+    const float fade = smoothstep(-6, 26, i.height) * saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - z) / (i.size * 0.6)) * saturate((z - 25) / 90) * saturate((1 - r) * 2.5);
+    if (fade * i.alpha < 0.002) discard;
     const float thick = Noise(i.at) * 0.6 + Noise(i.at * 2.3 + 11) * 0.3 + Noise(i.at * 5.1) * 0.1;
     const float round1 = smoothstep(1, 0, r + (thick - 0.5) * 0.5 * smoothstep(0, 0.5, r));
-    // no line where it stands on the water or before the rock, none when the camera goes through it
-    const float a = i.alpha * round1 * lerp(0.60, 1.30, thick) * smoothstep(-6, 26, i.height) *
-                    saturate((ZOf(depth.Load(int3(i.pos.xy, 0))) - z) / (i.size * 0.6)) * saturate((z - 25) / 90) * saturate((1 - r) * 2.5);
+    const float a = i.alpha * round1 * lerp(0.60, 1.30, thick) * fade;
     if (a < 0.003) discard;
     POut o;
     o.color = float4(Fogged(saturate(i.light * float3(1.02, 1.10, 1.14) * (0.90 + 0.14 * i.uv.y + (thick - 0.5) * 0.25)), z), a);

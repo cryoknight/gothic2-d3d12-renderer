@@ -20,5 +20,6 @@ Rulings
 - Falls are left out of the ray scene: light goes through them. So they throw no shadow, and a ray-traced mirror shows them only when they are in view.
 - From under water they are seen only through the surface; their ends below it are not drawn.
 - The mist is not in the picture's copy: the pool's surface behind it would show it a second time. So pools mirror the falls without their mist.
+- Mist is drawn over all sheets, which write no depth: where one fall stands before the foot of another, the farther one's mist shows on it.
 - Froth drifts away in front of a sheet and hardly gathers behind it: seen flat through the mist, it was a pale strip with a hard edge.
 - Tied to the Water setting, no setting of their own. This replaces the earlier rulings that kept waterfalls as the game draws them.
