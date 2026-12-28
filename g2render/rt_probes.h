@@ -14,7 +14,7 @@ struct RtConstants {                    // rt_light.hlsli
     float probeStep[3]; uint32_t probeLevel;
     float probeTurn[4];
     float prevViewZ[4];                 // place -> how far it was from the camera a frame ago (rt_denoise.hlsl)
-    float bounces, shineRays, pad6[2];  // how often such a ray goes on by itself; rays per pixel of polished metal
+    float bounces, shineRays, seep, pad6;  // how often such a ray goes on by itself; rays per pixel of polished metal
     float airBack[16], airMap[3], airTime, airHaze, airMist, airWater, airGold;   // air.h
 };
 static_assert(sizeof(RtConstants) == 30 * 16, "rt_light.hlsli packs it so");

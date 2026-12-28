@@ -37,14 +37,16 @@ std::unordered_map<void*, World> g_worlds;
 VisualClassReader g_reader = nullptr;
 FarModelReader g_readModel = &ModelReadFar;
 float g_creatureReach = 0;                       // with some to spare
-constexpr float kCreatureNear = 1000;            // cm: the game draws them as far as half its view, 30 m or, in mist, not 20; whom it leaves out here it has a reason for
+constexpr float kCreatureNear = 1000;            // cm: the game draws them as far as half its view, 30 m or, in mist, not 20; whom it leaves out here is in a room it
+                                                 // takes for unseen (FarView::rooms), or the player
 constexpr float kCreatureSize = 500;
 constexpr float kNearer = kRayVobReach + 1000;   // looked at again every few frames: a little more than the reach
 float g_treeReach = 0;                           // with some to spare
 bool g_looked = false;                           // this frame, by RayVobFar
+bool g_rooms = false;                            // FarView::rooms
 constexpr float kSeenFor = 200;                  // an object other than a tree is seen for this many times its radius: then it is some 9 pixels tall
-constexpr float kGameDraws = 5000;               // nearer than this the game draws what is to be seen; what it leaves out it has a reason for (a room
-                                                 // it takes for unseen). An object may have a share of its own of the game's distance: Nearest.
+constexpr float kGameDraws = 5000;               // nearer than this the game draws what is to be seen, but for the rooms it takes for unseen
+                                                 // (FarView::rooms). An object may have a share of its own of the game's distance: Nearest.
                                                  // Creatures are in the world only up to here (its spawn manager takes them out at 50 m)
 constexpr float kMoved = 1000;                   // cm: no object other than a creature moves farther between two looks
 constexpr size_t kFarShare = 0xD0;               // zCVob::vobFarClipZScale
@@ -97,7 +99,11 @@ bool Within(const float at[3], const float cam[3], float reach) {
     const float x = at[0] - cam[0], y = at[1] - cam[1], z = at[2] - cam[2];
     return x * x + y * y + z * z < reach * reach;
 }
-float Reach(const Item& i, float reach) { return i.tree ? reach : std::min(reach, i.size * kSeenFor); }
+// How far away it is seen. Near ones (FarView::rooms) as far as the game would draw them
+float Reach(const Item& i, float reach) {
+    const float r = reach <= kTreesAsTheGame ? 0 : i.tree ? reach : std::min(reach, i.size * kSeenFor);
+    return !g_rooms ? r : r > kTreesAsTheGame ? r : i.tree ? kTreesAsTheGame : i.nearest;
+}
 World* Level() {   // the item views have small worlds of their own
     World* w = nullptr;
     for (auto& k : g_worlds) if (!w || k.second.items.size() > w->items.size()) w = &k.second;
@@ -113,7 +119,7 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
         const bool there = Copy(&pos[0], i.vob, g2::Vob_WorldPosX, 4) && Copy(&pos[1], i.vob, g2::Vob_WorldPosY, 4) && Copy(&pos[2], i.vob, g2::Vob_WorldPosZ, 4);
         i.close = there && Within(pos, cam, kNearer);
         const float most = i.creature ? g_creatureReach : g_treeReach;
-        i.inReach = there && most > 0 && Within(pos, cam, most);
+        i.inReach = there && ((most > 0 && Within(pos, cam, most)) || (g_rooms && !i.creature && Within(pos, cam, kTreesAsTheGame + kMoved)));
         if (!i.close && !i.inReach) continue;
         memcpy(i.at, pos, sizeof(pos));
         const void* visual = nullptr;
@@ -134,7 +140,7 @@ void LookThrough(World& w, const float cam[3]) {   // a part of the level each f
         }
         i.inReach = i.kind == Kind::Mesh || i.kind == Kind::Model;
         const float r = Reach(i, g_treeReach);
-        i.inReach = i.inReach && r > kTreesAsTheGame && Within(pos, cam, std::min(g_treeReach, r + 1000));
+        i.inReach = i.inReach && (r > kTreesAsTheGame || g_rooms) && Within(pos, cam, g_rooms ? r + 1000 : std::min(g_treeReach, r + 1000));
     }
 }
 }  // namespace
@@ -191,7 +197,7 @@ float Gone(const float world[16], const float cam[3], float reach) {
     return t < 0 ? 0 : t > 1 ? 1 : t;
 }
 // ... and at its near end, for what the game does not draw there either: all at i.nearest, nothing a fifth farther away
-float GoneNear(const Item& i, float far_) { return i.tree ? 0 : std::max(0.0f, std::min(1.0f, 6 - 5 * far_ / i.nearest)); }
+float GoneNear(const Item& i, float far_) { return i.tree || g_rooms ? 0 : std::max(0.0f, std::min(1.0f, 6 - 5 * far_ / i.nearest)); }
 bool InView(const float p[3], const FarView& v, float size) {
     const float x = p[0] * v.view[0] + p[1] * v.view[4] + p[2] * v.view[8] + v.view[12], z = p[0] * v.view[2] + p[1] * v.view[6] + p[2] * v.view[10] + v.view[14];
     const float wide = v.proj[0] > 0 ? v.proj[0] : 1;
@@ -252,7 +258,7 @@ bool Far(Item& i, const FarView& v, float reach, bool inView, VobInstance* o) {
     *o = {};
     if (!Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || visual != i.visual || !Place(i.vob, o->world) || !Within(o->world + 12, cam, Reach(i, reach)) ||
         (inView && !InView(o->world + 12, v, i.tree ? kTreeSize : 2 * i.size)) || VobFrameCoveredVob(i.vob, visual) || ModelDrawn(i)) return false;
-    if (!i.tree && (Within(o->world + 12, cam, i.nearest) || VobFaded(i.vob))) return false;
+    if (!i.tree && ((!g_rooms && Within(o->world + 12, cam, i.nearest)) || VobFaded(i.vob))) return false;
     o->key = (uint32_t)(uintptr_t)i.vob;
     o->flags = VOB_FAR;
     o->transparency = Gone(o->world, cam, Reach(i, reach));
@@ -286,16 +292,18 @@ uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, f
     if (!w) return 0;
     const bool on = reach > kTreesAsTheGame;
     g_treeReach = on ? reach + 1000 : 0;         // looked at again every few frames
+    g_rooms = v.rooms;
     LookThrough(*w, v.cam);
     g_looked = true;
     for (Item& i : w->items) i.shown = false;
-    if (!on) return 0;
-    for (uint32_t k = 0; k < n; ++k) {           // the game lets them fade long before
+    if (!on && !g_rooms) return 0;
+    for (uint32_t k = 0; on && k < n; ++k) {     // the game lets them fade long before
         if (slot[k].transparency <= 0) continue;
         const auto it = w->at.find((void*)(uintptr_t)slot[k].key);
         if (it == w->at.end()) continue;
         const Item& i = w->items[it->second];
         if (!i.tree && (!i.inReach || i.creature || VobFaded(i.vob))) continue;
+        if (Reach(i, reach) <= kTreesAsTheGame) continue;   // it ends where the game has it end
         const float gone = Gone(slot[k].world, v.cam, Reach(i, reach));
         if (gone < slot[k].transparency) { slot[k].transparency = gone; slot[k].flags |= VOB_FAR; }
     }
@@ -407,7 +415,7 @@ uint32_t RayVobCreatures(float reach, const FarView& v) {
     for (const Item& i : w->items) {
         float world[16];
         const void* visual = nullptr;
-        if (!i.creature || !i.inReach || !InView(i.at, v, kCreatureSize + kMoved) || !Place(i.vob, world) || Within(world + 12, v.cam, kCreatureNear) ||
+        if (!i.creature || !i.inReach || !InView(i.at, v, kCreatureSize + kMoved) || !Place(i.vob, world) || i.vob == v.hero || (!v.rooms && Within(world + 12, v.cam, kCreatureNear)) ||
             !Within(world + 12, v.cam, reach) || !InView(world + 12, v, kCreatureSize) || !Copy(&visual, i.vob, kVobVisualOffset, sizeof(visual)) || visual != i.visual ||
             ModelFrameDrawn(visual) || VobFaded(i.vob)) continue;
         const float x = world[12] - v.cam[0], y = world[13] - v.cam[1], z = world[14] - v.cam[2];

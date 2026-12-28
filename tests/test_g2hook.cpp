@@ -1917,6 +1917,25 @@ static void test_blended_and_portal_polys_skipped() {
     CHECK(s.tooFew == 0 && s.noMaterial == 0 && s.unreadable == 0);
 }
 
+static void test_doorways_are_known() {   // the game closes those of far rooms with a black panel (user 2026-12-27)
+    FakeMat a("A", 1, 0), portal("P:HUT_", 2, 0);
+    FakeMesh mesh;
+    mesh.Add(a, 4); mesh.Add(portal, 4, 1000);
+    std::vector<uint8_t> blob(1 << 16);
+    WorldHeader h = {};
+    CHECK(WorldExtract(mesh.Tree(), blob.data(), blob.size(), &h));
+    const float in[3][3] = {{1000, 0.5f, 0}, {1100, -0.5f, 0}, {1100, 0, 100}};          // the doorway: 1000..1100, 0, 0..100
+    const float part[3][3] = {{1020, 0, 10}, {1060, 0, 10}, {1060, 0, 60}};              // cut at the picture's edge
+    const float wall[3][3] = {{0, 0, 0}, {100, 0, 0}, {100, 0, 100}};
+    const float across[3][3] = {{1020, 0, 10}, {1060, 0, 10}, {1060, 60, 60}};
+    const float beside[3][3] = {{1050, 0, 10}, {1200, 0, 10}, {1060, 0, 60}};
+    CHECK(WorldIsDoorway(in, 3) && WorldIsDoorway(part, 3));
+    CHECK(!WorldIsDoorway(wall, 3) && !WorldIsDoorway(across, 3) && !WorldIsDoorway(beside, 3));
+    FakeMesh other;                                                                      // another level
+    other.Add(a, 4);
+    CHECK(WorldExtract(other.Tree(), blob.data(), blob.size(), &h));
+    CHECK(!WorldIsDoorway(in, 3));
+}
 static void test_alpha_func_read_as_one_byte() {
     // session 1D-levelchange: after a savegame reload the bytes after the blend func are not zero
     // (NW_MISC_OLDSTONEPATH_01 read 0xFBB10101) - the func is the low byte, so these walls stay solid
@@ -3806,6 +3825,45 @@ static void test_objects_stay_far_away() {
     RayVobWorldGone(kW1);
     RayVobsSetClassReader(nullptr);
 }
+// A room's furniture seen through its window: the game lists it only while the room's door is in view
+static void test_objects_of_unseen_rooms_are_drawn() {
+    SentMesh sm;
+    PutName(sm.m.proto, "NW_CITY_TABLE_01.3DS");
+    float view[16], proj[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0}, obj[16];
+    Ident4(view); Ident4(obj);
+    FakeVobBuf table, cup, last, behind, hidden;
+    PutTree(table, sm.m.proto, 0, 600, 0xFFC8C8C8);    PutBox(table, 0, 600, 80);
+    PutTree(cup, sm.m.proto, 100, 700, 0xFFC8C8C8);    PutBox(cup, 100, 700, 5);
+    PutTree(last, sm.m.proto, 0, 4700, 0xFFC8C8C8);    PutBox(last, 0, 4700, 5);      // small: goes where the game would end it
+    PutTree(behind, sm.m.proto, 0, -900, 0xFFC8C8C8);  PutBox(behind, 0, -900, 80);
+    PutTree(hidden, sm.m.proto, 0, 500, 0xFFC8C8C8);   PutBox(hidden, 0, 500, 80);
+    memset(hidden.b + g2::Vob_Flags, 0, 4);
+    RayVobsSetClassReader(FakeClass);
+    for (FakeVobBuf* v : {&table, &cup, &last, &behind, &hidden}) RayVobAdded(kW1, v->b);
+    VobFrameReset();
+    static VobInstance slot[16];
+    FarView v = {{0, 0, 0}, view, proj, nullptr};
+    v.rooms = true;
+    auto of = [&](const FakeVobBuf& b, uint32_t n) { for (uint32_t i = 0; i < n; ++i) if (slot[i].key == (uint32_t)(uintptr_t)b.b) return (const VobInstance*)&slot[i]; return (const VobInstance*)nullptr; };
+    for (float reach : {30000.0f, kTreesAsTheGame, 0.0f}) {                              // 0: under water
+        uint32_t n = 0;
+        for (int i = 0; i < 20; ++i) n = RayVobFar(slot, 0, 0, 16, reach, v);
+        CHECK(n == 3 && of(table, n) && of(cup, n) && of(last, n));
+        if (n == 3) CHECK(of(table, n)->transparency == 0 && of(cup, n)->transparency == 0 && of(last, n)->transparency > 0.3f && of(last, n)->transparency < 0.9f);
+        CHECK(RayVobsCommit(slot + n, 16 - n, v.cam) == 1);                             // the one behind, for its shadow
+    }
+    VobFrameSetView(view);
+    VobDraw d = DrawOf(&table, sm.m.proto, obj, view);                                   // the game draws it: not twice
+    d.world[14] = 600;
+    VobFrameNote(d); VobFrameEndFrame();
+    CHECK(VobFrameCommit(slot, 16) == 1);
+    CHECK(RayVobFar(slot, 1, 1, 16, 30000, v) == 2);
+    v.rooms = false;
+    VobFrameReset();
+    for (int i = 0; i < 20; ++i) CHECK(RayVobFar(slot, 0, 0, 16, 30000, v) == 0);
+    RayVobWorldGone(kW1);
+    RayVobsSetClassReader(nullptr);
+}
 // Its mesh is there, its picture not yet: rather later than white
 static void test_far_objects_wait_for_their_textures() {
     SentMesh sm(false);
@@ -3934,6 +3992,11 @@ static void test_creatures_stay_far_away() {
     CHECK(settle(10000) == 1);
     PutTree(wolf, model, 100, 900, 0xFFC8C8C8);                // near: the game has a reason
     CHECK(settle(10000) == 0);
+    v.rooms = true;                                            // that reason is a room whose door is not in view
+    CHECK(settle(10000) == 1);
+    v.hero = wolf.b;                                           // or it is the player, seen through whose eyes one looks
+    CHECK(settle(10000) == 0);
+    v.rooms = false; v.hero = nullptr;
     PutTree(wolf, model, 1000, 6000, 0xFFC8C8C8);
     float w[16]; At(w, 1000, 0, 6000);
     CHECK(settle(10000) == 1);
@@ -4444,6 +4507,35 @@ static void test_ray_tracing_quality_row() {
     SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
+static void test_people_keep_their_proportions() {   // the user's two pictures of 2026-12-27: 90 x 67.5, then 90 x 50.6 on 16:9
+    CHECK(fabsf(CameraTrueFovV(90, 67.5f, 1920, 1080) - 58.7155f) < 0.01f);
+    CHECK(fabsf(CameraTrueFovV(90, 50.625f, 1920, 1080) - 58.7155f) < 0.01f);
+    CHECK(fabsf(CameraTrueFovV(60, 45, 800, 800) - 60) < 0.01f);
+    CHECK(CameraTrueFovV(90, 67.5f, 0, 0) == 67.5f && CameraTrueFovV(0, 5, 1920, 1080) == 5 && CameraTrueFovV(180, 90, 1920, 1080) == 90);
+}
+// [RayTracing] Full and [Water] Clarity, 2026-12-27
+static void test_ray_traced_light_only_and_water_clarity() {
+    SettingsHost all = {true, true};
+    {
+        IniFile ini("[Graphics]\r\nMode=rtx\r\n");
+        SettingsLoad(all);
+        const int f = Row("RayTracing", "Full"), c = Row("Water", "Clarity"), w = Row("Water", "Source");
+        CHECK(WorldFramePureRays() && WorldFrameClarity() == 1.0f && !SettingBlocked(f) && !SettingBlocked(c));
+        SettingSet(f, "0"); SettingSet(c, "2.0");
+        CHECK(!WorldFramePureRays() && WorldFrameClarity() == 2.0f);
+        SettingSet(w, "stream");
+        CHECK(SettingBlocked(c));
+        SettingSet(w, "engine");
+    }
+    {
+        IniFile ini("[Graphics]\r\nMode=enhanced\r\n[RayTracing]\r\nFull=0\r\n[Water]\r\nClarity=9\r\n");
+        SettingsLoad(all);
+        CHECK(!WorldFramePureRays() && WorldFrameClarity() == 3.0f);
+        CHECK(SettingBlocked(Row("RayTracing", "Full")) && !SettingBlocked(Row("Water", "Clarity")));
+    }
+    IniFile ini("");
+    SettingsLoad(all);
+}
 static void test_mist_row() {
     IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Air]\r\nMist=0.5\r\n");
     ModeLink link(kKnown | kCanTrace);
@@ -4483,11 +4575,16 @@ static void test_screen_keys_and_mouse() {
     CHECK(!strcmp(SettingValue(dist), "130"));
     Press(0xCB); Press(0xCB);
     CHECK(!strcmp(SettingValue(dist), "110"));
-    SettingsScreenMouse(8, 120);
-    CHECK(!strcmp(SettingValue(dist), "120"));
+    SettingsScreenMouse(8, 120);                     // the wheel only moves the list (user 2026-12-27)
+    CHECK(!strcmp(SettingValue(dist), "110"));
     SettingsScreenMouse(0, (DWORD)-5000); SettingsScreenMouse(4, (DWORD)-5000);   // the pointer to the top left, then onto the row's slider
     SettingsScreenMouse(4, (DWORD)(SettingsScreenRowY(dist) - 60)); SettingsScreenMouse(0, 550 + 338);
     CHECK(SettingsScreenRow() == dist);
+    const float was = SettingsScreenRowY(dist);
+    SettingsScreenMouse(8, (DWORD)-120);             // over a slider too
+    CHECK(!strcmp(SettingValue(dist), "110") && SettingsScreenRowY(dist) < was);
+    SettingsScreenMouse(8, 120);
+    CHECK(!strcmp(SettingValue(dist), "110") && SettingsScreenRow() == dist);
     SettingsScreenMouse(12, 0x80);
     CHECK(!strcmp(SettingValue(dist), "200"));
     SettingsScreenMouse(0, (DWORD)-2000);            // dragged beyond its start
@@ -4498,6 +4595,23 @@ static void test_screen_keys_and_mouse() {
     Press(1);
     CHECK(!SettingsGate().open);
     CHECK(FileText(TestIni()).find("Radius=10\r\n") != std::string::npos);   // closing saves
+}
+static int g_moved[2];
+static void test_all_the_mouse_did_reaches_the_screen() {   // the pointer crept along: the game asks for one record at a time until none is left
+    InputGate g;
+    g.open = true;
+    g_moved[0] = g_moved[1] = 0;
+    DWORD left = 30, rec[4];
+    auto more = [&]() -> DWORD { if (!left) return 0; const DWORD v[4] = {left & 1 ? 0u : 4u, 5, 0, 0}; memcpy(rec, v, sizeof(v)); --left; return 1; };
+    auto sink = [](DWORD offset, DWORD data) { if (offset == 0 || offset == 4) g_moved[offset / 4] += (int)data; };
+    CHECK(GateRead(g, true, rec, 16, more(), 1, sink, more) == 0);
+    CHECK(left == 0 && g_moved[0] == 75 && g_moved[1] == 75);
+    g.button[0] = true; left = 3;                    // held as far as the game knows: it is told of its release
+    CHECK(GateRead(g, true, rec, 16, more(), 1, sink, more) == 1 && rec[0] == kFirstButton && rec[1] == 0);
+    g.open = false; left = 3;                        // closed: the game reads for itself
+    CHECK(GateRead(g, true, rec, 16, more(), 1, sink, more) == 1 && left == 2);
+    CHECK(GateLost(10, 45) == 35 && GateLost(-10, -45) == -35 && GateLost(0, 7) == 7);
+    CHECK(GateLost(10, 10) == 0 && GateLost(10, 0) == 0 && GateLost(10, -4) == 0 && GateLost(45, 10) == 0);
 }
 static void test_screen_scrolls() {
     IniFile ini("[Graphics]\r\nMode=enhanced\r\n");
@@ -4702,6 +4816,8 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_people_keep_their_proportions);
+    RUN(test_ray_traced_light_only_and_water_clarity);
     RUN(test_mist_row);
     RUN(test_ray_tracing_quality_row);
     RUN(test_graphics_mode_row);
@@ -4716,6 +4832,7 @@ int main() {
     RUN(test_changed_setting_is_written_and_nothing_else);
     RUN(test_screen_keys_and_mouse);
     RUN(test_screen_scrolls);
+    RUN(test_all_the_mouse_did_reaches_the_screen);
     RUN(test_tree_distance);
     RUN(test_creature_distance);
     RUN(test_wild_numbers_in_the_ini_are_limited);
@@ -4830,6 +4947,7 @@ int main() {
     RUN(test_autotest_script_parsed);
     RUN(test_clutter_material_flag_from_names);
     RUN(test_blended_and_portal_polys_skipped);
+    RUN(test_doorways_are_known);
     RUN(test_alpha_func_read_as_one_byte);
     RUN(test_sunless_material_keeps_constant_light);
     RUN(test_only_water_materials_extracted);
@@ -4888,6 +5006,7 @@ int main() {
     RUN(test_tree_names);
     RUN(test_trees_stay_solid_far_away);
     RUN(test_objects_stay_far_away);
+    RUN(test_objects_of_unseen_rooms_are_drawn);
     RUN(test_far_objects_wait_for_their_textures);
     RUN(test_jointed_objects_stay_far_away);
     RUN(test_creatures_stay_far_away);

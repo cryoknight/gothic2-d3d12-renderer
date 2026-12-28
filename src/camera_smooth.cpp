@@ -168,3 +168,8 @@ void CameraSmoothAfter() {
     g_swapped = false;
     g_depth = 0;
 }
+float CameraTrueFovV(float h, float v, int width, int height) {
+    if (!(h > 1 && h < 170) || width <= 0 || height <= 0) return v;   // no picture yet: SetViewport asks again
+    const double rad = 3.14159265358979 / 360;
+    return (float)(atan(tan(h * rad) * height / width) / rad);
+}

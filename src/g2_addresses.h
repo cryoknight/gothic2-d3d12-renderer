@@ -19,6 +19,7 @@ constexpr uintptr_t zCBspTree_Render = 0x00530080;            // void zCBspTree:
 constexpr uintptr_t zCWorld_TraceRayNearestHit = 0x00621B80;
 constexpr uint8_t zCWorld_TraceRayNearestHit_prologue[8] = {0x83, 0xEC, 0x74, 0x53, 0x55, 0x8B, 0xE9, 0x8B};
 constexpr uintptr_t World_FoundIntersection = 0x44;
+constexpr uintptr_t zCCamera_SetFOV = 0x0054A960;             // void zCCamera::SetFOV(float h, float v) (thiscall), degrees; every way to set it ends here
 constexpr uintptr_t zCCamera_Activate = 0x0054A700;           // void zCCamera::Activate() (thiscall): view matrices from the connected vob
 constexpr uintptr_t zCRnd_D3D_FlushPolys = 0x00650A60;        // zCRnd_D3D poly flush (renderer vtable +0x0C -> +0x190), thiscall, no args
 
@@ -85,6 +86,7 @@ constexpr uintptr_t Light_Info = 0x164;    // flags; 0x20 = enabled
 // ---- zCCamera
 constexpr uintptr_t Cam_FarPlane = 0x8FC;
 constexpr uintptr_t Cam_NearPlane = 0x900;
+constexpr uintptr_t Cam_ViewWidth = 0x70, Cam_ViewHeight = 0x74;   // int, pixels; 0 before the first SetViewport
 constexpr uintptr_t Cam_FovH = 0x918;
 constexpr uintptr_t Cam_FovV = 0x91C;
 constexpr uintptr_t Cam_ConnectedVob = 0x920;

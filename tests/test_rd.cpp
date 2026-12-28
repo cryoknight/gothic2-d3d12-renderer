@@ -1887,6 +1887,35 @@ static void test_effect_corners_return_to_the_world() {
     CHECK(nd == 1 && SlotVerts(s)[0].soft > 0 && !(SlotDraws(s)[0].flags & EFFECT_STRIP));
     EffectFrameEnable(false);
 }
+static void test_panels_in_doorways_are_left_out() {   // user 2026-12-27: rooms looked dark through their doors
+    EffectFrameReset(); EffectFrameEnable(true);
+    const EffectCamera c = TiltedCamera();
+    static float s_x;
+    float w[6][3];
+    for (int k = 0; k < 6; ++k)
+        for (int i = 0; i < 3; ++i)
+            w[k][i] = 53017.0f * (i == 0) + 1603.0f * (i == 1) - 21581.0f * (i == 2) + 1000 * c.view[i * 4 + 2] + ((k % 3 == 1 ? 90 : 0) + (k > 2 ? 300 : 0)) * c.view[i * 4] + (k % 3 == 2 ? 60 : 0) * c.view[i * 4 + 1];
+    RhwVertex v[6];
+    for (int k = 0; k < 6; ++k) v[k] = Projected(c, w[k], 0xFE000000);
+    s_x = w[0][0];
+    EffectFrameSetDoorways([](const float (*p)[3], int n) { return n == 3 && fabsf(p[0][0] - s_x) < 1; });
+    uint32_t nd = 0, nv = 0;
+    CHECK(EffectFrameNote(SmokeDraw(v, 3), c));        // taken from the game all the same
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 0 && nv == 0);
+    CHECK(EffectFrameNote(SmokeDraw(v, 6), c));        // of the two only the other one stays
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && nv == 3 && fabsf(SlotVerts(s)[0].pos[0] - w[3][0]) < 1);
+    EffectInput web = SmokeDraw(v, 3);                 // a cobweb across the door has a picture
+    web.texId = 0x1234;
+    CHECK(!EffectFrameNote(web, c));                   // which is not here yet: the game's stays
+    CommitEffects(&nd, &nv);
+    EffectFrameSetDoorways(nullptr);
+    EffectFrameNote(SmokeDraw(v, 3), c);
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 1);
+    EffectFrameEnable(false);
+}
 static void test_effect_colour_sources_and_states() {
     EffectFrameReset(); EffectFrameEnable(true);
     const EffectCamera c = TiltedCamera();
@@ -1997,6 +2026,7 @@ static void test_frame_sees_far_only_if_all_is_drawn_here() {
     EffectFrameEnable(false); ModelFrameEnable(false); VobFrameEnableVegetation(false); WorldFrameSetWater(false);
     SkyStateSetSource(nullptr);
 }
+static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
     WorldFrameInstall(&kFakeEffectOps, kPatient);
@@ -2022,20 +2052,72 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     CHECK(!WorldFrameOnDraw(pane));
     CHECK(!WorldFrameOnDraw(shine));                    // nor its shine
     CHECK(WorldFrameOnDraw(late) && WorldFrameOnDraw(shine));
-    late.blend = 0;
-    CHECK(!WorldFrameOnDraw(late));
-    late.blend = 1;
+    WorldDrawInfo iron = WorldDraw(0x252);              // solid shining ones come late too (sewer pipes, user 2026-12-27)
+    iron.inBsp = false;
+    WorldDrawInfo gloss = pane;
+    gloss.onTop = true;
+    CHECK(!WorldFrameOnDraw(pane) && !WorldFrameOnDraw(gloss));   // the pane's
+    CHECK(WorldFrameOnDraw(iron) && WorldFrameOnDraw(gloss));     // the pipe's
+    CHECK(!WorldFrameOnDraw(pane));                     // a pane's first pass is no shine of the pipe's
+    WorldFrameSetWater(false);                          // nothing to do with the water
+    CHECK(WorldFrameOnDraw(iron) && WorldFrameOnDraw(gloss) && !WorldFrameOnDraw(late));
+    WorldFrameSetWater(true);
     WorldFrameOnPresent();
     WorldFrameForceStreamOnce();
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // the game draws this frame itself
     WorldFrameBspEnd();
-    CHECK(!WorldFrameOnDraw(late));
+    CHECK(!WorldFrameOnDraw(late) && !WorldFrameOnDraw(iron) && !WorldFrameOnDraw(gloss));
     WorldFrameOnPresent();
     WorldFrameSetWater(false);
 }
-static void OpenSky(SkyState* s) { s->on = 1; }
+static void SunkenSky(SkyState* s) { s->on = 0; s->sunDir[1] = 1; }
+static void test_under_water_the_game_adds_no_water_or_tint() {
+    ResetFake(11, 11);
+    SkyStateSetSource(&SunkenSky);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
+    WorldFrameSetWater(true);
+    WorldDrawInfo late = WorldDraw(0x252, true);        // under water the late polygons come before the level's pass ends
+    late.inBsp = false; late.waterTex = true; late.srcBlend = 5; late.dstBlend = 6;
+    const float full[4] = {0, 0, (float)W, (float)H};
+    RhwVertex v[6] = {{0, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, (float)H, 0.5f, 1, 0xA9003131, 0, 0},
+                      {0, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, (float)H, 0.5f, 1, 0xA9003131, 0, 0}, {0, (float)H, 0.5f, 1, 0xA9003131, 0, 0}};
+    EffectInput sheet = SmokeDraw(v, 6);
+    sheet.zEnable = 0; sheet.op[0] = sheet.op[1] = 3;   // the corners' colour alone
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameLevelShown());
+    CHECK(!WorldFrameOnDraw(late));                     // nothing of g2render's on screen yet
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameOnDraw(late));
+    CHECK(WorldFrameWaterSheet(sheet, full));
+    CHECK(WorldFrameLevelShown() && !WorldFrameAfterWorldBsp());   // fading objects come here too, and are g2render's
+    WorldFrameBspEnd();
+    CHECK(WorldFrameLevelShown());
+    CHECK(WorldFrameOnDraw(late) && WorldFrameWaterSheet(sheet, full));
+    for (RhwVertex& c : v) c.color = 0xA9000000;      // a fade to black stays
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    for (RhwVertex& c : v) c.color = 0xA9003131;
+    v[2].x = v[4].x = v[1].x = W / 2.0f;                // something small on the screen stays too
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    v[2].x = v[4].x = v[1].x = (float)W;
+    sheet.texId = 77;
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    sheet.texId = 0;
+    WorldFrameSetWater(false);                          // the game's own water keeps its look
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    WorldFrameSetWater(true);
+    WorldFrameOnPresent();
+    CHECK(!WorldFrameWaterSheet(sheet, full));          // a menu
+    SkyStateSetSource(&OpenSky);
+    WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd();
+    CHECK(!WorldFrameWaterSheet(sheet, full));          // above water
+    WorldFrameOnPresent();
+    WorldFrameSetWater(false);
+    SkyStateSetSource(nullptr);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
     SkyStateSetSource(&OpenSky);
@@ -2195,10 +2277,12 @@ int main() {
     RUN(test_head_left_to_stream_keeps_its_swapped_face);
     RUN(test_effect_corners_return_to_the_world);
     RUN(test_effect_colour_sources_and_states);
+    RUN(test_panels_in_doorways_are_left_out);
     RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
     RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
     RUN(test_frame_sees_far_only_if_all_is_drawn_here);
     RUN(test_two_texture_level_polygons_go_with_the_level);
+    RUN(test_under_water_the_game_adds_no_water_or_tint);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);
     rd::Shutdown();

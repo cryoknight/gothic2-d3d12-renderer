@@ -192,6 +192,8 @@ ComPtr<ID3D12Resource> g_color, g_depthRT, g_dsv;
 constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 ComPtr<ID3D12Resource> g_scene, g_sceneZ;   // HDR colour, depth as a colour (without the water, which reads it)
 ComPtr<ID3D12Resource> g_waterZ;            // the depth right after the water; PIXEL_SHADER_RESOURCE between frames
+bool g_under = false;                       // the camera is under water
+float g_underHue[3] = {};
 bool g_waterDrawn = false;                  // ... of this frame: else what the game draws under water would show on top of it
 ComPtr<ID3D12Resource> g_solidMotion, g_reactive, g_motionRT;   // Phase 2 (motion.h): Rtv 6, 7, 8; the last PIXEL_SHADER_RESOURCE between frames
 uint32_t g_rw = 0, g_rh = 0;                // their size: the output's times FramePacket::renderScale
@@ -2642,11 +2644,19 @@ bool RenderFrame(const FramePacket& p, const VobInstance* instances, const uint8
     uint32_t count = p.instanceCount;
     const VobInstance* dressed = DressWindows(p, instances, &count);
     const bool warm = AirIsWarm(p);
-    if (dressed == instances && !warm) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
+    g_under = p.water && WaterVertices().SizeInBytes && AirUnderWater(p.sky);
+    if (dressed == instances && !warm && !g_under) return RenderDressed(p, instances, modelSlot, previews, effectSlot);
     static FramePacket q;
     q = p;
     q.instanceCount = count;
     if (warm) q.fog.color = AirWarm(p.fog.color, p.air, p.sky.rain);
+    if (g_under) {                    // the sky is there above the water; WaterUnder draws the haze in place of the game's fog
+        float most = 1;
+        for (int i = 0; i < 3; ++i) { g_underHue[i] = (float)(p.fog.color >> (16 - 8 * i) & 255); most = (std::max)(most, g_underHue[i]); }
+        const float sea[3] = {0.30f, 0.86f, 1.0f};   // the game's own colour, never far from that of water
+        for (int i = 0; i < 3; ++i) g_underHue[i] = p.fog.enabled ? 0.5f * (g_underHue[i] / most + sea[i]) : sea[i];
+        q.sky.on = 1; q.fog.enabled = 0; q.air = 0;
+    }
     return RenderDressed(q, dressed, modelSlot, previews, effectSlot);
 }
 static bool RenderDressed(const FramePacket& p, const VobInstance* instances, const uint8_t* modelSlot, const PreviewInstance* previews,
@@ -2770,7 +2780,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             cl->SetGraphicsRootConstantBufferView(8, motionCB);
             const uint32_t ops[12] = {p.texOp[0][0], p.texOp[0][1], p.texOp[1][0], p.texOp[1][1],
                                       p.texSrc[0][0], p.texSrc[0][1], p.texSrc[1][0], p.texSrc[1][1], p.alphaRef, 0, g_treeCount, 0};
-            const float windTime = (float)g_now, roomFog = p.darkRooms ? 0 : p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
+            const float windTime = (float)g_now, roomFog = p.darkRooms ? 0 : p.rays && RtAvailable() ? 1 : p.sky.on ? 0.3f + 0.55f * p.sky.rain : 0.3f;
             memcpy(lc + sizeof(p.lightLut), ops, sizeof(ops));
             memcpy(lc + sizeof(p.lightLut) + 9 * 4, &windTime, 4);
             memcpy(lc + sizeof(p.lightLut) + 11 * 4, &roomFog, 4);
@@ -2860,10 +2870,11 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             if (p.sky.on) {
                 DrawSky(cl, p, c, jitterNdc);
             }
+            WaterFrame wf = {};
             if (p.water && WaterVertices().SizeInBytes) {   // Phase 1F: over everything solid; effects come on top
                 if (p.sky.on) DrawSkyMap(cl, p, c);
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                WaterFrame wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 4), g_scene.Get(), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
+                wf = {g_srvHeap.Get(), SrvGpu(kSrvSlots - 4), g_scene.Get(), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.viewZ, c.fogColor, cam,
                                  g_lightCB->GetGPUVirtualAddress() + (uint64_t)g_fi * kLightCB, g_pointLights->GetGPUVirtualAddress() + 4ull * kLightWords * g_fi, vp};
                 const uint32_t bright = p.lightLut[0][170];   // open ground
                 for (int i = 0; i < 3; ++i) wf.sprayLight[i] = bright >> 24 ? ((bright >> (16 - 8 * i)) & 255) / 255.0f : 0.6f;
@@ -2871,13 +2882,13 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 wf.slot = g_fi;
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
-                WaterDraw(cl, p, wf);
+                const bool water = WaterDraw(cl, p, wf);
                 Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
                 Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
                 cl->CopyResource(g_waterZ.Get(), g_dsv.Get());
                 Barrier(g_dsv.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
                 Barrier(g_waterZ.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                g_waterDrawn = true;
+                g_waterDrawn = water;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
@@ -2889,6 +2900,15 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(0));
                 cl->SetGraphicsRootConstantBufferView(8, motionCB);
                 if (instances && p.instanceCount) DrawSeeThrough(cl, c);
+            }
+            if (g_under && g_waterDrawn) {
+                const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                Barrier(g_sceneZ.Get(), rt, sr);
+                cl->RSSetViewports(1, &vp);
+                cl->RSSetScissorRects(1, &sc);
+                WaterUnder(cl, p, wf, SrvGpu(kSrvSlots - 6), g_underHue);
+                Barrier(g_sceneZ.Get(), sr, rt);
+                cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);
             }
             if (p.air > 0 && RtLit()) {        // haze and mist over it all; flames and smoke come on top
                 const D3D12_RESOURCE_STATES rt = D3D12_RESOURCE_STATE_RENDER_TARGET, sr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -2911,7 +2931,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             const D3D12_CPU_DESCRIPTOR_HANDLE rainRtv[2] = {rtv[0], Rtv(7)};
             cl->OMSetRenderTargets(2, rainRtv, FALSE, &dsv);
             FliesDraw(cl, p, cam, c.viewProj, vp.Height, g_fliesAt, g_fliesSeen);
-            RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
+            if (!g_under) RainDraw(cl, p, cam, c.viewProj, c.fogColor, vp.Height);
             float back[16];
             if (wantMotion && Reprojection(g_histNext.viewProj, mc.prevViewProj, back)) {
                 memcpy(g_betweenBack, back, sizeof(back));

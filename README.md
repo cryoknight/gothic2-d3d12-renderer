@@ -42,6 +42,8 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 | `[Vegetation]` | `Distance` | `300` (75 to 500) | tree distance in metres: how far away trees and other objects (carts, fences, chests) are drawn, small ones less far; they dissolve over the last 15 %. The haze moves back with it, so the land can be seen from farther away too. `75`: both as in the original game. Not in Vanilla mode, and not with `[Water] Source=stream`: the original water ends where the game's own view does |
 | `[Creatures]` | `Distance` | `45` (45 to 100) | creature distance in metres: how near the player creatures and people come to life. `45` is as in the original game. This changes the game itself: farther ones also move, hunt and fight there. Never farther than the tree distance, and not with `[Water] Source=stream` |
 | `[Floor]` | `Plants` | `1.0` (default), `0`..`2` | the forest floor: ferns, sprouts, tall grass, twigs and fallen leaves under trees, and fireflies in dry nights; `0`: none. Not in Vanilla mode |
+| `[RayTracing]` | `Full` | `1` (default), `0` | `1`: all light is found by rays; where none reaches it is black. `0`: a faint light is added in caves, rooms and under trees. Only in RTX mode |
+| `[Water]` | `Clarity` | `1.0` (default), `0.4`..`3` | how far one sees into the modern water, from above and from under it |
 | `[Air]` | `Mist` | `1.0` (default), `0`..`2` | haze and mist that show the light of sun, moon, lamps and fires, with shafts where something stands in it; `0`: none. Only in RTX mode |
 | `[Upscale]` | `Mode` | `auto` (default), `off`, `dlss`, `fsr` | makes a larger, steadier picture from a smaller one (Phase 2): NVIDIA DLSS or AMD FSR; `auto` takes DLSS, or FSR if this PC has no DLSS; `off` = no upscaling and no smoothing of edges. Needs the libraries, see "Upscaling" |
 | `[Upscale]` | `Quality` | `native` (default), `quality`, `balanced`, `performance`, `ultra` | size the scene is drawn at: full, 1/1.5, 1/1.7, 1/2, 1/3 of the screen's width; `native` only smooths edges |
@@ -68,7 +70,7 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 
 ### Settings screen
 Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, tree distance, wind, clouds, glow, water and
-more. Arrow keys or the mouse change them (the list scrolls: page keys, wheel over the names, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and
+more. Arrow keys or the mouse change them (the list scrolls: page keys, mouse wheel, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and
 `system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
 
 ### Upscaling

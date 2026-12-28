@@ -144,7 +144,7 @@ bool RtLightDraw(ID3D12GraphicsCommandList* cl, const RtFrame& f) {
     memcpy(c.sunCol, s.sun, 12); memcpy(c.moonCol, s.moon, 12);
     memcpy(c.skyCol, s.sky, 12); memcpy(c.skyGlow, s.glow, 12);
     const float floor[3] = {0.022f, 0.024f, 0.030f};   // nowhere is quite black
-    memcpy(c.ambient, floor, 12);
+    if (!p.pureRays) { memcpy(c.ambient, floor, 12); c.seep = 1; }
     c.picks = p.rays == RAYS_LOW ? 1.0f : p.rays >= RAYS_ULTRA ? 6.0f : p.rays >= RAYS_HIGH ? 4.0f : 2.0f;
     c.gather = p.rays >= RAYS_ULTRA ? 2.0f : p.rays == RAYS_VERY_HIGH ? 1.0f : 0.0f;
     c.bounces = p.rays >= RAYS_ULTRA ? 2.0f : 1.0f;

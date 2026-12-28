@@ -241,11 +241,10 @@ void SettingsScreenMouse(DWORD offset, DWORD data) {
         else if (g_dragBar) DragBar(g_my);
         else if (RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
     } else if (offset == 8) {
-        if (!data || g_drag || g_dragBar) return;
-        if (!Most() || (!g_pointer || (RowAt(g_mx, g_my) >= 0 && g_mx >= kValueX))) { Step((int)data > 0 ? 1 : -1); return; }   // over a value: it changes; elsewhere the list moves
+        if (!data || g_drag || g_dragBar) return;   // it only moves the list, over a value too
         g_dir = 0;                        // another row may be the selected one now
         ScrollTo(g_top + ((int)data > 0 ? -1 : 1));
-        if (RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
+        if (g_pointer && RowAt(g_mx, g_my) >= 0) g_row = RowAt(g_mx, g_my);
     } else if (offset == kFirstButton) {
         g_drag = g_dragBar = false;
         if ((data & 0x80) && OnBar()) {

@@ -39,6 +39,7 @@ struct WorldDrawInfo {
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
     uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
     uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
+    bool onTop;          // late draws: a further pass over polygons drawn already (z LESSEQUAL, not written, coordinates by a matrix)
     bool waterTex;       // late draws: stage 0 has a texture of the level's water (WorldIsWaterSurface)
 };
 
@@ -80,8 +81,11 @@ uint32_t WorldFrameComposites();
 // Phase 1E: after the published world's zCBspTree::Render and before Present (the engine's late poly flush draws
 // fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
 bool WorldFrameAfterWorldBsp();
+bool WorldFrameLevelShown();   // g2render's level is in this frame's picture: under water late draws come before the pass ends
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
+void WorldFrameSetHero(const void* (*hero)());   // the player's vob
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]);   // the coloured sheet the game lays over the screen under water, where g2render's own haze is
 uint32_t WorldFrameRayQuality();
 void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2render's picture, not the game's
 void WorldFrameSetRays(uint32_t quality);      // [RayTracing] Enable: ray-traced light where the card can (Phase 3)
@@ -102,6 +106,10 @@ void WorldFrameSetTreeDistance(float cm);      // [Vegetation] Distance; 0: none
 float WorldFrameTreeDistance();
 void WorldFrameSetFloor(float amount);         // [Floor] Plants
 void WorldFrameSetAir(float amount);           // [Air] Mist
+void WorldFrameSetPureRays(bool on);           // [RayTracing] Full
+void WorldFrameSetClarity(float clear);        // [Water] Clarity
+bool WorldFramePureRays();
+float WorldFrameClarity();
 void WorldFrameSetTreeWind(float scale);       // [Wind] Amplitude, for the trees built into the level
 uint32_t WorldFrameUpscalers(const char** frameGenNote);   // ControlBlock::upscalers; why DLSS frame generation is missing
 void WorldFrameSetFrameGen(uint32_t mode);     // Phase 2: 0 off, 1 DLSS, 2 FSR

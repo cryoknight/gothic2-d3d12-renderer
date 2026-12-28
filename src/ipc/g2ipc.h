@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 33u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 34u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -105,6 +105,8 @@ struct FramePacket {
     uint32_t highDetail;          // Phase 4B: 1: detailed models from the pack where there are some
     float air;                    // [Air] Mist: how thick haze and mist are, 1 the usual amount, 0 none; only with rays
     float floor;                  // [Floor] Plants: how much grows and lies on the forest floor, 1 the usual amount, 0 nothing
+    uint32_t pureRays;            // [RayTracing] Full: 1: no light is added that no ray found
+    float waterClear;             // [Water] Clarity: how far one sees in water, 1 the usual (0 = 1)
     uint8_t windowClosed[kG2MaxWindows];   // 0 open .. 255 closed, by the windows' places in the level's table
 };
 
@@ -416,6 +418,6 @@ static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
 static_assert(sizeof(ControlBlock) == 320 + 40 + 128 + kG2MaxWindows / 8, "layout differs between builds");
-static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8 + 8 + kG2MaxWindows, "layout differs between builds");
+static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8 + 8 + 8 + kG2MaxWindows, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

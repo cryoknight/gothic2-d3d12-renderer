@@ -30,7 +30,7 @@ VOut VSMain(VIn i) {
     if (flags & 16) {   // EFFECT_LIT: in place of the light the game gave it. A constant light (stained glass) stays
         const float3 light = rt::Shown(rt::LightIn(i.pos, o.pos.w));
         if (flags & 8) { if (any(abs(i.col.rgb * 255 - 200) > 0.6)) o.col.rgb = light; }
-        else o.col.rgb *= clamp(light, 0.2, 1.3);
+        else o.col.rgb *= clamp(light, rt::seep > 0 ? 0.2 : 0, 1.3);
     }
 #endif
     o.uv = i.uv;

@@ -38,6 +38,9 @@ bool IsNature(const char* texture);          // that, or moss, crystal, roots: n
 // A zCMaterial as the world classifies it: *skip for blended (zTRnd_AlphaBlendFunc > 1) and portal materials, alpha
 // test when the texture has alpha. False when unreadable.
 struct WorldSkips { uint32_t tooFew, noMaterial, unreadable, blended, portal, occluder; };
+// The game closes the doorways of rooms farther away with a dark panel. Whether a polygon with these corners lies in one of the
+// published level's doorways (its 'P:' polygons).
+bool WorldIsDoorway(const float (*pos)[3], int n);
 WorldSkips WorldExtractLastSkips();   // the last WorldExtract's skipped polygons by reason
 bool ReadWorldMaterial(uintptr_t mat, WorldMaterial* m, bool* skip);
 // A material the engine alpha-blends (glass, decals): true with its texture and colour. False for solid ones, portals,

@@ -3,6 +3,9 @@
 // zCWorld::Render (which builds the view from the camera vob) the vob's height and pitch are replaced by smoothed
 // values and restored afterwards, so game logic, AI and sound never see them.
 #pragma once
+// The vertical angle of view (degrees) that shows things in their true proportions. The game takes 3/4 of the horizontal angle when it
+// starts and height / width of it from the first conversation on: people were too wide, then too narrow. v: what the game asks for.
+float CameraTrueFovV(float h, float v, int width, int height);
 #include <stdint.h>
 
 // Elastic two-stage low-pass: follows at rate * (1 + (distance / scale)^3) per second, so differences the size of

@@ -22,6 +22,10 @@
 #include "water_r_ps.h"
 #include "spray_r_vs.h"
 #include "spray_r_ps.h"
+#include "under_vs.h"
+#include "under_ps.h"
+#include "under_r_vs.h"
+#include "under_r_ps.h"
 #include "rt_light.h"
 #include "rt_scene.h"
 
@@ -31,21 +35,24 @@ namespace {
 constexpr UINT kFrames = 3, kDropsPerBurst = 40, kConstantBytes = 512;
 struct Vertex { float pos[3]; float uv[2]; uint32_t color; float flow[2]; };
 struct FrameConstants {   // water.hlsl, cbuffer Water
-    float viewProj[16], viewZ[4], cam[3], time, fogColor[4], fogRange[2], depthToZ[2], sunDir[3], rain, moonDir[3], skyOn, screen[4];
+    float viewProj[16], viewZ[4], cam[3], time, fogColor[4], fogRange[2], depthToZ[2], sunDir[3], rain, moonDir[3], skyOn, screen[4], clearness, pad[3];
 };
 static_assert(sizeof(FrameConstants) <= kConstantBytes, "constant buffer slot too small");
 struct BodyConstants { float amp, slope, foamy, density; };
 struct SprayConstants { float right[3], pad0, up[3], pad1, light[3], pad2; };
+struct UnderConstants { float x[3], level, y[3], pad0, z[3], pad1, light[3], pad2, hue[3], pad3; };
 DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso, g_sprayPso;
 ComPtr<ID3D12RootSignature> g_rayRoot;                  // with rt_draw.hlsli's parameters
-ComPtr<ID3D12PipelineState> g_rayPso, g_raySprayPso;
+ComPtr<ID3D12PipelineState> g_rayPso, g_raySprayPso, g_underPso, g_rayUnderPso;
 ComPtr<ID3D12Resource> g_copy, g_buf, g_frameBuf;   // g_buf: vertices, then indices
 uint8_t* g_frameCpu = nullptr;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
 D3D12_INDEX_BUFFER_VIEW g_ibv = {};
 std::vector<WaterBody> g_bodies;
+std::vector<WaterVertex> g_corners;        // and what WaterAbove needs of them
+std::vector<uint32_t> g_order;
 std::vector<ShorePoint> g_shore;
 constexpr UINT64 kSlotBytes = kConstantBytes + sizeof(SprayBurst) * kMaxBursts;
 constexpr UINT64 kSlotStride = (kSlotBytes + 255) & ~255ull;
@@ -62,11 +69,12 @@ float Hash01(uint32_t h) {
     h = (h ^ (h >> 12)) * 0x297a2d39u;
     return ((h ^ (h >> 15)) & 0xFFFFFF) / 16777215.0f;
 }
+float Clearness(const FramePacket& p) { return p.waterClear > 0 ? std::clamp(p.waterClear, 0.2f, 10.0f) : 1.0f; }
 BodyConstants Look(const WaterBody& b) {
     const bool waves = b.waveAmp > 0 && b.kind == WATER_SEA;
     const float amp = std::min(b.waveAmp, 60.0f) * 0.72f;
-    if (waves) return {amp, 0.105f, 1.0f, 0.0070f};
-    return {0, b.kind == WATER_POND ? 0.026f : 0.045f, b.kind == WATER_POND ? 0.08f : 0.25f, 0.0110f};
+    if (waves) return {amp, 0.105f, 1.0f, 0.0042f};
+    return {0, b.kind == WATER_POND ? 0.026f : 0.045f, b.kind == WATER_POND ? 0.08f : 0.25f, 0.0062f};
 }
 
 // 512 x 512, repeating, with mips: see noiseMap in water.hlsl
@@ -277,7 +285,7 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
     D3D12_ROOT_PARAMETER rp[7 + kRtDrawParams] = {};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rp[1].Constants = {1, 0, sizeof(SprayConstants) / 4};
+    rp[1].Constants = {1, 0, sizeof(UnderConstants) / 4};
     rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rp[2].Descriptor.ShaderRegister = 2;
     rp[3].ParameterType = rp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -360,6 +368,20 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
         q.VS = {g_sprayRVS, sizeof(g_sprayRVS)}; q.PS = {g_sprayRPS, sizeof(g_sprayRPS)};
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_raySprayPso)))) RtRefuse("spray shaders refused");
     }
+    q.pRootSignature = g_root.Get();
+    q.VS = {g_underVS, sizeof(g_underVS)};
+    q.PS = {g_underPS, sizeof(g_underPS)};
+    b.BlendEnable = FALSE;
+    q.DepthStencilState.DepthEnable = FALSE;
+    q.NumRenderTargets = 1;
+    q.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+    q.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_underPso)))) return false;
+    if (rays) {
+        q.pRootSignature = g_rayRoot.Get();
+        q.VS = {g_underRVS, sizeof(g_underRVS)}; q.PS = {g_underRPS, sizeof(g_underRPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_rayUnderPso)))) RtRefuse("under water shaders refused");
+    }
     g_frameBuf = Upload(kSlotStride * kFrames);
     return g_frameBuf && SUCCEEDED(g_frameBuf->Map(0, nullptr, (void**)&g_frameCpu));
 }
@@ -375,6 +397,7 @@ bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView) 
 
 bool WaterLoad(const uint8_t* region, size_t cap) {
     g_bodies.clear();
+    g_corners.clear(); g_order.clear();
     g_shore.clear();
     g_buf.Reset();
     g_vbv = {}; g_ibv = {};
@@ -409,6 +432,8 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
         FindShore(wv.data(), h.waterVtxCount, wi.data(), bodies.data(), h.waterBodyCount, (const WorldVertex*)(region + h.vtxOffset), h.vtxCount,
                   (const uint32_t*)(region + h.idxOffset), h.idxCount, &g_shore);
     g_bodies.swap(bodies);
+    g_corners.swap(wv);
+    g_order.swap(wi);
     uint32_t kinds[4] = {}, runs = 0;
     for (const WaterBody& b : g_bodies) ++kinds[b.kind & 3];
     for (const Vertex& q : v) runs += q.flow[0] != 0 || q.flow[1] != 0;
@@ -426,16 +451,62 @@ D3D12_VERTEX_BUFFER_VIEW WaterVertices() { return g_vbv; }
 D3D12_INDEX_BUFFER_VIEW WaterIndices() { return g_ibv; }
 uint32_t WaterShorePoints() { return (uint32_t)g_shore.size(); }
 
+static void CopyPicture(ID3D12GraphicsCommandList* cl, ID3D12Resource* scene) {
+    D3D12_RESOURCE_BARRIER br[2] = {};
+    br[0].Transition = {scene, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    br[1].Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
+    cl->ResourceBarrier(2, br);
+    cl->CopyResource(g_copy.Get(), scene);
+    for (auto& b : br) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    cl->ResourceBarrier(2, br);
+}
+float WaterAbove(const float cam[3]) {
+    float best = 1e9f;
+    for (const WaterBody& b : g_bodies) {
+        if (cam[0] < b.boundsMin[0] || cam[0] > b.boundsMax[0] || cam[2] < b.boundsMin[2] || cam[2] > b.boundsMax[2]) continue;
+        for (uint32_t i = b.firstIndex; i + 2 < b.firstIndex + b.indexCount; i += 3) {
+            const float *p = g_corners[g_order[i]].pos, *q = g_corners[g_order[i + 1]].pos, *r = g_corners[g_order[i + 2]].pos;
+            const float ax = q[0] - p[0], az = q[2] - p[2], bx = r[0] - p[0], bz = r[2] - p[2], x = cam[0] - p[0], z = cam[2] - p[2];
+            const float d = ax * bz - bx * az;
+            if (fabsf(d) < 1) continue;                         // standing upright: a fall
+            const float s = (x * bz - bx * z) / d, t = (ax * z - x * az) / d;
+            if (s < -1e-4f || t < -1e-4f || s + t > 1.0001f) continue;
+            const float y = p[1] + s * (q[1] - p[1]) + t * (r[1] - p[1]);
+            if (y > cam[1] - 30 && y < best) best = y;
+        }
+    }
+    return best < cam[1] + 20000 ? best : cam[1] + 200;
+}
+void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f, D3D12_GPU_DESCRIPTOR_HANDLE surfaceZ, const float hue[3]) {
+    CopyPicture(cl, f.sceneRes);
+    UnderConstants u = {};
+    for (int i = 0; i < 3; ++i) {
+        u.x[i] = p.view[i * 4] / p.proj[0]; u.y[i] = p.view[i * 4 + 1] / p.proj[5]; u.z[i] = p.view[i * 4 + 2];
+        u.light[i] = f.sprayLight[i]; u.hue[i] = hue[i];
+    }
+    u.level = WaterAbove(f.cam);
+    cl->OMSetRenderTargets(1, &f.scene, FALSE, nullptr);
+    ID3D12DescriptorHeap* heaps[] = {f.heap};
+    cl->SetDescriptorHeaps(1, heaps);
+    const bool lit = g_rayUnderPso && RtLit();
+    cl->SetGraphicsRootSignature((lit ? g_rayRoot : g_root).Get());
+    if (lit) RtBindDraw(cl, 7);
+    const UINT64 at = kSlotStride * f.slot;
+    cl->SetGraphicsRootConstantBufferView(0, g_frameBuf->GetGPUVirtualAddress() + at);
+    cl->SetGraphicsRoot32BitConstants(1, sizeof(u) / 4, &u, 0);
+    cl->SetGraphicsRootConstantBufferView(2, f.lightCB);
+    cl->SetGraphicsRootDescriptorTable(3, surfaceZ);
+    cl->SetGraphicsRootDescriptorTable(4, f.views);
+    cl->SetGraphicsRootShaderResourceView(5, f.pointLights);
+    cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
+    cl->SetPipelineState((lit ? g_rayUnderPso : g_underPso).Get());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cl->DrawInstanced(3, 1, 0, 0);
+}
 bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f) {
     if (!g_copy || !g_buf || g_bodies.empty()) return false;
     if (!g_noiseSent) SendNoise(cl);
-    D3D12_RESOURCE_BARRIER br[2] = {};
-    br[0].Transition = {f.sceneRes, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
-    br[1].Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
-    cl->ResourceBarrier(2, br);
-    cl->CopyResource(g_copy.Get(), f.sceneRes);
-    for (auto& b : br) std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-    cl->ResourceBarrier(2, br);
+    CopyPicture(cl, f.sceneRes);
 
     FrameConstants k = {};
     memcpy(k.viewProj, f.viewProj, sizeof(k.viewProj));
@@ -450,6 +521,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     k.rain = p.sky.snow > 0.5f ? 0 : p.sky.rain;
     k.skyOn = p.sky.on ? 1.0f : 0.0f;
     k.screen[0] = f.vp.TopLeftX; k.screen[1] = f.vp.TopLeftY; k.screen[2] = f.vp.Width; k.screen[3] = f.vp.Height;
+    k.clearness = Clearness(p);
     const UINT64 at = kSlotStride * f.slot;
     memcpy(g_frameCpu + at, &k, sizeof(k));
     SprayBurst bursts[kMaxBursts];
@@ -475,7 +547,8 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     for (const WaterBody& b : g_bodies) {
         D3D12_GPU_DESCRIPTOR_HANDLE srv;
         f.texture(b.texId, &srv);   // not here yet: white, for a moment
-        const BodyConstants c = Look(b);
+        BodyConstants c = Look(b);
+        c.density /= Clearness(p);
         cl->SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
         cl->SetGraphicsRootDescriptorTable(3, srv);
         cl->DrawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
@@ -495,7 +568,7 @@ void WaterReset() {
     if (g_frameBuf && g_frameCpu) g_frameBuf->Unmap(0, nullptr);
     g_frameCpu = nullptr;
     g_noise.Reset(); g_noiseUpload.Reset();
-    g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_rayRoot.Reset(); g_rayPso.Reset(); g_raySprayPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
+    g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_rayRoot.Reset(); g_rayPso.Reset(); g_raySprayPso.Reset(); g_underPso.Reset(); g_rayUnderPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
     g_bodies.clear(); g_shore.clear();
     g_vbv = {}; g_ibv = {};
 }

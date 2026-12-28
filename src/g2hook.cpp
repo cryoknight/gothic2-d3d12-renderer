@@ -106,6 +106,8 @@ static void InitOnce() {
     IniStr("Effects", "Source", "engine", effectSource, sizeof(effectSource));
     const bool effects = sky && _stricmp(effectSource, "engine") == 0;   // over the game's own sky g2render's picture has no pixels
     EffectFrameEnable(effects);   // Phase 1H
+    EffectFrameSetDoorways(WorldIsDoorway);
+    WorldFrameSetHero([]() -> const void* { __try { return *(const void* const*)g2::Var_Player; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; } });
     Log("effects: %s", effects ? "g2render draws them" : "the game draws them");
     const bool spawn = engineWorld && !memcmp((const void*)g2::oCSpawnManager_SetInsertRange, g2::oCSpawnManager_SetInsertRange_code, sizeof(g2::oCSpawnManager_SetInsertRange_code)) &&
                        !memcmp((const void*)g2::oCSpawnManager_SetRemoveRange, g2::oCSpawnManager_SetRemoveRange_code, sizeof(g2::oCSpawnManager_SetRemoveRange_code));

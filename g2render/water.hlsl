@@ -9,6 +9,7 @@ cbuffer Water : register(b0) {
     float3 sunDir;   float rain;     // 0..1, 0 when it snows
     float3 moonDir;  float skyOn;
     float4 screen;                   // viewport x, y, w, h
+    float clearness; float3 pad;     // [Water] Clarity
 };
 cbuffer Body : register(b1) {
     float amp;       // of the swell; 0: only ripples
@@ -273,23 +274,39 @@ float4 Surface(VOut i) {
     const float sunSeen = 1, moonSeen = 1;
     const float3 light = i.light;
 #endif
+    static const float3 rt_sun = float3(1.0, 0.86, 0.66);
     float3 tint = tex.SampleLevel(wrapS, i.uv, 16).rgb;   // the old texture's mean colour: each water keeps its own
     const float3 hue = tint / max(max(tint.r, max(tint.g, tint.b)), 0.02);
     const float day = smoothstep(-0.10, 0.20, sunDir.y);
 #ifdef RAYS
     const float3 lamps = rt::LampsOn(here, false);
+    const float outside = rt::seep > 0 ? i.open : 1;      // the level's own mark for caves; without it the rays to sun and moon tell, and the mirrored one
 #else
+    const float outside = i.open;
     const float3 lamps = PointLights(i.wp, float3(0, 1, 0));
 #endif
 
-    if (cam.y < i.wp.y - 0.5 && v.y < 0) {   // ---- seen from below: a bright window above, a dark mirror around it
+    if (cam.y < i.wp.y - 0.5 && v.y < 0) {   // ---- seen from below: the world above in a round window, around it a mirror
         const float3 m = -n;
-        const float up = saturate(dot(v, m));
-        const float window = smoothstep(0.60, 0.74, up);
-        const float2 off = grad * 0.10 * float2(1, 1);
-        const float3 above = max(SceneAt(suv + off), light * float3(0.55, 0.68, 0.72)) * lerp(0.55, 1.1, window);
-        const float3 c = lerp(hue * light * 0.16 + fogColor.rgb * 0.35, above, window);
-        return float4(Fogged(c, z), 1);
+        const float ci = saturate(dot(v, m)), s2 = 1.77 * (1 - ci * ci);          // 1.33 squared
+        const float ct = sqrt(saturate(1 - s2));
+        const float mirrored = s2 >= 1 ? 1 : 0.02 + 0.98 * pow(1 - ct, 5);
+        float2 at = suv + grad * float2(1, -1) * 0.16;
+        if (SceneZ(at) < z) at = suv;                                             // something in the water, before the surface
+        float3 above = SceneAt(at);
+        if (skyOn <= 0) above = max(above, light * float3(0.55, 0.68, 0.72));
+        const float3 out_ = -v * 1.33 + m * (1.33 * ci - ct);                     // where the light came from
+        if (skyOn > 0) above += sunSeen * rt_sun * pow(saturate(dot(normalize(out_), sunDir)), 220) * 1.6 * day * (1 - 0.95 * rain);
+        const float3 deepLight = hue * light * 0.30;
+        float3 back = deepLight;
+        const float3 r = reflect(-v, m);
+#ifdef RAYS
+        if (mirrored > 0.04 && mirrors > 0) {   // never from the screen: where that ends there would be a step
+            const float4 far = rt::Along(i.wp - float3(0, 2, 0), r);
+            if (far.a >= 0) back = lerp(deepLight, far.rgb, exp(-far.a / (900 * clearness)));
+        }
+#endif
+        return float4(Fogged(lerp(above * lerp(1, hue, 0.25), back, mirrored), z), 1);
     }
 
     // ---- what lies under it
@@ -306,7 +323,7 @@ float4 Surface(VOut i) {
     if (deep < 260 && dist < 5000 && day > 0) {           // sunlight dancing on the ground
         const float2 q = bottom.xz + sunDir.xz / max(sunDir.y, 0.25) * deep;
         const float net = Cells(q / 46 + time * float2(0.21, 0.13)) * Cells(q / 71 + 3.7 - time * float2(0.09, 0.17));
-        below *= 1 + 1.7 * pow(saturate(net * 1.25), 3) * day * sunSeen * (1 - rain) * i.open * saturate(deep / 25) * exp(-deep / 110) * (1 - dist / 5000);
+        below *= 1 + 1.7 * pow(saturate(net * 1.25), 3) * day * sunSeen * (1 - rain) * outside * saturate(deep / 25) * exp(-deep / 110) * (1 - dist / 5000);
     }
     const float3 swallow = exp(-density * (1.5 - hue) * (thick + deep * 0.6));
     // the light that comes back out of the water: more through the flanks turned to the sun and the thin crests, less in the
@@ -324,9 +341,13 @@ float4 Surface(VOut i) {
     r = normalize(r);
     const float nv = saturate(dot(nf, v));
     const float fresnel = 0.02 + 0.98 * pow(1 - nv, 5) / (1 + 9 * rough);
-    float3 mirror = SkyAt(r, i.open, light);
+    float open0 = outside;
+#ifdef RAYS
+    if (rt::seep <= 0 && mirrors == 0) open0 = rt::Blocked(i.wp + float3(0, 1, 0), r, 1e6, 7) ? 0 : 1;
+#endif
+    float3 mirror = SkyAt(r, open0, light);
     float seen = 0;
-    if (fresnel > 0.025) {
+    {   // straight down too: a step shows on dark ground
         const float4 hit = Mirror(i.wp + float3(0, 1, 0), r);
 #ifdef RAYS
         if (mirrors > 0 && hit.a < 0.98) {   // not on the screen: a ray finds it, or the open sky
@@ -339,7 +360,7 @@ float4 Surface(VOut i) {
     }
     c = lerp(c, mirror, fresnel * 0.92);
     if (skyOn > 0) {
-        const float open = (1 - seen) * i.open * (1 - 0.95 * rain);
+        const float open = (1 - seen) * outside * (1 - 0.95 * rain);
         const float3 sunCol = float3(1.0, 0.86, 0.66) * smoothstep(-0.02, 0.10, sunDir.y) * lerp(float3(1.0, 0.55, 0.28), 1, smoothstep(0, 0.35, sunDir.y));
         c += sunSeen * open * sunCol * min(Glint(n, v, sunDir, max(rough, 0.07)) * 0.16, 1.1);
         c += moonSeen * open * float3(0.55, 0.62, 0.75) * smoothstep(0, 0.2, moonDir.y) * (1 - day) * min(Glint(n, v, moonDir, max(rough, 0.07)) * 0.045, 0.7);
@@ -370,6 +391,93 @@ float4 Surface(VOut i) {
     c = Fogged(c, z);
     // the rim: no hard line where the ground rises out of it
     return float4(lerp(plain, c, saturate(still / 5 + saturate(dist / 6000))), 1);
+}
+
+// ---- under water: the whole picture once more, everything seen through the water. Light fades with the way through it, red
+// first; the sun comes down in shafts and draws its net on the ground; specks drift.
+cbuffer UnderView : register(b1) { float3 vx; float level; float3 vy; float uPad0; float3 vz; float uPad1; float3 openLight; float uPad2; float3 waterHue; float uPad3; };
+float4 VSUnder(uint id : SV_VertexID) : SV_Position {
+    const float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float Net(float2 q) { return pow(saturate(Cells(q / 46 + time * float2(0.21, 0.13)) * Cells(q / 71 + 3.7 - time * float2(0.09, 0.17)) * 1.25), 3); }
+float Specks(float3 d, float reach) {
+    static const float kCell = 34;
+    const float3 o = cam / kCell + float3(0.10, -0.03, 0.07) * time;
+    float3 cell = floor(o);
+    const float3 way = 1 / max(abs(d), 1e-4), back = step(d, -1e-9), turn = 1 - 2 * back;
+    float3 next = lerp(cell + 1 - o, o - cell, back) * way;
+    float sum = 0;
+    [loop] for (int i = 0; i < 16; ++i) {
+        const int3 c = (int3)cell;
+        const int k = c.y * 7919;
+        const float3 at = cell + 0.25 + 0.5 * float3(Hash(c.xz + k), Hash(c.zx + k + 311), Hash(c.xz - k + 97)) - o;
+        const float t = dot(at, d), dist = t * kCell;
+        if (dist > 12 && dist < reach) {
+            const float size = (0.10 + 0.22 * Hash(c.xz + k + 55)) + dist * 0.0009;       // cm, never much below a pixel
+            const float off = length(at - d * t) * kCell;
+            sum += (1 - smoothstep(size * 0.4, size, off)) * smoothstep(12, 50, dist) * (1 - smoothstep(180, 420, dist)) * Hash(c.zx - k);
+        }
+        const float3 step3 = next.x <= next.y && next.x <= next.z ? float3(1, 0, 0) : next.y <= next.z ? float3(0, 1, 0) : float3(0, 0, 1);
+        cell += step3 * turn;
+        next += step3 * way;
+    }
+    return min(sum, 1);
+}
+float4 PSUnder(float4 pos : SV_Position) : SV_Target {
+    const float2 suv = (pos.xy - screen.xy) / screen.zw;
+    const float2 ndc = suv * float2(2, -2) + float2(-1, 1);
+    const float3 ray = vz + ndc.x * vx + ndc.y * vy;                                      // for a view depth of 1
+    const float stretch = length(ray);
+    const float3 d = ray / stretch;
+    const float solid = SceneZ(suv), nearest = ZOf(tex.Load(int3(pos.xy, 0)).r);         // t0: the depth with the surface in it
+    const float reach = min(nearest * stretch, 60000), here = max(level - cam.y, 0);
+    const float day = smoothstep(-0.10, 0.20, sunDir.y);
+#ifdef RAYS
+    const float3 light = rt::Shown(rt::ProbeLight(cam, float3(0, 1, 0)) + (sunCol * saturate(sunDir.y) + moonCol * saturate(moonDir.y)) * 0.8);
+#else
+    const float3 light = openLight;
+#endif
+    const float3 fade = (1.65 - 1.2 * waterHue) * 0.00060 / clearness;
+    const float3 below = normalize(float3(sunDir.x * 0.75, max(sunDir.y, 0.45), sunDir.z * 0.75));   // the sun, bent by the surface
+    float3 c = scene.Load(int3(pos.xy, 0)).rgb;
+    if (solid <= nearest * 1.0001 && solid < 1e6) {
+        const float3 p = cam + d * reach;
+        const float deep = max(level - p.y, 0);
+        const float2 q = p.xz + below.xz / below.y * deep;
+        float lit = day * (1 - rain) * saturate(deep / 25) * exp(-deep / 900) * (1 - smoothstep(2500, 5000, reach));
+#ifdef RAYS
+        if (lit > 0.01) lit *= rt::Seen(rt::At(p - d * 3, float3(0, 1, 0), reach), sunDir, sunCol);
+#endif
+        c *= 1 + (Net(q) * 2.4 - 0.12) * lit;
+        c *= exp(-fade * deep * 0.5);
+    }
+    const float3 through = exp(-fade * reach);
+    const float3 deepLight = waterHue * light * lerp(0.20, 0.80, smoothstep(-0.6, 0.9, d.y)) * exp(-fade * here * 0.6);
+    c = c * through + deepLight * (1 - through);
+
+    // shafts of light
+    const float power = day * (1 - rain) * (0.25 + 0.75 * pow(saturate(dot(d, below) * 0.5 + 0.5), 3));
+    if (power > 0.01) {
+        const float len = min(reach, 1600), step1 = len / 16;
+        const float start = frac(52.9829189 * frac(dot(floor(pos.xy), float2(0.06711056, 0.00583715))) + frac(time * 37.3));
+        float sum = 0, seen = 1;
+        [loop] for (int i = 0; i < 16; ++i) {
+            const float t = (i + start) * step1;
+            const float3 p = cam + d * t;
+            const float deep = level - p.y;
+            if (deep < 0) break;
+#ifdef RAYS
+            if ((i & 3) == 0) seen = rt::Seen(rt::At(p, float3(0, 1, 0), t), sunDir, sunCol);
+#endif
+            const float2 q = p.xz + below.xz / below.y * deep;
+            const float beam = Cells(q / 190 + time * float2(0.05, 0.03)) * Cells(q / 290 + 5.1 - time * float2(0.03, 0.04));
+            sum += seen * pow(saturate(beam * 1.5), 3) * exp(-t / (700 * clearness)) * exp(-deep / 1400);
+        }
+        c += sum * step1 * 0.0045 * power * light * lerp(waterHue, 1, 0.45);
+    }
+    c += Specks(d, reach) * light * lerp(waterHue, 1, 0.5) * 0.30;
+    return float4(c, 1);
 }
 
 // ---- spray: bursts where the swell meets the shore (water.cpp chooses them)

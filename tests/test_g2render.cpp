@@ -1109,6 +1109,75 @@ static void test_water_covers_deep_ground_and_leaves_the_shore() {
     printf("  bed %08X, under deep water %08X, shallow %08X, dry %08X\n", off, deep, near1, dry);
     CHECK(Ch(off, 0) > 230 && Ch(deep, 0) < 170 && Ch(dry, 0) > 230 && Ch(dry, 3) == 255 && shown < 1);
 }
+static FramePacket Next(FramePacket p);
+static void test_clearer_water_shows_more_of_its_bed() {   // user 2026-12-27
+    Targets t = MakeTargets(94, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 94, 128, 128));
+    auto w = MakeSea(94, WATER_LAKE, 0, 0xFFFF2020);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    FramePacket p = SeaPacket(94);
+    uint32_t c[4] = {}; float d;
+    const float clear[4] = {0.4f, 1, 3, 0};
+    for (int i = 0; i < 4; ++i) { p.waterClear = clear[i]; CHECK(g2r::RenderFrame(p) && g2r::ReadBack(64, 52, &c[i], &d)); }
+    printf("  red bed through water of clarity 0.4: %08X, 1: %08X, 3: %08X\n", c[0], c[1], c[2]);
+    auto red = [&](int i) { return (int)Ch(c[i], 0) - (int)Ch(c[i], 2); };
+    CHECK(red(1) > red(0) + 15 && red(2) > red(1) + 15 && c[3] == c[1]);
+}
+// Under water: what is farther away fades into the water's own colour, there is no hole where nothing solid is, and it is brighter above
+static void test_view_under_water() {
+    static Targets t = MakeTargets(6402, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6402, 128, 128));
+    auto w = MakeSea(94, WATER_LAKE, 0, 0xFFFF2020);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WaterBody* b = (WaterBody*)(w.data() + h.waterBodyOffset);
+    const uint32_t both[12] = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};   // as the level: the underside too
+    h.waterIdxOffset = w.size(); h.waterIdxCount = b->indexCount = 12;
+    ((WorldMaterial*)(w.data() + h.matOffset))->texId = 0x6014;
+    b->boundsMin[0] = -9000; b->boundsMin[2] = 200; b->boundsMax[0] = 9000; b->boundsMax[2] = 9200;
+    memcpy(w.data(), &h, sizeof(h));
+    w.insert(w.end(), (const uint8_t*)both, (const uint8_t*)(both + 12));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6014, 0xFFFF2020);
+    for (int run = 0; run < (g2r::RtAvailable() ? 3 : 1); ++run) {
+        const int rays = run ? 2 : 0;
+        FramePacket p = Packet(128, 128, 94);
+        p.pureRays = run == 2;
+        p.proj[10] = 20000.0f / 19990; p.proj[14] = -10 * p.proj[10];
+        p.view[13] = 700; p.view[14] = -5600;                      // 7 m deep, the bed 0.6 m below and falling away to the front
+        p.water = 1; p.rays = rays;
+        p.sky = SkyAt(12); p.sky.on = 0;                           // as the game says it
+        p.fog = {1, 0xFF204040, 100, 3000};
+        uint32_t near_ = 0, far_ = 0, open = 0, up = 0, dry = 0; float d;
+        for (int i = 0; i < 6; ++i) CHECK(g2r::RenderFrame(Next(p)));
+        CHECK(g2r::ReadBack(64, 124, &near_, &d) && g2r::ReadBack(64, 82, &far_, &d) && g2r::ReadBack(64, 64, &open, &d) && g2r::ReadBack(64, 3, &up, &d));
+        printf("  rays %d: bed near %08X, far %08X, nothing %08X, upwards %08X\n", rays, near_, far_, open, up);
+        auto red = [](uint32_t c) { return (int)Ch(c, 0) - (int)Ch(c, 2); };
+        CHECK(Ch(open, 3) == 255 && Ch(up, 3) == 255 && (open & 0xFFFFFF) != 0);
+        CHECK(red(near_) > red(far_) + 30 && abs(red(far_) - red(open)) < abs(red(near_) - red(open)));
+        CHECK(Ch(up, 1) > Ch(open, 1) + 8);
+        p.sky.on = 1; p.view[13] = -700;                           // above it all stays
+        CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(64, 3, &dry, &d));
+        uint32_t sea = 0, bare = 0;
+        CHECK(g2r::ReadBack(64, 100, &sea, &d));
+        FramePacket q = p;
+        q.water = 0;
+        CHECK(g2r::RenderFrame(Next(q)) && g2r::ReadBack(64, 3, &up, &d) && g2r::ReadBack(64, 100, &bare, &d));
+        printf("  above: water %08X, without %08X\n", sea, bare);
+        CHECK(dry == up && sea != bare && (sea & 0xFFFFFF) != 0);
+    }
+}
+static void test_surface_above_a_diver_in_a_falling_river() {
+    auto w = MakeSea(95, WATER_RIVER, 0, 0xFF808080);
+    WorldHeader h; memcpy(&h, w.data(), sizeof(h));
+    WaterVertex* v = (WaterVertex*)(w.data() + h.waterVtxOffset);
+    v[2].pos[1] = v[3].pos[1] = -900;                              // 0 at z 200, 9 m lower at z 9200
+    WaterBody* b = (WaterBody*)(w.data() + h.waterBodyOffset);
+    b->level = -450; b->boundsMin[0] = -9000; b->boundsMin[1] = -900; b->boundsMin[2] = 200; b->boundsMax[0] = 9000; b->boundsMax[2] = 9200;
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    const float high[3] = {100, -190, 1200}, low[3] = {100, -900, 8200}, out[3] = {100, -900, 20000}, over[3] = {100, 400, 1200};
+    CHECK(fabsf(g2r::WaterAbove(high) + 100) < 1 && fabsf(g2r::WaterAbove(low) + 800) < 1);
+    CHECK(g2r::WaterAbove(out) == -700 && g2r::WaterAbove(over) == 600);   // none there: 2 m above
+}
 static void test_the_game_gets_the_waters_depth() {   // what the game still draws under the surface must not show on top of it
     Targets t = MakeTargets(94, 128, 128);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 94, 128, 128));
@@ -1140,6 +1209,8 @@ static void test_water_seen_from_above_hides_its_underside() {   // the level ha
     CHECK(with == without);
 }
 static void test_water_has_no_broken_pixels_in_any_light() {   // not a number shows as black or white specks
+    static Targets t = MakeTargets(6403, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6403, 128, 128));
     const uint32_t kinds[4] = {WATER_SEA, WATER_LAKE, WATER_RIVER, WATER_POND};
     for (int k = 0; k < 4; ++k) {
         auto w = MakeSea(95 + k, kinds[k], kinds[k] == WATER_SEA ? 30.0f : 0, 0xFF808080);
@@ -1149,11 +1220,14 @@ static void test_water_has_no_broken_pixels_in_any_light() {   // not a number s
             p.sky.on = hour < 2; p.sky.sunDir[1] = hour ? -1.0f : 0.6f; p.sky.sunDir[2] = hour ? 0 : 0.8f; p.sky.moonDir[1] = hour ? 0.7f : -1; p.sky.moonDir[2] = 0.7f;
             p.sky.rain = hour == 1 ? 1.0f : 0; p.sky.clouds = 1; p.sky.time = hour * 0.5f;
             p.fog = {}; p.fog.enabled = 1; p.fog.color = 0x8090A0; p.fog.start = 4000; p.fog.end = 9000;
-            CHECK(g2r::RenderFrame(p));
+            for (int pure = 0; pure <= (g2r::RtAvailable() ? 1 : 0); ++pure) {   // 1: rays, and only what they find
+            if (pure) { p.rays = 2; p.pureRays = 1; for (int i = 0; i < 4; ++i) g2r::RenderFrame(Next(p)); }
+            CHECK(g2r::RenderFrame(Next(p)));
             int odd = 0;
             for (uint32_t y = 36; y < 92; y += 8) for (uint32_t x = 3; x < 128; x += 23) { uint32_t c; float d; g2r::ReadBack(x, y, &c, &d); odd += (c & 0xFFFFFF) == 0; }
-            if (odd) printf("  kind %u light %d: %d black\n", kinds[k], hour, odd);
+            if (odd) printf("  kind %u light %d pure %d: %d black\n", kinds[k], hour, pure, odd);
             CHECK(odd == 0);
+            }
         }
     }
 }
@@ -3646,6 +3720,42 @@ static void test_baked_light_has_no_effect_with_ray_tracing() {
     for (int k = 0; k < 3; ++k) CHECK(Near(Ch(c[0][1], k), Ch(c[1][1], k), 2));
     CHECK(Ch(c[0][1], 0) > 120 && Ch(c[0][1], 0) < 250);
 }
+// [RayTracing] Full: nothing but what rays find
+static void test_without_the_added_light_a_dark_room_is_black() {
+    if (!g2r::RtAvailable() || !TargetsOpen()) return;
+    auto w = PaneWorld(436, Room(0, 0));
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    uint32_t c[2] = {}; float d;
+    FramePacket p = RoomPacket(436, true);
+    p.rays = 2;
+    for (uint32_t i = 0; i < 2; ++i) {
+        p.pureRays = i;
+        for (int k = 0; k < 4; ++k) CHECK(g2r::RenderFrame(Next(p)));
+        CHECK(g2r::ReadBack(32, 32, &c[i], &d));
+    }
+    printf("  no lamp: %08X, only what rays find: %08X\n", c[0], c[1]);
+    CHECK(Ch(c[0], 0) > 40 && Ch(c[1], 0) <= 16);   // what is left leaks through paper-thin walls, as test_closed_room allows
+}
+// Rooms fade into the same haze as the walls around their doors, else they are dark holes from afar
+static void test_far_rooms_fade_like_the_rest_with_rays() {
+    if (!g2r::RtAvailable()) return;
+    static Targets t = MakeTargets(6401, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6401, 256, 256));
+    PutTexture(0x2003, 0xFF808080);
+    uint32_t c[3] = {}; float d;
+    for (int i = 0; i < 3; ++i) {
+        auto w = MakeWorld(74 + i, 10, 0xFFFFFFFF, 0);
+        if (i) ((WorldGroup*)(w.data() + ((WorldHeader*)w.data())->groupOffset))->lmTexId = 0x2003;
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = Packet(256, 256, 74 + i);
+        p.rays = 2; p.sky = SkyAt(12);
+        p.fog = {1, 0xFF808080, 0, 10};
+        p.darkRooms = i == 2;
+        CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(128, 128, &c[i], &d));
+    }
+    printf("  haze over land %08X, over a room %08X, from within a room %08X\n", c[0], c[1], c[2]);
+    CHECK(Ch(c[0], 1) > 0x50 && Near(Ch(c[0], 1), Ch(c[1], 1), 3) && Ch(c[2], 1) < 0x30);
+}
 // Things drawn after the picture is lit take the same light
 static void test_glass_is_dark_in_a_dark_room() {
     if (!g2r::RtAvailable() || !TargetsOpen()) return;
@@ -5766,6 +5876,9 @@ int main(int argc, char** argv) {
     RUN(test_level_polygon_hides_its_back);
     RUN(test_water_covers_deep_ground_and_leaves_the_shore);
     RUN(test_water_seen_from_above_hides_its_underside);
+    RUN(test_clearer_water_shows_more_of_its_bed);
+    RUN(test_view_under_water);
+    RUN(test_surface_above_a_diver_in_a_falling_river);
     RUN(test_the_game_gets_the_waters_depth);
     RUN(test_water_has_no_broken_pixels_in_any_light);
     RUN(test_shore_points_and_occasional_bursts);
@@ -5791,6 +5904,8 @@ int main(int argc, char** argv) {
     RUN(test_light_is_steady_when_nothing_moves);
     RUN(test_moved_lamp_leaves_no_trail);
     RUN(test_baked_light_has_no_effect_with_ray_tracing);
+    RUN(test_without_the_added_light_a_dark_room_is_black);
+    RUN(test_far_rooms_fade_like_the_rest_with_rays);
     RUN(test_closed_room_is_dark_without_a_lamp);
     RUN(test_room_with_a_window_gets_daylight);
     RUN(test_heavier_rays_show_where_things_touch);
