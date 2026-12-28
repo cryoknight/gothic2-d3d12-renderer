@@ -650,6 +650,9 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
+bool WorldFrameIsFall(uint32_t fvf, bool waterTex) {
+    return waterTex && fvf == 0x142 && g_water && WorldFrameEnabled() && g_afterWorldBsp;
+}
 bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]) {
     if (!g_sunken || !g_water || !WorldFrameEnabled() || !WorldFrameLevelShown() || in.texId || in.zEnable || !in.blend || in.fvf != 0x144 || !in.verts || in.count < 3) return false;
     float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};

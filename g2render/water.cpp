@@ -22,10 +22,16 @@
 #include "water_r_ps.h"
 #include "spray_r_vs.h"
 #include "spray_r_ps.h"
+#include "falls.h"
+#include "fall_vs.h"
+#include "fall_ps.h"
+#include "fall_r_vs.h"
+#include "fall_r_ps.h"
 #include "under_vs.h"
 #include "under_ps.h"
 #include "under_r_vs.h"
 #include "under_r_ps.h"
+#include "air.h"
 #include "rt_light.h"
 #include "rt_scene.h"
 
@@ -39,6 +45,7 @@ struct FrameConstants {   // water.hlsl, cbuffer Water
 };
 static_assert(sizeof(FrameConstants) <= kConstantBytes, "constant buffer slot too small");
 struct BodyConstants { float amp, slope, foamy, density; };
+struct FallConstants { uint32_t kind; float pad[3]; };
 struct SprayConstants { float right[3], pad0, up[3], pad1, light[3], pad2; };
 struct UnderConstants { float x[3], level, y[3], pad0, z[3], pad1, light[3], pad2, hue[3], pad3; };
 DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
@@ -46,6 +53,13 @@ ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12PipelineState> g_pso, g_sprayPso;
 ComPtr<ID3D12RootSignature> g_rayRoot;                  // with rt_draw.hlsli's parameters
 ComPtr<ID3D12PipelineState> g_rayPso, g_raySprayPso, g_underPso, g_rayUnderPso;
+ComPtr<ID3D12PipelineState> g_fallPso, g_rayFallPso;
+ComPtr<ID3D12DescriptorHeap> g_copyRtv;
+ComPtr<ID3D12Resource> g_fallBuf;            // vertices, then indices
+D3D12_VERTEX_BUFFER_VIEW g_fallVbv = {};
+D3D12_INDEX_BUFFER_VIEW g_fallIbv = {};
+std::vector<FallPart> g_fallParts;
+std::vector<FallBase> g_fallBases;
 ComPtr<ID3D12Resource> g_copy, g_buf, g_frameBuf;   // g_buf: vertices, then indices
 uint8_t* g_frameCpu = nullptr;
 D3D12_VERTEX_BUFFER_VIEW g_vbv = {};
@@ -368,6 +382,27 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
         q.VS = {g_sprayRVS, sizeof(g_sprayRVS)}; q.PS = {g_sprayRPS, sizeof(g_sprayRPS)};
         if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_raySprayPso)))) RtRefuse("spray shaders refused");
     }
+    const D3D12_INPUT_ELEMENT_DESC fl[5] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 40, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    static_assert(sizeof(FallVertex) == 44, "the layout above");
+    q.pRootSignature = g_root.Get();
+    q.InputLayout = {fl, 5};
+    q.VS = {g_fallVS, sizeof(g_fallVS)};
+    q.PS = {g_fallPS, sizeof(g_fallPS)};
+    q.RasterizerState.CullMode = D3D12_CULL_MODE_FRONT;
+    b.SrcBlendAlpha = D3D12_BLEND_ONE; b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;   // g2render's pixel, also where nothing solid is behind
+    if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_fallPso)))) return false;
+    if (rays) {
+        q.pRootSignature = g_rayRoot.Get();
+        q.VS = {g_fallRVS, sizeof(g_fallRVS)}; q.PS = {g_fallRPS, sizeof(g_fallRPS)};
+        if (FAILED(dev->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&g_rayFallPso)))) RtRefuse("waterfall shaders refused");
+    }
+    q.InputLayout = {};
+    q.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     q.pRootSignature = g_root.Get();
     q.VS = {g_underVS, sizeof(g_underVS)};
     q.PS = {g_underPS, sizeof(g_underPS)};
@@ -389,18 +424,42 @@ bool WaterSetup(DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE noiseView) {
 bool WaterTargets(uint32_t w, uint32_t h, D3D12_CPU_DESCRIPTOR_HANDLE copyView) {
     g_copy.Reset();
     const D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, g_format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    const D3D12_RESOURCE_DESC d = {D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, g_format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
     if (FAILED(Device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&g_copy)))) return false;
+    const D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
+    if (!g_copyRtv && FAILED(Device()->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_copyRtv)))) return false;
+    Device()->CreateRenderTargetView(g_copy.Get(), nullptr, g_copyRtv->GetCPUDescriptorHandleForHeapStart());
     Device()->CreateShaderResourceView(g_copy.Get(), nullptr, copyView);
     return true;
+}
+
+bool WaterHasFalls() { return !g_fallParts.empty(); }
+static void LoadFalls(const std::vector<WaterVertex>& wv, const std::vector<uint32_t>& wi, const std::vector<WaterBody>& bodies, uint32_t seq) {
+    FallMesh m;
+    const ULONGLONG t0 = GetTickCount64();
+    BuildFalls(wv.data(), wi.data(), bodies.data(), (uint32_t)bodies.size(), &m);
+    if (m.idx.empty()) return;
+    const UINT64 vb = m.v.size() * sizeof(FallVertex), ib = m.idx.size() * 4;
+    g_fallBuf = Upload(vb + ib);
+    uint8_t* cpu = nullptr;
+    if (!g_fallBuf || FAILED(g_fallBuf->Map(0, nullptr, (void**)&cpu))) { RLog("world %u: no buffer for the waterfalls", seq); g_fallBuf.Reset(); return; }
+    memcpy(cpu, m.v.data(), (size_t)vb);
+    memcpy(cpu + vb, m.idx.data(), (size_t)ib);
+    g_fallBuf->Unmap(0, nullptr);
+    g_fallVbv = {g_fallBuf->GetGPUVirtualAddress(), (UINT)vb, sizeof(FallVertex)};
+    g_fallIbv = {g_fallBuf->GetGPUVirtualAddress() + vb, (UINT)ib, DXGI_FORMAT_R32_UINT};
+    g_fallParts.swap(m.parts);
+    g_fallBases.swap(m.bases);
+    RLog("world %u: waterfalls: %zu parts, %zu triangles, %zu places where they meet a pool (%llu ms)", seq, g_fallParts.size(), m.idx.size() / 3, g_fallBases.size(), GetTickCount64() - t0);
 }
 
 bool WaterLoad(const uint8_t* region, size_t cap) {
     g_bodies.clear();
     g_corners.clear(); g_order.clear();
     g_shore.clear();
-    g_buf.Reset();
-    g_vbv = {}; g_ibv = {};
+    g_buf.Reset(); g_fallBuf.Reset();
+    g_vbv = {}; g_ibv = {}; g_fallVbv = {}; g_fallIbv = {};
+    g_fallParts.clear(); g_fallBases.clear();
     WorldHeader h;
     memcpy(&h, region, sizeof(h));
     auto fits = [&](uint64_t off, uint64_t count, uint64_t size) { return off <= cap && count <= (cap - off) / size; };
@@ -418,7 +477,9 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
         if (b.firstIndex > h.waterIdxCount || b.indexCount > h.waterIdxCount - b.firstIndex) { RLog("world %u: bad water body", h.worldSeq); return false; }
     std::vector<Vertex> v(wv.size());
     for (size_t i = 0; i < v.size(); ++i) { memcpy(v[i].pos, wv[i].pos, 12); memcpy(v[i].uv, wv[i].uv, 8); v[i].color = wv[i].color; }
-    FlowOf(&v, wi);
+    std::vector<uint32_t> level;                         // of the surfaces: falls have no flow of their own there
+    for (const WaterBody& b : bodies) if (!IsFall(b)) level.insert(level.end(), wi.begin() + b.firstIndex, wi.begin() + b.firstIndex + b.indexCount);
+    FlowOf(&v, level);
     const UINT64 vb = v.size() * sizeof(Vertex), ib = wi.size() * 4;
     g_buf = Upload(vb + ib);
     uint8_t* cpu = nullptr;
@@ -431,6 +492,8 @@ bool WaterLoad(const uint8_t* region, size_t cap) {
     if (fits(h.vtxOffset, h.vtxCount, sizeof(WorldVertex)) && fits(h.idxOffset, h.idxCount, 4))
         FindShore(wv.data(), h.waterVtxCount, wi.data(), bodies.data(), h.waterBodyCount, (const WorldVertex*)(region + h.vtxOffset), h.vtxCount,
                   (const uint32_t*)(region + h.idxOffset), h.idxCount, &g_shore);
+    LoadFalls(wv, wi, bodies, h.worldSeq);
+    bodies.erase(std::remove_if(bodies.begin(), bodies.end(), IsFall), bodies.end());   // what follows is of surfaces
     g_bodies.swap(bodies);
     g_corners.swap(wv);
     g_order.swap(wi);
@@ -503,8 +566,52 @@ void WaterUnder(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Water
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cl->DrawInstanced(3, 1, 0, 0);
 }
+static bool InView(const FallPart& q, const float* m) {
+    int out[5] = {};
+    for (int c = 0; c < 8; ++c) {
+        const float p[3] = {c & 1 ? q.hi[0] + 10 : q.lo[0] - 10, c & 2 ? q.hi[1] + 10 : q.lo[1] - 10, c & 4 ? q.hi[2] + 10 : q.lo[2] - 10};
+        float s[4];
+        for (int k = 0; k < 4; ++k) s[k] = p[0] * m[k] + p[1] * m[4 + k] + p[2] * m[8 + k] + m[12 + k];
+        out[0] += s[0] < -s[3]; out[1] += s[0] > s[3]; out[2] += s[1] < -s[3]; out[3] += s[1] > s[3]; out[4] += s[3] < 0;
+    }
+    for (int k : out) if (k == 8) return false;
+    return true;
+}
+static bool FallsSeen(const float* viewProj) {
+    return g_fallBuf && std::any_of(g_fallParts.begin(), g_fallParts.end(), [&](const FallPart& q) { return InView(q, viewProj); });
+}
+static void DrawFalls(ID3D12GraphicsCommandList* cl, const float* viewProj, bool lit, bool froth) {
+    cl->SetPipelineState((lit && g_rayFallPso ? g_rayFallPso : g_fallPso).Get());
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cl->IASetVertexBuffers(0, 1, &g_fallVbv);
+    cl->IASetIndexBuffer(&g_fallIbv);
+    for (uint32_t kind : {FALL_FROTH, FALL_SHEET, FALL_SPLASH}) {   // the pool's first: the sheet stands before it
+        if (kind == FALL_FROTH && !froth) continue;
+        const FallConstants c = {kind};
+        cl->SetGraphicsRoot32BitConstants(1, sizeof(c) / 4, &c, 0);
+        for (const FallPart& q : g_fallParts) if (q.kind == kind && InView(q, viewProj)) cl->DrawIndexedInstanced(q.indexCount, 1, q.firstIndex, 0, 0);
+    }
+}
+// Drops thrown up at the foot, all the time; the same places from frame to frame, fewer of them when many are near
+static uint32_t FallBursts(const std::vector<FallBase>& bases, const float cam[3], double time, SprayBurst* out, uint32_t max) {
+    constexpr float kReach = 4500;
+    auto away = [&](const FallBase& b) { const float x = b.pos[0] - cam[0], y = b.pos[1] - cam[1], z = b.pos[2] - cam[2]; return sqrtf(x * x + y * y + z * z); };
+    float near1 = 0;
+    for (const FallBase& b : bases) near1 += std::max(0.0f, 1 - away(b) / kReach) > 0 ? 1 : 0;
+    const float share = near1 > 0 ? std::min(1.0f, max * 0.8f / near1) : 0;
+    uint32_t n = 0;
+    for (const FallBase& b : bases) {
+        if (n == max) break;
+        if (away(b) >= kReach || b.seed > share) continue;
+        const double turn = time / 1.25 + b.seed * 41;
+        const uint32_t round = (uint32_t)turn;
+        const float age = (float)((turn - floor(turn)) * 1.25), own = Hash01(round * 7919u + (uint32_t)(b.seed * 1e6f));
+        out[n++] = {{b.pos[0] + b.dir[0] * 25, b.pos[1], b.pos[2] + b.dir[1] * 25}, age, {b.dir[0], b.dir[1]}, 0.10f + 0.45f * own, own};
+    }
+    return n;
+}
 bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterFrame& f) {
-    if (!g_copy || !g_buf || g_bodies.empty()) return false;
+    if (!g_copy || !g_buf || (g_bodies.empty() && g_fallParts.empty())) return false;
     if (!g_noiseSent) SendNoise(cl);
     CopyPicture(cl, f.sceneRes);
 
@@ -525,7 +632,8 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     const UINT64 at = kSlotStride * f.slot;
     memcpy(g_frameCpu + at, &k, sizeof(k));
     SprayBurst bursts[kMaxBursts];
-    const uint32_t n = ShoreBursts(g_shore, f.cam, f.time, bursts, kMaxBursts);
+    uint32_t n = ShoreBursts(g_shore, f.cam, f.time, bursts, kMaxBursts);
+    n += FallBursts(g_fallBases, f.cam, f.time, bursts + n, kMaxBursts - n);
     memcpy(g_frameCpu + at + kConstantBytes, bursts, n * sizeof(SprayBurst));
 
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {f.scene, f.reactive};
@@ -540,6 +648,18 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     cl->SetGraphicsRootDescriptorTable(4, f.views);
     cl->SetGraphicsRootShaderResourceView(5, f.pointLights);
     cl->SetGraphicsRootShaderResourceView(6, g_frameBuf->GetGPUVirtualAddress() + at + kConstantBytes);
+    const bool falls = FallsSeen(f.viewProj);
+    if (falls) {                                         // first into the copy, so that the pools show them and mirror them
+        D3D12_RESOURCE_BARRIER br = {};
+        br.Transition = {g_copy.Get(), 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET};
+        cl->ResourceBarrier(1, &br);
+        const D3D12_CPU_DESCRIPTOR_HANDLE into[2] = {g_copyRtv->GetCPUDescriptorHandleForHeapStart(), f.reactive};
+        cl->OMSetRenderTargets(2, into, FALSE, &f.dsv);
+        DrawFalls(cl, f.viewProj, lit, false);
+        std::swap(br.Transition.StateBefore, br.Transition.StateAfter);
+        cl->ResourceBarrier(1, &br);
+        cl->OMSetRenderTargets(2, rtv, FALSE, &f.dsv);
+    }
     cl->SetPipelineState((lit ? g_rayPso : g_pso).Get());
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
     cl->IASetVertexBuffers(0, 1, &g_vbv);
@@ -554,6 +674,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
         cl->DrawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (falls && !AirUnderWater(p.sky)) DrawFalls(cl, f.viewProj, lit, true);   // from below they are seen through the surface
     if (n) {
         SprayConstants s = {};
         for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
@@ -570,6 +691,9 @@ void WaterReset() {
     g_noise.Reset(); g_noiseUpload.Reset();
     g_root.Reset(); g_pso.Reset(); g_sprayPso.Reset(); g_rayRoot.Reset(); g_rayPso.Reset(); g_raySprayPso.Reset(); g_underPso.Reset(); g_rayUnderPso.Reset(); g_copy.Reset(); g_buf.Reset(); g_frameBuf.Reset();
     g_bodies.clear(); g_shore.clear();
+    g_fallPso.Reset(); g_rayFallPso.Reset(); g_copyRtv.Reset(); g_fallBuf.Reset();
+    g_fallParts.clear(); g_fallBases.clear();
+    g_fallVbv = {}; g_fallIbv = {};
     g_vbv = {}; g_ibv = {};
 }
 }  // namespace g2r

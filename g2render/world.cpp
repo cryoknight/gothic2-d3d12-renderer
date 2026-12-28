@@ -2320,7 +2320,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     if (RtWantsLevel()) {
         RtMesh m = {g_vb.Get(), g_ib.Get(), 0, 0, sizeof(WorldVertex), g_vbv.SizeInBytes / (uint32_t)sizeof(WorldVertex)};
         for (const WorldGroup& g : RaysNow())
-            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND) {
+            if (g.indexCount && g_mats[g.matIndex].alphaMode != WORLD_BLEND && !g_mats[g.matIndex].fall) {   // light goes through a waterfall
                 const WorldMaterial& of = g_mats[g.matIndex];
                 m.parts.push_back(RayPart(of.texId, of.alphaMode, g.firstIndex, g.indexCount));
                 m.parts.back().house = !of.land && of.treePart == WORLD_NO_TREE && of.alphaMode == WORLD_OPAQUE;
@@ -2795,9 +2795,11 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             }
             const bool firs = g_firs.ib && g_firs.share > 0;
             if (firs) cl->IASetIndexBuffer(&g_firs.ibv);
+            const bool ownFalls = p.water && WaterHasFalls();
             for (size_t gi = 0; gi < g_groups.size(); ++gi) {
                 const WorldGroup& g = LevelNow()[gi];
                 const WorldMaterial& m = g_mats[g.matIndex];
+                if (m.fall && ownFalls) continue;
                 c.alphaTest = m.alphaMode == WORLD_ALPHA_TEST || TexCutout(m.texId) ? 1 : 0;
                 c.hasLightmap = g.lmTexId && SlotOf(g.lmTexId) ? 1 : 0;
                 const HdTexDraw td = DrawTex(m.texId, GroupAway(gi, cam));

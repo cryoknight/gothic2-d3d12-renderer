@@ -527,3 +527,121 @@ POut PSSpray(SOut i) {
     o.reactive = float4(0.9, 0, 0, a);
     return o;
 }
+
+// ---- waterfalls (falls.cpp): sheets that run down, glassy at the lip and whiter the deeper they fall, frayed at their sides; the foam at
+// their foot, and the froth that drifts away from it over the pool. Laid over the picture.
+cbuffer FallView : register(b1) { uint fallKind; float3 fallPad; };
+struct FIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 st : TEXCOORD0; float2 rd : TEXCOORD1; float4 col : COLOR; };
+struct FOut {
+    float4 pos : SV_Position;
+    float3 wp : TEXCOORD0;
+    float3 nrm : NORMAL;
+    float2 st : TEXCOORD1;       // metres across and down
+    float2 rd : TEXCOORD2;       // cm to the open side, cm fallen
+    float3 light : COLOR;
+    float sun : TEXCOORD3;
+};
+FOut VSFall(FIn i) {
+    FOut o;
+    float3 p = i.pos;
+    if (fallKind == 0) {         // it bulges and thins as it goes, but not where it hangs on to something
+        const float run = i.st.y - time * 4.6;
+        const float b = sin(run * 2.3 + sin(i.st.x * 1.7) * 2) * 0.5 + sin(run * 3.9 + i.st.x * 2.9) * 0.3 + sin(i.st.x * 5.1 + run * 1.1) * 0.2;
+        p += i.nrm * b * 7 * smoothstep(80, 500, i.rd.y) * smoothstep(0, 80, i.rd.x);
+    }
+    o.wp = p;
+    o.pos = mul(float4(p, 1), viewProj);
+    o.nrm = i.nrm;
+    o.st = i.st;
+    o.rd = i.rd;
+    o.sun = 1;
+    o.light = StaticLight(i.col.rgb);
+#ifdef RAYS
+    o.sun = 0;
+    const float w = o.pos.w;
+    if (w > -100 && all(abs(o.pos.xy) < w * 1.2 + 200)) {   // light goes through it and around in it, so also from behind
+        const float3 n = fallKind == 2 ? float3(0, 1, 0) : i.nrm;
+        const rt::Surface s = rt::At(p + n * 12, n, max(w, 1));
+        const float sun = rt::Seen(s, sunDir, sunCol), moon = rt::Seen(s, moonDir, moonCol);
+        const float3 c = 0.65 * rt::ProbeLight(s.pos, n) + 0.35 * rt::ProbeLight(s.pos, float3(0, 1, 0)) + rt::LampsOn(s, true, 3) +
+                         sunCol * sun * (0.30 + 0.60 * saturate(dot(n, sunDir))) + moonCol * moon * (0.30 + 0.60 * saturate(dot(n, moonDir)));
+        o.light = rt::Shown(c);
+        o.sun = sun;
+    }
+#endif
+    return o;
+}
+float Lum3(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
+// The random field, never finer than the pixels; step: metres between two of them, across and down
+float Field(float2 p, float2 per, float2 step) {
+    const float2 px = step * per * 8;            // seen askew one way is much coarser: something in between, or it is all one grey
+    const float lod = log2(max(max(sqrt(px.x * px.y), max(px.x, px.y) * 0.3), 1));
+    return noiseMap.SampleLevel(wrapS, p * per / 64, lod).b * 0.5 + 0.5;
+}
+POut PSFall(FOut i) {
+    const float z = i.pos.w, dist = distance(i.wp, cam);
+    const float3 v = (cam - i.wp) / max(dist, 1e-3);
+    const float room = (SceneZ((i.pos.xy - screen.xy) / screen.zw) - z) * dist / max(z, 1);   // to what stands behind it
+    const float2 step = float2(length(float2(ddx(i.st.x), ddy(i.st.x))), length(float2(ddx(i.st.y), ddy(i.st.y))));
+    float foam, alpha, relief = 0, glassy = 0;
+    if (fallKind == 2) {         // ---- froth on the pool, carried outwards by two copies of the pattern
+        const float2 at = i.wp.xz;
+        const float T = 1.9, a = frac(time / T), b = frac(time / T + 0.5), speed = 95;
+        const float2 qa = at - i.nrm.xz * speed * a * T, qb = at + 517 - i.nrm.xz * speed * b * T;
+        const float2 torn = noiseMap.SampleLevel(wrapS, at / (64 * 31) + time * 0.004, 0).rg * 40;
+        const float la = Cells((qa + torn) / 21) * 0.6 + Noise((qa + torn) / 9) * 0.4, lb = Cells((qb + torn) / 21) * 0.6 + Noise((qb + torn) / 9) * 0.4;
+        const float lace = lerp(la, lb, abs(2 * a - 1)), near1 = saturate(1 - i.rd.x / 330);
+        const float big = Noise(at / 60 + time * 0.25) * 0.6 + Noise(at / 23 - time * 0.4) * 0.4;
+        foam = saturate((lace * 0.75 + big * 0.55 + near1 * 1.15 - 1.16) * 2.6);
+        alpha = foam * 0.88 * saturate(near1 * 3) * saturate(room / 6);
+        relief = lace - 0.5;
+    } else if (fallKind == 1) {  // ---- the foam at the foot: it boils up and falls back
+        const float2 st = i.st;
+        const float t = time;
+        const float a = Field(st + float2(0.15 * sin(t * 1.3), t * 0.9), float2(2.1, 1.9), step), b = Field(st - float2(0.1, t * 1.7), float2(4.7, 3.9), step),
+                    c = Field(st + float2(t * 0.5, -t * 2.6), float2(11, 9), step);
+        const float puff = a * 0.45 + b * 0.35 + c * 0.20;
+        foam = smoothstep(0.30, 0.62, puff);
+        alpha = smoothstep(0.42, 0.95, puff * 0.9 + saturate(i.rd.x / 75) * 0.62) * 0.85 * saturate(room / 18) * smoothstep(0.05, 0.6, i.rd.x / 45 + (b - 0.60) * 0.9);
+        relief = (puff - 0.5) * 1.6;
+    } else {
+        const float fallen = i.rd.y, white = smoothstep(10, 620, fallen), t = time;
+        float2 st = i.st;
+        st.x += (Field(st - float2(0, t * 3.1), float2(1.1, 0.35), step) - 0.5) * 0.35 * white;   // the strands sway
+        const float ropes = Field(st - float2(0, t * 4.4), float2(2.6, 0.30), step), strands = Field(st - float2(3.7, t * 5.5), float2(7.5, 0.75), step),
+                    threads = Field(st - float2(9.1, t * 6.6), float2(23, 2.1), step), pulse = Field(st - float2(5.3, t * 5.0), float2(0.8, 0.55), step),
+                    drops = Field(st - float2(1.9, t * 7.2), float2(31, 11), step);
+        const float body = ropes * 0.34 + strands * 0.28 + threads * 0.18 + pulse * 0.20;
+        foam = smoothstep(lerp(0.50, 0.26, white), lerp(0.80, 0.56, white), body + (drops - 0.5) * 0.34 * white);
+        relief = (strands - Field(st - float2(3.72 - 0.05, t * 5.5), float2(7.5, 0.75), step)) * 2.6 + (threads - 0.5) * 0.35 + (ropes - 0.5) * 0.4;
+        glassy = 1 - foam;
+        alpha = lerp(lerp(0.42, 0.55, white), 0.96, foam);
+        // it comes apart at the sides, more so further down
+        const float reach = lerp(14, 85, smoothstep(0, 1000, fallen));
+        const float hold = i.rd.x / reach + (strands * 0.5 + threads * 0.3 + pulse * 0.4 - 0.62) * 1.5 * saturate(i.rd.x / 12);
+        alpha *= smoothstep(0.12, 0.75, hold) * saturate(i.rd.x / 6);
+        alpha *= saturate(room / 14);
+    }
+    if (fallKind != 2) alpha *= smoothstep(0.03, 0.30, abs(dot(normalize(i.nrm), v)));   // no hard line where a sheet turns away
+    if (alpha < 0.004) discard;
+    const float3 n = normalize(i.nrm), seenSide = dot(n, v) < 0 ? -n : n;
+    const float day = smoothstep(-0.02, 0.10, sunDir.y);
+    float3 c = i.light * float3(0.90, 0.94, 0.96) * clamp(0.95 + relief * 0.42, 0.50, 1.25);
+    if (glassy > 0) {            // the smooth part mirrors the sky and lets the rock through
+        const float3 bent = normalize(seenSide + float3(0, 0.25, 0) + cross(seenSide, float3(0, 1, 0)) * relief * 0.7);
+        const float3 r = reflect(-v, bent);
+        const float f = min(0.04 + 0.96 * pow(1 - saturate(dot(bent, v)), 5), 0.35);   // torn as it is, never a mirror
+#ifdef RAYS
+        const float open = saturate(Lum3(i.light) * 1.5);
+#else
+        const float open = smoothstep(0.08, 0.30, max(i.light.r, max(i.light.g, i.light.b)));
+#endif
+        const float3 clear = i.light * float3(0.30, 0.40, 0.42) + SkyAt(normalize(float3(r.x, max(r.y, 0.05), r.z)), open, i.light) * f * 0.8;
+        c = lerp(c, clear, glassy);
+        if (skyOn > 0) c += i.sun * day * (1 - 0.95 * rain) * float3(1.0, 0.86, 0.66) * min(Glint(bent, v, sunDir, 0.16) * 0.10, 0.5) * glassy;
+    }
+    POut o;
+    o.color = float4(Fogged(saturate(c), z), alpha);
+    o.reactive = float4(0.7, 0, 0, alpha);
+    return o;
+}

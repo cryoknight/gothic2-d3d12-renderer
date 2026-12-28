@@ -85,6 +85,7 @@ bool WorldFrameLevelShown();   // g2render's level is in this frame's picture: u
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
 void WorldFrameSetHero(const void* (*hero)());   // the player's vob
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
+bool WorldFrameIsFall(uint32_t fvf, bool waterTex);   // a see-through sheet of a waterfall: g2render's water has it, so it is no effect, and not the game's on a composited frame
 bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]);   // the coloured sheet the game lays over the screen under water, where g2render's own haze is
 uint32_t WorldFrameRayQuality();
 void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2render's picture, not the game's

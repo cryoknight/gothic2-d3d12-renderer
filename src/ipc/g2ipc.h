@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 34u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 35u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -134,7 +134,8 @@ struct WaterVertex {
     float uv[2];
     uint32_t color;               // static vertex light (lightStat, D3DCOLOR)
 };
-enum : uint32_t { WATER_SEA = 0, WATER_LAKE = 1, WATER_RIVER = 2, WATER_POND = 3 };
+enum : uint32_t { WATER_SEA = 0, WATER_LAKE = 1, WATER_RIVER = 2, WATER_POND = 3,
+                  WATER_FALL = 4, WATER_SPLASH = 5 };   // the sheets of a waterfall and the foam at its foot, not surfaces to look into
 struct WaterBody {                // one connected surface of one material
     uint32_t texId, firstIndex, indexCount, kind;
     float flow[2];                // texture flow (uv per ms), 0 when none
@@ -182,6 +183,7 @@ struct WorldMaterial {
     uint32_t treePart;            // Phase 4B: WorldTreePart
     uint32_t land;                // 1: natural ground or rock, which g2render may round (land.h); 2: other nature (moss, crystal, roots); 0: built by people
     uint32_t rock;                // 1: rock, which gets ledges and grain (rock.hlsli)
+    uint32_t fall;                // 1: a waterfall's solid sheet: also a WaterBody, drawn with the level only where g2render draws no water
 };
 
 struct WorldGroup {               // one draw: indices [firstIndex, firstIndex + indexCount) of one material + lightmap
