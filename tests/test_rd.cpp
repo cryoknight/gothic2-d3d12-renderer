@@ -2032,9 +2032,11 @@ static void test_waterfall_sheets_are_the_waters() {
     WorldFrameInstall(&kFakeEffectOps, kPatient);
     WorldFrameSetWater(true);
     WorldFrameBspBegin();
+    CHECK(!WorldFrameIsFall(0x142, true));              // g2render's picture is not there yet
     CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameIsFall(0x142, true) && WorldFrameLevelShown());   // under water the game draws them before the level's pass ends
     WorldFrameBspEnd();
-    CHECK(WorldFrameIsFall(0x142, true));
+    CHECK(WorldFrameIsFall(0x142, true) && WorldFrameLevelShown());
     CHECK(!WorldFrameIsFall(0x142, false) && !WorldFrameIsFall(0x144, true));   // another see-through sheet; a particle with such a picture
     WorldFrameSetWater(false);                          // [Water] Source=stream
     CHECK(!WorldFrameIsFall(0x142, true));

@@ -651,7 +651,7 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 bool WorldFrameIsFall(uint32_t fvf, bool waterTex) {
-    return waterTex && fvf == 0x142 && g_water && WorldFrameEnabled() && g_afterWorldBsp;
+    return waterTex && fvf == 0x142 && g_water && WorldFrameEnabled() && (g_afterWorldBsp || WorldFrameLevelShown());
 }
 bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]) {
     if (!g_sunken || !g_water || !WorldFrameEnabled() || !WorldFrameLevelShown() || in.texId || in.zEnable || !in.blend || in.fvf != 0x144 || !in.verts || in.count < 3) return false;
