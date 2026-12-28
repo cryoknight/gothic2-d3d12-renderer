@@ -34,6 +34,7 @@
 #include "creature_range.h"
 #include <array>
 #include "cauldron.h"
+#include "experience.h"
 #include "loot_armor.h"
 #include "settings_screen.h"
 #include "water_probe.h"
@@ -1862,6 +1863,7 @@ static void test_autotest_script_parsed() {
     CHECK(ParseAutoScript("slot 1\ndetail 1\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Detail && s.steps[0].a[0] == 1);
     CHECK(ParseAutoScript("slot 1\nlevel 2\n", &s, &e) && s.steps[0].kind == AutoStep::Level && s.steps[0].a[0] == 2);
     CHECK(!ParseAutoScript("slot 1\nlevel 3\n", &s, &e) && !ParseAutoScript("slot 1\nlevel -1\n", &s, &e));
+    CHECK(ParseAutoScript("slot 1\nreward 30\n", &s, &e) && s.steps.size() == 1 && s.steps[0].kind == AutoStep::Reward && s.steps[0].a[0] == 30);
     CHECK(ParseAutoScript("slot 1\ndefeat 1\nloot 1\ntake\n", &s, &e) && s.steps.size() == 3 && s.steps[0].kind == AutoStep::Defeat && s.steps[0].a[0] == 1 && s.steps[1].kind == AutoStep::Loot && s.steps[2].kind == AutoStep::Take);
     CHECK(ParseAutoScript("slot 1\nzoom 6\n", &s, &e) && s.steps[0].kind == AutoStep::Zoom && s.steps[0].a[0] == 6);
     CHECK(ParseAutoScript("slot 1\nmeet Orc_Shaman 2\n", &s, &e) && s.steps.size() == 1 && !strcmp(s.steps[0].name, "Orc Shaman") && s.steps[0].a[0] == 2);
@@ -4425,7 +4427,7 @@ static void test_rtx_takes_the_players_values() {
     CHECK(WorldFrameClutter() == 20 && WorldFrameClutterRadius() == 200 && WorldFrameGlow() == 0.5f && WorldFrameTreeWind() == 3 && !WorldFrameFilmic() && !WorldFrameWater());
     SettingSet(Row("Water", "Source"), "engine");
     CHECK(WorldFrameWater());
-    for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model") || i == Row("Gameplay", "LootArmor"));   // no upscaler here
+    for (int i = 0; i < SettingCount(); ++i) CHECK(!SettingBlocked(i) || i == Row("Upscale", "Quality") || i == Row("Upscale", "Model") || !strcmp(SettingAt(i).section, "Gameplay"));   // no upscaler here
     SettingStep(Row("Clutter", "Density"), -1);
     CHECK(WorldFrameClutter() == 19);
     SettingSet(Row("Clutter", "Enable"), "0");
@@ -4651,6 +4653,102 @@ static void test_loot_armor_row() {
     SettingSet(r, "1");
     CHECK(loot::Open(&dead) == 2);
 }
+namespace xp {
+// Script code as in GOTHIC.DAT: 65 pushes a variable, 64 a number, 9 stores, 21 multiplies into, 75 jumps, 45 does nothing, 60 ends
+void Put(std::vector<uint8_t>& c, uint8_t op) { c.push_back(op); }
+void Put(std::vector<uint8_t>& c, uint8_t op, uint32_t v) { c.push_back(op); c.insert(c.end(), (uint8_t*)&v, (uint8_t*)(&v + 1)); }
+constexpr uint32_t kAt = 7, kParam = 1234;
+std::vector<uint8_t> Script() {                   // other code, then the function: takes its argument and ends
+    std::vector<uint8_t> c(kAt, 45);
+    Put(c, 65, kParam); Put(c, 9); Put(c, 60);
+    return c;
+}
+std::vector<uint8_t> OnDisk(uint32_t n) {         // as tools/xp_patch.py leaves it
+    std::vector<uint8_t> c = Script();
+    const uint32_t cave = (uint32_t)c.size();
+    c[kAt] = 75; memcpy(&c[kAt + 1], &cave, 4); c[kAt + 5] = 45;
+    Put(c, 65, kParam); Put(c, 9); Put(c, 64, n); Put(c, 65, kParam); Put(c, 21); Put(c, 75, kAt + 6);
+    return c;
+}
+int Give(const std::vector<uint8_t>& c, int xp) { // what add_xp holds when the function goes on; -1: something else ran
+    int value = -1;
+    std::vector<int> stack = {xp};
+    const uint8_t* p = c.data() + kAt;
+    for (int k = 0; k < 40; ++k) {
+        const uint8_t op = *p++;
+        uint32_t v = 0;
+        if (op == 64 || op == 65 || op == 75) { memcpy(&v, p, 4); p += 4; }
+        if (op == 64 || op == 65) stack.push_back((int)v);
+        else if (op == 75) p = c.data() + (int32_t)v;
+        else if (op == 9 || op == 21) {
+            if (stack.size() < 2 || stack.back() != (int)kParam) return -1;
+            stack.pop_back();
+            value = op == 9 ? stack.back() : value * stack.back();
+            stack.pop_back();
+        } else if (op == 60) return stack.empty() && p == c.data() + kAt + 7 ? value : -1;
+        else if (op != 45) return -1;
+    }
+    return -1;
+}
+}  // namespace xp
+static void test_experience_is_multiplied() {
+    uint8_t stub[kXpStub] = {};
+    std::vector<uint8_t> c = xp::Script();
+    CHECK(xp::Give(c, 30) == 30 && xp::Give(xp::OnDisk(5), 30) == 150);
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 5) && xp::Give(c, 30) == 150);
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 10) && xp::Give(c, 30) == 300);   // again, live
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 1) && xp::Give(c, 30) == 30);
+    c = xp::OnDisk(5);                                           // the file's own number does not count any more
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 3) && xp::Give(c, 30) == 90);
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 1) && xp::Give(c, 30) == 30);
+}
+static void test_experience_sees_scripts_loaded_again() {
+    uint8_t stub[kXpStub] = {};
+    std::vector<uint8_t> c = xp::Script();
+    CHECK(!XpHooked(c.data(), c.size(), xp::kAt, stub));
+    CHECK(XpHook(c.data(), c.size(), xp::kAt, xp::kParam, stub, 5) && XpHooked(c.data(), c.size(), xp::kAt, stub));
+    const std::vector<uint8_t> fresh = xp::OnDisk(5);
+    c.resize(fresh.size());
+    memcpy(c.data(), fresh.data(), fresh.size());                // the same place and size, but the file's own number again
+    CHECK(!XpHooked(c.data(), c.size(), xp::kAt, stub) && !XpHooked(c.data(), 5, xp::kAt, stub));
+}
+static void test_experience_leaves_other_scripts_alone() {
+    uint8_t stub[kXpStub] = {};
+    auto refused = [&](std::vector<uint8_t> c, uint32_t at, uint32_t param) {
+        const std::vector<uint8_t> was = c;
+        return !XpHook(c.data(), c.size(), at, param, stub, 5) && c == was;
+    };
+    CHECK(refused(xp::Script(), xp::kAt, xp::kParam + 1));       // another parameter
+    CHECK(refused(xp::Script(), 0, xp::kParam));
+    CHECK(refused(xp::Script(), 9999, xp::kParam) && refused(xp::Script(), (uint32_t)xp::Script().size() - 3, xp::kParam));
+    std::vector<uint8_t> mod = xp::OnDisk(5);
+    mod[xp::Script().size() + 6] = 65;                           // jumps somewhere, but not to a multiplication
+    CHECK(refused(mod, xp::kAt, xp::kParam));
+    mod = xp::OnDisk(5);
+    const uint32_t away = 0x7FFFFFF0;
+    memcpy(&mod[xp::kAt + 1], &away, 4);
+    CHECK(refused(mod, xp::kAt, xp::kParam));
+}
+static void test_experience_row() {
+    IniFile ini("[Graphics]\r\nMode=vanilla\r\n");
+    ModeLink link(kKnown | kCanTrace);
+    SettingsLoad({true, true});
+    const int r = Row("Gameplay", "Experience");
+    CHECK(r >= 0);
+    if (r < 0) return;
+    CHECK(!strcmp(SettingValue(r), "5") && SettingBlocked(r) && strstr(SettingBlocked(r), "version"));   // no game here
+    SettingSetPosition(r, 0);
+    CHECK(!strcmp(SettingValue(r), "1"));
+    SettingSetPosition(r, 1);
+    CHECK(!strcmp(SettingValue(r), "10"));
+    SettingStep(r, -1);
+    CHECK(!strcmp(SettingValue(r), "9") && ExperienceTimes() == 9);
+    SettingSet(r, "2.7");                                         // by hand in the ini: as the row shows it
+    CHECK(!strcmp(SettingText(r), "3x") && ExperienceTimes() == 3);
+    SettingSet(r, "99");
+    CHECK(ExperienceTimes() == 10);
+    SettingSet(r, "5");
+}
 static void test_high_detail_row() {
     IniFile ini("");
     ModeLink link(kKnown | kCanTrace | 64);          // 64: g2render found a pack
@@ -4681,7 +4779,7 @@ static void test_vanilla_greys_all_but_vsync() {
     SettingsLoad({true, true});
     for (int i = 0; i < SettingCount(); ++i) {
         const bool free = i == Row("Graphics", "Mode") || i == Row("Renderer", "VSync");
-        CHECK(free ? !SettingBlocked(i) : SettingBlocked(i) && strstr(SettingBlocked(i), i == Row("Gameplay", "LootArmor") ? "version" : "Vanilla"));
+        CHECK(free ? !SettingBlocked(i) : SettingBlocked(i) && strstr(SettingBlocked(i), !strcmp(SettingAt(i).section, "Gameplay") ? "version" : "Vanilla"));
         CHECK(!SettingNote(i));
     }
 }
@@ -5052,6 +5150,10 @@ int main() {
     RUN(test_using_a_pot_switches_its_fire);
     RUN(test_light_of_a_dead_fire_stays_out);
     RUN(test_broth_steams_while_it_burns);
+    RUN(test_experience_is_multiplied);
+    RUN(test_experience_leaves_other_scripts_alone);
+    RUN(test_experience_sees_scripts_loaded_again);
+    RUN(test_experience_row);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);
     RUN(test_vanilla_greys_all_but_vsync);

@@ -2,6 +2,7 @@
 #include "model_frame.h"
 #include "common.h"
 #include "hook.h"
+#include "experience.h"
 #include "g2_addresses.h"
 #include "settings.h"
 #include "settings_screen.h"
@@ -32,7 +33,7 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error) {
         if (n < 1) continue;
         static const struct { const char* word; AutoStep::Kind kind; int args; } kWords[] = {
             {"wait", AutoStep::Wait, 1}, {"time", AutoStep::Time, 2}, {"pos", AutoStep::Pos, 3}, {"look", AutoStep::Look, 2},
-            {"shot", AutoStep::Shot, 0}, {"defeat", AutoStep::Defeat, 1}, {"loot", AutoStep::Loot, 1}, {"take", AutoStep::Take, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"creatures", AutoStep::Creatures, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
+            {"shot", AutoStep::Shot, 0}, {"reward", AutoStep::Reward, 1}, {"defeat", AutoStep::Defeat, 1}, {"loot", AutoStep::Loot, 1}, {"take", AutoStep::Take, 0}, {"where", AutoStep::Where, 0}, {"load", AutoStep::Load, 1}, {"level", AutoStep::Level, 1}, {"mist", AutoStep::Mist, 1}, {"floor", AutoStep::Floor, 1}, {"trees", AutoStep::Trees, 1}, {"creatures", AutoStep::Creatures, 1}, {"panel", AutoStep::Panel, 1}, {"rain", AutoStep::Rain, 0}, {"snow", AutoStep::Snow, 0}, {"scale", AutoStep::Scale, 1}, {"upscale", AutoStep::Upscale, 3}, {"framegen", AutoStep::FrameGen, 1}, {"rays", AutoStep::Rays, 1}, {"mode", AutoStep::Mode, 1}, {"detail", AutoStep::Detail, 1}, {"end", AutoStep::EndRenderer, 0}, {"key", AutoStep::Key, 1}, {"who", AutoStep::Who, 0}, {"meet", AutoStep::Meet, 1}, {"zoom", AutoStep::Zoom, 1}, {"quit", AutoStep::Quit, 0}};
         bool ok = false;
         if (!strcmp(w, "slot") && n == 2 && a[0] >= 0) { out->slot = (int)a[0]; ok = true; }
         for (const auto& k : kWords)
@@ -213,6 +214,13 @@ void Run(const AutoStep& s) {
                 Run({AutoStep::Pos, {x + 120, y + 60, z - 60}});
                 Run({AutoStep::Look, {x + 40, z + 1000}});
             }
+            break;
+        }
+        case AutoStep::Reward: {                             // through the scripts, as for a fight or a quest
+            if (ExperienceFunction() < 0) { Log("autotest: no script for rewards"); break; }
+            const int before = *(int*)((uint8_t*)hero + g2::Npc_Experience);
+            ((void*(__cdecl*)(uintptr_t, int, int))g2::zCParser_CallFunc)(g2::Var_Parser, ExperienceFunction(), (int)s.a[0]);
+            Log("autotest: a reward of %d, experience %d -> %d", (int)s.a[0], before, *(int*)((uint8_t*)hero + g2::Npc_Experience));
             break;
         }
         case AutoStep::Defeat:
