@@ -90,6 +90,14 @@ void PotSwitch(const Pot& p, const std::vector<PotThing>& things, const PotEngin
     if (on && !mob && !fire) { const float at[3] = {p.hearth[0], p.hearth[1] - 19, p.hearth[2]}; engine.kindle(p.vob, at); }   // as deep as the levels' own fires lie
 }
 
+void PotsKeepDark(const std::vector<Pot>& pots, const std::vector<PotThing>& things, const PotEngine& engine) {
+    for (const Pot& p : pots) {
+        if (p.burns || !std::any_of(things.begin(), things.end(), [&](const PotThing& t) { return t.role == PotRole::Flame && Belongs(p, t); })) continue;
+        for (const PotThing& t : things)
+            if (t.on && Belongs(p, t) && (t.role == PotRole::Light || (t.role == PotRole::Glow && !AnothersGlow(p, t, things)))) engine.set(t, false);
+    }
+}
+
 // ---- steam
 namespace {
 struct Steam { Pot pot; float amount; };
@@ -160,6 +168,7 @@ bool g_known = false;
 void* g_asked = nullptr;                                      // the pot to switch, by the next CauldronsOnFrame
 std::unordered_map<const void*, PotRole> g_roles;             // of the visuals seen lately
 double g_rolesAt = 0;
+std::vector<Pot> g_pots;                                      // those near the camera, twice a second
 
 template <class T> bool Get(const void* p, size_t off, T* v) {
     __try { memcpy(v, (const uint8_t*)p + off, sizeof(T)); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -183,6 +192,18 @@ bool IsFireSound(const void* vob) {
     if (!ReadZString((const uint8_t*)vob + g2::Sound_Name, name, sizeof(name))) return false;
     _strupr_s(name);
     return strstr(name, "FIRE") || strstr(name, "COULDRON") || strstr(name, "CAULDRON");
+}
+// In someone's hand, on an item, or a spell's: not a fire of the place. The object's node in the world's tree: parent, first child, next, previous, object
+bool Carried(void* vob) {
+    char kind[64];
+    const void* node = nullptr;
+    if (!Get(vob, g2::Vob_TreeNode, &node)) return false;
+    for (int k = 0; k < 8 && vob; ++k) {
+        const void* vtable = nullptr;
+        if (Get(vob, 0, &vtable) && VtableRttiName(vtable, kind, sizeof(kind)) && (!strcmp(kind, ".?AVoCNpc@@") || !strcmp(kind, ".?AVoCItem@@") || !strcmp(kind, ".?AVoCVisualFX@@"))) return true;
+        if (!node || !Get(node, 0, &node) || !node || !Get(node, 16, &vob)) return false;
+    }
+    return false;
 }
 void Look(void* ctx, void* vob, const void* visual) {
     PotThing t = {vob, PotRole::None, {}, false};
@@ -214,16 +235,17 @@ void Look(void* ctx, void* vob, const void* visual) {
         t.role = i->second;
         t.on = (flags & 1) != 0;                              // showVisual
     }
+    if ((t.role == PotRole::Flame || t.role == PotRole::Effect || t.role == PotRole::Light) && Carried(vob)) return;
     float m[16];
     if (!Get(vob, g2::Vob_TrafoObjToWorld, &m)) return;
     for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) t.world[4 * r + c] = m[4 * c + r];
     ((std::vector<PotThing>*)ctx)->push_back(t);
 }
-const std::vector<PotThing>& Things(bool nearOnly) {
+const std::vector<PotThing>& Things(bool nearOnly, bool fresh = false) {   // fresh: something is about to be switched
     static std::vector<PotThing> found;
     found.clear();
     const double now = NowMs();
-    if (!nearOnly || now - g_rolesAt > 10000) { g_roles.clear(); g_rolesAt = now; }   // a visual's place in memory may be another's by now
+    if (fresh || now - g_rolesAt > 10000) { g_roles.clear(); g_rolesAt = now; }   // a visual's place in memory may be another's by now
     RayVobEach(&Look, &found, nearOnly);
     return found;
 }
@@ -234,7 +256,12 @@ void Trigger(void* vob, bool on) {                            // zCEventMan's me
 void SetThing(const PotThing& t, bool on) {
     uint8_t* const p = (uint8_t*)t.vob;
     switch (t.role) {
-    case PotRole::Light: Trigger(p, on); break;
+    case PotRole::Light: {                                    // OnUntrigger does nothing to one that it holds for off, as after loading a save
+        const bool wanted = (*(uint32_t*)(p + g2::Light_Info) & 0x20) != 0;
+        if (wanted != on) Trigger(p, on);
+        else *(float*)(p + g2::Light_Range) = on ? *(float*)(p + g2::Light_RangeFull) : 0;
+        break;
+    }
     case PotRole::Glow:                                       // the game does not switch these: what its own function does to the others
         *(float*)(p + g2::Light_Range) = on ? *(float*)(p + g2::Light_RangeFull) : 0;
         *(uint32_t*)(p + g2::Light_Info) = on ? *(uint32_t*)(p + g2::Light_Info) | 0x20 : *(uint32_t*)(p + g2::Light_Info) & ~0x20u;
@@ -264,7 +291,7 @@ void Kindle(void* pot, const float at[3]) {
     if (!*(void**)(fire + g2::Vob_HomeWorld)) ((void(__fastcall*)(void*, void*, void*, void*))g2::zCWorld_AddVobAsChild)(world, nullptr, fire, pot);
     ((Fn1)g2::zCVob_ReleaseSubtree)(fire, nullptr, nullptr);
     // its light lies as deep as its embers, in the ground: rays from there reach nothing. Up into the flames, over the logs
-    for (const PotThing& t : Things(false))
+    for (const PotThing& t : Things(false, true))
         if (t.role == PotRole::Light && Across(t.world + 12, to) < 5 && fabsf(t.world[13] - to[1]) < 5) {
             float up[3] = {t.world[12], t.world[13] + 45, t.world[14]};
             ((Fn1)g2::zCVob_SetPositionWorld)(t.vob, nullptr, up);
@@ -290,7 +317,7 @@ void CauldronsInstall() {
 }
 bool CauldronTake(const WindowHand& hand, const void* focus) {
     if (!g_known) return false;
-    const std::vector<PotThing>& things = Things(false);
+    const std::vector<PotThing>& things = Things(true, true);
     std::vector<Pot> pots;
     PotsFind(things, &pots);
     const Pot* p = PotAtHand(pots, hand);
@@ -302,10 +329,19 @@ bool CauldronTake(const WindowHand& hand, const void* focus) {
     return true;
 }
 void CauldronsOnFrame() {
+    if (!g_known) return;
+    static double looked = 0;
+    const double now = NowMs();
+    if (now - looked > 500) {
+        looked = now;
+        const std::vector<PotThing>& things = Things(true);
+        PotsFind(things, &g_pots);
+        PotsKeepDark(g_pots, things, kGame);
+    }
     if (!g_asked) return;
     void* const asked = g_asked;
     g_asked = nullptr;
-    const std::vector<PotThing>& things = Things(false);
+    const std::vector<PotThing>& things = Things(true, true);
     std::vector<Pot> pots;
     PotsFind(things, &pots);
     for (const Pot& p : pots) {
@@ -315,11 +351,9 @@ void CauldronsOnFrame() {
     }
 }
 uint32_t CauldronsSteam(uint8_t* slot, uint32_t draws, uint32_t* verts, const float view[16], double time) {
-    static std::vector<Pot> pots;
-    static double looked = 0, was = 0;
+    static double was = 0;
     const double now = NowMs();
-    if (now - looked > 500) { looked = now; PotsFind(Things(true), &pots); }
-    SteamStep(pots, (float)std::min(0.25, std::max(0.0, (now - was) / 1000)));
+    SteamStep(g_pots, (float)std::min(0.25, std::max(0.0, (now - was) / 1000)));
     was = now;
     return SteamPut(slot, draws, verts, view, time);
 }

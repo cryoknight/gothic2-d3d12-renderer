@@ -4580,6 +4580,25 @@ static void test_using_a_pot_switches_its_fire() {
     Use(all);
     CHECK(set.empty() && kindled.empty());                       // bare ground
 }
+// After loading a save the game has every light at its full range again, whether its fire burns or not
+static void test_light_of_a_dead_fire_stays_out() {
+    using namespace pots;
+    PotThing flame = Thing(PotRole::Flame, 5, 15, 0);
+    const PotThing pot = Thing(PotRole::HangingPot, 0, 190, 0), hearth = Thing(PotRole::Hearth, 0, 20, 0), light = Thing(PotRole::Light, 40, 60, 0), glow = Thing(PotRole::Glow, 60, 70, 0),
+                   sound = Thing(PotRole::Sound, 0, 200, 0), candle = Thing(PotRole::Flame, 150, 60, 150), its = Thing(PotRole::Glow, 145, 70, 140);
+    auto keep = [&](const std::vector<PotThing>& all) { std::vector<Pot> p; PotsFind(all, &p); set.clear(); kindled.clear(); PotsKeepDark(p, all, kGame); };
+    keep({pot, hearth, flame, light, glow, sound, candle, its});
+    CHECK(set.empty());                                          // it burns
+    flame.on = false;
+    keep({pot, hearth, flame, light, glow, sound, candle, its});
+    CHECK(set.size() == 2 && Was(light, false) && Was(glow, false) && kindled.empty());
+    PotThing out = light;
+    out.on = false;
+    keep({pot, hearth, flame, out});
+    CHECK(set.empty());
+    keep({pot, hearth, light, glow});                            // no fire was ever there: the light is something else's
+    CHECK(set.empty());
+}
 static void test_broth_steams_while_it_burns() {
     using namespace pots;
     std::vector<uint8_t> slot((size_t)G2EffectSlotBytes());
@@ -5031,6 +5050,7 @@ int main() {
     RUN(test_pot_knows_its_hearth_and_fire);
     RUN(test_pot_in_reach_is_taken);
     RUN(test_using_a_pot_switches_its_fire);
+    RUN(test_light_of_a_dead_fire_stays_out);
     RUN(test_broth_steams_while_it_burns);
     RUN(test_high_detail_row);
     RUN(test_high_detail_without_a_pack);

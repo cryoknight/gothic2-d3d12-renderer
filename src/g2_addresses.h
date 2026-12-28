@@ -99,6 +99,7 @@ constexpr uintptr_t ClassDef_oCItem = 0x00AB1168;
 
 // ---- zCWorld
 constexpr uintptr_t World_GlobalVobTree = 0x24;
+constexpr uintptr_t Vob_TreeNode = 0x24;
 constexpr uintptr_t World_SkyControllerOutdoor = 0xE4;
 constexpr uintptr_t World_BspTree = 0x1AC;
 // ---- zCBspTree

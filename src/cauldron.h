@@ -1,6 +1,6 @@
 // The pots that hang or stand over a hearth: "using" one lights the logs under it or puts them out, and its broth steams while they burn
 // (docs/2026-12-28-cauldrons.md). What is there already, flames, lights and sounds, is switched off and on again and never taken away, so the
-// game saves the state by itself; only where there never was a fire a new one is put.
+// game saves the state by itself, but for the lights (PotsKeepDark); only where there never was a fire a new one is put.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -15,6 +15,8 @@ struct PotEngine { void (*set)(const PotThing& t, bool on); void (*kindle)(void*
 
 void PotsFind(const std::vector<PotThing>& things, std::vector<Pot>* out);
 const Pot* PotAtHand(const std::vector<Pot>& pots, const WindowHand& hand);         // null: none that has logs or a fire within reach and before the player
+// The game loads every light at its full range: those of a fire that is out are put out again
+void PotsKeepDark(const std::vector<Pot>& pots, const std::vector<PotThing>& things, const PotEngine& engine);
 void PotSwitch(const Pot& pot, const std::vector<PotThing>& things, const PotEngine& engine);
 // Steam, as effects of the packet behind the `draws` there are: returns how many it added, and counts its corners into *verts
 void SteamStep(const std::vector<Pot>& pots, float seconds);
