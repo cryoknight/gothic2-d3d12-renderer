@@ -1162,6 +1162,14 @@ static void test_falls_know_their_sides_and_their_pool() {
     g2r::BuildFalls(stands.v.data(), stands.i.data(), stands.b.data(), (uint32_t)stands.b.size(), &m);
     CHECK(m.bases.size() >= 4 && m.bases.size() <= 7);
     for (const g2r::FallBase& b : m.bases) CHECK(fabsf(b.pos[1]) < 1);
+    FallScene odd = MakeFall();                         // a texture hung upside down: the water still runs down
+    for (WaterVertex& v : odd.v) v.uv[1] = -v.uv[1];
+    g2r::BuildFalls(odd.v.data(), odd.i.data(), odd.b.data(), (uint32_t)odd.b.size(), &m);
+    for (const g2r::FallPart& p : m.parts) if (p.kind == g2r::FALL_SHEET)
+        for (uint32_t i = p.firstIndex; i + 1 < p.firstIndex + p.indexCount; ++i) {
+            const g2r::FallVertex &a = m.v[m.idx[p.firstIndex]], &b = m.v[m.idx[i + 1]];
+            CHECK(fabsf((b.st[1] - a.st[1]) - (a.pos[1] - b.pos[1]) / 100) < 0.05f);
+        }
     const FallScene dry = MakeFall(false);
     g2r::BuildFalls(dry.v.data(), dry.i.data(), dry.b.data(), (uint32_t)dry.b.size(), &m);
     CHECK(m.bases.empty() && !m.parts.empty());
@@ -1253,6 +1261,25 @@ static void test_waterfall_is_white_water_that_runs() {
         printf("  rays %d: %d pale, %d moved, %d green, %d pale at its sides, %d on the wall\n", rays, white, moved, green, sides, wall);
         CHECK(white > 80 && moved > 40 && green == 0 && broken == 0 && (rays || wall == 0));   // by rays the wall is white, too
     }
+}
+static void test_diver_sees_no_end_of_a_waterfall() {   // the sheet goes 20 cm under the surface
+    Targets t = MakeTargets(6407, 256, 256);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6407, 256, 256));
+    FramePacket p = FallPacket(6407);
+    p.view[13] = 100;                                   // 1.2 m under it
+    p.sky.on = 0; p.fog = {}; p.fog.enabled = 1; p.fog.color = 0xFF204040; p.fog.start = 100; p.fog.end = 4000;
+    p.sky.sunDir[1] = 0.8f; p.sky.sunDir[2] = -0.6f;
+    uint32_t at[2][3] = {};
+    float d;
+    for (int k = 0; k < 2; ++k) {
+        auto w = MakeFallWorld(6407 + k, k == 1);
+        p.worldSeq = 6407 + k;
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        for (int f = 0; f < 3; ++f) CHECK(g2r::RenderFrame(p));
+        for (int i = 0; i < 3; ++i) CHECK(g2r::ReadBack(118 + i * 10, 128 - 14, &at[k][i], &d));   // 10 cm under the surface
+    }
+    printf("  under water, without and with a fall: %08X %08X, %08X %08X, %08X %08X\n", at[0][0], at[1][0], at[0][1], at[1][1], at[0][2], at[1][2]);
+    for (int i = 0; i < 3; ++i) for (int c = 0; c < 3; ++c) CHECK(abs((int)Ch(at[0][i], c) - (int)Ch(at[1][i], c)) < 12);
 }
 static void test_pool_mirrors_its_waterfall() {
     Targets t = MakeTargets(6405, 256, 256);
@@ -6068,6 +6095,7 @@ int main(int argc, char** argv) {
     RUN(test_falls_know_their_sides_and_their_pool);
     RUN(test_waterfall_is_white_water_that_runs);
     RUN(test_pool_mirrors_its_waterfall);
+    RUN(test_diver_sees_no_end_of_a_waterfall);
     RUN(test_view_under_water);
     RUN(test_surface_above_a_diver_in_a_falling_river);
     RUN(test_the_game_gets_the_waters_depth);

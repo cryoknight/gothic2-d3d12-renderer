@@ -115,6 +115,7 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
     for (uint32_t b = 0; b < bodyCount; ++b) {
         const WaterBody& w = bodies[b];
         std::vector<float> per[2];                       // metres that one repeat of the texture covers
+        float falls = 0, sheer = 0;                      // how much of the texture's own way down is down
         const uint32_t first = (uint32_t)t.size();
         for (uint32_t i = w.firstIndex; i + 2 < w.firstIndex + w.indexCount; i += 3) {
             const WaterVertex* c[3] = {&wv[wi[i]], &wv[wi[i + 1]], &wv[wi[i + 2]]};
@@ -126,13 +127,16 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
             for (int k = 0; k < 2; ++k) {                // the gradient of u and of v on the triangle
                 const float a = c[1]->uv[k] - c[0]->uv[k], d = c[2]->uv[k] - c[0]->uv[k], ee = Dot(e, e), ef = Dot(e, f), ff = Dot(f, f), det = ee * ff - ef * ef;
                 if (det < 1) continue;
-                const float g = Len(e * ((a * ff - d * ef) / det) + f * ((d * ee - a * ef) / det)) * 100;
+                const V3 way = e * ((a * ff - d * ef) / det) + f * ((d * ee - a * ef) / det);
+                const float g = Len(way) * 100;
+                if (k == 1 && g > 0.005f && fabsf(n.n.y) < 0.8f) { falls -= way.y * 100 / g; ++sheer; }
                 if (g > 0.005f && g < 5) per[k].push_back(1 / g);
             }
             t.push_back(n);
         }
         float scale[2] = {};
         for (int k = 0; k < 2; ++k) if (per[k].size() * 2 > t.size() - first) { std::nth_element(per[k].begin(), per[k].begin() + per[k].size() / 2, per[k].end()); scale[k] = per[k][per[k].size() / 2]; }
+        if (falls < 0.5f * sheer) scale[0] = scale[1] = 0;   // it hangs askew or upside down: by the shape
         if (IsFall(w)) for (uint32_t i = w.firstIndex, n = first; i + 2 < w.firstIndex + w.indexCount && n < t.size(); i += 3) {
             const WaterVertex* c[3] = {&wv[wi[i]], &wv[wi[i + 1]], &wv[wi[i + 2]]};
             if (memcmp(c[0]->pos, &t[n].p[0], 12) || memcmp(c[1]->pos, &t[n].p[1], 12) || memcmp(c[2]->pos, &t[n].p[2], 12)) continue;   // left out above
@@ -177,7 +181,8 @@ void BuildFalls(const WaterVertex* wv, const uint32_t* wi, const WaterBody* bodi
             const V3 p = q < 3 ? b->p[q] : (b->p[q - 3] + b->p[(q - 2) % 3]) * 0.5f;
             for (uint32_t i : in) {
                 const Tri& a = t[i];
-                if (!a.placed || a.splash != b->splash || Dot(a.n, b->n) < -0.3f || Len(p - Nearest(p, a.p[0], a.p[1], a.p[2])) > 2) continue;
+                if (!a.placed || a.splash != b->splash || p.x < a.lo.x - 2 || p.x > a.hi.x + 2 || p.y < a.lo.y - 2 || p.y > a.hi.y + 2 || p.z < a.lo.z - 2 || p.z > a.hi.z + 2) continue;
+                if (Dot(a.n, b->n) < -0.3f || Len(p - Nearest(p, a.p[0], a.p[1], a.p[2])) > 2) continue;
                 const float all = Dot(Cross(a.p[1] - a.p[0], a.p[2] - a.p[0]), a.n), v = Dot(Cross(p - a.p[0], a.p[2] - a.p[0]), a.n) / all, w = Dot(Cross(a.p[1] - a.p[0], p - a.p[0]), a.n) / all;
                 for (int x = 0; x < 2; ++x) {
                     const float own = q < 3 ? b->st[q][x] : (b->st[q - 3][x] + b->st[(q - 2) % 3][x]) * 0.5f;

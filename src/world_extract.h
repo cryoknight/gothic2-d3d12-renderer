@@ -19,7 +19,7 @@ bool WorldPublish(void* bspTree, uint8_t* world, size_t cap, ControlBlock* c, in
 // True when this tree's draws may be replaced by g2render's world (pass it to WorldFrameBspBegin).
 bool WorldOnBspRender(void* bspTree);
 // Phase 1F: whether a DirectDraw surface is the texture of the published world's water (null: no).
-bool WorldIsWaterSurface(void* surface);
+bool WorldIsWaterSurface(void* surface, bool falls = false);   // falls: only those of waterfalls
 // Forget the extracted world (a later tree is extracted again even at the same address).
 void WorldForget();
 // g2render is new and knows nothing: withdraws the level and all that was sent. The next WorldPublish of the same tree sends it

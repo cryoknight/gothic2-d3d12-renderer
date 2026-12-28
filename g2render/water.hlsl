@@ -638,7 +638,7 @@ POut PSFall(FOut i) {
 #endif
         const float3 clear = i.light * float3(0.30, 0.40, 0.42) + SkyAt(normalize(float3(r.x, max(r.y, 0.05), r.z)), open, i.light) * f * 0.8;
         c = lerp(c, clear, glassy);
-        if (skyOn > 0) c += i.sun * day * (1 - 0.95 * rain) * float3(1.0, 0.86, 0.66) * min(Glint(bent, v, sunDir, 0.16) * 0.10, 0.5) * glassy;
+        if (skyOn > 0) c += open * i.sun * day * (1 - 0.95 * rain) * float3(1.0, 0.86, 0.66) * min(Glint(bent, v, sunDir, 0.16) * 0.10, 0.5) * glassy;
     }
     POut o;
     o.color = float4(Fogged(saturate(c), z), alpha);

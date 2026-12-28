@@ -2882,6 +2882,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 for (int i = 0; i < 3; ++i) wf.sprayLight[i] = bright >> 24 ? ((bright >> (16 - 8 * i)) & 255) / 255.0f : 0.6f;
                 wf.time = g_now;
                 wf.slot = g_fi;
+                wf.under = g_under;
                 cl->RSSetViewports(1, &vp);
                 cl->RSSetScissorRects(1, &sc);
                 const bool water = WaterDraw(cl, p, wf);

@@ -469,6 +469,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     return true;
 }
 
+static std::vector<uint32_t> g_fallTex;    // those of waterfalls among them
 static std::vector<uint32_t> g_waterTex;   // the published world's water textures (the first frame of an animated one)
 static uint32_t NextAniFrame(uint32_t tex, bool first) {   // 0: not animated (only the first frame says), no more, unreadable
     __try {
@@ -504,8 +505,10 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     for (uint32_t i = 0; i < h.groupCount; ++i) if (groups[i].lmTexId) TextureFeedTrack(groups[i].lmTexId);
     const WaterBody* bodies = (const WaterBody*)(world + h.waterBodyOffset);
     g_waterTex.clear();
+    g_fallTex.clear();
     for (uint32_t i = 0; i < h.waterBodyCount; ++i) {
         if (!bodies[i].texId) continue;
+        if (bodies[i].kind >= WATER_FALL && std::find(g_fallTex.begin(), g_fallTex.end(), bodies[i].texId) == g_fallTex.end()) g_fallTex.push_back(bodies[i].texId);
         TextureFeedTrack(bodies[i].texId);
         if (std::find(g_waterTex.begin(), g_waterTex.end(), bodies[i].texId) == g_waterTex.end()) g_waterTex.push_back(bodies[i].texId);
     }
@@ -516,10 +519,10 @@ bool WorldPublish(void* tree, uint8_t* world, size_t cap, ControlBlock* c, int m
     return true;
 }
 
-bool WorldIsWaterSurface(void* surface) {
+bool WorldIsWaterSurface(void* surface, bool falls) {
     if (!surface || !g_published.tree) return false;
     // the game draws an animated texture with one of its frames, linked one to the next when it is loaded
-    for (uint32_t id : g_waterTex) {
+    for (uint32_t id : falls ? g_fallTex : g_waterTex) {
         uint32_t frame = id;
         for (int n = 0; frame && n < 256; ++n) {
             if (TextureSurface(frame) == surface) return true;

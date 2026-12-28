@@ -31,7 +31,6 @@
 #include "under_ps.h"
 #include "under_r_vs.h"
 #include "under_r_ps.h"
-#include "air.h"
 #include "rt_light.h"
 #include "rt_scene.h"
 
@@ -633,7 +632,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
     memcpy(g_frameCpu + at, &k, sizeof(k));
     SprayBurst bursts[kMaxBursts];
     uint32_t n = ShoreBursts(g_shore, f.cam, f.time, bursts, kMaxBursts);
-    n += FallBursts(g_fallBases, f.cam, f.time, bursts + n, kMaxBursts - n);
+    if (!f.under) n += FallBursts(g_fallBases, f.cam, f.time, bursts + n, kMaxBursts - n);
     memcpy(g_frameCpu + at + kConstantBytes, bursts, n * sizeof(SprayBurst));
 
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {f.scene, f.reactive};
@@ -674,7 +673,7 @@ bool WaterDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const WaterF
         cl->DrawIndexedInstanced(b.indexCount, 1, b.firstIndex, 0, 0);
     }
     cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    if (falls && !AirUnderWater(p.sky)) DrawFalls(cl, f.viewProj, lit, true);   // from below they are seen through the surface
+    if (falls && !f.under) DrawFalls(cl, f.viewProj, lit, true);   // from below they are seen through the surface
     if (n) {
         SprayConstants s = {};
         for (int i = 0; i < 3; ++i) { s.right[i] = p.view[i * 4]; s.up[i] = p.view[i * 4 + 1]; s.light[i] = f.sprayLight[i]; }
