@@ -360,7 +360,7 @@ uint32_t g_ownIndices = 0;                              // the level's as it was
 constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
 size_t PaneOf(const std::string& mesh) { return mesh.compare(0, 15, "NW_CITY_WINDOW_") ? ~(size_t)0 : 1; }   // the part that is glass: the second of all four window models
 // The broth in a cauldron is the last part of its model: over 2, how much of it hides what is under it (vobs.hlsl)
-constexpr float kBroth = 2.5f;
+constexpr float kBroth = 2.36f, kWater = 2.3f;   // green soup over the camp fires, plain water in the pots that stand
 bool HasBroth(const std::string& mesh, size_t subs) { return (subs == 3 && !mesh.compare(0, 15, "OC_FIREPLACE_V5")) || (subs == 2 && mesh == "PART_10C6F174"); }   // that one is CAULDRON_OC
 const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
 const std::vector<WorldGroup>& RaysNow() { return g_cutNow && !g_rayGroups.empty() ? g_rayGroups : g_groups; }
@@ -3528,7 +3528,7 @@ void ConsumeMeshes(uint8_t* region) {
             if (r.kind == MESH_STATIC && r.vtxCount) {
                 const MeshVertex* mv = (const MeshVertex*)pay;
                 if (m.name.empty()) m.name = HdPartName(mv, r.vtxCount);
-                if (HasBroth(m.name, m.subs.size())) { MeshSub& b = m.subs.back(); b.alphaMode = WORLD_BLEND; b.opacity = kBroth; b.shine = 0.45f; }
+                if (HasBroth(m.name, m.subs.size())) { MeshSub& b = m.subs.back(); b.alphaMode = WORLD_BLEND; b.opacity = m.subs.size() == 3 ? kBroth : kWater; b.shine = 0.45f; }
                 m.minY = m.maxY = mv[0].pos[1];
                 for (uint32_t k = 1; k < r.vtxCount; ++k) {
                     m.minY = mv[k].pos[1] < m.minY ? mv[k].pos[1] : m.minY;

@@ -33,6 +33,13 @@ bool Belongs(const Pot& p, const PotThing& t) {
     default: return false;
     }
 }
+// A glow is of the flame or lamp nearest to it, which may be a candle beside the pot
+bool AnothersGlow(const Pot& p, const PotThing& glow, const std::vector<PotThing>& things) {
+    auto away = [&](const float* at) { const float d = Across(at, glow.world + 12), y = at[1] - glow.world[13]; return d * d + y * y; };
+    for (const PotThing& t : things)
+        if ((t.role == PotRole::Flame || t.role == PotRole::Light) && !Belongs(p, t) && away(t.world + 12) < away(p.hearth)) return true;
+    return false;
+}
 }  // namespace
 
 void PotsFind(const std::vector<PotThing>& things, std::vector<Pot>* out) {
@@ -74,7 +81,7 @@ void PotSwitch(const Pot& p, const std::vector<PotThing>& things, const PotEngin
     bool fire = false;
     const PotThing* mob = nullptr;
     for (const PotThing& t : things) {
-        if (!Belongs(p, t)) continue;
+        if (!Belongs(p, t) || (t.role == PotRole::Glow && AnothersGlow(p, t, things))) continue;
         if (t.role == PotRole::MobFire) { mob = &t; continue; }
         fire = fire || t.role == PotRole::Flame;
         if (t.on != on) engine.set(t, on);
@@ -122,7 +129,7 @@ uint32_t SteamPut(uint8_t* slot, uint32_t draws, uint32_t* verts, const float vi
         const uint32_t first = *verts, own = (uint32_t)(int)(p.broth[0] * 3 + p.broth[2] * 7);
         uint32_t color = 0;                                   // the broth's, as bright as steam is
         const float top = (float)std::max(p.color >> 16 & 255, std::max(p.color >> 8 & 255, p.color & 255));
-        for (int k = 16; k >= 0; k -= 8) color = color << 8 | (uint32_t)(0.78f * (0.72f * (p.color >> k & 255) / top + 0.28f) * 255);
+        for (int k = 16; k >= 0; k -= 8) color = color << 8 | (uint32_t)((0.72f * (p.color >> k & 255) / top + 0.28f) * 255);
         for (int i = 0; i < kPuffs; ++i) {
             const double turn = time / kLife + i / (double)kPuffs + Rnd(own + i) * 0.05;
             const uint32_t seed = own * 31 + i * 101 + (uint32_t)(long long)floor(turn) * 7919;
@@ -130,7 +137,7 @@ uint32_t SteamPut(uint8_t* slot, uint32_t draws, uint32_t* verts, const float vi
             const float rise = 105 * (1.5f * t - 0.5f * t * t) * (0.75f + 0.5f * Rnd(seed + 2)), size = (9 + 27 * t) * (0.8f + 0.4f * Rnd(seed + 3));
             const float sway = 9 * t, lean = a + 1.6f * t;
             const float at[3] = {p.broth[0] + cosf(a) * r * (1 - 0.35f * t) + cosf(lean) * sway, p.broth[1] + 3 + rise, p.broth[2] + sinf(a) * r * (1 - 0.35f * t) + sinf(lean) * sway};
-            const float thick = std::min(1.0f, t * 5) * (1 - t) * (1 - t) * 0.55f * o.second->amount * far_;
+            const float thick = std::min(1.0f, t * 5) * (1 - t) * (1 - 0.5f * t) * o.second->amount * far_;
             const uint32_t c = (uint32_t)(thick * 255) << 24 | color;
             const float turned = a * 3 + (Rnd(seed + 4) - 0.5f) * 1.5f * t, co = cosf(turned), si = sinf(turned);
             static const float q[6][2] = {{-1, -1}, {-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}};
@@ -256,6 +263,12 @@ void Kindle(void* pot, const float at[3]) {
     ((Fn1)g2::zCVob_SetPositionWorld)(fire, nullptr, to);
     if (!*(void**)(fire + g2::Vob_HomeWorld)) ((void(__fastcall*)(void*, void*, void*, void*))g2::zCWorld_AddVobAsChild)(world, nullptr, fire, pot);
     ((Fn1)g2::zCVob_ReleaseSubtree)(fire, nullptr, nullptr);
+    // its light lies as deep as its embers, in the ground: rays from there reach nothing. Up into the flames, over the logs
+    for (const PotThing& t : Things(false))
+        if (t.role == PotRole::Light && Across(t.world + 12, to) < 5 && fabsf(t.world[13] - to[1]) < 5) {
+            float up[3] = {t.world[12], t.world[13] + 45, t.world[14]};
+            ((Fn1)g2::zCVob_SetPositionWorld)(t.vob, nullptr, up);
+        }
     Log("cauldrons: a fire lit at %.0f %.0f %.0f", to[0], to[1], to[2]);
 }
 const PotEngine kGame = {&SetThing, &Kindle};

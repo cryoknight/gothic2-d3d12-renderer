@@ -4551,7 +4551,7 @@ static void test_pot_in_reach_is_taken() {
 static void test_using_a_pot_switches_its_fire() {
     using namespace pots;
     PotThing pot = Thing(PotRole::HangingPot, 0, 190, 0), hearth = Thing(PotRole::Hearth, 0, 20, 0), flame = Thing(PotRole::Flame, 5, 15, 0), smoke = Thing(PotRole::Effect, 0, 100, 0),
-             light = Thing(PotRole::Light, 40, 60, 0), glow = Thing(PotRole::Glow, 200, 70, 0), sound = Thing(PotRole::Sound, 0, 200, 0),
+             light = Thing(PotRole::Light, 40, 60, 0), glow = Thing(PotRole::Glow, 60, 70, 0), sound = Thing(PotRole::Sound, 0, 200, 0),
              lamp = Thing(PotRole::Light, 160, 190, 0), other = Thing(PotRole::Flame, 0, 15, 400), high = Thing(PotRole::Glow, 100, 380, 0);
     std::vector<PotThing> all = {pot, hearth, flame, smoke, light, glow, sound, lamp, other, high};
     Use(all);
@@ -4561,6 +4561,10 @@ static void test_using_a_pot_switches_its_fire() {
     Use(all);                                                    // the same ones again, and no second fire
     CHECK(set.size() == 5 && kindled.empty());
     for (const PotThing& t : {flame, smoke, light, glow, sound}) CHECK(Was(t, true));
+    const PotThing candle = Thing(PotRole::Flame, 150, 60, 150), its = Thing(PotRole::Glow, 145, 70, 140);
+    all = {pot, hearth, flame, light, glow, candle, its};        // a candle beside it, with a glow of its own
+    Use(all);
+    CHECK(set.size() == 3 && Was(glow, false) && !Was(its, false));
     all = {pot, hearth, lamp};                                   // there never was one
     Use(all);
     CHECK(set.empty() && kindled.size() == 1 && kindled[0][0] == 0 && kindled[0][1] > -20 && kindled[0][1] < 20);
@@ -4603,7 +4607,7 @@ static void test_broth_steams_while_it_burns() {
     const uint32_t little = most(&n);
     SteamStep(p, 10);
     const uint32_t full = most(&n);
-    CHECK(n == 1 && little > 0 && full > little + 10 && full < 160);
+    CHECK(n == 1 && little > 0 && full > little + 10 && full < 200);
     all[2].on = false;
     PotsFind(all, &p);
     SteamStep(p, 0.5f);
