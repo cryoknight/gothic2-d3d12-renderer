@@ -12,7 +12,7 @@
 
 namespace {
 constexpr SettingKind C = SettingKind::Choice, S = SettingKind::Slider;
-enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kTrees, kCreatures, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kRayQuality, kMist, kCount };
+enum { kGraphics, kDetail, kMode, kQuality, kModel, kFrameGen, kVSync, kGrass, kDensity, kDistance, kTrees, kCreatures, kFloor, kWind, kClouds, kGlow, kTonemap, kExposure, kWater, kClarity, kRayQuality, kPure, kMist, kCount };
 const Setting kTable[kCount] = {
     {"Graphics", "Mode", "Graphics Mode", "Vanilla: the original picture. Enhanced: modern water, sky and plants. RTX: also ray-traced light from sun, lamps and fires.", C, "vanilla|enhanced|rtx", "Vanilla|Enhanced|RTX", 0, 0, 0, nullptr, "rtx"},
     {"HighDetail", "Models", "High-Detail Models", "Round things are drawn round. With the files that tools\\hd\\build.bat makes, also detailed trees and sharper textures.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
@@ -33,7 +33,9 @@ const Setting kTable[kCount] = {
     {"Look", "Tonemap", "Tonemapping", "Filmic keeps detail in bright places.", C, "filmic|off", "Filmic|Off", 0, 0, 0, nullptr, "filmic"},
     {"Look", "Exposure", "Exposure", "Brightness of the scene.", S, nullptr, nullptr, 0.5f, 2, 0.05f, "%.2f", "1.0"},
     {"Water", "Source", "Water", "Waves, reflections and foam, or the original water. The original one keeps the game's own viewing distance.", C, "engine|stream", "Modern|Original", 0, 0, 0, nullptr, "engine"},
+    {"Water", "Clarity", "Water Clarity", "How deep you see into the water, from above and under water.", S, nullptr, nullptr, 0.4f, 3, 0.2f, "%.1f", "1.0"},
     {"RayTracing", "Quality", "Ray Tracing Quality", "Very High: soft shading where things touch, real reflections in armour. Ultra: more of it, for the strongest cards.", C, "low|medium|high|veryhigh|ultra", "Low|Medium|High|Very High|Ultra", 0, 0, 0, nullptr, "medium"},
+    {"RayTracing", "Full", "Ray-Traced Light Only", "On: all light is found by rays. Off: a faint light is added in caves, rooms and forests, so that nowhere is quite black.", C, "1|0", "On|Off", 0, 0, 0, nullptr, "1"},
     {"Air", "Mist", "Mist and Light Shafts", "Haze that shows the light of sun, moon and fires. Mist lies in hollows, most in the morning and at night.", S, nullptr, nullptr, 0, 2, 0.1f, "%.1f", "1.0"},
 };
 constexpr const char* kNoRays = "This graphics card or its driver has no ray tracing (DXR 1.1).";
@@ -86,6 +88,8 @@ void Apply(int i) {
     case kCreatures: CreatureRangeSet(SeesFar() && SettingsMode() != GraphicsMode::Vanilla ? (std::min)(Number(kCreatures), Number(kTrees)) * 100 : 0); break;   // none act where they are not drawn
     case kFloor: WorldFrameSetFloor(g_host.world ? Number(kFloor) : 0.0f); break;
     case kMist: WorldFrameSetAir(Number(kMist)); break;
+    case kPure: WorldFrameSetPureRays(Is(kPure, "1")); break;
+    case kClarity: WorldFrameSetClarity(Number(kClarity)); break;
     case kWater: WorldFrameSetWater(g_host.sky && Is(kWater, "engine")); Apply(kCreatures); break;
     }
 }
@@ -183,7 +187,7 @@ const char* SettingBlocked(int i) {
     case kQuality: return used ? nullptr : "Only with upscaling.";
     case kModel: return used == 1 ? nullptr : "Only with DLSS.";
     case kDensity: case kDistance: return Is(kGrass, "0") ? "Grass is off." : nullptr;
-    case kRayQuality: case kMist:
+    case kRayQuality: case kPure: case kMist:
         if (!g_host.sky) break;
         return g_noRays ? kNoRays : look == GraphicsMode::Rtx ? nullptr : "Only in RTX.";
     }
@@ -192,7 +196,8 @@ const char* SettingBlocked(int i) {
     case kTrees: case kCreatures:
         if (g_host.sky && !(g_host.effects && g_host.things)) return "Only if g2render draws everything: a Source=stream in gothic_d3d12.ini is in the way.";
         if (g_host.sky && !SeesFar()) return "Only with the modern water: the original one ends where the game's own view does."; [[fallthrough]];
-    case kClouds: case kWater: case kRayQuality: case kMist: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
+    case kClarity: if (g_host.sky && !Is(kWater, "engine")) return "Only with the modern water."; [[fallthrough]];
+    case kClouds: case kWater: case kRayQuality: case kPure: case kMist: return g_host.sky ? nullptr : "Only with the new sky ([Sky] Source=engine).";
     }
     return nullptr;
 }

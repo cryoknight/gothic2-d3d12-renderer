@@ -23,7 +23,7 @@ cbuffer RtLight : register(b0, RT_SPACE) {
     float3 probeStep; uint probeLevel;
     float4 probeTurn;
     float4 prevViewZ;                // rt_denoise.hlsl
-    float bounces, shineRays; float2 pad6;
+    float bounces, shineRays, seep, pad6;   // seep 0: no light but what rays find
     row_major float4x4 airBack;      // air.hlsl: place -> where it was in the frame before
     float3 airMap; float airTime;    // x and z of the ground map, 1 / its size
     float airHaze, airMist, airWater, airGold;
@@ -66,7 +66,7 @@ Surface Load(uint2 px) {
 // What seeps through the crowns of trees onto open ground: rays find nearly nothing there. Not in caves and houses, which
 // lie below what the map calls ground.
 float3 Seeping(float3 p, float3 n) {
-    if (airMap.z <= 0 || skyOn <= 0) return 0;
+    if (airMap.z <= 0 || skyOn <= 0 || seep <= 0) return 0;
     const float2 ground = openGround.SampleLevel(rtWrap, clamp((p.xz - airMap.xy) * airMap.z, 0.002, 0.998), 0).xz;
     return (0.20 * skyCol + 0.020 * sunCol * float3(0.8, 1, 0.45) + 0.13 * moonCol) * smoothstep(-300, -100, p.y - ground.x) * ground.y * ground.y * (0.65 + 0.35 * n.y);
 }

@@ -4507,6 +4507,35 @@ static void test_ray_tracing_quality_row() {
     SettingStep(q, 1);
     CHECK(!strcmp(SettingValue(q), "low") && WorldFrameRayQuality() == RAYS_LOW);
 }
+static void test_people_keep_their_proportions() {   // the user's two pictures of 2026-12-27: 90 x 67.5, then 90 x 50.6 on 16:9
+    CHECK(fabsf(CameraTrueFovV(90, 67.5f, 1920, 1080) - 58.7155f) < 0.01f);
+    CHECK(fabsf(CameraTrueFovV(90, 50.625f, 1920, 1080) - 58.7155f) < 0.01f);
+    CHECK(fabsf(CameraTrueFovV(60, 45, 800, 800) - 60) < 0.01f);
+    CHECK(CameraTrueFovV(90, 67.5f, 0, 0) == 67.5f && CameraTrueFovV(0, 5, 1920, 1080) == 5 && CameraTrueFovV(180, 90, 1920, 1080) == 90);
+}
+// [RayTracing] Full and [Water] Clarity, 2026-12-27
+static void test_ray_traced_light_only_and_water_clarity() {
+    SettingsHost all = {true, true};
+    {
+        IniFile ini("[Graphics]\r\nMode=rtx\r\n");
+        SettingsLoad(all);
+        const int f = Row("RayTracing", "Full"), c = Row("Water", "Clarity"), w = Row("Water", "Source");
+        CHECK(WorldFramePureRays() && WorldFrameClarity() == 1.0f && !SettingBlocked(f) && !SettingBlocked(c));
+        SettingSet(f, "0"); SettingSet(c, "2.0");
+        CHECK(!WorldFramePureRays() && WorldFrameClarity() == 2.0f);
+        SettingSet(w, "stream");
+        CHECK(SettingBlocked(c));
+        SettingSet(w, "engine");
+    }
+    {
+        IniFile ini("[Graphics]\r\nMode=enhanced\r\n[RayTracing]\r\nFull=0\r\n[Water]\r\nClarity=9\r\n");
+        SettingsLoad(all);
+        CHECK(!WorldFramePureRays() && WorldFrameClarity() == 3.0f);
+        CHECK(SettingBlocked(Row("RayTracing", "Full")) && !SettingBlocked(Row("Water", "Clarity")));
+    }
+    IniFile ini("");
+    SettingsLoad(all);
+}
 static void test_mist_row() {
     IniFile ini("[Graphics]\r\nMode=enhanced\r\n[Air]\r\nMist=0.5\r\n");
     ModeLink link(kKnown | kCanTrace);
@@ -4787,6 +4816,8 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     RUN(test_every_setting_is_in_the_readme);
     RUN(test_settings_read_and_step);
+    RUN(test_people_keep_their_proportions);
+    RUN(test_ray_traced_light_only_and_water_clarity);
     RUN(test_mist_row);
     RUN(test_ray_tracing_quality_row);
     RUN(test_graphics_mode_row);

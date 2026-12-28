@@ -37,7 +37,11 @@ bool g_flag[4] = {};
 int g_dropMode = 0;
 uint32_t g_frames = 0;
 const void* g_dumpedTree = nullptr;
-void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr, *t_activate = nullptr;
+void *t_world = nullptr, *t_bsp = nullptr, *t_flush = nullptr, *t_activate = nullptr, *t_setFov = nullptr;
+void __fastcall D_SetFov(uint8_t* self, void*, float h, float v) {
+    const float own = CameraTrueFovV(h, v, *(const int*)(self + g2::Cam_ViewWidth), *(const int*)(self + g2::Cam_ViewHeight));
+    ((void(__fastcall*)(void*, void*, float, float))t_setFov)(self, nullptr, h, own);
+}
 // zCCamera::Activate (thiscall, no arguments): builds the view from the camera vob; our camera only for that moment
 void __fastcall D_CamActivate(void* self, void*) {
     const bool swapped = CameraActivateBegin(self);
@@ -269,6 +273,8 @@ void WorldRenderCameraEnd() {
 void DrawOriginInstall(bool engineWorld, bool cameraSmooth, bool diagonal) {
     g_on = IniInt("Debug", "DrawOrigins", 0) != 0;
     g_engineWorld = engineWorld;
+    const HookSpec fov = {g2::zCCamera_SetFOV, (void*)&D_SetFov, g2::zCCamera_SetFOV_prologue, sizeof(g2::zCCamera_SetFOV_prologue), &t_setFov, "zCCamera::SetFOV"};
+    Log("camera: true proportions %s", InstallHookSet(&fov, 1) ? "on" : "OFF (hook not installed)");
     if (!g_on && !engineWorld && !cameraSmooth && !diagonal) return;
     bool probe = IniInt("Debug", "EngineProbe", 1) != 0;   // the probe owns the zCWorld::Render hook
     HookSpec hooks[] = {

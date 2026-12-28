@@ -2026,6 +2026,7 @@ static void test_frame_sees_far_only_if_all_is_drawn_here() {
     EffectFrameEnable(false); ModelFrameEnable(false); VobFrameEnableVegetation(false); WorldFrameSetWater(false);
     SkyStateSetSource(nullptr);
 }
+static void OpenSky(SkyState* s) { s->on = 1; }
 static void test_two_texture_level_polygons_go_with_the_level() {   // waterfalls: fvf 252, solid pass and shine passes
     ResetFake(11, 11);
     WorldFrameInstall(&kFakeEffectOps, kPatient);
@@ -2071,7 +2072,49 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     WorldFrameOnPresent();
     WorldFrameSetWater(false);
 }
-static void OpenSky(SkyState* s) { s->on = 1; }
+static void SunkenSky(SkyState* s) { s->on = 0; s->sunDir[1] = 1; }
+static void test_under_water_the_game_adds_no_water_or_tint() {
+    ResetFake(11, 11);
+    SkyStateSetSource(&SunkenSky);
+    WorldFrameInstall(&kFakeEffectOps, kPatient);
+    WorldFrameSetWater(true);
+    WorldDrawInfo late = WorldDraw(0x252, true);        // under water the late polygons come before the level's pass ends
+    late.inBsp = false; late.waterTex = true; late.srcBlend = 5; late.dstBlend = 6;
+    const float full[4] = {0, 0, (float)W, (float)H};
+    RhwVertex v[6] = {{0, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, (float)H, 0.5f, 1, 0xA9003131, 0, 0},
+                      {0, 0, 0.5f, 1, 0xA9003131, 0, 0}, {(float)W, (float)H, 0.5f, 1, 0xA9003131, 0, 0}, {0, (float)H, 0.5f, 1, 0xA9003131, 0, 0}};
+    EffectInput sheet = SmokeDraw(v, 6);
+    sheet.zEnable = 0; sheet.op[0] = sheet.op[1] = 3;   // the corners' colour alone
+    WorldFrameBspBegin();
+    CHECK(!WorldFrameOnDraw(late));                     // nothing of g2render's on screen yet
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    CHECK(WorldFrameOnDraw(WorldDraw()));
+    CHECK(WorldFrameOnDraw(late));
+    CHECK(WorldFrameWaterSheet(sheet, full));
+    WorldFrameBspEnd();
+    CHECK(WorldFrameOnDraw(late) && WorldFrameWaterSheet(sheet, full));
+    for (RhwVertex& c : v) c.color = 0xA9000000;      // a fade to black stays
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    for (RhwVertex& c : v) c.color = 0xA9003131;
+    v[2].x = v[4].x = v[1].x = W / 2.0f;                // something small on the screen stays too
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    v[2].x = v[4].x = v[1].x = (float)W;
+    sheet.texId = 77;
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    sheet.texId = 0;
+    WorldFrameSetWater(false);                          // the game's own water keeps its look
+    CHECK(!WorldFrameWaterSheet(sheet, full));
+    WorldFrameSetWater(true);
+    WorldFrameOnPresent();
+    CHECK(!WorldFrameWaterSheet(sheet, full));          // a menu
+    SkyStateSetSource(&OpenSky);
+    WorldFrameBspBegin(); WorldFrameOnDraw(WorldDraw()); WorldFrameBspEnd();
+    CHECK(!WorldFrameWaterSheet(sheet, full));          // above water
+    WorldFrameOnPresent();
+    WorldFrameSetWater(false);
+    SkyStateSetSource(nullptr);
+    WorldFrameInstall(nullptr, 0);
+}
 static void test_effect_goes_out_with_the_next_packet() {
     ResetFake(11, 11);
     SkyStateSetSource(&OpenSky);
@@ -2236,6 +2279,7 @@ int main() {
     RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
     RUN(test_frame_sees_far_only_if_all_is_drawn_here);
     RUN(test_two_texture_level_polygons_go_with_the_level);
+    RUN(test_under_water_the_game_adds_no_water_or_tint);
     RUN(test_effect_goes_out_with_the_next_packet);
     RUN(test_effect_with_unsent_texture_and_overflow_stay_with_the_game);
     rd::Shutdown();

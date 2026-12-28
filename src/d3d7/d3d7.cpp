@@ -717,7 +717,7 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         e.op[1] = tss[0][D3DTSS_ALPHAOP]; e.arg1[1] = tss[0][D3DTSS_ALPHAARG1]; e.arg2[1] = tss[0][D3DTSS_ALPHAARG2];
         e.nextOp = tss[1][D3DTSS_COLOROP]; e.factor = rs[D3DRENDERSTATE_TEXTUREFACTOR];
         const float vpf[4] = {(float)vp.dwX, (float)vp.dwY, (float)vp.dwWidth, (float)vp.dwHeight};
-        if (WorldFrameEffect(e, vpf)) return D3D_OK;
+        if (WorldFrameEffect(e, vpf) || WorldFrameWaterSheet(e, vpf)) return D3D_OK;
     }
     if (Probe1EEnabled() && rs[D3DRENDERSTATE_ZFUNC] != D3DCMP_ALWAYS && !CurrentModel() && !CurrentStaticVisual()) {   // Phase 1H probe: the late pass's effects
         DDSURFACEDESC2 sd = {};

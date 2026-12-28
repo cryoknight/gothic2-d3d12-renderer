@@ -71,6 +71,8 @@ uint32_t g_farTrees = 0;          // of the last packet, for the log
 float g_treeReach = 0;            // [Vegetation] Distance, cm
 float g_floorPlants = 1;           // [Floor] Plants
 float g_air = 1;                   // [Air] Mist
+bool g_pureRays = true;            // [RayTracing] Full
+float g_clarity = 1;               // [Water] Clarity
 const WorldLinkOps kRealOps = {LinkAlive, LinkControl, LinkNextPacket, LinkSendFrame, LinkWaitAck, LinkInstanceSlot, LinkModelSlot,
                                LinkPreviewSlot, LinkEffectSlot, LinkSendBetween, LinkWaitBetween, LinkState, LinkRelaunch};
 
@@ -174,6 +176,7 @@ void CompareCameraView(const float* drawView) {
 
 WorldDrawInfo g_lastDraw = {};   // the last level draw that started a frame
 bool g_haveDraw = false;
+bool g_sunken = false;          // this frame's camera is under water
 bool g_drawSeen = false;         // g_lastDraw is this frame's
 
 uint32_t UpscaleHere(uint32_t wanted, uint32_t available) {   // "auto": DLSS, else FSR, else the plain picture
@@ -318,6 +321,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->look = g_look;
     p->exposure = g_exposure;
     SkyStateForFrame(&p->sky);
+    g_sunken = AirUnderWater(p->sky);
     // Seen from farther away only if all of it is drawn here: water, objects and effects of the game's own end where its view does
     const bool own = g_water && VobFrameEnabled() && VobFrameVegetation() && ModelFrameEnabled() && EffectFrameEnabled();
     if (g_hazeWorld != c->worldSeq) { g_hazeWorld = c->worldSeq; g_hazeEnds = 0; }
@@ -390,6 +394,8 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->air = p->rays ? g_air : 0;
     if (AirIsWarm(*p)) g_farFog.color = AirWarm(p->fog.color, p->air, p->sky.rain);
     p->floor = g_floorPlants;
+    p->pureRays = p->rays && g_pureRays ? 1 : 0;
+    p->waterClear = g_clarity;
     g_frameGenSent = g_frameGen && g_ops->sendBetween && (c->upscalers >> 2 & g_frameGen) && rd::WorldFinal();
     p->frameGen = g_frameGenSent ? 1 : 0;
     if (g_frameGen && !(c->upscalers >> 2 & g_frameGen)) LOG_ONCE("frame generation: not available: %s", g_frameGen == 1 ? c->frameGenNote : "FSR's libraries are not installed");
@@ -592,13 +598,16 @@ void WorldFrameSetVanilla(bool on) {
 }
 bool WorldFrameVanilla() { return g_vanilla; }
 
+// g2render's level is in this frame's picture. Under water the engine draws its late polygons before the level's pass ends
+static bool LevelShown() { return g_afterWorldBsp ? g_lastComposited : g_inWorldBsp && g_bspIsWorld && g_frame == Frame::Composited; }
+
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
     // late: water, with a second, shining texture, and solid polygons that shine (iron pipes). Those are in the level's picture already;
     // the game's own would fight with it wherever its depth is upscaled
-    if (d.fvf == 0x252 && !d.inBsp && g_afterWorldBsp) {
-        const bool on = WorldFrameEnabled() && g_lastComposited;
+    if (d.fvf == 0x252 && !d.inBsp && (g_afterWorldBsp || LevelShown())) {
+        const bool on = WorldFrameEnabled() && LevelShown();
         if (!blends) { g_late = LATE_SOLID; return on; }
         if (g_late == LATE_SOLID && d.onTop) return on;
         // the first pass (source alpha over what is there) has the material's texture; detail and shine passes have others
@@ -643,6 +652,21 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     for (int i = 0; i < 4; ++i) if (viewport[i] != c.viewport[i]) return false;   // an item's own little world
     return EffectFrameNote(in, c) && g_lastComposited;
 }
+bool WorldFrameWaterSheet(const EffectInput& in, const float viewport[4]) {
+    if (!g_sunken || !g_water || !WorldFrameEnabled() || !LevelShown() || in.texId || in.zEnable || !in.blend || in.fvf != 0x144 || !in.verts || in.count < 3) return false;
+    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    for (uint32_t i = 0; i < in.count; ++i) {
+        float at[2];
+        uint32_t c;
+        memcpy(at, in.verts + i * 28, 8);
+        memcpy(&c, in.verts + i * 28 + 16, 4);
+        const uint32_t r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+        if (r >= g && r >= b) return false;          // a fade to black or a flash, not water
+        for (int k = 0; k < 2; ++k) { lo[k] = (std::min)(lo[k], at[k]); hi[k] = (std::max)(hi[k], at[k]); }
+    }
+    for (int k = 0; k < 2; ++k) if (lo[k] > viewport[k] + 2 || hi[k] < viewport[k] + viewport[k + 2] - 2) return false;
+    return true;
+}
 void WorldFrameZoom(float times, const float at[3]) { g_zoom = times; memcpy(g_zoomAt, at, sizeof(g_zoomAt)); }
 void WorldFrameSetHero(const void* (*hero)()) { g_hero = hero; }
 void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
@@ -678,6 +702,10 @@ void WorldFrameSetTreeDistance(float cm) { g_treeReach = cm > 0 && cm <= 100000 
 float WorldFrameTreeDistance() { return g_treeReach; }
 void WorldFrameSetFloor(float amount) { g_floorPlants = amount >= 0 && amount <= 4 ? amount : 1.0f; }
 float WorldFrameAir() { return g_air; }
+bool WorldFramePureRays() { return g_pureRays; }
+float WorldFrameClarity() { return g_clarity; }
+void WorldFrameSetPureRays(bool on) { g_pureRays = on; }
+void WorldFrameSetClarity(float clear) { g_clarity = clear >= 0.2f && clear <= 10 ? clear : 1.0f; }
 float WorldFrameClutter() { return g_clutterDensity; }
 float WorldFrameGlow() { return g_glow; }
 bool WorldFrameWater() { return g_water; }

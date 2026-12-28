@@ -260,7 +260,7 @@ class VerifyAddressesTests(unittest.TestCase):
         out = verify_addresses.verify(image, hdr, functions=verify_addresses.HOOKED_FUNCTIONS)
         for name in verify_addresses.HOOKED_FUNCTIONS:
             self.assertIn(name + "_prologue[", out)
-        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 9)   # + zCBspTree_Render, zCRnd_D3D_FlushPolys (phase 1B), zCCamera_Activate (DM-7)
+        self.assertEqual(len(verify_addresses.HOOKED_FUNCTIONS), 10)   # + zCBspTree_Render, zCRnd_D3D_FlushPolys (phase 1B), zCCamera_Activate (DM-7), zCCamera_SetFOV
 
 GOTHIC_DAT = os.path.join(ROOT, "..", "_work", "Data", "Scripts", "_compiled", "GOTHIC.DAT")
 
