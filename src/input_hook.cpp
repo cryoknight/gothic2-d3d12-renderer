@@ -71,6 +71,25 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
     }
     return r;
 }
+// The mouse while the settings screen is open: its movement by records, and the rest of it from the device's own sum
+int g_recorded[2];
+void ScreenMouse(DWORD offset, DWORD data) {
+    if (offset == 0 || offset == 4) g_recorded[offset / 4] += (int)data;
+    SettingsScreenMouse(offset, data);
+}
+void ScreenMouseRest(const Patched* p, void* self) {
+    static bool s_was = false;
+    const bool first = !s_was;
+    s_was = SettingsGate().open;
+    int32_t state[5] = {};                       // DIMOUSESTATE or DIMOUSESTATE2: x, y, wheel, buttons
+    if (!s_was) { g_recorded[0] = g_recorded[1] = 0; return; }
+    if (FAILED(p->state(self, 16, state)) && FAILED(p->state(self, 20, state))) state[0] = state[1] = 0;
+    for (int i = 0; i < 2; ++i) {                // the first sum is of the time before
+        const int lost = first ? 0 : GateLost(g_recorded[i], state[i]);
+        if (lost) SettingsScreenMouse(i * 4, (DWORD)lost);
+        g_recorded[i] = 0;
+    }
+}
 HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOut, DWORD flags) {
     const Patched* p = Find(self);
     if (!p) return E_FAIL;
@@ -91,11 +110,22 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
     if (w >= 0) ForgetIfLost(w, r);
     if (SUCCEEDED(r) && w >= 0 && inOut && !(flags & kPeek)) {
         if (!g_seenData[w]) { g_seenData[w] = true; Log("input: %s read with GetDeviceData (buffered, %u-byte records)", w ? "mouse" : "keyboard", (unsigned)cbObj); }
-        if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);
-        if (w == 0 && g_filterOn && rgdod)   // diagonal running: the game sees strafe up while it is hidden
-            *inOut = StrafeFilterEvents(&g_filter, rgdod, cbObj, *inOut, capacity, g_strafe, HideNow());
-        if (rgdod && cbObj >= 16)            // Phase 2: F10, and everything while the settings screen is open
-            *inOut = GateRecords(SettingsGate(), w == 1, rgdod, cbObj, *inOut, capacity, w == 1 ? SettingsScreenMouse : SettingsScreenKey);
+        auto note = [&] {
+            if (w == 0) InputNoteKeyboardEvents(rgdod, cbObj, *inOut); else InputNoteMouseEvents(rgdod, cbObj, *inOut);
+            if (w == 0 && g_filterOn && rgdod)   // diagonal running: the game sees strafe up while it is hidden
+                *inOut = StrafeFilterEvents(&g_filter, rgdod, cbObj, *inOut, capacity, g_strafe, HideNow());
+        };
+        note();
+        auto more = [&]() -> DWORD {
+            *inOut = capacity;
+            if (AutoTestActive() || FAILED(p->data(self, cbObj, rgdod, inOut, flags))) return *inOut = 0;
+            note();
+            return *inOut;
+        };
+        if (rgdod && cbObj >= 16) {          // Phase 2: F10, and everything while the settings screen is open
+            *inOut = GateRead(SettingsGate(), w == 1, rgdod, cbObj, *inOut, capacity, w == 1 ? ScreenMouse : SettingsScreenKey, more);
+            if (w == 1 && !AutoTestActive()) ScreenMouseRest(p, self);
+        }
         if (SettingsGate().open) InputForgetHeld();
     }
     return r;

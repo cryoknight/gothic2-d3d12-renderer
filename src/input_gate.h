@@ -14,6 +14,15 @@ constexpr int kSettingsKey = 0x44;          // F10
 constexpr DWORD kFirstButton = 12;          // DIMOFS_BUTTON0; below it: x, y, wheel
 using GateSink = void (*)(DWORD offset, DWORD data);   // the screen; may open or close the gate
 
+// One read of the game's: n records are in rgdod; more() reads the next ones into it. The game takes one record at a time until it
+// gets none, so while everything is kept from it the rest has to be read here, or it comes at one record a frame.
+template <class More> DWORD GateRead(InputGate& g, bool mouse, void* rgdod, DWORD cbObj, DWORD n, DWORD capacity, GateSink sink, More more);
+// What the mouse moved since the last read by its records, and in all: its buffer holds 16, a fast mouse sends more in a frame
+inline int GateLost(int records, int all) {
+    if (all < 0) return -GateLost(-records, -all);
+    return records >= 0 && all > records ? all - records : 0;
+}
+
 inline DWORD GateRecords(InputGate& g, bool mouse, void* rgdod, DWORD cbObj, DWORD n, DWORD capacity, GateSink sink) {
     uint8_t* b = (uint8_t*)rgdod;
     DWORD out = 0;
@@ -45,5 +54,10 @@ inline DWORD GateRecords(InputGate& g, bool mouse, void* rgdod, DWORD cbObj, DWO
             const DWORD v[4] = {offset, 0, GetTickCount(), 0};
             memcpy(r, v, cbObj < sizeof(v) ? cbObj : sizeof(v));
         }
+    return out;
+}
+template <class More> DWORD GateRead(InputGate& g, bool mouse, void* rgdod, DWORD cbObj, DWORD n, DWORD capacity, GateSink sink, More more) {
+    DWORD out = GateRecords(g, mouse, rgdod, cbObj, n, capacity, sink);
+    for (int i = 0; i < 1000 && !out && n && g.open; ++i) out = GateRecords(g, mouse, rgdod, cbObj, n = more(), capacity, sink);
     return out;
 }

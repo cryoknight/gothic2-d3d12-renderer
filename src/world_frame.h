@@ -39,6 +39,7 @@ struct WorldDrawInfo {
     uint32_t colorOp[2]; // D3DTSS_COLOROP of stages 0 and 1
     uint32_t alphaRef;   // D3DRENDERSTATE_ALPHAREF when alpha testing is on, else 0
     uint32_t texCoordIndex[2];   // D3DTSS_TEXCOORDINDEX (low word) of stages 0 and 1: 1 = the lightmap's coordinates
+    bool onTop;          // late draws: a further pass over polygons drawn already (z LESSEQUAL, not written, coordinates by a matrix)
     bool waterTex;       // late draws: stage 0 has a texture of the level's water (WorldIsWaterSurface)
 };
 
@@ -81,6 +82,7 @@ uint32_t WorldFrameComposites();
 // fading trees, ferns and bushes there): such static-mesh draws are world vobs too.
 bool WorldFrameAfterWorldBsp();
 // Phase 1H: a draw of the engine's late pass over the main view. True: g2render draws it, the stream must not.
+void WorldFrameSetHero(const void* (*hero)());   // the player's vob
 bool WorldFrameEffect(const EffectInput& in, const float viewport[4]);
 uint32_t WorldFrameRayQuality();
 void WorldFrameZoom(float times, const float at[3]);   // autotest only: g2render's picture, not the game's

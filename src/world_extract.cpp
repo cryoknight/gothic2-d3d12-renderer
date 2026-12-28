@@ -65,6 +65,23 @@ constexpr uint32_t MatGroup_Water = 5;   // zTMat_Group WATER (Phase 1F probe: e
 enum SkipWhy : uint8_t { Keep, NoMaterial, Unreadable, Blended, Portal, Occluder };
 struct MatInfo { bool skip, water, sunless; uint32_t painted; WorldMaterial m; SkipWhy why; uint32_t alphaFunc; char name[32]; TreePart part; };
 WorldSkips g_lastSkips = {};
+struct Doorway { float plane[4], low[3], high[3]; };
+std::vector<Doorway> g_doorways;           // of the last level read
+void AddDoorway(const WorldPoly& p, std::vector<Doorway>* to) {
+    Doorway d = {};
+    for (int k = 0; k < 3; ++k) d.low[k] = d.high[k] = p.pos[0][k];
+    for (int i = 0; i < p.n; ++i) {               // Newell: any flat polygon
+        const float *a = p.pos[i], *b = p.pos[(i + 1) % p.n];
+        for (int k = 0; k < 3; ++k) {
+            d.plane[k] += (a[(k + 1) % 3] - b[(k + 1) % 3]) * (a[(k + 2) % 3] + b[(k + 2) % 3] - 2 * p.pos[0][(k + 2) % 3]);
+            d.low[k] = (std::min)(d.low[k], a[k]); d.high[k] = (std::max)(d.high[k], a[k]);
+        }
+    }
+    const float l = sqrtf(d.plane[0] * d.plane[0] + d.plane[1] * d.plane[1] + d.plane[2] * d.plane[2]);
+    if (!(l > 1)) return;
+    for (int k = 0; k < 3; ++k) { d.plane[k] /= l; d.plane[3] += d.plane[k] * p.pos[0][k]; }
+    to->push_back(d);
+}
 bool ReadMatInfo(uintptr_t mat, MatInfo* out) {
     memset(out, 0, sizeof(*out));
     if (!mat) { out->skip = true; out->why = NoMaterial; return true; }
@@ -223,6 +240,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     struct Blend { uint32_t polys = 0; float bmin[3] = {3e38f, 3e38f, 3e38f}, bmax[3] = {-3e38f, -3e38f, -3e38f}; };
     std::unordered_map<uintptr_t, Blend> blended;   // [Debug] WaterProbe: skipped blended materials
     WorldPoly wp;
+    std::vector<Doorway> doorways;
     for (int i = 0; i < n; ++i) {
         uintptr_t pp = 0;
         if (!ReadPtr(list, i, &pp) || !pp || !ReadWorldPoly((const void*)pp, &wp)) { ++bad; continue; }
@@ -258,7 +276,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
                 case NoMaterial: ++why.noMaterial; break;
                 case Unreadable: ++why.unreadable; break;
                 case Blended: ++why.blended; break;
-                case Portal: ++why.portal; break;
+                case Portal: ++why.portal; AddDoorway(wp, &doorways); break;
                 default: ++why.occluder; break;
             }
             if (WaterProbeEnabled()) {
@@ -424,6 +442,7 @@ bool WorldExtract(void* tree, uint8_t* blob, size_t cap, WorldHeader* out) {
     Log("world: extracted %u polygons (%u unreadable, %u skipped, %u changed): %u vertices, %u indices, %u materials, %u groups, %llu MB",
         (unsigned)polys.size(), bad, skipped, lost, h.vtxCount, h.idxCount, h.matCount, h.groupCount, (unsigned long long)(at >> 20));
     g_lastSkips = why;
+    g_doorways.swap(doorways);
     Log("world: skipped polygons: %u under 3 vertices, %u without material, %u unreadable material, %u blended, %u portals, %u occluders",
         why.tooFew, why.noMaterial, why.unreadable, why.blended, why.portal, why.occluder);
     {
@@ -563,5 +582,19 @@ void WorldSendAgain(ControlBlock* c) {
     g_published = TreeKey();
     TextureFeedReset();
     MeshFeedReset(0);
+}
+bool WorldIsDoorway(const float (*pos)[3], int n) {
+    // caught on the screen and turned back: some centimetres off far away
+    constexpr float kOff = 6;
+    for (const Doorway& d : g_doorways) {
+        bool in = n > 0;
+        for (int i = 0; i < n && in; ++i) {
+            const float* p = pos[i];
+            in = fabsf(p[0] * d.plane[0] + p[1] * d.plane[1] + p[2] * d.plane[2] - d.plane[3]) < kOff;
+            for (int k = 0; k < 3; ++k) in = in && p[k] > d.low[k] - kOff && p[k] < d.high[k] + kOff;
+        }
+        if (in) return true;
+    }
+    return false;
 }
 void WorldForget() { g_again = g_tried = TreeKey(); g_published = TreeKey(); }

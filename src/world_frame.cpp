@@ -126,7 +126,8 @@ int Deadline() { return (std::max)(g_deadline, g_rays >= RAYS_ULTRA ? 150 : 60);
 void StillBusy() { if (NowMs() - g_sentAt > Deadline()) g_answers = 0; }
 bool g_vanilla = false, g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
-bool g_lateIsWater = false;   // the last late polygons drawn through once (the shine passes that follow belong to them)
+enum { LATE_GAME, LATE_WATER, LATE_SOLID } g_late = LATE_GAME;   // the last late polygons drawn through once: whose they are (the shine passes that follow belong to them)
+const void* (*g_hero)() = nullptr;
 bool g_viewLogged = false;
 
 bool IsWorldFvf(uint32_t fvf) { return fvf == 0x142 || fvf == 0x242; }
@@ -345,11 +346,11 @@ bool StartFrame(const WorldDrawInfo& d) {
         const float ahead[3] = {p->view[2], p->view[6], p->view[10]};
         p->instanceCount += WindowsPainted(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam, ahead, LightLut(0));
     }
-    const FarView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0)};
+    const FarView trees = {{cam[0], cam[1], cam[2]}, p->view, p->proj, LightLut(0), own, g_hero ? g_hero() : nullptr};
     g_farTrees = slot && vobs != UINT32_MAX ? RayVobFar(slot, vobs, p->instanceCount, kG2MaxInstances - kSlotsNear, reach, trees) : 0;
     p->instanceCount += g_farTrees;
     const double before = NowMs();
-    g_farCreatures = RayVobCreatures(reach > 0 ? (std::min)(CreatureRange(), reach) : 0, trees);   // they exist no farther away than that
+    g_farCreatures = RayVobCreatures(reach > 0 || own ? (std::min)(CreatureRange(), (std::max)(reach, kTreesAsTheGame)) : 0, trees);   // they exist no farther away than that
     g_creatureCost.ms += NowMs() - before; ++g_creatureCost.frames;
     if (p->rays) {   // Phase 3: what is out of view still casts shadows, and flames without a light get one
         g_rayObjects = slot ? RayVobsCommit(slot + p->instanceCount, kG2MaxInstances - p->instanceCount, cam) : 0;
@@ -523,7 +524,7 @@ void WorldFrameCreatureReport() {
 void WorldFrameBspBegin(bool publishedWorld) {
     if (Revive()) publishedWorld = false;   // this frame is the game's; the level is published again with the next
     g_afterWorldBsp = false;
-    g_lateIsWater = false;
+    g_late = LATE_GAME;
     g_bspIsWorld = publishedWorld;
     g_inWorldBsp = publishedWorld;
     if (!publishedWorld) return;
@@ -594,11 +595,15 @@ bool WorldFrameVanilla() { return g_vanilla; }
 bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     // blending on with ONE/ZERO blends nothing (the engine draws alpha-tested foliage so): g2render covers those too
     const bool blends = d.blend && !(d.srcBlend == 2 && d.dstBlend == 1);
-    // water: drawn in the late pass, with a second, shining texture
-    if (d.fvf == 0x252 && blends && !d.inBsp && g_water && g_afterWorldBsp) {
+    // late: water, with a second, shining texture, and solid polygons that shine (iron pipes). Those are in the level's picture already;
+    // the game's own would fight with it wherever its depth is upscaled
+    if (d.fvf == 0x252 && !d.inBsp && g_afterWorldBsp) {
+        const bool on = WorldFrameEnabled() && g_lastComposited;
+        if (!blends) { g_late = LATE_SOLID; return on; }
+        if (g_late == LATE_SOLID && d.onTop) return on;
         // the first pass (source alpha over what is there) has the material's texture; detail and shine passes have others
-        if (d.srcBlend == 5 && d.dstBlend == 6) g_lateIsWater = d.waterTex;
-        return g_lateIsWater && WorldFrameEnabled() && g_lastComposited;
+        if (d.srcBlend == 5 && d.dstBlend == 6) g_late = d.waterTex ? LATE_WATER : LATE_GAME;
+        return g_late == LATE_WATER && g_water && on;
     }
     // level polygons with a detail texture or shine (waterfalls): g2render has drawn them with the level, so all their passes
     // go. Water is blended and comes after the level.
@@ -639,6 +644,7 @@ bool WorldFrameEffect(const EffectInput& in, const float viewport[4]) {
     return EffectFrameNote(in, c) && g_lastComposited;
 }
 void WorldFrameZoom(float times, const float at[3]) { g_zoom = times; memcpy(g_zoomAt, at, sizeof(g_zoomAt)); }
+void WorldFrameSetHero(const void* (*hero)()) { g_hero = hero; }
 void WorldFrameSetRays(uint32_t quality) { g_rays = quality; }
 uint32_t WorldFrameRayQuality() { return g_rays; }
 void WorldFrameSetWater(bool on) { g_water = on; }

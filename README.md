@@ -68,7 +68,7 @@ Most of these are on the settings screen (F10) as well; the others are set by ed
 
 ### Settings screen
 Press F10 in the game for the Enhanced Settings: graphics mode (Vanilla, Enhanced, RTX), upscaling, frame generation, grass and its distance, tree distance, wind, clouds, glow, water and
-more. Arrow keys or the mouse change them (the list scrolls: page keys, wheel over the names, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and
+more. Arrow keys or the mouse change them (the list scrolls: page keys, mouse wheel, or its scroll bar), at once and visible in the scene beside the panel; Esc or F10 closes it and
 `system\gothic_d3d12.ini` keeps them. The game is not paused meanwhile.
 
 ### Upscaling

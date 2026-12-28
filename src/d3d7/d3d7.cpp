@@ -634,16 +634,17 @@ HRESULT Device7::DrawImpl(D3DPRIMITIVETYPE pt, DWORD fvf, const uint8_t* v, DWOR
         wd.inBsp = true;
         if (WorldFrameOnDraw(wd)) return D3D_OK;
     }
-    if (WorldFrameEnabled() && fvf == 0x252 && CurrentDrawPhase() == DrawPhase::Flush && rs[D3DRENDERSTATE_ALPHABLENDENABLE] && !CurrentModel() && !CurrentStaticVisual()) {
-        WorldDrawInfo wd = {};   // Phase 1F: water
+    if (WorldFrameEnabled() && fvf == 0x252 && CurrentDrawPhase() == DrawPhase::Flush && !CurrentModel() && !CurrentStaticVisual()) {
+        WorldDrawInfo wd = {};   // Phase 1F: water, and solid polygons that shine
         wd.fvf = fvf;
-        wd.blend = true;
+        wd.blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;
+        wd.onTop = rs[D3DRENDERSTATE_ZFUNC] == D3DCMP_LESSEQUAL && !rs[D3DRENDERSTATE_ZWRITEENABLE] && tss[0][D3DTSS_TEXTURETRANSFORMFLAGS];
         wd.srcBlend = rs[D3DRENDERSTATE_SRCBLEND];
         wd.dstBlend = rs[D3DRENDERSTATE_DESTBLEND];
         wd.waterTex = WorldIsWaterSurface(tex[0]);
         if (WorldFrameOnDraw(wd)) return D3D_OK;
         static bool kept = false;
-        if (!kept && WorldFrameLastComposited() && !wd.waterTex && wd.srcBlend == 5) { kept = true; Log("world: late see-through polygons that are not water stay with the game"); }
+        if (!kept && WorldFrameLastComposited() && wd.blend && !wd.waterTex && wd.srcBlend == 5) { kept = true; Log("world: late see-through polygons that are not water stay with the game"); }
     }
     if (WorldFrameEnabled() && (fvf == 0x142 || fvf == 0x242) && CurrentDrawPhase() == DrawPhase::Bsp) {
         // [World] Source=engine: the static world comes from g2render (composited at the first such draw)

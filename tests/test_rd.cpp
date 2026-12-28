@@ -1887,6 +1887,35 @@ static void test_effect_corners_return_to_the_world() {
     CHECK(nd == 1 && SlotVerts(s)[0].soft > 0 && !(SlotDraws(s)[0].flags & EFFECT_STRIP));
     EffectFrameEnable(false);
 }
+static void test_panels_in_doorways_are_left_out() {   // user 2026-12-27: rooms looked dark through their doors
+    EffectFrameReset(); EffectFrameEnable(true);
+    const EffectCamera c = TiltedCamera();
+    static float s_x;
+    float w[6][3];
+    for (int k = 0; k < 6; ++k)
+        for (int i = 0; i < 3; ++i)
+            w[k][i] = 53017.0f * (i == 0) + 1603.0f * (i == 1) - 21581.0f * (i == 2) + 1000 * c.view[i * 4 + 2] + ((k % 3 == 1 ? 90 : 0) + (k > 2 ? 300 : 0)) * c.view[i * 4] + (k % 3 == 2 ? 60 : 0) * c.view[i * 4 + 1];
+    RhwVertex v[6];
+    for (int k = 0; k < 6; ++k) v[k] = Projected(c, w[k], 0xFE000000);
+    s_x = w[0][0];
+    EffectFrameSetDoorways([](const float (*p)[3], int n) { return n == 3 && fabsf(p[0][0] - s_x) < 1; });
+    uint32_t nd = 0, nv = 0;
+    CHECK(EffectFrameNote(SmokeDraw(v, 3), c));        // taken from the game all the same
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 0 && nv == 0);
+    CHECK(EffectFrameNote(SmokeDraw(v, 6), c));        // of the two only the other one stays
+    uint8_t* s = CommitEffects(&nd, &nv);
+    CHECK(nd == 1 && nv == 3 && fabsf(SlotVerts(s)[0].pos[0] - w[3][0]) < 1);
+    EffectInput web = SmokeDraw(v, 3);                 // a cobweb across the door has a picture
+    web.texId = 0x1234;
+    CHECK(!EffectFrameNote(web, c));                   // which is not here yet: the game's stays
+    CommitEffects(&nd, &nv);
+    EffectFrameSetDoorways(nullptr);
+    EffectFrameNote(SmokeDraw(v, 3), c);
+    CommitEffects(&nd, &nv);
+    CHECK(nd == 1);
+    EffectFrameEnable(false);
+}
 static void test_effect_colour_sources_and_states() {
     EffectFrameReset(); EffectFrameEnable(true);
     const EffectCamera c = TiltedCamera();
@@ -2022,16 +2051,23 @@ static void test_two_texture_level_polygons_go_with_the_level() {   // waterfall
     CHECK(!WorldFrameOnDraw(pane));
     CHECK(!WorldFrameOnDraw(shine));                    // nor its shine
     CHECK(WorldFrameOnDraw(late) && WorldFrameOnDraw(shine));
-    late.blend = 0;
-    CHECK(!WorldFrameOnDraw(late));
-    late.blend = 1;
+    WorldDrawInfo iron = WorldDraw(0x252);              // solid shining ones come late too (sewer pipes, user 2026-12-27)
+    iron.inBsp = false;
+    WorldDrawInfo gloss = pane;
+    gloss.onTop = true;
+    CHECK(!WorldFrameOnDraw(pane) && !WorldFrameOnDraw(gloss));   // the pane's
+    CHECK(WorldFrameOnDraw(iron) && WorldFrameOnDraw(gloss));     // the pipe's
+    CHECK(!WorldFrameOnDraw(pane));                     // a pane's first pass is no shine of the pipe's
+    WorldFrameSetWater(false);                          // nothing to do with the water
+    CHECK(WorldFrameOnDraw(iron) && WorldFrameOnDraw(gloss) && !WorldFrameOnDraw(late));
+    WorldFrameSetWater(true);
     WorldFrameOnPresent();
     WorldFrameForceStreamOnce();
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
     CHECK(!WorldFrameOnDraw(WorldDraw(0x252)));         // the game draws this frame itself
     WorldFrameBspEnd();
-    CHECK(!WorldFrameOnDraw(late));
+    CHECK(!WorldFrameOnDraw(late) && !WorldFrameOnDraw(iron) && !WorldFrameOnDraw(gloss));
     WorldFrameOnPresent();
     WorldFrameSetWater(false);
 }
@@ -2195,6 +2231,7 @@ int main() {
     RUN(test_head_left_to_stream_keeps_its_swapped_face);
     RUN(test_effect_corners_return_to_the_world);
     RUN(test_effect_colour_sources_and_states);
+    RUN(test_panels_in_doorways_are_left_out);
     RUN(test_level_polygon_effect_keeps_its_corners_and_drops_backs);
     RUN(test_sky_keeps_the_open_airs_fog_seen_from_a_room);
     RUN(test_frame_sees_far_only_if_all_is_drawn_here);

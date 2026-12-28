@@ -89,6 +89,8 @@ void EffectFrameBegin() {
     g_shown.clear();
 }
 
+static bool (*g_isDoorway)(const float (*pos)[3], int n) = nullptr;
+void EffectFrameSetDoorways(bool (*isDoorway)(const float (*pos)[3], int n)) { g_isDoorway = isDoorway; }
 bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
     Sources rgb, alpha;
     if (!g_on || !Wanted(in) || !Decode(in, 0, &rgb) || !Decode(in, 1, &alpha)) return false;
@@ -107,6 +109,7 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
     for (int i = 0; i < 16 && level; ++i) level = fabsf(in.worldView[i] - c.view[i]) <= (i >= 12 ? 0.05f : 1e-5f);
     EffectDraw d = {texId, (uint32_t)out.size(), 0, in.srcBlend, in.dstBlend,
                     (uint32_t)((rgb.texture ? EFFECT_TEX_COLOR : 0) | (alpha.texture ? EFFECT_TEX_ALPHA : 0) | (in.fog ? EFFECT_FOG : 0) | (level ? EFFECT_LEVEL : 0))};
+    bool panels = false;
     const bool mark = in.dstBlend == kZero || in.srcBlend == kZero;   // darkens what is there: a shadow or stain
     for (uint32_t t = 0; t < corners; t += 3) {
         EffectVertex o[3];
@@ -147,6 +150,10 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
             const float side = (a[1] * b[2] - a[2] * b[1]) * view[0][0] + (a[2] * b[0] - a[0] * b[2]) * view[0][1] + (a[0] * b[1] - a[1] * b[0]) * view[0][2];
             if (in.cull == kCullCw ? side < 0 : side > 0) continue;   // side < 0: clockwise on the screen
         }
+        if (!texId && g_isDoorway) {
+            const float at[3][3] = {{o[0].pos[0], o[0].pos[1], o[0].pos[2]}, {o[1].pos[0], o[1].pos[1], o[1].pos[2]}, {o[2].pos[0], o[2].pos[1], o[2].pos[2]}};
+            if (g_isDoorway(at, 3)) { panels = true; continue; }
+        }
         // a particle faces the camera, all corners equally far; marks on surfaces lean and must stay sharp
         float soft = 0;
         if (projected && !mark && fabsf(rhw[1] - rhw[0]) <= 1e-4f * rhw[0] && fabsf(rhw[2] - rhw[0]) <= 1e-4f * rhw[0]) {
@@ -158,6 +165,7 @@ bool EffectFrameNote(const EffectInput& in, const EffectCamera& c) {
         d.count += 3;
     }
     if (d.count) draws.push_back(d);
+    else if (panels) return true;
     if (!g_committed) return false;
     const bool ready = !texId || g_ready.count(texId);
     if (d.count) {   // an animated flame whose next picture is not here yet: the packet still shows the last one, two would be too bright

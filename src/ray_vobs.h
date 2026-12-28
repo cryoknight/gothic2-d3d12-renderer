@@ -13,7 +13,9 @@ void RayVobWorldGone(void* world);
 uint32_t RayVobsCommit(VobInstance* slot, uint32_t cap, const float cam[3]);
 // Trees and objects farther away than the game draws them ([Vegetation] Distance); objects as far as they are more than a few pixels tall. reach: cm, kTreesAsTheGame or less: none.
 constexpr float kTreesAsTheGame = 7500.0f;
-struct FarView { float cam[3]; const float *view, *proj; const uint32_t* lut; };   // lut: lightStat -> colour (LightLut(0))
+// lut: lightStat -> colour (LightLut(0)). rooms: near objects and people too that the game leaves out: it draws a room's only while the
+// room's door is in view, and does not know that our windows can be looked through. hero: the player, whom it hides in first person
+struct FarView { float cam[3]; const float *view, *proj; const uint32_t* lut; bool rooms = false; const void* hero = nullptr; };
 // slot[0, n): what the game draws itself; they stay solid within their reach. From slot[have], up to slot[cap]: what it leaves out and is in view.
 uint32_t RayVobFar(VobInstance* slot, uint32_t n, uint32_t have, uint32_t cap, float reach, const FarView& v);
 // After RayVobFar: creatures and people as far as reach (cm, 0: none) that the game leaves out: to the packet's models (ModelFrameAddFar). Returns how many
