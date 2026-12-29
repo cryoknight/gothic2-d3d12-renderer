@@ -77,7 +77,7 @@ const Well kWells[] = {
     {30993.6f, -14455.2f, 3.753f, 394.8f, 115.9f, 400, 118, 4245, 6262},    // Khorinis: Xardas' tower
     {-10732.6f, -34511.8f, 37.027f, 394.8f, 115.9f, 400, 118, 1935, 3986},  // Valley of Mines: his old one
 };
-constexpr float kWellIn = 60, kWellOut = 30, kCoreIn = 40, kWellNear = 6, kWellFlat = 0.3f, kWellShort = 8, kWellFloor = 0.4f, kWellFloorShort = 10;   // cm: over how much beside the walls it fades; the rest as above
+constexpr float kWellIn = 60, kWellOut = 30, kCoreIn = 40, kWellNear = 6, kWellPatch = 12, kWellReach = 50, kWellLintel = 135, kWellTop = 1670, kWellFlat = 0.3f, kWellShort = 8, kWellFloor = 0.4f, kWellFloorShort = 10;   // cm: over how much beside the walls it fades; what else counts as the wall, and patches of it set back so far; how far out a door frame of it reaches, and a lintel; how high above its foot the top floor is; the rest as above
 struct Work {
     const WorldVertex* v; uint32_t nv;
     const std::vector<Tower>& towers;
@@ -97,7 +97,7 @@ struct Work {
             const float s = l > 0 ? (std::min)(1.0f, (std::max)(0.0f, -(ax * d[0] + az * d[2]) / l)) : 0, x = ax + d[0] * s, z = az + d[2] * s, r = (w.side + kWellOut) / cosf(kCorner);
             if (x * x + z * z >= r * r) continue;
             const float sa = hypotf(ax, az) * cosf(FromMiddle(w, ax, az)), sb = hypotf(bx, bz) * cosf(FromMiddle(w, bx, bz));
-            const bool wall = (fabsf(sa - w.side) < kWellNear && fabsf(sb - w.side) < kWellNear) || (fabsf(sa - w.core) < kWellNear && fabsf(sb - w.core) < kWellNear);
+            const bool wall = (sa > w.side - kWellNear && sa < w.side + kWellPatch && sb > w.side - kWellNear && sb < w.side + kWellPatch) || (fabsf(sa - w.core) < kWellNear && fabsf(sb - w.core) < kWellNear);
             const float flat = wall ? kWellFlat : kWellFloor, least = wall ? kWellShort : kWellFloorShort;
             if (len < least * least) continue;
             if (len > kLong * kLong) return true;
@@ -110,6 +110,28 @@ struct Work {
                 const float ex = p[0] - (ma[0] + (mb[0] - ma[0]) * u), ez = p[2] - (ma[2] + (mb[2] - ma[2]) * u);
                 if (ex * ex + ez * ez > flat * flat) return true;
             }
+        }
+        return false;
+    }
+    // Of a group that is no room: a piece of the staircase all the same (in the Valley of Mines one turn of it and some door frames have no light pictures).
+    // Frames reach out through the wall, so one corner at it is enough, but not above the top floor: there the roof and the outside meet it. The roof faces up.
+    static bool InWell(const std::vector<Well>& wells, const float* a, const float* b, const float* c) {
+        for (const Well& w : wells) {
+            bool in = true, far_ = false;
+            int at = 0;
+            for (const float* p : {a, b, c}) {
+                if (!in || p[1] < w.low || p[1] > w.high) { in = false; break; }
+                const float side = hypotf(p[0] - w.x, p[2] - w.z) * cosf(FromMiddle(w, p[0] - w.x, p[2] - w.z));
+                in = side > w.core - kWellNear && side < w.side + kWellLintel;
+                far_ = far_ || side > w.side + kWellReach;
+                at += side < w.side + kWellOut;
+            }
+            if (at < 3 && (!at || (std::max)(a[1], (std::max)(b[1], c[1])) > w.low + kWellTop)) continue;
+            if (!in) continue;
+            const float e[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, f[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            const float x = e[2] * f[1] - e[1] * f[2], y = e[0] * f[2] - e[2] * f[0], z = e[1] * f[0] - e[0] * f[1];
+            const float up = y / (std::max)(1e-6f, sqrtf(x * x + y * y + z * z));
+            if (up <= (far_ ? -0.3f : 0.3f)) return true;
         }
         return false;
     }
@@ -170,8 +192,8 @@ void WellMove(const Well& w, float p[3]) {
     const float dx = p[0] - w.x, dz = p[2] - w.z, r = sqrtf(dx * dx + dz * dz);
     if (r < 1) return;
     const float c = cosf(FromMiddle(w, dx, dz)), side = r * c;
-    auto near_ = [&](float at, float in, float out) { const float d = side - at; return (std::max)(0.0f, 1 - (std::max)(0.0f, fabsf(d) - 2) / (d < 0 ? in : out)); };   // 2: the walls are not exact
-    const float wall = near_(w.side, kWellIn, kWellOut), core = near_(w.core, w.core * 0.5f, kCoreIn);
+    auto near_ = [&](float at, float in, float out, float behind) { const float d = side - at; return (std::max)(0.0f, 1 - (std::max)(0.0f, d < 0 ? -d - 2 : d - behind) / (d < 0 ? in : out)); };   // 2: the walls are not exact
+    const float wall = near_(w.side, kWellIn, kWellOut - kWellPatch, kWellPatch), core = near_(w.core, w.core * 0.5f, kCoreIn, 2);
     const float by = wall * (w.round * c / w.side - 1) + core * (w.coreRound * c / w.core - 1);
     if (wall <= 0 && core <= 0) return;          // to the last bit
     p[0] = w.x + dx * (1 + by); p[2] = w.z + dz * (1 + by);
@@ -199,10 +221,11 @@ void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const 
         for (int k = 0; k < t.rings; ++k) least = (std::min)(least, t.ring[k].side);
         const float reach = Reach(t);
         for (size_t g = 0; g < groups.size() && g < leave.size(); ++g) {
-            if (leave[g] != 2) continue;
+            if (leave[g] != 2 && (leave[g] || wells.empty())) continue;
             for (uint32_t i = groups[g].firstIndex; i + 2 < groups[g].firstIndex + groups[g].indexCount; i += 3) {
                 float a[3], b[3], c[3];
                 for (int k = 0; k < 3; ++k) { a[k] = v[idx[i]].pos[k]; b[k] = v[idx[i + 1]].pos[k]; c[k] = v[idx[i + 2]].pos[k]; }
+                if (leave[g] != 2 && !Work::InWell(wells, a, b, c)) continue;
                 float far_ = 0, lo[3], hi[3], e = 0, q = 0;
                 for (int k = 0; k < 3; ++k) {
                     lo[k] = (std::min)(a[k], (std::min)(b[k], c[k])); hi[k] = (std::max)(a[k], (std::max)(b[k], c[k]));
@@ -279,10 +302,11 @@ uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>
         WorldGroup& gr = (*groups)[g];
         const uint32_t from = gr.firstIndex, count = gr.indexCount;
         gr.firstIndex = (uint32_t)idx->size();
-        w.room = g < leave.size() && leave[g] == 2;
-        const bool whole = g < leave.size() && leave[g] != 0 && !(w.room && !wells.empty());
+        const int kind = g < leave.size() ? leave[g] : 0;
+        const bool whole = kind == 1 || (kind == 2 && wells.empty());
         for (uint32_t i = from; i + 2 < from + count; i += 3) {
             Tri t = {{w.At(old[i]), w.At(old[i + 1]), w.At(old[i + 2])}, 0};
+            w.room = kind == 2 || (kind == 0 && Work::InWell(wells, t.c[0].pos, t.c[1].pos, t.c[2].pos));
             bool touched = false;
             for (int k = 0; k < 3 && !whole && !touched; ++k) {
                 float p[3] = {t.c[k].pos[0], t.c[k].pos[1], t.c[k].pos[2]};
@@ -301,9 +325,9 @@ uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>
             if (l > 1e-3f) {
                 for (float& x : n) x /= l;
                 const float flat = sqrtf(n[0] * n[0] + n[2] * n[2]), mid[3] = {(t.c[0].pos[0] + t.c[1].pos[0] + t.c[2].pos[0]) / 3, (t.c[0].pos[1] + t.c[1].pos[1] + t.c[2].pos[1]) / 3, (t.c[0].pos[2] + t.c[1].pos[2] + t.c[2].pos[2]) / 3};
-                if (w.room && flat > 0.99f) for (const Well& o : wells) {
+                if (w.room && flat > 0.98f) for (const Well& o : wells) {
                     const float side = (mid[0] - o.x) * n[0] + (mid[2] - o.z) * n[2], across = fabsf((mid[0] - o.x) * n[2] - (mid[2] - o.z) * n[0]);
-                    if (fabsf(FromMiddle(o, n[0], n[2])) > 0.05f || mid[1] < o.low || mid[1] > o.high || (fabsf(side + o.side) > kWellNear && fabsf(side - o.core) > kWellNear) || across > fabsf(side) * 0.45f) continue;
+                    if (fabsf(FromMiddle(o, n[0], n[2])) > 0.12f || mid[1] < o.low || mid[1] > o.high || ((side < -o.side - kWellPatch || side > -o.side + kWellNear) && fabsf(side - o.core) > kWellNear) || across > fabsf(side) * 0.45f) continue;
                     well = &o; way = atan2f(n[2], n[0]); wayOut = side > 0 ? way : way + kPi;
                 }
                 if (!w.room) for (const Tower& o : towers) {

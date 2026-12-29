@@ -559,9 +559,10 @@ static void test_staircase_in_a_tower_is_round() {   // eight sides 395 cm from 
     };
     auto done = [&] { const uint32_t from = g.empty() ? 0 : g.back().firstIndex + g.back().indexCount; g.push_back({(uint32_t)g.size(), 0, from, (uint32_t)idx.size() - from}); };
     auto up = [](int k) { return 100 + 56.0f * k; };
-    for (int k = 0; k < 8; ++k) if (k != 3) quad(at((float)k + 1, 395, up(k + 1)), at((float)k, 395, up(k)), at((float)k, 395, 800), at((float)k + 1, 395, 800));   // seen from the axis
+    auto unlit = [](int k) { return k == 5 || k == 6; };   // as in the Valley of Mines: a piece of the staircase that has no light picture
+    for (int k = 0; k < 8; ++k) if (k != 3 && !unlit(k)) quad(at((float)k + 1, 395, up(k + 1)), at((float)k, 395, up(k)), at((float)k, 395, 800), at((float)k + 1, 395, 800));   // seen from the axis
     done();
-    for (int k = 0; k < 8; ++k) quad(at((float)k, 116, up(k)), at((float)k + 1, 116, up(k + 1)), at((float)k + 1, 116, 800), at((float)k, 116, 800));
+    for (int k = 0; k < 8; ++k) if (!unlit(k)) quad(at((float)k, 116, up(k)), at((float)k + 1, 116, up(k + 1)), at((float)k + 1, 116, 800), at((float)k, 116, 800));
     done();
     for (int k = 0; k < 8; ++k) quad(at((float)k, 116, up(k)), at((float)k, 395, up(k)), at((float)k + 1, 395, up(k + 1)), at((float)k + 1, 116, up(k + 1)));
     done();
@@ -569,17 +570,35 @@ static void test_staircase_in_a_tower_is_round() {   // eight sides 395 cm from 
     done();
     quad(at(5, 520, 300), at(6, 520, 300), at(6, 520, 500), at(5, 520, 500));                                 // the next room's wall
     done();
+    for (int k = 5; k < 7; ++k) { quad(at((float)k + 1, 395, up(k + 1)), at((float)k, 395, up(k)), at((float)k, 395, 800), at((float)k + 1, 395, 800)); quad(at((float)k, 116, up(k)), at((float)k + 1, 116, up(k + 1)), at((float)k + 1, 116, 800), at((float)k, 116, 800)); }
+    done();
+    quad(at(1, 395, 850), at(2, 395, 850), at(2, 270, 890), at(1, 270, 890));                                 // the roof above it, seen from outside: not the staircase's
+    done();
+    quad(at(4, 395, 400), at(4, 439, 400), at(4, 439, 700), at(4, 395, 700));                                 // a door's frame through the wall, without a light picture
+    quad(at(4, 395, 700), at(4, 520, 700), at(3, 520, 700), at(3, 395, 700));                                 // and what is above the door, seen from below
+    done();
+    quad(at(4, 395, 720), at(4, 520, 720), at(4, 520, 780), at(4, 395, 780));                                 // a wall that only ends there: the outside's
+    done();
     const std::vector<uint32_t> was = idx;
     const std::vector<WorldGroup> wasG = g;
     std::vector<WorldVertex> more;
-    const uint32_t nv = (uint32_t)v.size(), added = g2r::RoundTowers(v.data(), nv, {}, std::vector<uint8_t>(5, 2), &more, &idx, &g, {w});
+    const uint32_t nv = (uint32_t)v.size(), added = g2r::RoundTowers(v.data(), nv, {}, {2, 2, 2, 2, 2, 0, 0, 0, 0}, &more, &idx, &g, {w});
     std::vector<WorldVertex> all = v;
     all.insert(all.end(), more.begin(), more.end());
     CHECK(added > 100 && added < 12000);
-    CHECK(g[4].indexCount == 6 && std::equal(idx.begin() + g[4].firstIndex, idx.begin() + g[4].firstIndex + 6, was.begin() + wasG[4].firstIndex));
+    for (int k : {4, 6, 8}) CHECK(g[k].indexCount == 6 && std::equal(idx.begin() + g[k].firstIndex, idx.begin() + g[k].firstIndex + 6, was.begin() + wasG[k].firstIndex));
+    float least[2] = {1e9f, 1e9f};                    // the frame and the piece above the door begin at the round wall too
+    for (uint32_t i = g[7].firstIndex; i < g[7].firstIndex + g[7].indexCount; ++i) {
+        const float* p = all[idx[i]].pos;
+        float& l = least[p[1] > 699.9f && atan2f(p[2] - 700, p[0] - 500) * 180 / 3.14159265f + 360 < 4 + 22.5f + 179.5f];
+        l = (std::min)(l, hypotf(p[0] - 500, p[2] - 700));
+    }
+    printf("  a door's frame begins at %.1f, what is above it at %.1f\n", least[0], least[1]);
+    CHECK(fabsf(least[0] - 400) < 1 && fabsf(least[1] - 400) < 1);
     float off[2] = {}, lean = 1;
-    for (int c = 0; c < 2; ++c) for (uint32_t i = g[c].firstIndex; i < g[c].firstIndex + g[c].indexCount; i += 3) {
+    for (int q : {0, 1, 5}) for (uint32_t i = g[q].firstIndex; i < g[q].firstIndex + g[q].indexCount; i += 3) {
         const WorldVertex* p[3] = {&all[idx[i]], &all[idx[i + 1]], &all[idx[i + 2]]};
+        const int c = hypotf(p[0]->pos[0] - 500, p[0]->pos[2] - 700) < 200;
         for (int k = 0; k < 4; ++k) {
             const float x = (k < 3 ? p[k]->pos[0] : (p[0]->pos[0] + p[1]->pos[0] + p[2]->pos[0]) / 3) - 500, z = (k < 3 ? p[k]->pos[2] : (p[0]->pos[2] + p[1]->pos[2] + p[2]->pos[2]) / 3) - 700, r = sqrtf(x * x + z * z);
             off[c] = (std::max)(off[c], fabsf(r - (c ? 118 : 400)));
@@ -587,7 +606,8 @@ static void test_staircase_in_a_tower_is_round() {   // eight sides 395 cm from 
         }
     }
     std::map<std::array<int, 6>, int> edges;         // floor and walls meet: open only at the top, and where the way out ends
-    for (uint32_t i = 0; i < g[3].firstIndex + g[3].indexCount; i += 3) for (int k = 0; k < 3; ++k) {
+    for (uint32_t i = 0; i < g[5].firstIndex + g[5].indexCount; i += 3) for (int k = 0; k < 3; ++k) {
+        if (i >= g[4].firstIndex && i < g[5].firstIndex) continue;
         std::array<int, 3> a, b;
         for (int c = 0; c < 3; ++c) { a[c] = (int)lroundf(all[idx[i + k]].pos[c] * 16); b[c] = (int)lroundf(all[idx[i + (k + 1) % 3]].pos[c] * 16); }
         if (b < a) std::swap(a, b);

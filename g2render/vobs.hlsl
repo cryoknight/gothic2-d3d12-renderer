@@ -131,7 +131,7 @@ POut PSMain(VOut i) {
     float3 ripple = 0;
     if (blendAlpha > 3) {   // strange liquids in glass (tools/hd/metalwork.py): what is over 3 is how much they hide; bubbles rise in them
         const float3 v = normalize(i.toEye), own = camera.xyz - i.toEye - world[3].xyz;
-        const bool top = abs(normalize(i.nrm).y) > 0.92;    // level: seen from above bubbles do not rise, they come up and burst
+        const bool top = normalize(i.nrm).y > 0.92;    // level: seen from above bubbles do not rise, they come up and burst
         const float2 q = top ? own.xz : float2(dot(own, normalize(cross(float3(0, 1, 0), v) + 1e-5)), own.y);
         float bubble = 0, rim = 0;
         [unroll] for (int k = 0; k < 2; ++k) {              // small ones, and fewer large ones that rise faster
