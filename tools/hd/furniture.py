@@ -54,5 +54,5 @@ def faults(m, versions):
         for hx, hz, most, a, n in (H[k] if H else []):
             if not n or a + n > len(s): say('a door that is not by itself'); continue
             q = v[np.concatenate([i[f:f + c] for _, f, c in s[a:a + n]])]; r = np.hypot(q[:, 0] - hx, q[:, 2] - hz)
-            if not 30 < abs(most) < 150 or r.min() > 4 or r.max() > 80: say('a door beside its hinge')
+            if not 30 < abs(most) < 150 or r.min() > 4 or r.max() > 80 or r.max() < .85 * np.ptp(q[:, 0]): say('a door beside its hinge')
     return bad
