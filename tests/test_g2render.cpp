@@ -545,7 +545,7 @@ static void test_added_window_has_its_light() {
     CHECK(g2r::WindowAmbient(0xFF, true, lut) == 0xFF909090u);
 }
 static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 m high; the ground around it; a room inside; something far off
-    const g2r::Tower t = {1000, -2000, 10, 80, 2, {{0, 600, 20}, {800, 500, 20}}};
+    const g2r::Tower t = {1000, -2000, 10, 80, 2, {{0, 600, 20}, {800, 500, 20}}, {}};
     std::vector<WorldVertex> v;
     std::vector<uint32_t> idx;
     std::vector<WorldGroup> g;
@@ -560,7 +560,7 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
     done();
     for (int k = 0; k < 8; ++k) quad(corner(k, 0, 600), corner(k + 1, 0, 600), corner(k + 1, 30, 1500), corner(k, 30, 1500));
     done();
-    for (int k = 0; k < 8; ++k) quad(corner(k, 0, 585), corner(k + 1, 0, 585), corner(k + 1, 700, 500), corner(k, 700, 500));   // a room so near that it would move
+    for (int k = 0; k < 8; ++k) quad(corner(k, 0, 585), corner(k + 1, 0, 585), corner(k + 1, 700, 500), corner(k, 700, 500));   // a room, very near: left as it is
     done();
     quad({0.37f, 0.3f, 9123.4f}, {1.13f, 0.3f, 9400.9f}, {41.31f, 0.3f, 9399.7f}, {40.17f, 0.3f, 9101.9f});   // numbers that do not come back the same from a sum
     done();
@@ -576,28 +576,7 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
     if (g.size() != 6 || !added) return;
     std::vector<WorldVertex> all = v;
     all.insert(all.end(), more.begin(), more.end());
-    CHECK(g[3].indexCount == 6 && g[4].indexCount == 48 && g[5].indexCount == 48 && std::equal(idx.begin() + g[3].firstIndex, idx.end(), was.begin() + wasG[3].firstIndex));
-    float past = -1000, inner = 1000;        // the near room: nowhere outside the round wall, and no farther in than it has to be
-    for (uint32_t i = g[2].firstIndex; i < g[2].firstIndex + g[2].indexCount; i += 3) for (int k = 0; k < 7; ++k) {
-        const WorldVertex &a = all[idx[i + k % 3]], &b = all[idx[i + (k + 1) % 3]], &c = all[idx[i + (k + 2) % 3]];
-        const float s = k < 3 ? 1.0f : k < 6 ? 0.5f : 1 / 3.0f, q = k < 3 ? 0 : k < 6 ? 0.5f : 1 / 3.0f, o = 1 - s - q;
-        const float x = a.pos[0] * s + b.pos[0] * q + c.pos[0] * o - 1000, y = a.pos[1] * s + b.pos[1] * q + c.pos[1] * o, z = a.pos[2] * s + b.pos[2] * q + c.pos[2] * o + 2000;
-        const float r = sqrtf(x * x + z * z), wall = 600 - y / 8;
-        past = (std::max)(past, r - wall);
-        inner = (std::min)(inner, r - (std::min)(wall - 15, 585 - y * 85 / 700));
-    }
-    float stays[3] = {1000 + 600 * cosf(10 * 3.14159265f / 180), 0, -2000 + 600 * sinf(10 * 3.14159265f / 180)}, x0 = stays[0], z0 = stays[2];
-    g2r::RoomMove({t}, stays);               // a door in the middle of a side
-    CHECK(fabsf(stays[0] - x0) < 0.01f && fabsf(stays[2] - z0) < 0.01f);
-    const float dir[2] = {cosf((10 + 12) * 3.14159265f / 180), sinf((10 + 12) * 3.14159265f / 180)};
-    const float rr = 600 / cosf(12 * 3.14159265f / 180);
-    float in[3] = {1000 + rr * dir[0], 0, -2000 + rr * dir[1]}, outw[3] = {in[0], in[1], in[2]};
-    g2r::RoomMove({t}, in);                  // the rim of a wide opening, on the outside wall: the room's side of it goes where the wall's goes
-    g2r::TowerMove(t, outw);
-    printf("  a rim on the wall: %.3f cm between the room's and the wall's\n", hypotf(in[0] - outw[0], in[2] - outw[2]));
-    CHECK(hypotf(in[0] - outw[0], in[2] - outw[2]) < 0.05f);
-    printf("  the room behind the wall: %.2f cm past it at most, %.2f farther in than need be, %u triangles\n", past, -inner, g[2].indexCount / 3);
-    CHECK(past < 0.5f && inner > -1.5f);
+    CHECK(g[2].indexCount == 48 && g[3].indexCount == 6 && g[4].indexCount == 48 && g[5].indexCount == 48 && std::equal(idx.begin() + g[2].firstIndex, idx.end(), was.begin() + wasG[2].firstIndex));
     float off = 0, lean = 1, bump = 0, uv = 0;
     for (uint32_t i = 0; i < g[0].indexCount; i += 3) {
         const WorldVertex* p[3] = {&all[idx[i]], &all[idx[i + 1]], &all[idx[i + 2]]};
@@ -636,23 +615,46 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
         printf("  ground across the line between two sides: %u triangles more\n", n);
         CHECK(n > 0 && n < 60);
     }
-    {                                        // a room's niche in a corner: from well inside to past the round wall, 85 cm long
-        std::vector<WorldVertex> gv(3), extra;
-        const float a = (10 + 22.5f) * 3.14159265f / 180, at[3][3] = {{555, 0, 0}, {640, 0, 0}, {600, 60, 0}};
-        for (int k = 0; k < 3; ++k) { gv[k].pos[0] = 1000 + at[k][0] * cosf(a); gv[k].pos[1] = at[k][1]; gv[k].pos[2] = -2000 + at[k][0] * sinf(a); }
-        std::vector<uint32_t> gi = {0, 1, 2};
-        std::vector<WorldGroup> gg = {{0, 0, 0, 3}};
-        g2r::RoundTowers(gv.data(), 3, {t}, {2}, &extra, &gi, &gg);
-        float most = 0, in = 0;              // how far an edge's middle is from where that point of the room belongs
-        for (size_t i = 0; i < gi.size(); i += 3) for (int k = 0; k < 3; ++k) {
-            const float *p = extra[gi[i + k] - 3].pos, *q = extra[gi[i + (k + 1) % 3] - 3].pos;
-            const float x = (p[0] + q[0]) / 2 - 1000, z = (p[2] + q[2]) / 2 + 2000, r = sqrtf(x * x + z * z), y = (p[1] + q[1]) / 2;
-            most = (std::max)(most, r - (600 - y / 8));
-            in = (std::max)(in, sqrtf((p[0] - 1000) * (p[0] - 1000) + (p[2] + 2000) * (p[2] + 2000)) - (600 - p[1] / 8));
+    {                                        // rooms that need a corner: one reaches into corner 2 between 200 and 400, an opening ends on the wall beside corner 5, a bay goes on through corner 7
+        std::vector<WorldVertex> rv;
+        auto room = [&](int k, float y0, float y1, float side0, float turn0, float side1, float turn1) {   // a wall between two places beside corner k: how far from the side, and degrees from the corner
+            float at[2][2];
+            for (int e = 0; e < 2; ++e) { const float a = (10 + 22.5f + 45 * k + (e ? turn1 : turn0)) * 3.14159265f / 180, r = e ? side1 : side0; at[e][0] = 1000 + r * cosf(a); at[e][1] = -2000 + r * sinf(a); }
+            const float p[6][3] = {{at[0][0], y0, at[0][1]}, {at[1][0], y0, at[1][1]}, {at[1][0], y1, at[1][1]}, {at[0][0], y0, at[0][1]}, {at[1][0], y1, at[1][1]}, {at[0][0], y1, at[0][1]}};
+            for (auto& q : p) { WorldVertex w = {}; memcpy(w.pos, q, 12); rv.push_back(w); }
+        };
+        room(2, 200, 400, 400, 0, 600, 0);   // the round wall is 575 to 550 from the axis there, the old corner 622 to 595
+        room(5, 200, 200, 300, 10, 575 / cosf(12.5f * 3.14159265f / 180), 10);
+        room(5, 200, 210, 300, 10, 575 / cosf(12.5f * 3.14159265f / 180), 10);
+        room(7, 200, 400, 300, 5, 900, 5);
+        std::vector<uint32_t> ri(rv.size());
+        for (uint32_t i = 0; i < ri.size(); ++i) ri[i] = i;
+        std::vector<g2r::Tower> kept = {t};
+        std::vector<WorldGroup> rg = {{0, 0, 0, (uint32_t)ri.size()}};
+        g2r::KeepForRooms(rv.data(), ri, rg, {0}, &kept);
+        CHECK(!memcmp(&kept[0], &t, sizeof t));   // not a room
+        g2r::KeepForRooms(rv.data(), ri, rg, {2}, &kept);
+        auto wall = [&](int k, float turn, float y) {   // how far from the axis the outside is now
+            const float f = (22.5f - fabsf(turn)) * 3.14159265f / 180, a = (10 + 22.5f + 45 * k + turn) * 3.14159265f / 180, r = (600 - y / 8) / cosf(f);
+            float p[3] = {1000 + r * cosf(a), y, -2000 + r * sinf(a)};
+            g2r::TowerMove(kept[0], p);
+            return hypotf(p[0] - 1000, p[2] + 2000);
+        };
+        printf("  a room to 600 in a corner: the wall is at %.1f, %.1f beside it, %.1f far above; an opening's rim: %.1f\n", wall(2, 0, 210), wall(2, 15, 210), wall(2, 0, 780), wall(5, 10, 200));
+        CHECK(wall(2, 0, 210) > 602 && wall(2, 0, 210) < 612);   // enough and not much more
+        CHECK(fabsf(wall(2, 0, 780) - 502.5f) < 0.1f && fabsf(wall(1, 0, 300) - 562.5f) < 0.1f);   // round far above, and the other corners
+        CHECK(fabsf(wall(5, 10, 200) - 575 / cosf(12.5f * 3.14159265f / 180)) < 1.1f);   // the opening's rim stays on the wall
+        CHECK(fabsf(wall(7, 0, 300) - 562.5f) < 0.1f);           // the bay asks for nothing
+        CHECK(fabsf(wall(2, 22.5f, 210) - 573.75f) < 0.01f);     // the middle of a side
+        float most = 0, bend = 0, before = 0;
+        for (int i = 0; i <= 90; ++i) {      // it is one smooth curve from side to side, and changes gently upwards
+            const float w = wall(2, -22.5f + i * 0.5f, 210);
+            if (i) most = (std::max)(most, fabsf(w - before));
+            before = w;
         }
-        uint32_t cuts = (uint32_t)gi.size() / 3;
-        printf("  a niche in a corner: %u triangles, %.2f cm past the wall\n", cuts, (std::max)(most, in));
-        CHECK(cuts > 1 && (std::max)(most, in) < 0.5f);
+        for (int i = 0; i < 80; ++i) bend = (std::max)(bend, fabsf(wall(2, 0, i * 10.0f) - wall(2, 0, i * 10.0f + 10)));
+        printf("  %.2f cm from one half degree to the next, %.2f in 10 cm of height\n", most, bend);
+        CHECK(most < 2.6f && bend < 4);
     }
     float mid[3] = {1000 + 600 * cosf(10 * 3.14159265f / 180), 0, -2000 + 600 * sinf(10 * 3.14159265f / 180)}, stay[3] = {mid[0], mid[1], mid[2]};
     g2r::TowerMove(t, mid);                   // the middle of a side, where doors and lamps are
