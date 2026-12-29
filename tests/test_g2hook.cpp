@@ -572,6 +572,41 @@ static void test_camera_diagonal_offset_for_one_render() {
     CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);
     CameraSmoothAfter();
 }
+static void test_camera_stays_in_the_head() {
+    // first person: the game's camera falls half a metre behind a running hero; the picture's stays with them
+    FakeCamera c;
+    float m[16] = {1, 0, 0, 0, 0, 1, 0, 150, 0, 0, 1, -300, 0, 0, 0, 1};
+    memcpy(c.vob + 0x3C, m, sizeof(m));
+    CameraSmoothEnable(false);
+    CameraSetYawCorrection(-45, 20, -250);
+    CameraSetDiagonalOffset(-70, 12, -30, 3);      // meant for a camera behind the hero
+    CameraHoldAt(20, -250);
+    CameraSmoothBefore(c.cam, 7000000000LL, 1000000);
+    float seen[16];
+    ViewSeen(c, seen);
+    CHECK(fabsf(seen[3] - 20) < 0.01f && fabsf(seen[11] + 250) < 0.01f && fabsf(seen[7] - 150) < 0.01f);
+    CHECK(fabsf(CamPitchDeg(seen)) < 0.01f && fabsf(VobYawDeg(seen) + 45) < 0.01f);
+    CameraSmoothAfter();
+    CHECK(memcmp(c.vob + 0x3C, m, sizeof(m)) == 0);   // restored
+    CameraSmoothBefore(c.cam, 7000000000LL + 10000, 1000000);   // one render only
+    ViewSeen(c, seen);
+    CHECK(memcmp(seen, m, sizeof(m)) == 0);
+    CameraSmoothAfter();
+    CameraHoldAt(NAN, 0);
+    CameraSmoothBefore(c.cam, 7000000000LL + 20000, 1000000);
+    ViewSeen(c, seen);
+    CHECK(memcmp(seen, m, sizeof(m)) == 0);
+    CameraSmoothAfter();
+}
+static void test_camera_mode_is_first_person() {
+    uint8_t ai[0x300] = {};
+    CHECK(!CameraInHead(nullptr) && !CameraInHead(ai));          // no name yet
+    const auto mode = [&](const char* s) { *(const char**)(ai + 0x274) = s; *(uint32_t*)(ai + 0x278) = (uint32_t)strlen(s); return CameraInHead(ai); };
+    CHECK(mode("CAMMODFIRSTPERSON") && !mode("CAMMODNORMAL") && !mode("CAMMODFIRSTPERSONX") && !mode("CAMMODFIRST"));
+    *(uintptr_t*)(ai + 0x274) = 8;                               // unreadable
+    *(uint32_t*)(ai + 0x278) = 17;
+    CHECK(!CameraInHead(ai));
+}
 static void test_camera_diagonal_offset_never_reaches_the_game_camera() {
     // DM-6: the engine moves the camera during the render, starting from the corrected one. The correction must be
     // taken back out of what it wrote, or it is added again every frame (camera 23 m behind, looking up 20 deg).
@@ -3141,6 +3176,22 @@ static void test_model_texture_swaps_from_resolver() {
     CHECK(ModelTextureSwaps(many, [](uint32_t t) { return t + 1000; }, &set) == 8);   // capped at kG2MaxModelTexRemap
 }
 
+static void test_hidden_model_is_kept_for_its_shadow() {   // first person: the hero is in the packet, not in the picture
+    ModelFrameFresh();
+    static uint8_t a, b;
+    const auto m = NodeMats(3, 10);
+    float w[16];
+    At(w, 1, 2, 3);
+    for (const void* hide : {(const void*)&a, (const void*)nullptr}) {
+        CHECK(ModelFrameRecord(&a, OneSkin(1), w, m.data(), 3, 0, 1) && ModelFrameRecord(&b, OneSkin(2), w, m.data(), 3, 0, 1));
+        ModelFrameEndFrame(0);
+        ModelFrameHide(hide);
+        ModelSlot s;
+        CHECK(s.Commit() == 2);
+        for (int i = 0; i < 2; ++i) CHECK(((s.inst[i].flags & MODEL_DRAWN) != 0) == (s.inst[i].modelId != (uint32_t)(uintptr_t)hide));
+        CHECK(ModelFrameDrawn(&a));                    // ours all the same: the game's own draws of it stay out
+    }
+}
 static void test_node_matrices_packed_per_model() {
     ModelFrameFresh();
     static uint8_t a, b;
@@ -5212,6 +5263,8 @@ int main() {
     RUN(test_camera_view_swap_nests);
     RUN(test_camera_view_swapped_only_during_activate);
     RUN(test_camera_diagonal_offset_for_one_render);
+    RUN(test_camera_stays_in_the_head);
+    RUN(test_camera_mode_is_first_person);
     RUN(test_camera_diagonal_offset_never_reaches_the_game_camera);
     RUN(test_camera_smooth_only_in_the_hero_world);
     RUN(test_key_binding_parses_gothic_ini_codes);
@@ -5324,6 +5377,7 @@ int main() {
     RUN(test_changed_softskin_list_resends);
     RUN(test_model_meshes_dropped_with_world);
     RUN(test_model_budget_overflow_leaves_rest_to_stream);
+    RUN(test_hidden_model_is_kept_for_its_shadow);
     RUN(test_node_matrices_packed_per_model);
     RUN(test_model_texture_swaps_reach_the_instance);
     RUN(test_model_texture_swaps_from_resolver);

@@ -81,6 +81,8 @@ constexpr uint8_t Sound_Wanted = 0x20;
 constexpr uintptr_t Mob_State = 0x1F4;         // int, oCMobInter; a hearth's: 1 burns
 
 // ---- globals
+constexpr uintptr_t Var_CameraAi = 0x008CEAB8;             // zCAICamera*: the one in use
+constexpr uintptr_t CamAI_Mode = 0x26C;                    // zSTRING (text at 8, length at 12): "CAMMODFIRSTPERSON", ...; read at 0x4A0D40
 constexpr uintptr_t Var_ActiveCam = 0x008D7F94;            // zCCamera*
 constexpr uintptr_t Var_Player = 0x00AB2684;               // oCNpc*
 constexpr size_t Vob_GroundPoly = 0xBC;                      // zCPolygon* beneath it
@@ -120,6 +122,7 @@ constexpr uintptr_t Vob_WorldPosY = 0x58;
 constexpr uintptr_t Vob_WorldPosZ = 0x68;
 constexpr uintptr_t Vob_Type = 0xB0;
 constexpr uintptr_t Vob_HomeWorld = 0xB8;
+constexpr uintptr_t Vob_Visual = 0xC8;                     // zCVisual*; a character's zCModel
 constexpr uintptr_t Vob_Flags = 0x104;
 // ---- oCNpc (measured: hit points and fight mode in a running game)
 constexpr uintptr_t Npc_HitPoints = 0x1B8;     // int, now; the most: 0x1BC

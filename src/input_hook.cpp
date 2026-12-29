@@ -55,7 +55,7 @@ HRESULT WINAPI H_GetDeviceState(void* self, DWORD cb, void* data) {
     const int w = Which(self);
     if (SUCCEEDED(r) && data && AutoTestActive()) {   // what the user types elsewhere is not for a test game
         memset(data, 0, cb);
-        if (w == 0 && cb == 256 && AutoTestHeldKey()) ((uint8_t*)data)[AutoTestHeldKey()] = 0x80;
+        for (int n = 0; n < 2; ++n) if (w == 0 && cb == 256 && AutoTestHeldKey(n)) ((uint8_t*)data)[AutoTestHeldKey(n)] = 0x80;
     }
     if (SUCCEEDED(r) && data && w >= 0 && SettingsGate().open) memset(data, 0, cb);
     if (w >= 0) ForgetIfLost(w, r);
@@ -100,9 +100,9 @@ HRESULT WINAPI H_GetDeviceData(void* self, DWORD cbObj, void* rgdod, DWORD* inOu
     if (SUCCEEDED(r) && inOut && AutoTestActive()) {
         *inOut = 0;
         int key; bool down;
-        if (w == 0 && rgdod && capacity && cbObj >= 16 && !(flags & kPeek) && AutoTestKeyEvent(&key, &down)) {
+        if (w >= 0 && rgdod && capacity && cbObj >= 16 && !(flags & kPeek) && AutoTestKeyEvent(w == 1, &key, &down)) {
             memset(rgdod, 0, cbObj);
-            const DWORD ev[4] = {(DWORD)key, down ? 0x80u : 0u, GetTickCount(), 0};
+            const DWORD ev[4] = {(DWORD)(w == 1 ? 12 + key - 240 : key), down ? 0x80u : 0u, GetTickCount(), 0};
             memcpy(rgdod, ev, sizeof(ev));
             *inOut = 1;
         }

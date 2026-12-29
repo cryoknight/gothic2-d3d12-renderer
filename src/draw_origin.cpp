@@ -20,6 +20,7 @@
 #include "world_frame.h"
 #include "camera_trace.h"
 #include "camera_smooth.h"
+#include "model_frame.h"
 #include "diagonal.h"
 #include "frame_profile.h"
 
@@ -251,6 +252,18 @@ static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, l
     if (o.camDX != 0 || o.camDY != 0 || o.camDZ != 0 || o.camPitchCorrection != 0)
         CameraSetDiagonalOffset(o.camDX, o.camDY, o.camDZ, o.camPitchCorrection);
 }
+// First person: the camera stays in the hero's head, and the hero is not in the picture (the game hides them then).
+static void HeadFrame(const uint8_t* hero) {
+    const void* model = nullptr;
+    __try {
+        if (hero && CameraInHead(*(const void* const*)g2::Var_CameraAi)) {
+            const float* m = (const float*)(hero + g2::Vob_TrafoObjToWorld);
+            model = *(const void* const*)(hero + g2::Vob_Visual);
+            CameraHoldAt(m[3], m[11]);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { model = nullptr; }
+    ModelFrameHide(model);
+}
 static bool s_camOn = false;   // this zCWorld::Render is the game world: trace + smoothing ran
 void WorldRenderCameraBegin(void* world, void* cam) {
     void* hero = nullptr;
@@ -267,6 +280,7 @@ void WorldRenderCameraBegin(void* world, void* cam) {
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
     CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
     if (s_diagOn && hero && cam) DiagonalFrame(world, hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
+    HeadFrame((const uint8_t*)hero);
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce
 }
 void WorldRenderCameraEnd() {

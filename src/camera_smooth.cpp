@@ -107,11 +107,28 @@ void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch) {
     if (!_finite(dx) || !_finite(dy) || !_finite(dz) || !_finite(dPitch)) dx = dy = dz = dPitch = 0;
     g_offX = dx; g_offY = dy; g_offZ = dz; g_offPitch = dPitch;
 }
+namespace { float g_holdX = 0, g_holdZ = 0; bool g_hold = false; }
+void CameraHoldAt(float x, float z) {
+    g_hold = _finite(x) && _finite(z);
+    g_holdX = x; g_holdZ = z;
+}
+bool CameraInHead(const void* ai) {
+    static const char kName[] = "CAMMODFIRSTPERSON";
+    if (!ai) return false;
+    __try {
+        const uint8_t* mode = (const uint8_t*)ai + g2::CamAI_Mode;
+        const char* text = *(const char* const*)(mode + 8);
+        return text && *(const uint32_t*)(mode + 12) == sizeof(kName) - 1 && !memcmp(text, kName, sizeof(kName) - 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond) {
     g_vob = nullptr;
+    const bool hold = g_hold;
+    g_hold = false;
+    if (hold) g_offX = g_offY = g_offZ = g_offPitch = 0;    // those are for a camera behind the hero
     const float yaw = g_yawDeg, offX = g_offX, offY = g_offY, offZ = g_offZ, offPitch = g_offPitch;
     g_yawDeg = g_offX = g_offY = g_offZ = g_offPitch = 0;   // one render only
-    const bool diag = yaw != 0 || offX != 0 || offY != 0 || offZ != 0 || offPitch != 0;
+    const bool diag = yaw != 0 || offX != 0 || offY != 0 || offZ != 0 || offPitch != 0 || hold;
     if ((!g_on && !diag) || !camera) return;
     uint8_t* vob = nullptr;
     float m[16];
@@ -136,6 +153,7 @@ void CameraSmoothBefore(void* camera, long long ticks, long long ticksPerSecond)
         CamSetPitch(m, p);
     }
     if (yaw != 0) RotateAboutPivotYDeg(m, yaw, g_yawPx, g_yawPz);   // diagonal running: face the aim
+    if (hold) { m[3] = g_holdX; m[11] = g_holdZ; }
     if (memcmp(m, g_raw, sizeof(m)) == 0) return;
     for (float v : m)
         if (!_finite(v)) return;
