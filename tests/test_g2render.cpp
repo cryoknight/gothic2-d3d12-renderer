@@ -4096,10 +4096,12 @@ static void test_polished_metal_mirrors_the_room() {
     PutNamedTexture(0x4543, "GREYCLOTH", 0xFFA0A0A0);
     PutMesh(0xA054, 4540, 0x4542);
     PutMesh(0xA055, 4540, 0x4543);
-    int red[6][2] = {};
+    PutNamedTexture(0x4544, "HD_IRON", 0xFF686564);          // the pack's forged iron (tools/hd/shackle.py)
+    PutMesh(0xA056, 4540, 0x4544);
+    int red[6][3] = {};
     for (uint32_t q : {RAYS_HIGH, RAYS_VERY_HIGH, RAYS_ULTRA}) {
         g_quality = q;
-        for (int cloth = 0; cloth < 2; ++cloth) {
+        for (int cloth = 0; cloth < 3; ++cloth) {
             VobInstance in = InstanceAt(0xA054 + cloth, 100, 0);
             in.world[0] = in.world[10] = 0.7071f; in.world[2] = -0.7071f; in.world[8] = 0.7071f;   // turned to the left wall
             FramePacket p = RoomPacket(4540, true);
@@ -4108,12 +4110,12 @@ static void test_polished_metal_mirrors_the_room() {
             uint32_t c = 0; float d = 0;
             CHECK(g2r::ReadBack(32, 32, &c, &d) && d < 1);
             red[q][cloth] = (int)Ch(c, 0) - (int)Ch(c, 2);
-            printf("  level %u %s %08X\n", q, cloth ? "cloth" : "metal", c);
+            printf("  level %u %s %08X\n", q, cloth == 2 ? "iron" : cloth ? "cloth" : "metal", c);
         }
     }
     g_quality = RAYS_MEDIUM;
     CHECK(abs(red[RAYS_HIGH][0] - red[RAYS_HIGH][1]) <= 3);
-    for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) CHECK(red[q][0] > red[q][1] + 15);
+    for (uint32_t q : {RAYS_VERY_HIGH, RAYS_ULTRA}) { CHECK(red[q][0] > red[q][1] + 15); CHECK(red[q][2] > red[q][1] + 8); }
 }
 // Up to High armour keeps the shine its material has, like anything else: the mirror is for the levels above.
 static void test_armour_keeps_its_shine_without_mirrors() {

@@ -1027,7 +1027,8 @@ int FaceOf(uint32_t nameId) {
 // Pictures that show plate or blades: g2render looks for the metal in them (vobs.hlsl). Not the ones with pale cloth beside it.
 bool PolishedMetal(const char* name) {
     static const char* const k[] = {"ITMELEEBLADES", "ITMELEEORCWEAPONS", "ITFLAMEDBLADE", "PAL-HELM", "PAL-KETHELM", "PALADIN", "KETPALADIN", "ARMOR_SLD_H", "ARMOR_SLD_M",
-                                    "DRGH_V1", "DRGH_V2", "HELMDRGH_V1", "DRAGENHUNTER_LOW", "ARMOR_THORUS", "ARMOR_CHAOS"};
+                                    "DRGH_V1", "DRGH_V2", "HELMDRGH_V1", "DRAGENHUNTER_LOW", "ARMOR_THORUS", "ARMOR_CHAOS",
+                                    "HD_IRON"};   // the pack's: shackles (tools/hd/shackle.py)
     for (const char* n : k) if (!strcmp(n, name)) return true;
     return false;
 }

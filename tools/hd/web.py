@@ -9,6 +9,7 @@ from rope import smooth, unit
 MODELS = ['NW_MISC_SPIDERWEBS_01']
 TEX, WHEEL = 'HD_WEB', 'HD_WEB_WHEEL'                       # g2render/webs.cpp draws both in place of the game's flat webs too
 SPAN, HANG = 'DECAL_MISC_SPIDERWEB', 'DECAL_MISC_SPIDERWEBHANG'
+THICK, HEAVY = 1.9, 1.45                                # threads: how much wider, how much less can be seen through them, than single ones would be
 SIZE = 2048                                              # its upper half: a web between two walls; below: two that hang from a ceiling
 TILES = {(SPAN, 5): [(0, 0, 1, .5)], (HANG, 3): [(0, .5, .5, 1)], (HANG, 2): [(.5, .5, .75, 1), (.75, .5, 1, 1)]}      # by the columns of the strip
 UNTIL = (1000, 2500, 1e9)
@@ -23,7 +24,7 @@ class Threads:
     def draw(self, p, wide, cover, keep=True):
         """p: places in cm, y down; wide: cm from the middle to where it is thin"""
         if keep: self.lines.append(p)
-        s = np.array(self.size) / (self.w, self.h); q = p * s; l = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]; n = max(int(l[-1] * 1.6), 2)
+        wide, cover = np.asarray(wide, float) * THICK, np.minimum(np.asarray(cover, float) * HEAVY, .95); s = np.array(self.size) / (self.w, self.h); q = p * s; l = np.r_[0, np.cumsum(np.hypot(*np.diff(q, axis=0).T))]; n = max(int(l[-1] * 1.6), 2)
         t = np.linspace(0, l[-1], n); x, y = np.interp(t, l, q[:, 0]), np.interp(t, l, q[:, 1]); at = t / l[-1] if l[-1] else t
         wide = np.interp(at, np.linspace(0, 1, np.size(wide)), np.atleast_1d(wide)) * s.mean(); cover = np.interp(at, np.linspace(0, 1, np.size(cover)), np.atleast_1d(cover))
         thin = np.minimum(wide / .6, 1); wide = np.maximum(wide, .6); r = int(np.ceil(wide.max() * 2.2)); one = np.zeros(self.size[::-1])
@@ -221,5 +222,5 @@ def picture_faults(a):
         for u0, v0, u1, v1 in T:
             q = c[round(v0 * SIZE):round(v1 * SIZE), round(u0 * SIZE):round(u1 * SIZE)]
             if max(q[0].max(), q[-1].max(), q[:, 0].max(), q[:, -1].max()) > .004: bad.append('%s: a thread ends at the edge of a picture' % TEX)
-            if not .015 < q.mean() < .10 or (q > .02).mean() > .40 or (q > .4).mean() < .003: bad.append('%s: a film, or nothing: covers %.3f, %.2f of it touched' % (TEX, q.mean(), (q > .02).mean()))
+            if not .06 < q.mean() < .14 or (q > .02).mean() > .40 or (q > .4).mean() < .003: bad.append('%s: a film, or nothing: covers %.3f, %.2f of it touched' % (TEX, q.mean(), (q > .02).mean()))
     return bad

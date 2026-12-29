@@ -1,8 +1,8 @@
-"""Single pieces of furniture that were a few painted boards: fireplaces, cupboards, the stove, the alchemy table, the rune table, an armchair.
+"""Single pieces of furniture that were a few painted boards: fireplaces, cupboards, the stove, the alchemy table, the rune table, an armchair, shackles.
 kind, build and faults as the other builders have them. Of a model, textures() are its own pictures, m.looks how its own parts are drawn and
 m.hinges its doors in each version: x and z of the upright axis, degrees from shut to open, first part, how many."""
 import numpy as np
-import cupboard, hearth, metalwork as metal, mrm, parts, rock, worn
+import cupboard, hearth, metalwork as metal, mrm, parts, rock, shackle, worn
 
 def chair(m):
     q, n = metal.mended(m)
@@ -12,15 +12,15 @@ def chair(m):
 STOVE, LAB, STAND, CHAIR = 'PART_58D01868', 'PART_6F9196CF', 'PART_49E794B8', 'PART_BAD71A12'
 RINGS = {'PART_32D7EEA4': 0, 'PART_6D4ADC82': 1, 'PART_02A3046A': 2}
 PIECES = {STOVE: metal.stove, LAB: metal.lab, STAND: metal.stand, CHAIR: chair, **{n: (lambda m, k=k: metal.ring(m, k)) for n, k in RINGS.items()}}
-TEXTURES = {LAB: [metal.BRASS, metal.GLASS, metal.BREW], STAND: [metal.BRASS], **{n: [metal.BRASS] for n in RINGS}}
-MODELS = list(hearth.MODELS) + list(cupboard.MODELS) + list(PIECES)
+TEXTURES = {LAB: [metal.BRASS, metal.GLASS, metal.BREW], STAND: [metal.BRASS], **{n: [metal.BRASS] for n in RINGS}, **{n: [shackle.IRON] for n in shackle.MODELS}}
+MODELS = list(hearth.MODELS) + list(cupboard.MODELS) + list(PIECES) + shackle.MODELS
 PICTURES = metal.PICTURES
 
 def there(n): return n in parts.WHERE or n + '.MRM' in mrm.catalog()
-def kind(m): return m.name in MODELS
+def kind(m): return m.name in MODELS and (m.name not in shackle.MODELS or shackle.kind(m))
 def textures(n): return TEXTURES.get(n, [])
 def build(m):
-    versions, trees = (hearth if m.name in hearth.MODELS else cupboard).build(m) if m.name not in PIECES else PIECES[m.name](m)
+    versions, trees = (hearth if m.name in hearth.MODELS else shackle if m.name in shackle.MODELS else cupboard).build(m) if m.name not in PIECES else PIECES[m.name](m)
     if hasattr(m, 'hinges'):
         m.leaves = m.hinges; m.hinges = []                    # of the corners; from here on of the parts
         versions = [by_door(m, x, h) for x, h in zip(versions, m.leaves)]
