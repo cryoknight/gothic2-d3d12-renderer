@@ -22,6 +22,7 @@
 #include "land_g_ds.h"
 #include "land_g_ps.h"
 #include "land.h"
+#include "towers.h"
 #include "clutter_vs.h"
 #include "floor_vs.h"
 #include "floor_ps.h"
@@ -355,6 +356,7 @@ const char* WindowModel(uint32_t kind) {
 struct WindowPlace { float at[3]; uint32_t kind; bool indoors, bare, toRoom; float world[16]; uint32_t light, index, other; };   // index: in the level's table; other: which of the two inner models
 std::vector<WindowPlace> g_windowPlaces;
 std::vector<VobInstance> g_dressed;                     // this frame's objects with them
+bool g_roundTowers = false;                             // the level has some: then the cut level is another one even without windows
 bool g_cutNow = false;                                  // what the rays and the picture have at present
 uint32_t g_ownIndices = 0;                              // the level's as it was sent
 constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
@@ -364,6 +366,7 @@ constexpr float kBroth = 2.36f, kWater = 2.3f;   // green soup over the camp fir
 bool HasBroth(const std::string& mesh, size_t subs) { return (subs == 3 && !mesh.compare(0, 15, "OC_FIREPLACE_V5")) || (subs == 2 && mesh == "PART_10C6F174"); }   // that one is CAULDRON_OC
 const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
 const std::vector<WorldGroup>& RaysNow() { return g_cutNow && !g_rayGroups.empty() ? g_rayGroups : g_groups; }
+bool WallsOpen() { return g_cutNow && !g_openings.empty(); }
 const std::vector<WorldGroup>& LevelNow() { return g_cutNow ? CutGroups() : g_groups; }
 // The windows of a level's blob as openings, with the walls behind them measured
 std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHeader& h, std::vector<WindowPlace>* found) {
@@ -1246,18 +1249,18 @@ bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
 constexpr float kCube = 1000;
-void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni) {   // with the graphics card idle
+void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<WorldGroup>& groups) {   // with the graphics card idle
     if (g_land.work.valid()) g_land.work.wait();
     g_land = {};
     std::vector<bool> land(ni / 3, false);
     bool any = false;
-    for (const WorldGroup& g : g_groups) {
+    for (const WorldGroup& g : groups) {
         const WorldMaterial& m = g_mats[g.matIndex];
         if (m.land != 1 || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
         for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
     }
     if (!any) return;
-    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups = g_groups, seq = g_worldSeq] {
+    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups, seq = g_worldSeq] {
         LandJob j;
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<LandTri> all = LandShape(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), land, &j.bent);
@@ -1453,16 +1456,39 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land == 1 ? 1 : 0;
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true, ground.data());
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays, false, ground.data());
+        RLog("world %u: %zu windows, %u wall triangles cut, %u openings lined, %.0f ms", h.worldSeq, openings.size(), cut.cut, cut.lined, (double)GetTickCount64() - t0);
         if (cut.spared || rays.spared) RLog("windows: %u and %u triangles of ground behind them were left whole", cut.spared, rays.spared);
+        uint32_t in = 0, inner = 0, outer = 0;
+        for (const WindowPlace& f : places) { in += f.indoors; inner += f.bare && f.toRoom; outer += f.bare && !f.toRoom; }
+        RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
+    }
+    const std::vector<Tower> towers = TowersIn((const WorldVertex*)(region + h.vtxOffset), h.vtxCount);
+    std::vector<uint8_t> leave(groups.size());
+    if (!towers.empty()) {
+        const double t1 = (double)GetTickCount64();
+        for (size_t g = 0; g < groups.size(); ++g) leave[g] = mats[groups[g].matIndex].treePart != WORLD_NO_TREE || mats[groups[g].matIndex].fall ? 1 : groups[g].lmTexId ? 2 : 0;   // light pictures are in rooms alone
+        uint32_t added = 0;
+        for (CutLevel* c : {&cut, &rays}) {
+            if (c->groups.empty()) { c->groups = groups; c->idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount); }
+            added = RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &c->vtx, &c->idx, &c->groups);
+        }
+        RLog("world %u: %zu towers rounded, %u triangles more, %.0f ms", h.worldSeq, towers.size(), added, (double)GetTickCount64() - t1);
+    }
+    std::vector<WorldGroup> landGroups;                  // the ground at a tower's foot goes along with it
+    CutLevel plain;                                      // the level as it was, its walls whole, but for the towers
+    if (!towers.empty()) {
+        plain.idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount);
+        landGroups = groups;
+        RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &plain.vtx, &plain.idx, &landGroups);
+        plain.vtx.insert(plain.vtx.begin(), (const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
+    }
+    g_roundTowers = !towers.empty();
+    if (!cut.groups.empty()) {
         for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
         for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
         for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
         cut.vtx.insert(cut.vtx.end(), rays.vtx.begin(), rays.vtx.end());
         cut.idx.insert(cut.idx.end(), rays.idx.begin(), rays.idx.end());
-        uint32_t in = 0, inner = 0, outer = 0;
-        for (const WindowPlace& f : places) { in += f.indoors; inner += f.bare && f.toRoom; outer += f.bare && !f.toRoom; }
-        RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
-        RLog("world %u: %zu windows, %u wall triangles cut, %u openings lined, %.0f ms", h.worldSeq, openings.size(), cut.cut, cut.lined, (double)GetTickCount64() - t0);
     }
     const uint64_t ownVb = (uint64_t)h.vtxCount * sizeof(WorldVertex), ownIb = (uint64_t)h.idxCount * 4;
     const uint64_t vbBytes = ownVb + cut.vtx.size() * sizeof(WorldVertex), ibBytes = ownIb + cut.idx.size() * 4;
@@ -1541,14 +1567,19 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         }
         AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
-    LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
+    if (landGroups.empty()) LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, g_groups);
+    else LandNewLevel(plain.vtx.data(), (uint32_t)plain.vtx.size(), plain.idx.data(), (uint32_t)plain.idx.size(), landGroups);
+    // What grows on the ground stands on the drawn one
+    const bool moved = !landGroups.empty();
+    const WorldVertex* gv = moved ? plain.vtx.data() : (const WorldVertex*)(region + h.vtxOffset);
+    const uint32_t* gi = moved ? plain.idx.data() : (const uint32_t*)(region + h.idxOffset);
+    const uint32_t gvn = moved ? (uint32_t)plain.vtx.size() : h.vtxCount, gin = moved ? (uint32_t)plain.idx.size() : h.idxCount;
+    const std::vector<WorldGroup>& gg = moved ? landGroups : g_groups;
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
-    ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
-                 g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    ClutterBuild(gv, gvn, gi, gin, gg.data(), (uint32_t)gg.size(), g_mats.data(), h.worldSeq);
     if (g_floorJob.valid()) g_floorJob.get();
-    FloorBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
-               g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    FloorBuild(gv, gvn, gi, gin, gg.data(), (uint32_t)gg.size(), g_mats.data(), h.worldSeq);
     if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
     RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
@@ -1958,7 +1989,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         }
         if (IsPainted(in.meshId) && ((in.meshId - kG2PaintedMesh) / 2 & WINDOW_ROOM)   // its small room is for those in front of it: in the house it would stand in the way
             && in.world[8] * away[0] + in.world[9] * away[1] + in.world[10] * away[2] < 0) continue;
-        if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
+        if (IsPainted(in.meshId) && !WallsOpen()) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -2363,7 +2394,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
-        if (IsPainted(in.meshId) && !g_cutNow) continue;
+        if (IsPainted(in.meshId) && !WallsOpen()) continue;
         const bool shut = G2VobClosed(in.flags) > 0.6f;
         if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }
@@ -2706,7 +2737,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
     hdClock = g_now;
     ++g_frameNo;
     HdFrame(p.highDetail != 0);
-    if (const bool want = !g_cutGroups.empty() && (p.highDetail != 0 || g_firs.share > 0); want != g_cutNow) {   // the detailed firs are drawn from the cut level's indices
+    if (const bool want = !g_cutGroups.empty() && (p.highDetail != 0 || g_firs.share > 0 || (g_roundTowers && g_land.share > 0)); want != g_cutNow) {   // the detailed firs are drawn from the cut level's indices
         WaitIdle();
         g_cutNow = want;
         RtNewLevel();
@@ -2833,7 +2864,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 const uint32_t kept = firs ? g_firs.kept[gi] : g.indexCount;
-                if (gi < g_land.at.size() && g_land.at[gi].second > g_land.at[gi].first && g_land.share > 0 && kept == g_groups[gi].indexCount && g_landPso[g_gbuffer]) {
+                if (gi < g_land.at.size() && g_land.at[gi].second > g_land.at[gi].first && g_land.share > 0 && kept == g.indexCount && g_landPso[g_gbuffer]) {
                     cl->IASetIndexBuffer(&g_land.ibv);
                     static std::vector<const LandCell*> bent;
                     bent.clear();
