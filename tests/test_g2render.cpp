@@ -5968,6 +5968,39 @@ static void test_liquid_bubbles() {
     printf("  liquid: %d of 8192 pixels its own, %d changed in 0.4 s, brightest %d\n", own, moved, light);
     CHECK(own > 7800 && moved > 60 && moved < 3500 && light > 185);
 }
+static void test_liquid_has_no_streaks_on_top() {   // its level surface, seen from above at a slant: round bubbles there, not lines
+    static Targets t = MakeTargets(6450, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6450, 64, 64));
+    PutTexture(0x6454, 0xFF0000FF);
+    auto w = MakeWorld(6450, 90, 0xFFFFFFFF, 0x6454);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6450, 0xFF30A040);
+    PutBrothMesh(0x9450, 6450, 0x6450, "", 3.3f);
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(12);
+    s.inst()[0].rigid[0][0] = 0x9450; s.inst()[0].rigid[0][1] = 0; s.inst()[0].rigidCount = 1; s.inst()[0].nodeCount = 1;
+    const float laid[12] = {1, 0, 0, 0,  0, 0, -1, -9,  0, 1, 0, 40};   // facing up, 9 cm below the eye
+    memcpy(s.nodes(), laid, 48);
+    g2r::SetClock(6000);
+    FramePacket p = VobPacket(6450, 0);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+    const auto now = ReadImage(t, 64, 64);
+    g2r::SetClock(-1);
+    std::vector<int> g;
+    for (size_t i = now.size() * 5 / 8; i < now.size(); ++i) g.push_back(Ch(now[i], 1));
+    std::vector<int> sorted = g;
+    std::sort(sorted.begin(), sorted.end());
+    const int mid = sorted[sorted.size() / 2];
+    int bright = 0, longest = 0;
+    for (int x = 0; x < 64; ++x) for (int y = 0, run = 0; y < (int)g.size() / 64; ++y) {
+        const bool on = g[y * 64 + x] > mid + 45;
+        bright += on; run = on ? run + 1 : 0; longest = (std::max)(longest, run);
+    }
+    CHECK(bright < (int)g.size() / 5);               // single ones, not foam: one looks through between them
+    printf("  the liquid's top: %d bright pixels of %zu, the longest line of them %d\n", bright, g.size(), longest);
+    CHECK(bright > 20 && longest <= 12);
+}
 static void test_liquid_is_clear() {   // what stands behind it is seen through it, and bubbles stand out in it
     static Targets t = MakeTargets(6440, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6440, 64, 64));
@@ -5995,7 +6028,7 @@ static void test_liquid_is_clear() {   // what stands behind it is seen through 
     std::sort(behind.begin(), behind.end()); std::sort(tint.begin(), tint.end());
     const int mid = behind[behind.size() / 2], own = tint[tint.size() / 2], rim = tint[tint.size() * 97 / 100];
     printf("  through the liquid (%zu pixels): %d%% of what is behind, its own colour adds %d, a bubble's rim %d\n", behind.size(), mid, own, rim);
-    CHECK(mid > 60 && mid < 88 && own > 20 && rim > own + 130);
+    CHECK(mid > 60 && mid < 88 && own > 20 && rim > own + 70);
 }
 static void test_broth_is_seen_through() {
     static Targets t = MakeTargets(6420, 64, 64);
@@ -6928,6 +6961,7 @@ int main(int argc, char** argv) {
     RUN(test_doors_of_furniture);
     RUN(test_liquid_bubbles);
     RUN(test_liquid_is_clear);
+    RUN(test_liquid_has_no_streaks_on_top);
     RUN(test_steam_is_a_soft_puff);
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);

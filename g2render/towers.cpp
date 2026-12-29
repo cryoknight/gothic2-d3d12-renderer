@@ -77,7 +77,7 @@ const Well kWells[] = {
     {30993.6f, -14455.2f, 3.753f, 394.8f, 115.9f, 400, 118, 4245, 6262},    // Khorinis: Xardas' tower
     {-10732.6f, -34511.8f, 37.027f, 394.8f, 115.9f, 400, 118, 1935, 3986},  // Valley of Mines: his old one
 };
-constexpr float kWellIn = 60, kWellOut = 30, kCoreIn = 40, kWellNear = 6, kWellFlat = 0.3f, kWellShort = 8, kWellFloor = 1.5f, kWellFloorShort = 30;   // cm: over how much beside the walls it fades; the rest as above
+constexpr float kWellIn = 60, kWellOut = 30, kCoreIn = 40, kWellNear = 6, kWellFlat = 0.3f, kWellShort = 8, kWellFloor = 0.4f, kWellFloorShort = 10;   // cm: over how much beside the walls it fades; the rest as above
 struct Work {
     const WorldVertex* v; uint32_t nv;
     const std::vector<Tower>& towers;

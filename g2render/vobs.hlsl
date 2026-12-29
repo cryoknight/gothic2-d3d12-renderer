@@ -131,17 +131,19 @@ POut PSMain(VOut i) {
     float3 ripple = 0;
     if (blendAlpha > 3) {   // strange liquids in glass (tools/hd/metalwork.py): what is over 3 is how much they hide; bubbles rise in them
         const float3 v = normalize(i.toEye), own = camera.xyz - i.toEye - world[3].xyz;
-        const float2 q = float2(dot(own, normalize(cross(float3(0, 1, 0), v) + 1e-5)), own.y);
+        const bool top = abs(normalize(i.nrm).y) > 0.92;    // level: seen from above bubbles do not rise, they come up and burst
+        const float2 q = top ? own.xz : float2(dot(own, normalize(cross(float3(0, 1, 0), v) + 1e-5)), own.y);
         float bubble = 0, rim = 0;
         [unroll] for (int k = 0; k < 2; ++k) {              // small ones, and fewer large ones that rise faster
-            const float wide = k ? 1.9 : 1.05, high = wide * 2.3;
+            const float wide = k ? 1.9 : 1.05, high = wide * (top ? 1 : 2.3);
             const float col = floor(q.x / wide), h = frac(sin(col * 91.17 + k * 37.7) * 43758.5453);
-            const float y = q.y - wind.w * (k ? 5.5 : 3.2) * (0.7 + 0.6 * h) + h * 50, row = floor(y / high);
+            const float y = q.y - (top ? 0 : wind.w * (k ? 5.5 : 3.2) * (0.7 + 0.6 * h)) + h * 50, row = floor(y / high);
             const float a = frac(sin(row * 12.9898 + col * 78.233 + k * 7.1) * 43758.5453);
-            const float r = wide * (0.12 + 0.2 * a) * step(k ? 0.6 : 0.35, a);
-            const float2 off = float2((frac(q.x / wide) - 0.5) * wide - sin(wind.w * 4 + a * 40) * wide * 0.12, (frac(y / high) - 0.5) * high);
-            const float d = length(off), soft = max(fwidth(q.x), 0.04);
-            if (r > 0) { bubble = max(bubble, 1 - smoothstep(r - soft, r + soft, d)); rim = max(rim, 1 - smoothstep(0, soft + r * 0.35, abs(d - r))); }
+            const float r = wide * (0.12 + 0.2 * a) * step(top ? (k ? 0.85 : 0.7) : k ? 0.6 : 0.35, a) * (top ? sqrt(frac(wind.w * (0.5 + 0.5 * h) + a * 7)) : 1);
+            const float2 off = float2((frac(q.x / wide) - 0.5) * wide - (top ? 0 : sin(wind.w * 4 + a * 40)) * wide * 0.12, (frac(y / high) - 0.5) * high);
+            const float d = length(off), soft = max(top ? length(fwidth(q)) * 0.7 : fwidth(q.x), 0.04);
+            const float seen = saturate(r / (soft * 1.4));       // smaller than a pixel: it fades, else far away all would be foam
+            if (r > 0) { bubble = max(bubble, seen * (1 - smoothstep(r - soft, r + soft, d))); rim = max(rim, seen * (1 - smoothstep(0, soft + r * 0.35, abs(d - r)))); }
         }
         const float slow = 0.5 + 0.25 * sin(q.x * 0.35 + wind.w * 0.9 + 1.7 * sin(q.y * 0.4 - wind.w * 0.6)) + 0.25 * sin(q.y * 0.55 - wind.w * 1.3 + q.x * 0.2);
         c = t.rgb * light * (0.75 + 0.5 * slow) + t.rgb * (0.10 + 0.10 * slow);            // it glows a little by itself
