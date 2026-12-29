@@ -10,7 +10,9 @@ namespace g2r {
 // Of a model that changes its shape (a bow): each corner is at `rest` + its shares of the places of up to eight points of the game's
 // model, which come every frame. The shares are 1 together. The more the corner lies on what they span, the less `rest` is left.
 struct HdBind { uint16_t at[8]; int16_t w[8]; float rest[3]; uint32_t unused; };   // w: 8192 = 1
-struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; std::vector<uint32_t> game; std::vector<HdBind> bind; };   // until: cm; game, per sub: 0, or 1 + the part of the game's model whose material it has
+// A door of furniture: these parts of the version turn about an upright axis. x, z: where it stands; turn: from shut to open.
+struct HdHinge { float x, z, turn; uint32_t firstSub, subs; };
+struct HdLod { float until; std::vector<MeshVertex> v; std::vector<uint32_t> i; std::vector<MeshSub> subs; std::vector<uint32_t> game; std::vector<HdBind> bind; std::vector<HdHinge> hinges; };   // until: cm; game, per sub: 0, or 1 + the part of the game's model whose material it has
 // Fur (docs/2026-12-24-fur-design.md): blades on the game's own body, at rest; models.hlsl's VSFur reads them as they are here.
 struct HdBlade { float pos[3]; int16_t nrm[3], dir[3]; uint16_t w[3], rank; uint8_t bone[4]; uint16_t uv[2], size[2], run[2]; };   // w: 65535 = 1, bone[3] has the rest; uv, size (cm long, wide), run (uv from root to tip): half floats
 static_assert(sizeof(HdBlade) == 48, "as in models.hlsl");
@@ -50,7 +52,10 @@ struct HdModel {
 };
 struct HdTexture { TexRecord r; std::vector<uint8_t> bytes; };   // as in the texture ring; r.id: HdTexId
 
-// File: magic, version, payload size, payload, CRC32 of the payload. A moving model's payload ends with kHdBindMagic and all versions' HdBinds.
+// File: magic, version, payload size, payload, CRC32 of the payload. A moving model's payload ends with kHdBindMagic and all versions' HdBinds,
+// that of one with doors with kHdHingeMagic and for each version how many and its HdHinges.
+constexpr uint32_t kHdHingeMagic = 0x474E4948u;   // "HING"
+constexpr uint32_t kHdMostDoors = 4;
 constexpr uint32_t kHdBindMagic = 0x444E4942u, kHdFurMagic = 0x53525546u, kHdHairMagic = 0x52494148u, kHdMapsMagic = 0x5350414Du;   // "BIND", "FURS", "HAIR", "MAPS"
 constexpr uint32_t kHdMeshMagic = 0x44483247u, kHdTexMagic = 0x54483247u, kHdMeshVersion = 2, kHdTexVersion = 1, kHdGamePart = 0x10000;   // a sub's texture from there on: the game's part
 // "G2HD", "G2HT"

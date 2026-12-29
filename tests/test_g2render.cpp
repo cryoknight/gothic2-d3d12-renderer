@@ -9,6 +9,7 @@
 #include <math.h>
 #include <vector>
 #include <array>
+#include <functional>
 #include "shape.h"
 #include "lights.h"
 #include "falls.h"
@@ -173,6 +174,7 @@ static std::vector<uint8_t> HdFile(const char* name, uint32_t origVtx, uint32_t 
         for (auto& s : l.subs) Add(p, s);
     }
     if (!lods[0].bind.empty()) { Add(p, g2r::kHdBindMagic); for (const auto& l : lods) for (auto& b : l.bind) Add(p, b); }
+    if (!lods[0].hinges.empty()) { Add(p, g2r::kHdHingeMagic); for (const auto& l : lods) { Add(p, (uint32_t)l.hinges.size()); for (auto& h : l.hinges) Add(p, h); } }
     return Packed(g2r::kHdMeshMagic, p);
 }
 static std::vector<uint8_t> HdTexFile(const char* name, uint32_t bgra, uint32_t fmt = G2TEX_BGRA8) {
@@ -2162,6 +2164,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
     double clock = 5000;
     float seeTo = 0;                     // 0: as in the other tests
     uint32_t upscale = 0, rays = 0;
+    std::function<bool(FramePacket&, const VobInstance&)> hung;   // draws it hung on a model instead
     HdScene(const char* name, const std::vector<g2r::HdLod>& lods, uint32_t origVtx = 4, uint32_t origIdx = 6, float wall = 90) {
         const std::string tex = std::string(name) + "_RED";
         const std::wstring d = HdFolder();
@@ -2186,7 +2189,7 @@ struct HdScene {                         // world 6100: blue far behind; a green
         static uint32_t seq = 700000;
         if (upscale) { p.frameSeq = ++seq; p.viewport[2] = p.viewport[3] = 256; }
         p.highDetail = on;
-        CHECK(g2r::RenderFrame(p, &in));
+        CHECK(hung ? hung(p, in) : g2r::RenderFrame(p, &in));
         uint32_t c = 0; float d;
         g2r::ReadBack(32, 32, &c, &d);
         return c;
@@ -5793,6 +5796,110 @@ static void PutBrothMesh(uint32_t id, uint32_t worldSeq, uint32_t texId, const c
     ((TexRingHeader*)ring.data())->writePos = G2MeshRecordSize(r.bytes);
     g2r::ConsumeMeshes(ring.data());
 }
+// Furniture with doors: each turns by itself, in a still thing and in a jointed one; light falls in where one is open
+static g2r::HdLod TwoDoors(float until) {            // two leaves of 20 cm that meet in the middle, a narrow board beside them
+    g2r::HdLod l;
+    l.until = until;
+    auto quad = [&](float x0, float x1) {
+        const uint32_t at = (uint32_t)l.v.size();
+        for (int k = 0; k < 4; ++k) { MeshVertex v = {}; v.pos[0] = k == 1 || k == 2 ? x1 : x0; v.pos[1] = k >= 2 ? 20.0f : -20.0f; v.nrm[2] = -1; l.v.push_back(v); }
+        for (uint32_t i : {0, 2, 1, 0, 3, 2}) l.i.push_back(at + i);
+        l.subs.push_back({1, WORLD_OPAQUE, (uint32_t)l.i.size() - 6, 6, 1.0f, 0.0f});
+    };
+    quad(20, 26); quad(-20, 0); quad(0, 20);
+    l.hinges = {{-20, 0, 1.6f, 1, 1}, {20, 0, -1.6f, 2, 1}};
+    return l;
+}
+static void test_doors_of_furniture() {
+    static Targets t = MakeTargets(6100, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6100, 64, 64));
+    for (int jointed = 0; jointed < 2; ++jointed) {
+        HdScene s(jointed ? "PART_DOORS" : "CUPBOARD_T", {TwoDoors(300), TwoDoors(1e9f)});
+        if (jointed) s.hung = [](FramePacket& p, const VobInstance& in) {
+            static ModelSlotBuf m;
+            m.inst()[0] = ModelAt(in.world[14]);
+            m.inst()[0].rigid[0][0] = in.meshId; m.inst()[0].rigid[0][1] = 0; m.inst()[0].rigidCount = 1; m.inst()[0].nodeCount = 1;
+            m.inst()[0].doors = in.doors;
+            NodeAt(m.nodes(), 0, 0, 0);
+            p.instanceCount = 0; p.modelCount = 1;
+            return g2r::RenderFrame(p, nullptr, m.b.data());
+        };
+        CHECK(s.Settle(true, 1));
+        auto at = [&](uint32_t doors, uint32_t out[3]) {     // left leaf, right leaf, the board
+            s.in.doors = doors;
+            s.Draw(true); s.Draw(true);
+            float d;
+            static const uint32_t x[3] = {28, 36, 41};
+            for (int k = 0; k < 3; ++k) g2r::ReadBack(x[k], 32, &out[k], &d);
+        };
+        uint32_t shut[3], left[3], right[3], both[3], half[3];
+        at(0, shut); at(G2Door(0, 1), left); at(G2Door(1, 1), right); at(G2Door(0, 1) | G2Door(1, 1), both); at(G2Door(0, 0.1f), half);
+        printf("  %s: shut %08X %08X %08X, left open %08X %08X %08X, right open %08X %08X %08X\n", jointed ? "jointed" : "still", shut[0], shut[1], shut[2], left[0], left[1], left[2], right[0], right[1], right[2]);
+        for (int k = 0; k < 3; ++k) CHECK(Ch(shut[k], 0) > 200);
+        CHECK(Ch(left[0], 1) > 200 && Ch(left[0], 2) > 200 && Ch(left[1], 0) > 200 && Ch(left[2], 0) > 200);
+        CHECK(Ch(right[1], 1) > 200 && Ch(right[1], 2) > 200 && Ch(right[0], 0) > 200 && Ch(right[2], 0) > 200);
+        CHECK(Ch(both[0], 2) > 200 && Ch(both[1], 2) > 200 && Ch(both[2], 0) > 200);
+        CHECK(Ch(half[0], 0) > 200);                          // ajar: still there
+        uint32_t off = 0; float depth = 0;
+        s.in.doors = G2Door(0, 1);
+        CHECK(s.Settle(false, 0));                            // the game's own has none
+        g2r::ReadBack(28, 32, &off, &depth);
+        CHECK(Ch(off, 1) > 200 && Ch(off, 0) < 50);
+        // light: what is behind an open door is lit, though the simple shape that the rays meet has no door
+        s.rays = 2;
+        s.Settle(true, 1);
+        auto wall = [&](uint32_t doors) { s.in.doors = doors; uint32_t c = 0; float d; for (int i = 0; i < 24; ++i) s.Draw(true); g2r::ReadBack(28, 32, &c, &d); return Ch(c, 2); };
+        const int open = wall(G2Door(0, 1) | G2Door(1, 1));
+        printf("  the wall behind the open doors, ray traced: %d\n", open);
+        CHECK(open > 200);                                     // 148 in the simple shape's shadow
+        s.rays = 0;
+    }
+    // files that do not fit together
+    auto refused = [&](g2r::HdLod a) {
+        const std::wstring f = HdFolder() + L"\\x.g2hd";
+        Put(f, HdFile("X", 4, 6, {a}, "X"));
+        g2r::HdModel m; std::string why;
+        return !g2r::HdRead(f.c_str(), &m, &why);
+    };
+    CHECK(!refused(TwoDoors(1e9f)));
+    g2r::HdLod a = TwoDoors(1e9f);
+    a.hinges[1].subs = 2; CHECK(refused(a));
+    a = TwoDoors(1e9f); a.hinges[0].firstSub = 0xFFFFFFFF; CHECK(refused(a));
+    a = TwoDoors(1e9f); a.hinges[0].turn = NAN; CHECK(refused(a));
+    a = TwoDoors(1e9f); a.hinges.assign(5, a.hinges[0]); CHECK(refused(a));
+}
+// Strange liquids: they hide most of what is behind them, and bubbles rise in them
+static void test_liquid_bubbles() {
+    static Targets t = MakeTargets(6430, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6430, 64, 64));
+    PutTexture(0x6434, 0xFF0000FF);
+    auto w = MakeWorld(6430, 90, 0xFFFFFFFF, 0x6434);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6430, 0xFF30A040);
+    PutBrothMesh(0x9430, 6430, 0x6430, "", 3.8f);
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(12);
+    s.inst()[0].rigid[0][0] = 0x9430; s.inst()[0].rigid[0][1] = 0; s.inst()[0].rigidCount = 1; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 0);
+    std::vector<uint32_t> was;
+    int moved = 0, own = 0, light = 0;
+    for (int k = 0; k < 2; ++k) {
+        g2r::SetClock(6000 + 0.4 * k);
+        FramePacket p = VobPacket(6430, 0);
+        p.modelCount = 1;
+        CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+        const auto now = ReadImage(t, 64, 64);
+        for (size_t i = 0; i < now.size(); ++i) {
+            own += Ch(now[i], 1) > Ch(now[i], 2);
+            if (k) moved += abs(Ch(now[i], 1) - Ch(was[i], 1)) > 12;
+        }
+        for (uint32_t c : now) light = (std::max)(light, (int)Ch(c, 1));
+        was = now;
+    }
+    g2r::SetClock(-1);
+    printf("  liquid: %d of 8192 pixels its own, %d changed in 0.4 s, brightest %d\n", own, moved, light);
+    CHECK(own > 7800 && moved > 60 && moved < 3500 && light > 185);
+}
 static void test_broth_is_seen_through() {
     static Targets t = MakeTargets(6420, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6420, 64, 64));
@@ -6720,6 +6827,8 @@ int main(int argc, char** argv) {
     RUN(test_effects_blend_as_the_engine_asked);
     RUN(test_smoke_takes_the_light_of_its_place);
     RUN(test_broth_is_seen_through);
+    RUN(test_doors_of_furniture);
+    RUN(test_liquid_bubbles);
     RUN(test_steam_is_a_soft_puff);
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);

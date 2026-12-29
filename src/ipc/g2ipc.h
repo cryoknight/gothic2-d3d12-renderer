@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define G2IPC_MAGIC 0x49523247u   // bytes "G2RI"
-#define G2IPC_VERSION 36u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
+#define G2IPC_VERSION 37u   // 2: mesh ring (Phase 1C); 3: water region in the world blob (Phase 1F); 4: skinned meshes (1D);
                            // 5: per-model texture swaps (1D); 6: VobInstance.wind (1E); 7: inventory previews (1E);
                            // 8: extra morph meshes per model (1E); 9: swaying level-mesh trees (1E); 10: grass clutter (1E);
                            // 11: see-through objects: MeshSub.opacity, VobInstance.transparency (1E); 12: SkyState (1G); 14: effects (1H)
@@ -269,6 +269,7 @@ static const uint32_t kG2MaxVobLights = 8;
 enum VobFlags : uint32_t { VOB_RAYS_ONLY = 1,      // out of view: casts shadows, is not drawn (Phase 3)
                            VOB_FAR = 2 };     // its transparency is how much of it has dissolved at the end of the distance it is seen from: solid otherwise
 // Bits 8-15 of the flags: how far a window's shutters or curtains are closed
+constexpr uint32_t G2Door(int door, float open) { return (uint32_t)(open * 255 + 0.5f) << (8 * door); }
 constexpr uint32_t G2VobPose(float closed) { return (uint32_t)(closed * 255 + 0.5f) << 8; }
 constexpr float G2VobClosed(uint32_t flags) { return (flags >> 8 & 255) / 255.0f; }
 struct VobInstance {
@@ -281,7 +282,7 @@ struct VobInstance {
     float transparency;           // 0 = solid; the engine fades distant objects towards 1 (Phase 1E)
     uint32_t key;                 // Phase 2: which object of the game this is, to find where it was a frame ago (0: it never moves)
     uint32_t flags;               // VobFlags
-    uint32_t pad;
+    uint32_t doors;               // of a cupboard: how far each of its up to four is open, 8 bits each
 };
 
 // ---- model instances (Phase 1D): the zCModels (characters, animals, doors, chests) of the frame. Per packet slot:
@@ -300,7 +301,7 @@ struct ModelInstance {
     float world[16];              // model space -> world, row-major, row vector * matrix (VobInstance convention)
     float fatness, scale;
     float gone;                   // 0..1: one the game does not draw, at the end of its reach: so much of it has dissolved
-    uint32_t pad;
+    uint32_t doors;               // as VobInstance's
     VobLight lights[kG2MaxVobLights];
     uint32_t texRemap[kG2MaxModelTexRemap][2];   // {prototype texture, the texture this model shows instead} (body variants)
     uint32_t texRemapCount, pad2[3];

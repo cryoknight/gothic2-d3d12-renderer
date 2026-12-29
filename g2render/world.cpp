@@ -246,6 +246,7 @@ struct HdGpu {
     float reach = 0;                  // from its trunk, for the view test
     uint32_t strands = 0;             // it is hair
     ComPtr<ID3D12Resource> fur;       // bones, blades; or the strands of a head's hair
+    std::vector<std::vector<HdHinge>> hinges;       // its doors, per version
     std::vector<std::vector<MeshVertex>> corners;   // of a window (shade.py): it moves from one position's to the next's
     float share = 0;                  // of the detailed model in the picture: 0 off .. 1 on, half a second between
 };
@@ -1888,6 +1889,7 @@ bool RoundSub(const Mesh& m, const MeshSub& sb, int what) { const size_t i = &sb
 struct HdParts { const Mesh* mesh[3]; uint32_t bits[3]; int n = 0; void Add(const Mesh* m, uint32_t b) { mesh[n] = m; bits[n++] = b; } };
 // What stands for a mesh in this frame. dist: to the camera, in the model's own size.
 // A window on its way between two of its nine positions: all are of the same triangles, NAME and NAME#1 .. #8.
+constexpr uint32_t kDoorRays = 0x444F5203u;              // ids in the ray scene of furniture with open doors: no mesh of the game's, nor one's + 1, ends in 3
 constexpr int kPoses = 8;
 constexpr uint64_t kPoseBytes = 6ull << 20;              // a frame's moving windows
 ComPtr<ID3D12Resource> g_poseBuf;
@@ -1957,6 +1959,44 @@ HdParts HdChoose(Mesh& m, bool on, float dist, float closed = 0) {
     }
     return r;
 }
+// Furniture with doors: those that stand open are drawn by themselves, each turned about its hinge, and the rest without them
+struct DoorLeaf { const Mesh* mesh; uint32_t bits, door; float turn[16]; };
+void DoorTurn(const HdHinge& h, float open, float t[16]) {   // row vectors
+    const float c = cosf(h.turn * open), s = sinf(h.turn * open);
+    const float r[16] = {c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, h.x - h.x * c - h.z * s, 0, h.z + h.x * s - h.z * c, 1};
+    memcpy(t, r, sizeof(r));
+}
+float DoorOpen(uint32_t doors, size_t k) { return (doors >> (8 * k) & 255) / 255.0f; }
+void Times(const float a[16], const float b[16], float out[16]) {
+    float r[16];
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) { r[4 * i + j] = 0; for (int k = 0; k < 4; ++k) r[4 * i + j] += a[4 * i + k] * b[4 * k + j]; }
+    memcpy(out, r, sizeof(r));
+}
+void OpenDoors(const Mesh& m, uint32_t doors, HdParts* parts, std::vector<DoorLeaf>* out) {
+    out->clear();
+    if (!doors || !m.hd) return;
+    for (int k = 0; k < parts->n; ++k)
+        for (size_t l = 0; l < m.hd->lods.size() && l < m.hd->hinges.size(); ++l) {
+            const std::vector<HdHinge>& hinges = m.hd->hinges[l];
+            if (parts->mesh[k] != &m.hd->lods[l] || hinges.empty()) continue;
+            g_posed.push_back(m.hd->lods[l]);
+            Mesh& body = g_posed.back();
+            for (size_t d = 0; d < hinges.size(); ++d) {
+                const HdHinge& h = hinges[d];
+                if (DoorOpen(doors, d) <= 0) continue;
+                g_posed.push_back(m.hd->lods[l]);
+                Mesh& leaf = g_posed.back();
+                leaf.subs.assign(m.hd->lods[l].subs.begin() + h.firstSub, m.hd->lods[l].subs.begin() + h.firstSub + h.subs);
+                for (uint32_t s = 0; s < h.subs; ++s) body.subs[h.firstSub + s].indexCount = 0;
+                DoorLeaf x = {&leaf, parts->bits[k], (uint32_t)d};
+                DoorTurn(h, DoorOpen(doors, d), x.turn);
+                out->push_back(x);
+            }
+            body.subs.erase(std::remove_if(body.subs.begin(), body.subs.end(), [](const MeshSub& s) { return !s.indexCount; }), body.subs.end());
+            parts->mesh[k] = &body;
+            break;
+        }
+}
 bool g_mirrors = false;               // this frame's armour and blades mirror what is around them: from RAYS_VERY_HIGH on
 uint32_t ShineBits(const MeshSub& s) { return s.shine > 0 ? (uint32_t)((std::min)(s.shine, 1.0f) * 255.0f + 0.5f) << 8 : 0; }
 // as above, for the ray-traced picture; bit 16: this frame has mirrors, bit 17: this is one (vobs.hlsl: ShineCode)
@@ -1966,6 +2006,25 @@ uint32_t ShineBits(const MeshSub& s, uint32_t texId) {
     return ShineBits(s) | 1u << 16 | (t != g_tex.end() && t->second.metal ? 1u << 17 : 0);
 }
 
+// The solid parts of a mesh whose Instance constants are set
+void DrawSolid(ID3D12GraphicsCommandList* cl, const Mesh& m, Constants c, uint32_t bits, float depth, float size, ID3D12PipelineState* plain, ID3D12PipelineState** bound) {
+    const uint32_t round = RoundOf(m, depth, size);
+    cl->IASetVertexBuffers(0, 1, &m.vbv);
+    cl->IASetIndexBuffer(&m.ibv);
+    for (const MeshSub& sb : m.subs) {
+        if (sb.alphaMode == WORLD_BLEND) continue;
+        c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb, sb.texId) | bits;
+        c.hasLightmap = 0;
+        const HdTexDraw td = DrawTex(sb.texId, fabsf(depth));
+        const UINT slot = td.slot;
+        const uint32_t bend = RoundSub(m, sb, 0) ? round : 0;
+        c.alphaTest |= td.bits | bend << 3;
+        cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
+        if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
+        cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
+        DrawMeshSub(cl, m, sb, bend, plain, 0, bound);
+    }
+}
 // The static-mesh vobs of this frame, after the world (same targets and depth): one draw per submesh.
 void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInstance* instances, Constants c) {
     ID3D12PipelineState *const plain = (g_gbuffer ? g_vobPsoG : g_vobPso).Get(), *bound = plain;
@@ -1977,10 +2036,9 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
     float cam[3];
     CameraOf(p, cam);
     uint32_t drawn = 0, swaying = 0;
-    g_seeThrough.clear();
-    g_posed.clear(); g_poseUsed = 0;
+    std::vector<DoorLeaf> leaves;
     for (uint32_t i = 0; i < n; ++i) {
-        const VobInstance in = instances[i];   // shared memory: one copy
+        VobInstance in = instances[i];   // shared memory: one copy
         if (in.flags & VOB_RAYS_ONLY) continue;
         auto it = g_meshes.find(in.meshId);
         if (it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) continue;
@@ -1997,6 +2055,13 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         if (IsPainted(in.meshId) && ((in.meshId - kG2PaintedMesh) / 2 & WINDOW_ROOM)   // its small room is for those in front of it: in the house it would stand in the way
             && in.world[8] * away[0] + in.world[9] * away[1] + in.world[10] * away[2] < 0) continue;
         if (IsPainted(in.meshId) && !WallsOpen()) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
+        OpenDoors(m, in.doors, &parts, &leaves);
+        for (size_t leaf = 0; leaf <= leaves.size() && drawn < kG2MaxInstances; ++leaf) {   // the thing itself, then its open doors
+        if (leaf) {
+            const DoorLeaf& d = leaves[leaf - 1];
+            Times(d.turn, instances[i].world, in.world);
+            parts.n = 0; parts.Add(d.mesh, d.bits);
+        }
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -2008,7 +2073,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         memcpy(sg.camera, cam, sizeof(cam));
         memcpy(sg.prevWorld, in.world, sizeof(sg.prevWorld));
         if (in.key) {
-            const uint64_t key = (uint64_t)in.key << 32 | in.meshId;
+            const uint64_t key = ((uint64_t)in.key << 32 | in.meshId) + (leaf ? leaves[leaf - 1].door + 1 : 0);
             auto was = g_hist.vobs.find(key);
             if (was != g_hist.vobs.end()) memcpy(sg.prevWorld, was->second.data(), sizeof(sg.prevWorld));
             memcpy(g_histNext.vobs[key].data(), in.world, sizeof(in.world));
@@ -2036,23 +2101,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
             g_seeThrough.push_back({parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], drawn - 1, fading, in.transparency > 0.5f, in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3], parts.bits[0] & (kHdDetailed | 0xF8)});
         if (fading) continue;
         const float depth = in.world[12] * c.viewZ[0] + in.world[13] * c.viewZ[1] + in.world[14] * c.viewZ[2] + c.viewZ[3];
-        for (int k = 0; k < parts.n; ++k) {
-        const uint32_t round = RoundOf(*parts.mesh[k], depth, size);
-        cl->IASetVertexBuffers(0, 1, &parts.mesh[k]->vbv);
-        cl->IASetIndexBuffer(&parts.mesh[k]->ibv);
-        for (const MeshSub& sb : parts.mesh[k]->subs) {
-            if (sb.alphaMode == WORLD_BLEND) continue;
-            c.alphaTest = (sb.alphaMode == WORLD_ALPHA_TEST || TexCutout(sb.texId) ? 1 : 0) | ShineBits(sb, sb.texId) | parts.bits[k];
-            c.hasLightmap = 0;
-            const HdTexDraw td = DrawTex(sb.texId, fabsf(depth));
-            const UINT slot = td.slot;
-            const uint32_t bend = RoundSub(*parts.mesh[k], sb, 0) ? round : 0;
-            c.alphaTest |= td.bits | bend << 3;
-            cl->SetGraphicsRoot32BitConstants(0, kConstants, &c, 0);
-            if (sb.texId && !slot) NoteMissing(sb.texId, "object mesh");
-            cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
-            DrawMeshSub(cl, *parts.mesh[k], sb, bend, plain, 0, &bound);
-        }
+        for (int k = 0; k < parts.n; ++k) DrawSolid(cl, *parts.mesh[k], c, parts.bits[k], depth, size, plain, &bound);
         }
     }
     g_vobsDrawn = drawn;
@@ -2248,7 +2297,7 @@ void CopyModels(const FramePacket& p, const uint8_t* slot) {
 }
 // The broth in a jointed cauldron: with the see-through things, as a still object that stands where its node does
 void BrothInModel(const FramePacket& p, const Constants& c, const ModelInstance& m, uint32_t node, const Mesh& mesh, uint32_t detailed) {
-    if (mesh.subs.empty() || mesh.subs.back().alphaMode != WORLD_BLEND || mesh.subs.back().opacity <= 2 || g_vobsDrawn >= kG2MaxInstances) return;
+    if (g_vobsDrawn >= kG2MaxInstances || std::none_of(mesh.subs.begin(), mesh.subs.end(), [](const MeshSub& s) { return s.alphaMode == WORLD_BLEND && s.opacity > 2; })) return;
     float n[12];
     memcpy(n, g_nodeCpu + ((size_t)g_fi * kG2MaxNodes + m.firstNode + node) * 48, sizeof(n));
     StaticGpu sg = {};
@@ -2261,6 +2310,35 @@ void BrothInModel(const FramePacket& p, const Constants& c, const ModelInstance&
     memcpy(g_vobCpu + ((size_t)g_fi * kG2MaxInstances + g_vobsDrawn) * kVobStride, &sg, sizeof(sg));
     const float* w = sg.v.world;
     g_seeThrough.push_back({&mesh, g_vobsDrawn++, false, false, w[12] * c.viewZ[0] + w[13] * c.viewZ[1] + w[14] * c.viewZ[2] + c.viewZ[3], detailed});
+}
+// An open door of a jointed thing (a stove): drawn as a still one, where its node is
+void DoorInModel(ID3D12GraphicsCommandList* cl, const FramePacket& p, const Constants& c, const ModelInstance& m, uint32_t node, const DoorLeaf& d, uint32_t meshId) {
+    if (g_vobsDrawn >= kG2MaxInstances) return;
+    float n[12];
+    memcpy(n, g_nodeCpu + ((size_t)g_fi * kG2MaxNodes + m.firstNode + node) * 48, sizeof(n));
+    StaticGpu sg = {};
+    float at[16];
+    const float size = m.scale > 0 ? m.scale : 1;
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k)
+        at[4 * r + k] = size * (n[r] * m.world[k] + n[4 + r] * m.world[4 + k] + n[8 + r] * m.world[8 + k]) + (r == 3 ? m.world[12 + k] : 0);
+    Times(d.turn, at, sg.v.world);
+    FillLights(sg.v, m.ambient, m.numLights, m.lights, p.alphaRef);
+    sg.wind[0] = d.mesh->minY; sg.wind[1] = d.mesh->maxY;
+    CameraOf(p, sg.camera);
+    memcpy(sg.prevWorld, sg.v.world, sizeof(sg.prevWorld));
+    if (m.modelId) {
+        const uint64_t key = ((uint64_t)m.modelId << 32 | meshId) + d.door + 1;
+        auto was = g_hist.vobs.find(key);
+        if (was != g_hist.vobs.end()) memcpy(sg.prevWorld, was->second.data(), sizeof(sg.prevWorld));
+        memcpy(g_histNext.vobs[key].data(), sg.v.world, sizeof(sg.v.world));
+    }
+    const uint32_t slot = g_vobsDrawn++;
+    memcpy(g_vobCpu + ((size_t)g_fi * kG2MaxInstances + slot) * kVobStride, &sg, sizeof(sg));
+    cl->SetGraphicsRootConstantBufferView(3, g_vobCB->GetGPUVirtualAddress() + ((uint64_t)g_fi * kG2MaxInstances + slot) * kVobStride);
+    ID3D12PipelineState* bound = nullptr;
+    const float* w = sg.v.world;
+    DrawSolid(cl, *d.mesh, c, d.bits, w[12] * c.viewZ[0] + w[13] * c.viewZ[1] + w[14] * c.viewZ[2] + c.viewZ[3], size, (g_gbuffer ? g_vobPsoG : g_vobPso).Get(), &bound);
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c) {
     const std::vector<ModelInstance>& in = g_models.in;
@@ -2331,8 +2409,12 @@ void DrawModels(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c
             if (m.rigid[r][1] < m.nodeCount)
                 if (const Mesh* mesh = find(m.rigid[r][0], MESH_STATIC)) {
                     if (!mesh->name.compare(0, 5, "PART_")) {   // of a chest or a golem: as still things
-                        const HdParts parts = HdChoose(const_cast<Mesh&>(*mesh), p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz) / (m.scale > 0 ? m.scale : 1));
+                        HdParts parts = HdChoose(const_cast<Mesh&>(*mesh), p.highDetail != 0, sqrtf(dx * dx + dy * dy + dz * dz) / (m.scale > 0 ? m.scale : 1));
+                        std::vector<DoorLeaf> leaves;
+                        OpenDoors(*mesh, m.doors, &parts, &leaves);
                         for (int k = 0; k < parts.n; ++k) DrawModelMesh(cl, *parts.mesh[k], c, m.rigid[r][1], m, rigid, 1, &bound, veil(parts.bits[k]));
+                        for (const DoorLeaf& d : leaves) { DoorLeaf x = d; x.bits = veil(d.bits); DoorInModel(cl, p, c, m, m.rigid[r][1], x, m.rigid[r][0]); }
+                        if (!leaves.empty()) { bound = nullptr; cl->SetGraphicsRootConstantBufferView(3, gpu + (uint64_t)base * kVobStride); }
                         if (!far_) BrothInModel(p, c, m, m.rigid[r][1], *parts.mesh[parts.n > 1 && (parts.bits[0] >> 16 & 255) < 128 ? 1 : 0], parts.bits[0] & (kHdDetailed | 0xF8));
                         continue;
                     }
@@ -2399,9 +2481,41 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
         }
         return true;
     };
+    // Furniture with an open door: its simple shape is closed, and inside it would be night. A coarse version of the detailed one, each door by itself
+    auto opened = [&](uint32_t id, uint32_t doors, const float world[16], uint32_t mask) {
+        auto it = g_meshes.find(id);
+        if (!doors || !p.highDetail || it == g_meshes.end() || it->second.worldSeq != p.worldSeq || it->second.kind != MESH_STATIC) return false;
+        HdGpu* h = HdOf(it->second);
+        size_t l = h ? h->hinges.size() : 0;
+        while (l && h->hinges[l - 1].empty()) --l;
+        if (!l-- || h->share < 0.5f) return false;
+        static std::map<std::string, uint32_t> known;
+        const uint32_t base = kDoorRays + 32 * known.emplace(it->second.name, (uint32_t)known.size()).first->second;
+        const Mesh& s = h->lods[l];
+        const std::vector<HdHinge>& hinges = h->hinges[l];
+        for (size_t d = 0; d <= hinges.size(); ++d) {        // 0: what is no door
+            const uint32_t as = base + 4 * (uint32_t)d;
+            if (RtWantsMesh(as)) {
+                const uint64_t from = s.buf->GetGPUVirtualAddress();
+                RtMesh m = {s.buf.Get(), s.buf.Get(), s.vbv.BufferLocation - from, s.ibv.BufferLocation - from, sizeof(MeshVertex), s.vbv.SizeInBytes / (uint32_t)sizeof(MeshVertex)};
+                for (size_t k = 0; k < s.subs.size(); ++k) {
+                    size_t of = 0;
+                    for (size_t j = 0; j < hinges.size(); ++j) if (k >= hinges[j].firstSub && k < hinges[j].firstSub + hinges[j].subs) of = j + 1;
+                    if (of == d && s.subs[k].alphaMode != WORLD_BLEND && s.subs[k].indexCount) m.parts.push_back(RayPart(s.subs[k].texId, s.subs[k].alphaMode, s.subs[k].firstIndex, s.subs[k].indexCount));
+                }
+                RtObjectMesh(as, m);
+            }
+            float at[16];
+            memcpy(at, world, sizeof(at));
+            if (d) { float turn[16]; DoorTurn(hinges[d - 1], DoorOpen(doors, d - 1), turn); Times(turn, world, at); }
+            RtObject(as, at, mask);
+        }
+        return true;
+    };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
         if (IsPainted(in.meshId) && !WallsOpen()) continue;
+        if (in.transparency <= 0.5f && opened(in.meshId, in.doors, in.world, RT_OBJECT)) continue;
         const bool shut = G2VobClosed(in.flags) > 0.6f;
         if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }
@@ -2431,13 +2545,13 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
         for (uint32_t t = 0; t < m.texRemapCount && t < kG2MaxModelTexRemap; ++t)
             if (const UINT to = SlotOf(m.texRemap[t][1])) { remap[remaps][0] = SlotOf(m.texRemap[t][0]); remap[remaps++][1] = to; }
         for (uint32_t r = 0; r < m.rigidCount && r < kG2MaxModelRigid; ++r) {
-            if (m.rigid[r][1] >= m.nodeCount || !object(m.rigid[r][0])) continue;
+            if (m.rigid[r][1] >= m.nodeCount || !(m.doors || object(m.rigid[r][0]))) continue;
             const float* n = nodes + (size_t)(m.firstNode + m.rigid[r][1]) * 12;   // column vectors: node, then the model's place
             float at[16];
             for (int row = 0; row < 4; ++row)
                 for (int c = 0; c < 4; ++c)
                     at[row * 4 + c] = n[row] * world[c] + n[4 + row] * world[4 + c] + n[8 + row] * world[8 + c] + (row == 3 ? world[12 + c] : 0);
-            RtObject(m.rigid[r][0], at, RT_CHARACTER, remap, remaps);
+            if (!opened(m.rigid[r][0], m.doors, at, RT_CHARACTER) && object(m.rigid[r][0])) RtObject(m.rigid[r][0], at, RT_CHARACTER, remap, remaps);
         }
     }
     return RtBuild();
@@ -2924,6 +3038,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             DrawClutter(cl, p, c);
             DrawFloor(cl, p, c, cam);
             g_vobsDrawn = 0; g_seeThrough.clear();
+            g_seeThrough.clear(); g_posed.clear(); g_poseUsed = 0; g_vobsDrawn = 0;
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
             GpuStepDone(cl, STEP_SOLID);
@@ -3363,6 +3478,7 @@ bool HdUpload(HdModel& m) {
         if (bb) { memcpy(p + at + vb + ib, l.bind.data(), (size_t)bb); k.bind = {vram->GetGPUVirtualAddress() + at + vb + ib, (UINT)bb, sizeof(HdBind)}; }
         k.subs = l.subs;
         g.game.push_back(l.game);
+        g.hinges.push_back(l.hinges);
         g.lods.push_back(std::move(k));
         g.until.push_back((std::max)(HdReach(l.until, l.i.size() / 3), g.until.empty() ? 0.0f : g.until.back()));
         g.whole.push_back(l.until);

@@ -3,7 +3,7 @@ python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')         # each worker is one of many: threads of its own only cost memory
 import numpy as np
-import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, kettle, web, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts
+import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, kettle, web, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts, furniture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -75,14 +75,15 @@ def legible(names):
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(GRILLES + WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
+FURNITURE = [n for n in furniture.MODELS if furniture.there(n) and (furniture.kind(mrm.Mesh(n)) if n in parts.MODELS else able(furniture.kind, n))]
 WEBS = [n for n in web.MODELS if able(web.kind, n)]
 KETTLES = [n for n in kettle.MODELS if (kettle.kind(mrm.Mesh(n)) if n in parts.MODELS else able(kettle.kind, n))]
-_known = set(WEBS) | set(KETTLES) | set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
+_known = set(WEBS) | set(FURNITURE) | set(KETTLES) | set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
-PARTS = [n for n in parts.MODELS if n not in KETTLES]
-PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS + KETTLES)
-MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS + KETTLES + WEBS
-def textures_of(name): return [web.TEX] if name in WEBS else odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
+PARTS = [n for n in parts.MODELS if n not in KETTLES + FURNITURE]
+PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS + KETTLES + FURNITURE)
+MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS + KETTLES + WEBS + FURNITURE
+def textures_of(name): return [web.TEX] if name in WEBS else furniture.textures(name) if name in FURNITURE else odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 EFFECTS = [web.TEX, web.WHEEL]     # g2render draws them in place of flat effects, whatever models there are
 TEXTURES = list(dict.fromkeys([t for n in MODELS for t in textures_of(n)] + EFFECTS))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
@@ -94,7 +95,7 @@ def game_name(n): return n if n.startswith(('OW_', 'NW_', 'MOWO')) else 'NW_NATU
 BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02', 'HD_OLD_ROOT_BARK': 'BARK_02', 'HD_JUNGLE_BARK': 'NW_SEQ_NATURE_TREEBARK_01', 'HD_CANYON_BARK': 'NW_SEQ_NATURE_CANYONTREEBARK_01',
          'HD_LOB_BARK_3': 'MOWOBARK03', 'HD_LOB_BARK_4': 'MOWOBARK04', 'HD_LOB_BARK_5': 'MOWOBARK05'}                 # these keep the game's look
 RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS', 'HD_PINE_TWIGS': 'HD_FIR_TWIGS', 'HD_CANYON_TWIGS': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_1': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_2': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_3': 'HD_BUSH_TWIGS'}
-CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, web.TEX, web.WHEEL, 'HD_SPIKES', 'HD_WHEAT', 'HD_RICE')]      # blades are cut out by their shape
+CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, web.TEX, web.WHEEL, *furniture.PICTURES, 'HD_SPIKES', 'HD_WHEAT', 'HD_RICE')]      # blades are cut out by their shape
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
 def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + [game_name(BARKS[t]) for t in textures_of(name) if t in BARKS] if name in PLANTS or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P', *CROWNS) else [roots.TEX, *(game_name(BARKS[t]) for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
@@ -106,7 +107,7 @@ def without(lacking):
     need = {t for n in models for t in textures_of(n)} | set(EFFECTS)
     return models, [t for t in TEXTURES if t in need], gone
 MODELS, TEXTURES, GONE = without(lambda f: f not in mrm.catalog())
-MESH, TEXTURE, BIND = 0x44483247, 0x54483247, 0x444E4942
+MESH, TEXTURE, BIND, HINGE = 0x44483247, 0x54483247, 0x444E4942, 0x474E4948
 VERSION = {MESH: 2, TEXTURE: 1}       # g2render/hd_pack.h
 
 def name64(n): return n.encode('ascii').ljust(64, b'\0')
@@ -123,8 +124,10 @@ def mesh_file(mesh, versions, trees, tex=TEX):
     p = name64(mesh.name) + struct.pack('<8I', mesh.vertices, mesh.indices, trees, kind, 0 if mesh.name in PLAIN else sum(len(a) for t, a in parts if 'BARK' not in t), len(orig), len(versions), len(tex)) + b''.join(map(name64, tex)) + orig.tobytes()
     for until, v, i, subs in versions:
         p += struct.pack('<f3I', until, len(v), len(i), len(subs)) + v.tobytes() + i.tobytes()
-        p += b''.join(struct.pack('<4I2f', part if part >= rock.GAME else part % 2 + 1, 0 < part < rock.GAME, first, n, 1, 0) for part, first, n in subs) if mesh.name not in WEBS else b''.join(struct.pack('<4I2f', 1, web.BLEND, first, n, 1, 0) for _, first, n in subs)   # 1: with holes, fades near the camera
+        looks = getattr(mesh, 'looks', None)
+        p += b''.join(struct.pack('<4I2f', part if part >= rock.GAME else looks[part][0], 0 if part >= rock.GAME else looks[part][1], first, n, *((1, 0) if part >= rock.GAME else looks[part][2:])) for part, first, n in subs) if looks else b''.join(struct.pack('<4I2f', part if part >= rock.GAME else part % 2 + 1, 0 < part < rock.GAME, first, n, 1, 0) for part, first, n in subs) if mesh.name not in WEBS else b''.join(struct.pack('<4I2f', 1, web.BLEND, first, n, 1, 0) for _, first, n in subs)   # 1: with holes, fades near the camera
     if hasattr(mesh, 'binds'): p += struct.pack('<I', BIND) + b''.join(b.tobytes() for b in mesh.binds)      # it moves: what each corner follows
+    if hasattr(mesh, 'hinges'): p += struct.pack('<I', HINGE) + b''.join(struct.pack('<I', len(h)) + b''.join(struct.pack('<3f2I', x, z, np.radians(a), first, n) for x, z, a, first, n in h) for h in mesh.hinges)      # its doors
     return packed(MESH, p)
 
 def read_mesh_file(b):
@@ -144,6 +147,10 @@ def read_mesh_file(b):
         q += 16
         out.append((until, np.frombuffer(p, '<f4', v * 8, q).reshape(-1, 8), np.frombuffer(p, '<u4', i, q + v * 32), [struct.unpack_from('<4I2f', p, q + v * 32 + i * 4 + 24 * k) for k in range(s)]))
         q += v * 32 + i * 4 + s * 24
+    if q < size and struct.unpack_from('<I', p, q)[0] == HINGE:
+        q += 4
+        for _ in range(lods): q += 4 + 20 * struct.unpack_from('<I', p, q)[0]
+        assert q == size
     if q < size: assert struct.unpack_from('<I', p, q)[0] == BIND and q + 4 + 48 * sum(len(v) for _, v, _, _ in out) == size
     return name, ov, oi, trees, tex, orig, out, kind, carried
 
@@ -218,6 +225,7 @@ def picture(name, folder):
     if name == grass.TEX: return grass.picture()
     if name == web.TEX: return web.picture()
     if name == web.WHEEL: return web.wheels()
+    if name in furniture.PICTURES: return furniture.PICTURES[name]()
     if name == 'HD_SPIKES': return grass.picture(plants.LIKE[name])
     if name == 'HD_WHEAT': return plants.wheat_picture()
     if name == 'HD_RICE': return plants.rice_picture()
@@ -294,6 +302,7 @@ def one(name):
     elif name in PLANTS: versions, trees = plants.build(m)
     elif name in KETTLES: versions, trees = kettle.build(m)
     elif name in WEBS: versions, trees = web.build(m)
+    elif name in FURNITURE: versions, trees = furniture.build(m)
     elif name in PARTS: versions, trees = part_best(m), 0
     else: versions, trees = fir.build(m)
     return name, m, versions, trees
@@ -914,6 +923,7 @@ def outline(name, m, versions):
     if name in ODDS: return refined(name, m, versions)
     if name in KETTLES: return kettle.faults(m, versions)
     if name in WEBS: return web.faults(m, versions)
+    if name in FURNITURE: return furniture.faults(m, versions)
     if name in GRILLES: return grille.faults(m, versions)
     if name in PARTS: return part_faults(name, m, versions)
     if name in WINDOWS + PAINTED + POSED: return shades(name, m, versions)
@@ -1008,6 +1018,7 @@ def plant_faults():
     if len(fullness('NW_NATURE_HOHETANNE_59P', m, thin)) != 4: bad.append('a thin fir is not noticed')
     rng = np.random.default_rng(1)
     def smaller(v, i, k): v[:, :3] *= .9; return v, i
+    def much_smaller(v, i, k): v[:, :3] = v[:, :3].mean(0) + (v[:, :3] - v[:, :3].mean(0)) * .7; return v, i
     def far_smaller(v, i, k): v[:, :3] *= .9 if k else 1; return v, i
     def moved(v, i, k): v[:, 6:] += .3; return v, i
     def one_colour(v, i, k): v[:, 6:] = 0; return v, i
@@ -1034,6 +1045,15 @@ def plant_faults():
     if WEBS:
         a = web.picture(); bad += web.picture_faults(a); film = a.copy(); film[..., 3] = 12; cut_off = a.copy(); cut_off[..., 3] = np.roll(a[..., 3], 40, 1)
         bad += ['the web\'s picture: %s is not noticed' % w for w, b in (('a film', film), ('a cut thread', cut_off)) if not web.picture_faults(b)]
+    for n in FURNITURE:
+        m = mrm.Mesh(n); V = furniture.build(m)[0]; bad += furniture.faults(m, V)
+        for f in (much_smaller, dark, inside_out):
+            if not furniture.faults(m, [(u, *f(v.copy(), i.copy(), k), s) for k, (u, v, i, s) in enumerate(V)]): bad.append('%s: %s is not noticed' % (n, f.__name__))
+        if hasattr(m, 'hinges'):
+            whole = m.hinges
+            for what, h in (('a door hung elsewhere', [[(x + 30, z, a, f, c) for x, z, a, f, c in l] for l in whole]), ('a door that is not there', [[(x, z, a, f + 9, c) for x, z, a, f, c in l] for l in whole]), ('a door too few', [whole[0][1:]] + whole[1:])):
+                m.hinges = h
+                if not furniture.faults(m, V): bad.append('%s: %s is not noticed' % (n, what))
     for n in KETTLES:
         m = mrm.Mesh(n); V = kettle.build(m)[0]; bad += kettle.faults(m, V)
         for f in (smaller, dark, inside_out, flipped, sunk):

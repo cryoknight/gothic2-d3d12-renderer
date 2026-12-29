@@ -241,8 +241,14 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
         for (const HdBlade& b : m.fur.blades) ok = ok && b.bone[0] < bones && b.bone[1] < bones && b.bone[2] < bones && b.bone[3] < bones && b.w[0] + b.w[1] + b.w[2] <= 65535 && std::isfinite(b.pos[0] + b.pos[1] + b.pos[2]);
         for (float f : m.fur.bones) ok = ok && std::isfinite(f);
     } else if (ok && r.ok && r.left) {
-        ok = r.Get<uint32_t>() == kHdBindMagic;
-        for (HdLod& l : m.lods) {
+        const uint32_t what = r.Get<uint32_t>();
+        ok = what == kHdBindMagic || what == kHdHingeMagic;
+        if (what == kHdHingeMagic) for (HdLod& l : m.lods) {
+            const uint32_t n = r.Get<uint32_t>();
+            ok = ok && n <= kHdMostDoors;
+            if (ok) r.Many(&l.hinges, n);
+            for (const HdHinge& h : l.hinges) ok = ok && h.firstSub <= l.subs.size() && h.subs <= l.subs.size() - h.firstSub && std::isfinite(h.x + h.z) && fabsf(h.turn) < 7;
+        } else for (HdLod& l : m.lods) {
             if (ok) r.Many(&l.bind, l.v.size());
             for (const HdBind& b : l.bind) {
                 int sum = 0;
