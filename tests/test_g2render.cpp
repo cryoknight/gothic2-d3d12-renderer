@@ -641,6 +641,18 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
             return hypotf(p[0] - 1000, p[2] + 2000);
         };
         printf("  a room to 600 in a corner: the wall is at %.1f, %.1f beside it, %.1f far above; an opening's rim: %.1f\n", wall(2, 0, 210), wall(2, 15, 210), wall(2, 0, 780), wall(5, 10, 200));
+        {                                    // behind a ledge that stands 60 out, a room's corner is 30 past the wall below it: still a room, not a way through
+            g2r::Tower ledge = t;
+            for (auto& r : ledge.ring) r.out = 60;
+            const size_t from = rv.size();
+            room(4, 200, 400, 300, 0, 605 / cosf(22.5f * 3.14159265f / 180), 0);
+            std::vector<uint32_t> li;
+            for (size_t i = from; i < rv.size(); ++i) li.push_back((uint32_t)i);
+            std::vector<g2r::Tower> two = {ledge, t};
+            g2r::KeepForRooms(rv.data(), li, {{0, 0, 0, (uint32_t)li.size()}}, {2}, &two);
+            printf("  a room 30 past the wall: %.2f of the corner stays behind a ledge, %.2f without one\n", two[0].keep[4][7], two[1].keep[4][7]);
+            CHECK(two[0].keep[4][7] > 0.9f && two[1].keep[4][7] == 0);
+        }
         CHECK(wall(2, 0, 210) > 602 && wall(2, 0, 210) < 612);   // enough and not much more
         CHECK(fabsf(wall(2, 0, 780) - 502.5f) < 0.1f && fabsf(wall(1, 0, 300) - 562.5f) < 0.1f);   // round far above, and the other corners
         CHECK(fabsf(wall(5, 10, 200) - 575 / cosf(12.5f * 3.14159265f / 180)) < 1.1f);   // the opening's rim stays on the wall

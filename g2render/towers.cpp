@@ -8,7 +8,7 @@ namespace {
 constexpr float kPi = 3.14159265358979f, kFade = 200;   // cm: beyond a ring's `out` the ground and other buildings go along less and less
 constexpr float kFlat = 0.4f, kLong = 250, kShort = 40;  // cm: how far an edge may be off its curve; the longest edge near a tower; what is shorter stays whole
 constexpr float kFlatOff = 3, kShortOff = 90, kNear = 60;   // the same for what is not the outside wall (the ground, floors), and how near to it counts as the wall
-constexpr float kRoomGap = 4, kRimGap = 1, kEase = 0.15f, kThrough = 20;   // cm: how far a room stays behind the outside; how much of an opening's rim on it may stand out; how fast `keep` ends, per step of height; how far past the old wall is a way through it
+constexpr float kRoomGap = 4, kRimGap = 1, kEase = 0.15f, kThrough = 30;   // cm: how far a room stays behind the outside; how much of an opening's rim on it may stand out; how fast `keep` ends, per step of height; how far past the old wall, or its ledges, is a way through it
 constexpr float kEighth = kPi / 4, kCorner = kPi / 8;
 constexpr int kDeep = 12;                               // halvings of a triangle, at most
 // Measured in the level files. All are regular: eight sides, opposite ones equally far from the axis within a few cm.
@@ -152,7 +152,7 @@ void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const 
                     float side, out;
                     RingAt(t, p[1], &side, &out);
                     far_ = (std::max)(far_, r);
-                    through = through || r * cosf(FromMiddle(t, p[0] - t.x, p[2] - t.z)) > side + kThrough;
+                    through = through || r * cosf(FromMiddle(t, p[0] - t.x, p[2] - t.z)) > side + (std::max)(kThrough, (std::min)(out, 60.0f));
                 }
                 if (through || far_ < least - kRoomGap) continue;
                 const int n = (std::min)(400, 1 + (int)(sqrtf((std::max)(e, q)) / 8));   // a point every 8 cm
@@ -166,7 +166,7 @@ void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const 
                     RingAt(t, p[1], &side, &out);
                     int corner;
                     const float f = fabsf(FromMiddle(t, dx, dz, &corner));
-                    if (r * cosf(f) > side + kThrough) continue;
+                    if (r * cosf(f) > side + (std::max)(kThrough, (std::min)(out, 60.0f))) continue;
                     const float need = (std::min)((r + kRoomGap) / side, 1 / cosf(f) - kRimGap / side);
                     if (Outside(0, f) >= need) continue;
                     float low = 0, high = 1;
