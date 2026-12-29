@@ -5952,6 +5952,40 @@ static void test_cobwebs_are_drawn_from_the_packs_threads() {
     CHECK(Near(Ch(b, 0), 191, 4) && Ch(b, 1) == 0);
     g2r::WaitIdle(); g2r::HdTexClose();
 }
+// The levels reach 118000 cm: the depth between the two sheets is worked out from places a few hundredths of a cm apart
+static void test_cobwebs_are_as_fine_far_from_the_middle_of_the_level() {
+    std::vector<uint8_t> file;
+    TexRecord r = {};
+    r.w = r.h = 256; r.levels = 1; r.fmt = G2TEX_BGRA8; r.bytes = 256 * 256 * 4; strcpy_s(r.name, "HD_WEB");
+    Add(file, r);
+    for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) Add(file, x / 2 & 1 ? 0xFFFF0000 : 0x00FF0000);
+    const std::wstring dir = HdFolder();
+    Put(dir + L"\\textures\\HD_WEB.g2t", Packed(g2r::kHdTexMagic, file));
+    g2r::HdTexOpen(dir.c_str());
+    static Targets t = MakeTargets(98, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 98, 128, 128));
+    int row[2][96] = {};
+    for (int k = 0; k < 2; ++k) {
+        const float off0 = k ? 98304.0f : 0;
+        auto w = MakeWorld(98 + k, 90, 0xFF000000, 0);
+        WorldVertex* v = (WorldVertex*)(w.data() + ((WorldHeader*)w.data())->vtxOffset);
+        for (int i = 0; i < 3; ++i) v[i].pos[0] += off0;
+        CHECK(g2r::LoadWorld(w.data(), w.size()));
+        FramePacket p = Packet(128, 128, 98 + k);
+        p.frameSeq = 98; p.view[12] = -off0; p.highDetail = 1;
+        PutNamed(0x3121, 0x8000FF00, "OWDISPIDERWEB");
+        EffectScene e;
+        e.Quad(off0 - 40, -40, 24, 80, 0xFFFFFFFF, 5, 2, 0x3121, 0, 0, 0.4f);
+        for (int i = 0; i < 300; ++i, Sleep(5)) if (Ch(EffectPixel(p, e, 80, 50), 1) == 0) break;
+        for (int i = 0; i < 40; ++i) EffectPixel(p, e);
+        for (int i = 0; i < 96; ++i) { uint32_t c = 0; float d; CHECK(g2r::ReadBack(16 + i, 52, &c, &d)); row[k][i] = Ch(c, 0); }
+    }
+    int most = 0, off = 0;
+    for (int i = 0; i < 96; ++i) { most = (std::max)(most, row[0][i]); off += abs(row[0][i] - row[1][i]); }
+    printf("  brightest %d, %.1f off on average far away\n", most, off / 96.0);
+    CHECK(most > 60 && off < 96 / 2);
+    g2r::WaitIdle(); g2r::HdTexClose();
+}
 static void test_effect_texture_arriving_with_a_new_level_is_kept() {
     PutTexture(0x3105, 0xFFFFFFFF);        // odd: known by its surface, sent while the level was still loading
     EffectPacket(94);
@@ -6676,6 +6710,7 @@ int main(int argc, char** argv) {
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);
     RUN(test_cobwebs_are_drawn_from_the_packs_threads);
+    RUN(test_cobwebs_are_as_fine_far_from_the_middle_of_the_level);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
     RUN(test_haze_fades_into_the_waters_surface);

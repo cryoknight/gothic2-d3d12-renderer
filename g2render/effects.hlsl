@@ -39,7 +39,7 @@ VOut VSMain(VIn i) {
     }
 #endif
     o.uv = i.uv;
-    o.at = i.pos;
+    o.at = i.pos - eye;   // small numbers: Web looks at how it changes from pixel to pixel
     o.soft = i.soft;
     return o;
 }
@@ -61,7 +61,7 @@ float4 Web(VOut i) {
     const float3 px = ddx(i.at), py = ddy(i.at);
     const float2 ux = ddx(i.uv), uy = ddy(i.uv);
     const float turn = ux.x * uy.y - ux.y * uy.x;
-    const float3 n = normalize(cross(px, py) + 1e-12), ray = normalize(i.at - eye);
+    const float3 n = normalize(cross(px, py) + 1e-12), ray = normalize(i.at);
     float3 along = 0, down = 0;                      // cm to one u, one v
     if (abs(turn) > 1e-14) { along = (px * uy.y - py * ux.y) / turn; down = (py * ux.x - px * uy.x) / turn; }
     const float wide = length(along), high = length(down), lean = dot(ray, n);
