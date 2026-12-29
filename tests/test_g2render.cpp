@@ -5814,7 +5814,7 @@ static void test_doors_of_furniture() {
     static Targets t = MakeTargets(6100, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6100, 64, 64));
     for (int jointed = 0; jointed < 2; ++jointed) {
-        HdScene s(jointed ? "PART_DOORS" : "CUPBOARD_T", {TwoDoors(300), TwoDoors(1e9f)});
+        HdScene s(jointed ? "PART_58D01868" : "NW_CITY_CUPBOARD_POOR_02", {TwoDoors(300), TwoDoors(1e9f)});
         if (jointed) s.hung = [](FramePacket& p, const VobInstance& in) {
             static ModelSlotBuf m;
             m.inst()[0] = ModelAt(in.world[14]);
@@ -5825,6 +5825,7 @@ static void test_doors_of_furniture() {
             return g2r::RenderFrame(p, nullptr, m.b.data());
         };
         CHECK(s.Settle(true, 1));
+        CHECK(g2r::DoorModels() & (jointed ? 16u : 8u));            // the game's side may let them be opened
         auto at = [&](uint32_t doors, uint32_t out[3]) {     // left leaf, right leaf, the board
             s.in.doors = doors;
             s.Draw(true); s.Draw(true);

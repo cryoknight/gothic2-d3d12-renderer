@@ -14,6 +14,7 @@ void WindowsDress(VobInstance* in, uint32_t n);                // writes it into
 uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], const float ahead[3], const uint32_t* lut);
 void WindowsPoses(uint8_t* out, uint32_t n);                   // FramePacket::windowClosed: as they were given to WindowsSet
 void WindowsBoth(const uint8_t* bits);                         // ControlBlock::windowBoth: these can be reached from the wall's other side too
+float WindowsAim(const WindowHand& hand, const float eye[3], const float look[3]);   // the window a press would move: the cosine of how far it is from the middle of the picture; -2: none
 bool WindowsScheduledShut(uint32_t id, float hour);
 void WindowsHandFrom(bool (*source)(WindowHand*, bool busy));           // who tells about the player (draw_origin.cpp); none in tests
 void WindowsFrame(float dayTime, double seconds, bool busy);   // WindowsStep with that; busy: the player looks at their things, a chest or a trader's: no hand

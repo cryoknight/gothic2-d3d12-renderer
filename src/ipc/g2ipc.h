@@ -39,9 +39,13 @@ struct ControlBlock {
     uint32_t betweenMade;               // the answer: 1 = the "between" target holds a picture (once betweenSignal is reached)
     uint64_t betweenWait, betweenSignal;
     char frameGenNote[96];              // why DLSS frame generation is missing
+    uint32_t doorModels;                // g2render has these of kG2DoorModels in detail, with doors to open (a bit each)
+    uint32_t doorPad;
     uint8_t windowBoth[kG2MaxWindows / 8];   // of the level g2render has: the windows (by their place in the level's table) that got another one on the wall's other side
 };
 
+// Furniture with doors, as the pack names it
+constexpr const char* kG2DoorModels[5] = {"NW_CITY_CUPBOARD_RICH_01", "NW_CITY_CUPBOARD_RICH_02", "NW_CITY_CUPBOARD_POOR_01", "NW_CITY_CUPBOARD_POOR_02", "PART_58D01868"};
 // mode: 0 off, 1 DLSS, 2 FSR; quality: 0 native, 1 quality, 2 balanced, 3 performance, 4 ultra performance;
 // preset: DLSS's model as NVIDIA numbers them, 0: its own choice
 inline uint32_t G2Upscale(uint32_t mode, uint32_t quality, uint32_t preset) { return mode | quality << 8 | preset << 16; }
@@ -421,7 +425,7 @@ static const size_t kG2BlobOffset = 65536;
 static_assert(sizeof(ControlBlock) <= kG2ControlBytes, "control block too big");
 static_assert(sizeof(FramePacket) <= kG2PacketStride, "frame packet too big");
 static_assert(kG2ControlBytes + kG2FramePackets * kG2PacketStride <= kG2BlobOffset, "layout overlaps");
-static_assert(sizeof(ControlBlock) == 320 + 40 + 128 + kG2MaxWindows / 8, "layout differs between builds");
+static_assert(sizeof(ControlBlock) == 320 + 40 + 128 + 8 + kG2MaxWindows / 8, "layout differs between builds");
 static_assert(sizeof(FramePacket) == 200 + 2048 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 8 + 8 + 8 + 8 + 8 + kG2MaxWindows, "layout differs between builds");
 
 inline size_t G2PacketOffset(uint32_t frameSeq) { return kG2ControlBytes + (frameSeq % kG2FramePackets) * kG2PacketStride; }

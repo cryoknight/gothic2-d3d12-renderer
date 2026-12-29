@@ -149,7 +149,8 @@ static bool ReadPlayer(WindowHand* h, bool pressed, bool busy) {
         h->busy = mob != nullptr;
         // a door of a cupboard; or of a stove, which is in focus itself or already being used
         const uint8_t* what = mob ? mob : (const uint8_t*)focus;
-        if (h->pressed && mob == s_mob && DoorsTake(*h, what ? *(void* const*)(what + kVobVisualOffset) : nullptr)) h->pressed = false;
+        const void* const shape = what ? *(void* const*)(what + kVobVisualOffset) : nullptr;
+        if (h->pressed && mob == s_mob && (shape || !what) && DoorsTake(*h, shape)) h->pressed = false;
         s_mob = mob;
         if (focus) h->pressed = false;
         return true;

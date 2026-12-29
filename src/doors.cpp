@@ -10,7 +10,7 @@
 
 namespace {
 struct Kind { const char* name; float front; int count; float door[4][3]; };   // front: along z, which way they look; door: the middle of each, in the model's space
-constexpr Kind kKinds[] = {
+constexpr Kind kKinds[] = {                // in the order of kG2DoorModels
     {"NW_CITY_CUPBOARD_RICH_01", -1, 4, {{-23.7f, -62, -37}, {23.7f, -62, -37}, {-22.7f, 48, -27}, {22.7f, 48, -27}}},
     {"NW_CITY_CUPBOARD_RICH_02", -1, 2, {{-23.7f, -62, -37}, {23.7f, -62, -37}}},
     {"NW_CITY_CUPBOARD_POOR_01", -1, 4, {{-32.5f, -56.5f, -35}, {32.5f, -56.5f, -35}, {-27.5f, 57.5f, -15}, {27.5f, 57.5f, -15}}},
@@ -21,6 +21,7 @@ std::vector<Thing> g_things;
 uint32_t g_step = 0;
 float g_eye[3], g_look[3];
 bool g_on = false;
+uint32_t g_have = 0;                       // a bit for each of kKinds
 struct { float at[3]; int kind = -1, door = 0; double wait = 0; } g_asked;   // of what the game may act on first
 constexpr float kReach = 200;              // cm from the player to the door
 constexpr double kSwing = 0.9, kGames = 0.5;   // s from shut to open; so long the game has to start its own
@@ -37,6 +38,7 @@ void DoorsFrame(const float v[16], bool on) {
     g_on = on;
     for (int k = 0; k < 3; ++k) { g_eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]); g_look[k] = v[4 * k + 2]; }
 }
+void DoorsHave(uint32_t bits) { g_have = bits; }
 int DoorsKind(const char* name) {
     for (int k = 0; name && k < (int)(sizeof(kKinds) / sizeof(kKinds[0])); ++k) {
         const size_t n = strlen(kKinds[k].name);
@@ -51,16 +53,17 @@ uint32_t DoorsSeen(int kind, const float world[16], const void* visual) {
     memcpy(t->world, world, sizeof(t->world));
     t->visual = visual; t->seen = g_step;
     uint32_t doors = 0;
-    for (int d = 0; g_on && d < kKinds[kind].count; ++d) doors |= G2Door(d, Soft(t->open[d]));
+    for (int d = 0; d < kKinds[kind].count; ++d) doors |= G2Door(d, Soft(t->open[d]));
     return doors;
 }
 bool DoorsTake(const WindowHand& h, const void* focus) {
-    if (!g_on) return false;
+    if (!g_on || (h.busy && !focus)) return false;
     Thing* found = nullptr;
     int which = 0;
     float best = h.busy ? -2 : 0.7f;       // the cosine of how far from the middle of the picture
+    if (!focus) { const float window = WindowsAim(h, g_eye, g_look); if (window > best) best = window; }
     for (Thing& t : g_things) {
-        if (g_step - t.seen > 2 || (focus && focus != t.visual)) continue;
+        if (!(g_have >> t.kind & 1) || g_step - t.seen > 2 || (focus && focus != t.visual)) continue;
         const Kind& k = kKinds[t.kind];
         const float* w = t.world;
         for (int d = 0; d < k.count; ++d) {
@@ -108,7 +111,7 @@ int KindOf(uint32_t id, bool model) {
     char name[96] = {};
     if (model) ModelProtoName((const void*)(uintptr_t)id, name, sizeof(name));
     else ReadZString((const uint8_t*)(uintptr_t)id + 0x10, name, sizeof(name));
-    return g_kinds[id] = DoorsKind(name);
+    return name[0] ? g_kinds[id] = DoorsKind(name) : -1;       // unreadable: asked again
 }
 }  // namespace
 void DoorsDress(VobInstance* in, uint32_t n) {

@@ -1756,6 +1756,7 @@ void CameraOf(const FramePacket& p, float* cam) {   // the view is a rotation an
     for (int k = 0; k < 3; ++k) cam[k] = -(p.view[12] * p.view[k * 4] + p.view[13] * p.view[k * 4 + 1] + p.view[14] * p.view[k * 4 + 2]);
 }
 // Phase 4B: the detailed model of a mesh, once it is there; asks for it.
+uint32_t g_doorModels = 0;   // of kG2DoorModels: those in use with doors
 HdGpu* HdOf(Mesh& m) {
     if (m.hd || m.name.empty()) return m.hd;
     auto it = g_hd.find(m.name);
@@ -1794,6 +1795,8 @@ HdGpu* HdOf(Mesh& m) {
             to.texId = from.texId; to.alphaMode = from.alphaMode; to.opacity = from.opacity; to.shine = from.shine;
             if (part - 1 == PaneOf(m.name) && !g_cutGroups.empty()) { to.alphaMode = WORLD_BLEND; to.opacity = kGlass; to.shine = (std::max)(to.shine, 0.35f); }
         }
+    for (int k = 0; k < 5; ++k)
+        if (m.name == kG2DoorModels[k] && std::any_of(h.hinges.begin(), h.hinges.end(), [](const std::vector<HdHinge>& l) { return !l.empty(); })) g_doorModels |= 1u << k;
     return m.hd = &h;
 }
 // Phase 4D: bent edges are worked out on a thread of their own, a batch at a time.
@@ -2075,6 +2078,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         if (in.key) {
             const uint64_t key = ((uint64_t)in.key << 32 | in.meshId) + (leaf ? leaves[leaf - 1].door + 1 : 0);
             auto was = g_hist.vobs.find(key);
+            if (leaf && was == g_hist.vobs.end()) was = g_hist.vobs.find((uint64_t)in.key << 32 | in.meshId);   // it was shut until now
             if (was != g_hist.vobs.end()) memcpy(sg.prevWorld, was->second.data(), sizeof(sg.prevWorld));
             memcpy(g_histNext.vobs[key].data(), in.world, sizeof(in.world));
         }
@@ -3037,7 +3041,6 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             DrawFirs(cl, p, c, cam);
             DrawClutter(cl, p, c);
             DrawFloor(cl, p, c, cam);
-            g_vobsDrawn = 0; g_seeThrough.clear();
             g_seeThrough.clear(); g_posed.clear(); g_poseUsed = 0; g_vobsDrawn = 0;
             if (instances && p.instanceCount) DrawVobs(cl, p, instances, c);
             if (!g_models.in.empty()) DrawModels(cl, p, c);
@@ -3606,6 +3609,7 @@ void DrawFirs(ID3D12GraphicsCommandList* cl, const FramePacket& p, Constants c, 
         at += kv.second.size();
     }
 }
+uint32_t DoorModels() { return g_doorModels; }
 void WindowsBoth(uint8_t* bits) {
     memset(bits, 0, kG2MaxWindows / 8);
     for (const WindowPlace& f : g_windowPlaces) if (f.bare) bits[f.index / 8] |= 1u << (f.index % 8);

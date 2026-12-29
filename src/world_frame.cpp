@@ -346,6 +346,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         static double was = 0;
         const double now = NowMs();
         DoorsFrame(p->view, g_highDetail);
+        DoorsHave(c->doorModels);
         WindowsFrame(hour, now - was < 250 ? (now - was) / 1000 : 0.25, g_previews > 0);
         was = now;
     }

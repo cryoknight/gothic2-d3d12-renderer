@@ -150,6 +150,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (g2r::RenderFrame(p, inst, blob + G2ModelSlotOffset(blobSize, p.frameSeq),
                                      (const PreviewInstance*)(blob + G2PreviewSlotOffset(blobSize, p.frameSeq)),
                                      blob + G2EffectSlotOffset(blobSize, p.frameSeq)) && current) drawnWorld = p.worldSeq;
+                c->doorModels = g2r::DoorModels();
             }
             QueryPerformanceCounter(&q2);
             QueryPerformanceFrequency(&qf);

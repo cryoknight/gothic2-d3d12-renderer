@@ -3665,6 +3665,7 @@ static WorldWindow WindowAt(uint32_t id, float x, float z, float into) {   // in
 // Doors of cupboards and of the stove: the one looked at, by itself; not from behind, from afar or with something else in the way
 static void test_doors_open_singly() {
     DoorsReset();
+    DoorsHave(~0u);
     CHECK(DoorsKind("NW_CITY_CUPBOARD_RICH_01.3DS") >= 0 && DoorsKind("nw_city_cupboard_poor_02.3ds") >= 0 && DoorsKind("STOVE_NW_CITY_01") >= 0);
     CHECK(DoorsKind("NW_CITY_CUPBOARD_RICH_011.3DS") < 0 && DoorsKind("NW_CITY_CHEST") < 0 && DoorsKind("") < 0);
     const int high = DoorsKind("NW_CITY_CUPBOARD_RICH_01.3DS"), stove = DoorsKind("STOVE_NW_CITY_01");
@@ -3710,7 +3711,20 @@ static void test_doors_open_singly() {
     h = hand; h.at[2] = 2120; h.ahead[2] = -1; CHECK(!DoorsTake(h, nullptr));   // behind it
     h = hand; h.at[1] += 400; CHECK(!DoorsTake(h, nullptr));              // on the floor above
     CHECK(!DoorsTake(hand, &hand));                                       // the game has something else in focus
-    eye(cx, cy, cz, 1000, 105, 1965, false); CHECK(!DoorsTake(hand, nullptr) && shown() == 0);   // the simple models have no doors
+    eye(cx, cy, cz, 1000, 105, 1965, false); CHECK(!DoorsTake(hand, nullptr));   // the simple models have no doors
+    CHECK(shown() == (want & ~255u));                                     // but the detailed ones are still fading out
+    eye(cx, cy, cz, 1000, 105, 1965);
+    DoorsHave(~(1u << high)); CHECK(!DoorsTake(hand, nullptr));            // no such model in the pack
+    DoorsHave(~0u);
+    const WorldWindow beside = WindowAt(77, 1090, 2010, 1);                // a window next to it: whichever is nearer to the middle of the picture
+    auto look = [&](float x) { eye(cx, cy, cz, x, 105, 1985); hand.ahead[0] = (x - 1000) / 300; };
+    WindowsSet(&beside, 1);                                                // (shuts the doors)
+    shown();
+    look(1090); CHECK(!DoorsTake(hand, nullptr));
+    look(980); CHECK(DoorsTake(hand, nullptr));
+    WindowsSet(nullptr, 0);
+    hand.ahead[0] = 0;
+    shown();
     eye(cx, cy, cz, 1000, 105, 1965);
     for (int i = 0; i < 9; ++i) DoorsStep(0.02, false);                   // out of sight
     CHECK(!DoorsTake(hand, nullptr));
@@ -3729,6 +3743,7 @@ static void test_doors_open_singly() {
     cook.busy = true;
     CHECK(!DoorsTake(cook, &hand) && DoorsTake(cook, &pan) && stoved(3, true) == 255);
     CHECK(DoorsTake(cook, &pan) && stoved(3, true) == 0);
+    CHECK(!DoorsTake(cook, nullptr));                                     // busy with something that shows nothing
     cook.busy = false;
     eye(5000, 200, 450, 5000, 60, 50);
     // a jointed thing's part hangs on a node: turned half round and 40 higher here, twice the size

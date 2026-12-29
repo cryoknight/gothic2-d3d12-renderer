@@ -70,25 +70,27 @@ void WindowsPoses(uint8_t* out, uint32_t n) {
 void WindowsBoth(const uint8_t* bits) {
     for (size_t i = 0; i < g_order.size() && i < kG2MaxWindows; ++i) g_windows[g_order[i]].both = bits[i / 8] >> (i % 8) & 1;
 }
+static Window* Reached(const WindowHand& hand) {   // the one a press of the key would move
+    Window* found = nullptr;
+    float best = kReach;
+    for (auto& k : g_windows) {
+        const float* m = k.second.w.world;
+        const float d[3] = {m[9] - hand.at[0], m[10] - hand.at[1], m[11] - hand.at[2]};
+        const float flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
+        if (flat >= best || fabsf(d[1]) > 200) continue;
+        if (d[0] * m[6] + d[1] * m[7] + d[2] * m[8] < -30 && !k.second.both) continue;     // it is on the wall's other side
+        if (flat > 60 && d[0] * hand.ahead[0] + d[2] * hand.ahead[2] < 0.6f * flat) continue;   // not looked at
+        best = flat; found = &k.second;
+    }
+    return found;
+}
 void WindowsStep(float dayTime, double seconds, const WindowHand* hand) {
     const float hour = HourOf(dayTime);
     float passed = fabsf(hour - g_lastHour);
     if (passed > 12) passed = 24 - passed;
     const bool jump = g_fresh || passed > 0.5f;   // slept, or another savegame
     g_lastHour = hour;
-    Window* touched = nullptr;
-    if (hand && hand->pressed) {
-        float best = kReach;
-        for (auto& k : g_windows) {
-            const float* m = k.second.w.world;
-            const float d[3] = {m[9] - hand->at[0], m[10] - hand->at[1], m[11] - hand->at[2]};
-            const float flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
-            if (flat >= best || fabsf(d[1]) > 200) continue;
-            if (d[0] * m[6] + d[1] * m[7] + d[2] * m[8] < -30 && !k.second.both) continue;     // it is on the wall's other side
-            if (flat > 60 && d[0] * hand->ahead[0] + d[2] * hand->ahead[2] < 0.6f * flat) continue;   // not looked at
-            best = flat; touched = &k.second;
-        }
-    }
+    Window* touched = hand && hand->pressed ? Reached(*hand) : nullptr;
     for (auto& k : g_windows) {
         Window& w = k.second;
         const bool clock = WindowsScheduledShut(k.first, hour);
@@ -129,11 +131,17 @@ uint32_t WindowsPainted(VobInstance* out, uint32_t max, const float cam[3], cons
     }
     return n;
 }
+float WindowsAim(const WindowHand& hand, const float eye[3], const float look[3]) {
+    const Window* w = Reached(hand);
+    if (!w) return -2;
+    const float d[3] = {w->w.world[9] - eye[0], w->w.world[10] - eye[1], w->w.world[11] - eye[2]};
+    return (d[0] * look[0] + d[1] * look[1] + d[2] * look[2]) / sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 1e-6f);
+}
 void WindowsHandFrom(bool (*source)(WindowHand*, bool)) { g_source = source; }
 void WindowsFrame(float dayTime, double seconds, bool busy) {
     WindowHand hand = {};
     const bool there = g_source && g_source(&hand, busy);
     if (busy) hand.pressed = false;
-    DoorsStep(seconds, hand.busy);
+    DoorsStep(seconds, hand.busy || busy || !there);
     WindowsStep(dayTime, seconds, there ? &hand : nullptr);
 }
