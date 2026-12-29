@@ -22,6 +22,7 @@
 #include "land_g_ds.h"
 #include "land_g_ps.h"
 #include "land.h"
+#include "towers.h"
 #include "clutter_vs.h"
 #include "floor_vs.h"
 #include "floor_ps.h"
@@ -1246,18 +1247,18 @@ bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
 constexpr float kCube = 1000;
-void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni) {   // with the graphics card idle
+void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<WorldGroup>& groups) {   // with the graphics card idle
     if (g_land.work.valid()) g_land.work.wait();
     g_land = {};
     std::vector<bool> land(ni / 3, false);
     bool any = false;
-    for (const WorldGroup& g : g_groups) {
+    for (const WorldGroup& g : groups) {
         const WorldMaterial& m = g_mats[g.matIndex];
         if (m.land != 1 || m.alphaMode != WORLD_OPAQUE || g.firstIndex % 3) continue;
         for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
     }
     if (!any) return;
-    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups = g_groups, seq = g_worldSeq] {
+    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups, seq = g_worldSeq] {
         LandJob j;
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<LandTri> all = LandShape(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), land, &j.bent);
@@ -1453,16 +1454,33 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         for (size_t g = 0; g < groups.size(); ++g) ground[g] = groups[g].matIndex < h.matCount && ((const WorldMaterial*)(region + h.matOffset))[groups[g].matIndex].land == 1 ? 1 : 0;
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &cut, true, ground.data());
         CutOpenings((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, groups.data(), h.groupCount, openings.data(), (uint32_t)openings.size(), &rays, false, ground.data());
+        RLog("world %u: %zu windows, %u wall triangles cut, %u openings lined, %.0f ms", h.worldSeq, openings.size(), cut.cut, cut.lined, (double)GetTickCount64() - t0);
         if (cut.spared || rays.spared) RLog("windows: %u and %u triangles of ground behind them were left whole", cut.spared, rays.spared);
+        uint32_t in = 0, inner = 0, outer = 0;
+        for (const WindowPlace& f : places) { in += f.indoors; inner += f.bare && f.toRoom; outer += f.bare && !f.toRoom; }
+        RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
+    }
+    const std::vector<Tower> towers = TowersIn((const WorldVertex*)(region + h.vtxOffset), h.vtxCount);
+    if (!towers.empty()) {
+        const double t1 = (double)GetTickCount64();
+        std::vector<uint8_t> leave(groups.size());
+        for (size_t g = 0; g < groups.size(); ++g) leave[g] = mats[groups[g].matIndex].treePart != WORLD_NO_TREE || mats[groups[g].matIndex].fall ? 1 : groups[g].lmTexId ? 2 : 0;   // light pictures are in rooms alone
+        uint32_t added = 0;
+        for (CutLevel* c : {&cut, &rays}) {
+            if (c->groups.empty()) { c->groups = groups; c->idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount); }
+            added = RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &c->vtx, &c->idx, &c->groups);
+        }
+        RLog("world %u: %zu towers rounded, %u triangles more, %.0f ms", h.worldSeq, towers.size(), added, (double)GetTickCount64() - t1);
+    }
+    std::vector<WorldGroup> landGroups;                  // the ground at a tower's foot goes along with it
+    size_t landIdx = 0;
+    if (!cut.groups.empty()) {
+        if (!towers.empty()) { landGroups = cut.groups; landIdx = cut.idx.size(); }
         for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
         for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
         for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
         cut.vtx.insert(cut.vtx.end(), rays.vtx.begin(), rays.vtx.end());
         cut.idx.insert(cut.idx.end(), rays.idx.begin(), rays.idx.end());
-        uint32_t in = 0, inner = 0, outer = 0;
-        for (const WindowPlace& f : places) { in += f.indoors; inner += f.bare && f.toRoom; outer += f.bare && !f.toRoom; }
-        RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
-        RLog("world %u: %zu windows, %u wall triangles cut, %u openings lined, %.0f ms", h.worldSeq, openings.size(), cut.cut, cut.lined, (double)GetTickCount64() - t0);
     }
     const uint64_t ownVb = (uint64_t)h.vtxCount * sizeof(WorldVertex), ownIb = (uint64_t)h.idxCount * 4;
     const uint64_t vbBytes = ownVb + cut.vtx.size() * sizeof(WorldVertex), ibBytes = ownIb + cut.idx.size() * 4;
@@ -1541,7 +1559,12 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         }
         AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
-    LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount);
+    if (landGroups.empty()) LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, g_groups);
+    else {
+        std::vector<WorldVertex> all((const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
+        all.insert(all.end(), cut.vtx.begin(), cut.vtx.end());
+        LandNewLevel(all.data(), (uint32_t)all.size(), cut.idx.data(), (uint32_t)landIdx, landGroups);
+    }
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
     ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
@@ -2833,7 +2856,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
                 cl->SetGraphicsRootDescriptorTable(1, SrvGpu(slot));
                 cl->SetGraphicsRootDescriptorTable(2, SrvGpu(SlotOf(g.lmTexId)));
                 const uint32_t kept = firs ? g_firs.kept[gi] : g.indexCount;
-                if (gi < g_land.at.size() && g_land.at[gi].second > g_land.at[gi].first && g_land.share > 0 && kept == g_groups[gi].indexCount && g_landPso[g_gbuffer]) {
+                if (gi < g_land.at.size() && g_land.at[gi].second > g_land.at[gi].first && g_land.share > 0 && kept == g.indexCount && g_landPso[g_gbuffer]) {
                     cl->IASetIndexBuffer(&g_land.ibv);
                     static std::vector<const LandCell*> bent;
                     bent.clear();

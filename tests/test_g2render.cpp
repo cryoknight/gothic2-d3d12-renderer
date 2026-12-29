@@ -33,6 +33,7 @@
 #include "../g2render/hd_draw.h"
 #include "../g2render/openings.h"
 #include "../g2render/land.h"
+#include "../g2render/towers.h"
 #include "../g2render/air.h"
 #include <map>
 #include "../g2render/tree_match.h"
@@ -542,6 +543,122 @@ static void test_added_window_has_its_light() {
     CHECK(g2r::WindowAmbient(0x70, true, lut) == 0xFF707070u);           // not in a room
     CHECK(g2r::WindowAmbient(0x05, true, lut) == 0xFF585858u);           // a wall whose light is in a light picture says little itself
     CHECK(g2r::WindowAmbient(0xFF, true, lut) == 0xFF909090u);
+}
+static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 m high; the ground around it; a room inside; something far off
+    const g2r::Tower t = {1000, -2000, 10, 80, 2, {{0, 600, 20}, {800, 500, 20}}};
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<WorldGroup> g;
+    auto corner = [&](int k, float y, float side) { const float a = (10 + 22.5f + 45 * k) * 3.14159265f / 180, r = side / cosf(3.14159265f / 8); return std::array<float, 3>{1000 + r * cosf(a), y, -2000 + r * sinf(a)}; };
+    auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d) {
+        const uint32_t at = (uint32_t)v.size();
+        for (auto& p : {a, b, c, d}) { WorldVertex w = {}; memcpy(w.pos, p.data(), 12); w.nrm[1] = 1; w.uv[0] = p[1]; w.color = 0xFF000000u | (uint32_t)(p[1] / 8 + 50); v.push_back(w); }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(at + i);
+    };
+    auto done = [&] { const uint32_t from = g.empty() ? 0 : g.back().firstIndex + g.back().indexCount; g.push_back({(uint32_t)g.size(), 0, from, (uint32_t)idx.size() - from}); };
+    for (int k = 0; k < 8; ++k) quad(corner(k, 0, 600), corner(k + 1, 0, 600), corner(k + 1, 800, 500), corner(k, 800, 500));   // seen from outside: backwards
+    done();
+    for (int k = 0; k < 8; ++k) quad(corner(k, 0, 600), corner(k + 1, 0, 600), corner(k + 1, 30, 1500), corner(k, 30, 1500));
+    done();
+    for (int k = 0; k < 8; ++k) quad(corner(k, 0, 585), corner(k + 1, 0, 585), corner(k + 1, 700, 500), corner(k, 700, 500));   // a room so near that it would move
+    done();
+    quad({9000, 0, 9000}, {9000, 0, 9400}, {9400, 0, 9400}, {9400, 0, 9000});
+    done();
+    for (int kind = 0; kind < 2; ++kind) {   // a tree against the wall; a room well inside
+        for (int k = 0; k < 8; ++k) quad(corner(k, 0, kind ? 450.0f : 600.0f), corner(k + 1, 0, kind ? 450.0f : 600.0f), corner(k + 1, 700, kind ? 400.0f : 500.0f), corner(k, 700, kind ? 400.0f : 500.0f));
+        done();
+    }
+    const std::vector<uint32_t> was = idx;
+    const std::vector<WorldGroup> wasG = g;
+    std::vector<WorldVertex> more;
+    const uint32_t nv = (uint32_t)v.size(), added = g2r::RoundTowers(v.data(), nv, {t}, {0, 0, 2, 0, 1, 2}, &more, &idx, &g);
+    CHECK(added > 200 && added < 8000 && g.size() == 6 && idx.size() == was.size() + added * 3u);
+    if (g.size() != 6 || !added) return;
+    std::vector<WorldVertex> all = v;
+    all.insert(all.end(), more.begin(), more.end());
+    CHECK(g[3].indexCount == 6 && g[4].indexCount == 48 && g[5].indexCount == 48 && std::equal(idx.begin() + g[3].firstIndex, idx.end(), was.begin() + wasG[3].firstIndex));
+    float past = -1000, inner = 1000;        // the near room: nowhere outside the round wall, and no farther in than it has to be
+    for (uint32_t i = g[2].firstIndex; i < g[2].firstIndex + g[2].indexCount; i += 3) for (int k = 0; k < 7; ++k) {
+        const WorldVertex &a = all[idx[i + k % 3]], &b = all[idx[i + (k + 1) % 3]], &c = all[idx[i + (k + 2) % 3]];
+        const float s = k < 3 ? 1.0f : k < 6 ? 0.5f : 1 / 3.0f, q = k < 3 ? 0 : k < 6 ? 0.5f : 1 / 3.0f, o = 1 - s - q;
+        const float x = a.pos[0] * s + b.pos[0] * q + c.pos[0] * o - 1000, y = a.pos[1] * s + b.pos[1] * q + c.pos[1] * o, z = a.pos[2] * s + b.pos[2] * q + c.pos[2] * o + 2000;
+        const float r = sqrtf(x * x + z * z), wall = 600 - y / 8;
+        past = (std::max)(past, r - wall);
+        inner = (std::min)(inner, r - (std::min)(wall - 15, 585 - y * 85 / 700));
+    }
+    float stays[3] = {1000 + 600 * cosf(10 * 3.14159265f / 180), 0, -2000 + 600 * sinf(10 * 3.14159265f / 180)}, x0 = stays[0], z0 = stays[2];
+    g2r::RoomMove({t}, stays);               // a door in the middle of a side
+    CHECK(fabsf(stays[0] - x0) < 0.01f && fabsf(stays[2] - z0) < 0.01f);
+    printf("  the room behind the wall: %.2f cm past it at most, %.2f farther in than need be, %u triangles\n", past, -inner, g[2].indexCount / 3);
+    CHECK(past < 0.5f && inner > -1.5f);
+    float off = 0, lean = 1, bump = 0, uv = 0;
+    for (uint32_t i = 0; i < g[0].indexCount; i += 3) {
+        const WorldVertex* p[3] = {&all[idx[i]], &all[idx[i + 1]], &all[idx[i + 2]]};
+        for (int k = 0; k < 4; ++k) {        // its corners, and its middle: that is as far from the circle as the pieces are flat
+            const float x = (k < 3 ? p[k]->pos[0] : (p[0]->pos[0] + p[1]->pos[0] + p[2]->pos[0]) / 3) - 1000, y = k < 3 ? p[k]->pos[1] : (p[0]->pos[1] + p[1]->pos[1] + p[2]->pos[1]) / 3;
+            const float z = (k < 3 ? p[k]->pos[2] : (p[0]->pos[2] + p[1]->pos[2] + p[2]->pos[2]) / 3) + 2000, r = sqrtf(x * x + z * z), d = fabsf(r - (600 - y / 8));
+            (k < 3 ? off : bump) = (std::max)(k < 3 ? off : bump, d);
+            if (k < 3) {
+                const float n = sqrtf(p[k]->nrm[0] * p[k]->nrm[0] + p[k]->nrm[1] * p[k]->nrm[1] + p[k]->nrm[2] * p[k]->nrm[2]);
+                lean = (std::min)(lean, (p[k]->nrm[0] * x + p[k]->nrm[2] * z) / r / n * sqrtf(1 + 1 / 64.0f));   // straight out from the axis, tipped as the wall is
+                uv = (std::max)(uv, fabsf(p[k]->uv[0] - y));
+            }
+        }
+    }
+    std::map<std::array<int, 6>, int> edges;  // walls and ground: every edge is in two triangles but those at the top and far out
+    int open = 0;
+    for (uint32_t i = 0; i < g[1].firstIndex + g[1].indexCount; i += 3) for (int k = 0; k < 3; ++k) {
+        std::array<int, 3> a, b;
+        for (int c = 0; c < 3; ++c) { a[c] = (int)lroundf(all[idx[i + k]].pos[c] * 16); b[c] = (int)lroundf(all[idx[i + (k + 1) % 3]].pos[c] * 16); }
+        if (b < a) std::swap(a, b);
+        ++edges[{a[0], a[1], a[2], b[0], b[1], b[2]}];
+    }
+    for (auto& e : edges) if (e.second != 2) {
+        const float x = e.first[0] / 16.0f - 1000, z = e.first[2] / 16.0f + 2000;
+        open += !(e.second == 1 && ((e.first[1] == 12800 && e.first[4] == 12800) || x * x + z * z > 1300 * 1300));
+    }
+    printf("  a tower of %u triangles more: %.2f cm off the circle, %.2f between, normals %.4f, picture %.3f, %d open edges\n", added, off, bump, lean, uv, open);
+    CHECK(off < 0.1f && bump < 1.0f && lean > 0.999f && uv < 0.01f && open == 0);
+    {
+        std::vector<WorldVertex> gv(3), extra;
+        const float at[3][2] = {{1650, -2600}, {1650, -1400}, {1700, -2000}};
+        for (int k = 0; k < 3; ++k) { gv[k].pos[0] = at[k][0]; gv[k].pos[2] = at[k][1]; }
+        std::vector<uint32_t> gi = {0, 1, 2};
+        std::vector<WorldGroup> gg = {{0, 0, 0, 3}};
+        const uint32_t n = g2r::RoundTowers(gv.data(), 3, {t}, {0}, &extra, &gi, &gg);
+        printf("  ground across the line between two sides: %u triangles more\n", n);
+        CHECK(n > 0 && n < 60);
+    }
+    {                                        // a room's niche in a corner: from well inside to past the round wall, 85 cm long
+        std::vector<WorldVertex> gv(3), extra;
+        const float a = (10 + 22.5f) * 3.14159265f / 180, at[3][3] = {{555, 0, 0}, {640, 0, 0}, {600, 60, 0}};
+        for (int k = 0; k < 3; ++k) { gv[k].pos[0] = 1000 + at[k][0] * cosf(a); gv[k].pos[1] = at[k][1]; gv[k].pos[2] = -2000 + at[k][0] * sinf(a); }
+        std::vector<uint32_t> gi = {0, 1, 2};
+        std::vector<WorldGroup> gg = {{0, 0, 0, 3}};
+        g2r::RoundTowers(gv.data(), 3, {t}, {2}, &extra, &gi, &gg);
+        float most = 0, in = 0;              // how far an edge's middle is from where that point of the room belongs
+        for (size_t i = 0; i < gi.size(); i += 3) for (int k = 0; k < 3; ++k) {
+            const float *p = extra[gi[i + k] - 3].pos, *q = extra[gi[i + (k + 1) % 3] - 3].pos;
+            const float x = (p[0] + q[0]) / 2 - 1000, z = (p[2] + q[2]) / 2 + 2000, r = sqrtf(x * x + z * z), y = (p[1] + q[1]) / 2;
+            most = (std::max)(most, r - (600 - y / 8));
+            in = (std::max)(in, sqrtf((p[0] - 1000) * (p[0] - 1000) + (p[2] + 2000) * (p[2] + 2000)) - (600 - p[1] / 8));
+        }
+        uint32_t cuts = (uint32_t)gi.size() / 3;
+        printf("  a niche in a corner: %u triangles, %.2f cm past the wall\n", cuts, (std::max)(most, in));
+        CHECK(cuts > 1 && (std::max)(most, in) < 0.5f);
+    }
+    float mid[3] = {1000 + 600 * cosf(10 * 3.14159265f / 180), 0, -2000 + 600 * sinf(10 * 3.14159265f / 180)}, stay[3] = {mid[0], mid[1], mid[2]};
+    g2r::TowerMove(t, mid);                   // the middle of a side, where doors and lamps are
+    CHECK(fabsf(mid[0] - stay[0]) < 0.01f && fabsf(mid[1] - stay[1]) < 0.01f && fabsf(mid[2] - stay[2]) < 0.01f);
+    // the known towers: found by their corners, not by their place alone
+    CHECK(g2r::TowersIn(v.data(), nv).empty());
+    std::vector<WorldVertex> farm;
+    for (int k = 0; k < 8; ++k) for (float y : {4000.0f, 5000.0f}) {
+        const float a = (13.524f + 22.5f + 45 * k) * 3.14159265f / 180, r = 476 / cosf(3.14159265f / 8);
+        WorldVertex w = {}; w.pos[0] = 67698.4f + r * cosf(a); w.pos[1] = y; w.pos[2] = -21801.5f + r * sinf(a); farm.push_back(w);
+    }
+    CHECK(g2r::TowersIn(farm.data(), 16).size() == 1);
+    CHECK(g2r::TowersIn(farm.data(), 4).empty());
 }
 static void test_openings_are_cut() {      // a wall of two layers 46 cm apart, each 4 x 3 m, and a floor that touches it
     std::vector<WorldVertex> v;
@@ -6212,6 +6329,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_what_is_seen_comes_first);
     RUN(test_ground_is_rounded_and_stays_closed);
     RUN(test_openings_are_cut);
+    RUN(test_towers_are_round);
     RUN(test_window_ends_are_known);
     RUN(test_added_window_has_its_light);
     RUN(test_hd_no_folder);
