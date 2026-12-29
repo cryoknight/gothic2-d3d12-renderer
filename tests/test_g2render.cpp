@@ -546,6 +546,73 @@ static void test_added_window_has_its_light() {
     CHECK(g2r::WindowAmbient(0x05, true, lut) == 0xFF585858u);           // a wall whose light is in a light picture says little itself
     CHECK(g2r::WindowAmbient(0xFF, true, lut) == 0xFF909090u);
 }
+static void test_staircase_in_a_tower_is_round() {   // eight sides 395 cm from the axis, a core of 116, a floor winding up between them, a way out through one side
+    const g2r::Well w = {500, 700, 4, 395, 116, 400, 118, 0, 900};
+    std::vector<WorldVertex> v;
+    std::vector<uint32_t> idx;
+    std::vector<WorldGroup> g;
+    auto at = [&](float k, float side, float y) { const float a = (4 + 22.5f + 45 * k) * 3.14159265f / 180, r = side / cosf(3.14159265f / 8); return std::array<float, 3>{500 + r * cosf(a), y, 700 + r * sinf(a)}; };
+    auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d) {
+        const uint32_t n = (uint32_t)v.size();
+        for (auto& p : {a, b, c, d}) { WorldVertex x = {}; memcpy(x.pos, p.data(), 12); x.nrm[1] = 1; x.uv[0] = p[1]; v.push_back(x); }
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) idx.push_back(n + i);
+    };
+    auto done = [&] { const uint32_t from = g.empty() ? 0 : g.back().firstIndex + g.back().indexCount; g.push_back({(uint32_t)g.size(), 0, from, (uint32_t)idx.size() - from}); };
+    auto up = [](int k) { return 100 + 56.0f * k; };
+    for (int k = 0; k < 8; ++k) if (k != 3) quad(at((float)k + 1, 395, up(k + 1)), at((float)k, 395, up(k)), at((float)k, 395, 800), at((float)k + 1, 395, 800));   // seen from the axis
+    done();
+    for (int k = 0; k < 8; ++k) quad(at((float)k, 116, up(k)), at((float)k + 1, 116, up(k + 1)), at((float)k + 1, 116, 800), at((float)k, 116, 800));
+    done();
+    for (int k = 0; k < 8; ++k) quad(at((float)k, 116, up(k)), at((float)k, 395, up(k)), at((float)k + 1, 395, up(k + 1)), at((float)k + 1, 116, up(k + 1)));
+    done();
+    quad(at(3, 395, up(3)), at(3, 600, up(3)), at(4, 600, up(4)), at(4, 395, up(4)));                       // out through the open side
+    done();
+    quad(at(5, 520, 300), at(6, 520, 300), at(6, 520, 500), at(5, 520, 500));                                 // the next room's wall
+    done();
+    const std::vector<uint32_t> was = idx;
+    const std::vector<WorldGroup> wasG = g;
+    std::vector<WorldVertex> more;
+    const uint32_t nv = (uint32_t)v.size(), added = g2r::RoundTowers(v.data(), nv, {}, std::vector<uint8_t>(5, 2), &more, &idx, &g, {w});
+    std::vector<WorldVertex> all = v;
+    all.insert(all.end(), more.begin(), more.end());
+    CHECK(added > 100 && added < 12000);
+    CHECK(g[4].indexCount == 6 && std::equal(idx.begin() + g[4].firstIndex, idx.begin() + g[4].firstIndex + 6, was.begin() + wasG[4].firstIndex));
+    float off[2] = {}, lean = 1;
+    for (int c = 0; c < 2; ++c) for (uint32_t i = g[c].firstIndex; i < g[c].firstIndex + g[c].indexCount; i += 3) {
+        const WorldVertex* p[3] = {&all[idx[i]], &all[idx[i + 1]], &all[idx[i + 2]]};
+        for (int k = 0; k < 4; ++k) {
+            const float x = (k < 3 ? p[k]->pos[0] : (p[0]->pos[0] + p[1]->pos[0] + p[2]->pos[0]) / 3) - 500, z = (k < 3 ? p[k]->pos[2] : (p[0]->pos[2] + p[1]->pos[2] + p[2]->pos[2]) / 3) - 700, r = sqrtf(x * x + z * z);
+            off[c] = (std::max)(off[c], fabsf(r - (c ? 118 : 400)));
+            if (k < 3) lean = (std::min)(lean, (p[k]->nrm[0] * x + p[k]->nrm[2] * z) / r * (c ? 1 : -1));   // both are seen from between them
+        }
+    }
+    std::map<std::array<int, 6>, int> edges;         // floor and walls meet: open only at the top, and where the way out ends
+    for (uint32_t i = 0; i < g[3].firstIndex + g[3].indexCount; i += 3) for (int k = 0; k < 3; ++k) {
+        std::array<int, 3> a, b;
+        for (int c = 0; c < 3; ++c) { a[c] = (int)lroundf(all[idx[i + k]].pos[c] * 16); b[c] = (int)lroundf(all[idx[i + (k + 1) % 3]].pos[c] * 16); }
+        if (b < a) std::swap(a, b);
+        ++edges[{a[0], a[1], a[2], b[0], b[1], b[2]}];
+    }
+    int open = 0;
+    float slope = 0;
+    for (auto& e : edges) if (e.second != 2) {
+        const float x = (e.first[0] + e.first[3]) / 32.0f - 500, z = (e.first[2] + e.first[5]) / 32.0f - 700, y = (e.first[1] + e.first[4]) / 32.0f, a = atan2f(z, x) * 180 / 3.14159265f, d = sqrtf(x * x + z * z);
+        const float side3 = fmodf(a - 4 - 180 + 900, 360) - 180;   // of the way out: its middle is at 0
+        const bool seam = fabsf(fabsf(side3) - 22.5f) < 8 && d > 390, foot = fabsf(fmodf(a - 4 - 22.5f + 1080, 360)) < 3 || fabsf(fmodf(a - 4 - 22.5f + 1080, 360)) > 357;   // the wall's ends beside it; where the first step and the last lie over each other
+        open += !(y > 799 || seam || foot || d > 550);
+    }
+    for (uint32_t i = 0; i < g[2].indexCount; ++i) {   // the floor's height at its edges: as before, by the way around
+        const WorldVertex& p = all[idx[g[2].firstIndex + i]];
+        const float x = p.pos[0] - 500, z = p.pos[2] - 700, r = sqrtf(x * x + z * z);
+        if (r < 398) continue;
+        float a = atan2f(z, x) * 180 / 3.14159265f - 4 - 22.5f; a -= 360 * floorf(a / 360 + 1e-4f);
+        const float k = floorf(a / 45 + 1e-3f), f = (a - 45 * k - 22.5f) * 3.14159265f / 180;
+        if (a > 359 || a < 1) continue;               // the first step and the last lie over each other
+        slope = (std::max)(slope, fabsf(p.pos[1] - (100 + 56 * (k + 0.5f + 0.5f * tanf(f) / tanf(3.14159265f / 8)))));
+    }
+    printf("  a staircase of %u triangles more: wall %.2f and core %.2f cm off their circles, normals %.4f, %d open edges, steps %.2f off\n", added, off[0], off[1], lean, open, slope);
+    CHECK(off[0] < 0.6f && off[1] < 0.6f && lean > 0.999f && open == 0 && slope < 0.6f);
+}
 static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 m high; the ground around it; a room inside; something far off
     const g2r::Tower t = {1000, -2000, 10, 80, 2, {{0, 600, 20}, {800, 500, 20}}, {}};
     std::vector<WorldVertex> v;
@@ -5901,6 +5968,35 @@ static void test_liquid_bubbles() {
     printf("  liquid: %d of 8192 pixels its own, %d changed in 0.4 s, brightest %d\n", own, moved, light);
     CHECK(own > 7800 && moved > 60 && moved < 3500 && light > 185);
 }
+static void test_liquid_is_clear() {   // what stands behind it is seen through it, and bubbles stand out in it
+    static Targets t = MakeTargets(6440, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6440, 64, 64));
+    PutTexture(0x6444, 0xFF0000FF);
+    auto w = MakeWorld(6440, 90, 0xFFFFFFFF, 0x6444);
+    CHECK(g2r::LoadWorld(w.data(), w.size()));
+    PutTexture(0x6440, 0xFF30A040);
+    PutBrothMesh(0x9440, 6440, 0x6440, "", 3.3f);
+    ModelSlotBuf s;
+    s.inst()[0] = ModelAt(12);
+    s.inst()[0].rigid[0][0] = 0x9440; s.inst()[0].rigid[0][1] = 0; s.inst()[0].rigidCount = 1; s.inst()[0].nodeCount = 1;
+    NodeAt(s.nodes(), 0, 0, 0);
+    FramePacket p = VobPacket(6440, 0);
+    CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+    const auto bare = ReadImage(t, 64, 64);
+    g2r::SetClock(6000);
+    p.modelCount = 1;
+    CHECK(g2r::RenderFrame(p, nullptr, s.b.data()));
+    const auto now = ReadImage(t, 64, 64);
+    g2r::SetClock(-1);
+    std::vector<int> behind, tint;
+    for (size_t i = 0; i < now.size(); ++i) if (Ch(bare[i], 2) > 40) { behind.push_back(100 * Ch(now[i], 2) / Ch(bare[i], 2)); tint.push_back(Ch(now[i], 1) - Ch(bare[i], 1)); }
+    CHECK(behind.size() > 400);
+    if (behind.empty()) return;
+    std::sort(behind.begin(), behind.end()); std::sort(tint.begin(), tint.end());
+    const int mid = behind[behind.size() / 2], own = tint[tint.size() / 2], rim = tint[tint.size() * 97 / 100];
+    printf("  through the liquid (%zu pixels): %d%% of what is behind, its own colour adds %d, a bubble's rim %d\n", behind.size(), mid, own, rim);
+    CHECK(mid > 60 && mid < 88 && own > 20 && rim > own + 130);
+}
 static void test_broth_is_seen_through() {
     static Targets t = MakeTargets(6420, 64, 64);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6420, 64, 64));
@@ -6601,6 +6697,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_what_is_seen_comes_first);
     RUN(test_ground_is_rounded_and_stays_closed);
     RUN(test_openings_are_cut);
+    RUN(test_staircase_in_a_tower_is_round);
     RUN(test_towers_are_round);
     RUN(test_window_ends_are_known);
     RUN(test_added_window_has_its_light);
@@ -6830,6 +6927,7 @@ int main(int argc, char** argv) {
     RUN(test_broth_is_seen_through);
     RUN(test_doors_of_furniture);
     RUN(test_liquid_bubbles);
+    RUN(test_liquid_is_clear);
     RUN(test_steam_is_a_soft_puff);
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);

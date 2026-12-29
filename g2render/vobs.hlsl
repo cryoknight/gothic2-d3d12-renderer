@@ -146,7 +146,8 @@ POut PSMain(VOut i) {
         const float slow = 0.5 + 0.25 * sin(q.x * 0.35 + wind.w * 0.9 + 1.7 * sin(q.y * 0.4 - wind.w * 0.6)) + 0.25 * sin(q.y * 0.55 - wind.w * 1.3 + q.x * 0.2);
         c = t.rgb * light * (0.75 + 0.5 * slow) + t.rgb * (0.10 + 0.10 * slow);            // it glows a little by itself
         c = lerp(c, t.rgb * light * 1.5 + 0.22 * light + t.rgb * 0.2, saturate(0.35 * bubble + 0.65 * rim));
-        cover = saturate(blendAlpha - 3 + 0.2 * rim);
+        const float edge = pow(1 - saturate(abs(dot(normalize(i.nrm), v))), 3);           // along its outline one looks through the glass and more of the liquid
+        cover = saturate(blendAlpha - 3 + 0.5 * rim + 0.06 * bubble + 0.3 * edge);
     } else if (blendAlpha > 2) {   // the broth in a cauldron (world.cpp: HasBroth): what is over 2 is how much of it hides the pot, looking straight down
         const float2 at = (camera.xyz - i.toEye).xz;
         const float s = wind.w;

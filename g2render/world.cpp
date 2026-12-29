@@ -1466,25 +1466,26 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
     }
     std::vector<Tower> towers = TowersIn((const WorldVertex*)(region + h.vtxOffset), h.vtxCount);
+    const std::vector<Well> wells = towers.empty() ? std::vector<Well>() : WellsIn((const WorldVertex*)(region + h.vtxOffset), h.vtxCount);
     std::vector<uint8_t> leave(groups.size());
     if (!towers.empty()) {
         const double t1 = (double)GetTickCount64();
         for (size_t g = 0; g < groups.size(); ++g) leave[g] = mats[groups[g].matIndex].treePart != WORLD_NO_TREE || mats[groups[g].matIndex].fall ? 1 : groups[g].lmTexId ? 2 : 0;   // light pictures are in rooms alone
         const uint32_t* all = (const uint32_t*)(region + h.idxOffset);
-        KeepForRooms((const WorldVertex*)(region + h.vtxOffset), std::vector<uint32_t>(all, all + h.idxCount), groups, leave, &towers);   // of the level as it was, for all copies
+        KeepForRooms((const WorldVertex*)(region + h.vtxOffset), std::vector<uint32_t>(all, all + h.idxCount), groups, leave, &towers, wells);   // of the level as it was, for all copies
         uint32_t added = 0;
         for (CutLevel* c : {&cut, &rays}) {
             if (c->groups.empty()) { c->groups = groups; c->idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount); }
-            added = RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &c->vtx, &c->idx, &c->groups);
+            added = RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &c->vtx, &c->idx, &c->groups, wells);
         }
-        RLog("world %u: %zu towers rounded, %u triangles more, %.0f ms", h.worldSeq, towers.size(), added, (double)GetTickCount64() - t1);
+        RLog("world %u: %zu towers and %zu staircases rounded, %u triangles more, %.0f ms", h.worldSeq, towers.size(), wells.size(), added, (double)GetTickCount64() - t1);
     }
     std::vector<WorldGroup> landGroups;                  // the ground at a tower's foot goes along with it
     CutLevel plain;                                      // the level as it was, its walls whole, but for the towers
     if (!towers.empty()) {
         plain.idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount);
         landGroups = groups;
-        RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &plain.vtx, &plain.idx, &landGroups);
+        RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &plain.vtx, &plain.idx, &landGroups, wells);
         plain.vtx.insert(plain.vtx.begin(), (const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
     }
     g_roundTowers = !towers.empty();

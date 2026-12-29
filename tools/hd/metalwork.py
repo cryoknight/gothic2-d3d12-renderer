@@ -200,7 +200,7 @@ def lab(m):
         for x in (59, 85.4): s.board(HERE, (x, T, 20), (x + 1.6, T + 13, 27), 1, 'dark', .4)
         for j, (c, h) in enumerate((('red', 9), ('blue', 6), ('green', 11), ('milk', 7), ('violet', 8))): vessel((64.5 + 4.6 * j, 23.5), [(0, 0), (1, .2), (1.6, 1.1), (1.7, 2), (1.7, 15.4), (2.2, 15.9), (1.9, 16.1), (1.4, 16)], c, h, 1.9)
         versions.append(o.joined())
-    m.looks = {1: (1, 0, 1., .7), 2: (3, BLEND, 3.8, .3), 3: (2, BLEND, .16, .9)}; return finished(m, versions)
+    m.looks = {1: (1, 0, 1., .7), 2: (3, BLEND, 3.3, .3), 3: (2, BLEND, .16, .9)}; return finished(m, versions)
 
 # ---- the stove
 STOVE, FIRE = 'OBJ_CITY_STOVE_02', 'OBJ_CITY_STOVE_01'

@@ -39,7 +39,7 @@ void RingAt(const Tower& t, float y, float* side, float* out) {
     *side = a.side + (b.side - a.side) * s;
     *out = a.out + (b.out - a.out) * s;
 }
-float FromMiddle(const Tower& t, float dx, float dz, int* corner = nullptr) {   // the angle from the nearest side's middle, -22.5 .. 22.5 degrees; the corner on that half of the side
+template <class T> float FromMiddle(const T& t, float dx, float dz, int* corner = nullptr) {   // the angle from the nearest side's middle, -22.5 .. 22.5 degrees; the corner on that half of the side
     const float a = atan2f(dz, dx) - t.turn * (kPi / 180), k = floorf(a / kEighth + 0.5f), f = a - kEighth * k;
     if (corner) *corner = ((int)k + (f < 0 ? 7 : 8) + 8) & 7;
     return f;
@@ -72,16 +72,50 @@ float Reach(const Tower& t) {
     for (int k = 0; k < t.rings; ++k) r = (std::max)(r, t.ring[k].side + t.ring[k].out);
     return (r + kFade) * 1.09f;
 }
+// The staircases, measured like the towers: both are the same model. 400 cm: as far as the torches on the wall reach back
+const Well kWells[] = {
+    {30993.6f, -14455.2f, 3.753f, 394.8f, 115.9f, 400, 118, 4245, 6262},    // Khorinis: Xardas' tower
+    {-10732.6f, -34511.8f, 37.027f, 394.8f, 115.9f, 400, 118, 1935, 3986},  // Valley of Mines: his old one
+};
+constexpr float kWellIn = 60, kWellOut = 30, kCoreIn = 40, kWellNear = 6, kWellFlat = 0.3f, kWellShort = 8, kWellFloor = 1.5f, kWellFloorShort = 30;   // cm: over how much beside the walls it fades; the rest as above
 struct Work {
     const WorldVertex* v; uint32_t nv;
     const std::vector<Tower>& towers;
+    const std::vector<Well>& wells;          // for rooms, instead of the towers
     std::vector<WorldVertex>& more;
+    bool room = false;
     WorldVertex At(uint32_t i) const { return i < nv ? v[i] : more[i - nv]; }
     void Move(float p[3]) const {
-        for (const Tower& t : towers) TowerMove(t, p);
+        if (room) for (const Well& w : wells) WellMove(w, p);
+        else for (const Tower& t : towers) TowerMove(t, p);
+    }
+    bool HalveRoom(const float a[3], const float b[3]) const {
+        const float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, len = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        for (const Well& w : wells) {
+            if ((std::max)(a[1], b[1]) < w.low || (std::min)(a[1], b[1]) > w.high) continue;
+            const float ax = a[0] - w.x, az = a[2] - w.z, bx = b[0] - w.x, bz = b[2] - w.z, l = d[0] * d[0] + d[2] * d[2];
+            const float s = l > 0 ? (std::min)(1.0f, (std::max)(0.0f, -(ax * d[0] + az * d[2]) / l)) : 0, x = ax + d[0] * s, z = az + d[2] * s, r = (w.side + kWellOut) / cosf(kCorner);
+            if (x * x + z * z >= r * r) continue;
+            const float sa = hypotf(ax, az) * cosf(FromMiddle(w, ax, az)), sb = hypotf(bx, bz) * cosf(FromMiddle(w, bx, bz));
+            const bool wall = (fabsf(sa - w.side) < kWellNear && fabsf(sb - w.side) < kWellNear) || (fabsf(sa - w.core) < kWellNear && fabsf(sb - w.core) < kWellNear);
+            const float flat = wall ? kWellFlat : kWellFloor, least = wall ? kWellShort : kWellFloorShort;
+            if (len < least * least) continue;
+            if (len > kLong * kLong) return true;
+            float ma[3] = {a[0], a[1], a[2]}, mb[3] = {b[0], b[1], b[2]};
+            Move(ma); Move(mb);
+            for (int i = 1; i < 8; ++i) {
+                const float u = i / 8.0f;
+                float p[3] = {a[0] + d[0] * u, a[1] + d[1] * u, a[2] + d[2] * u};
+                Move(p);
+                const float ex = p[0] - (ma[0] + (mb[0] - ma[0]) * u), ez = p[2] - (ma[2] + (mb[2] - ma[2]) * u);
+                if (ex * ex + ez * ez > flat * flat) return true;
+            }
+        }
+        return false;
     }
     // Whether an edge must be halved: by its ends alone, so that both triangles at it do the same
     bool Halve(const float a[3], const float b[3]) const {
+        if (room) return HalveRoom(a, b);
         const float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, len = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         if (len < kShort * kShort) return false;             // where two sides' shares meet, the ground has a crease that no number of pieces follows
         bool near_ = false, wall = false;
@@ -131,7 +165,35 @@ void TowerMove(const Tower& t, float p[3]) {
     p[0] = t.x + dx * k; p[2] = t.z + dz * k;
 }
 
-void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const std::vector<WorldGroup>& groups, const std::vector<uint8_t>& leave, std::vector<Tower>* towers) {
+void WellMove(const Well& w, float p[3]) {
+    if (p[1] < w.low || p[1] > w.high) return;
+    const float dx = p[0] - w.x, dz = p[2] - w.z, r = sqrtf(dx * dx + dz * dz);
+    if (r < 1) return;
+    const float c = cosf(FromMiddle(w, dx, dz)), side = r * c;
+    auto near_ = [&](float at, float in, float out) { const float d = side - at; return (std::max)(0.0f, 1 - (std::max)(0.0f, fabsf(d) - 2) / (d < 0 ? in : out)); };   // 2: the walls are not exact
+    const float wall = near_(w.side, kWellIn, kWellOut), core = near_(w.core, w.core * 0.5f, kCoreIn);
+    const float by = wall * (w.round * c / w.side - 1) + core * (w.coreRound * c / w.core - 1);
+    if (wall <= 0 && core <= 0) return;          // to the last bit
+    p[0] = w.x + dx * (1 + by); p[2] = w.z + dz * (1 + by);
+}
+std::vector<Well> WellsIn(const WorldVertex* v, uint32_t nv) {
+    std::vector<Well> found;
+    for (const Well& w : kWells) {
+        uint32_t corners[2] = {};
+        for (uint32_t i = 0; i < nv; ++i) {
+            const float dx = v[i].pos[0] - w.x, dz = v[i].pos[2] - w.z;
+            if (fabsf(dx) > 450 || fabsf(dz) > 450 || v[i].pos[1] < w.low || v[i].pos[1] > w.high) continue;
+            const float f = FromMiddle(w, dx, dz), side = sqrtf(dx * dx + dz * dz) * cosf(f);
+            if (fabsf(f) < kCorner - 0.035f) continue;
+            corners[0] += fabsf(side - w.side) < 3; corners[1] += fabsf(side - w.core) < 3;
+        }
+        if (corners[0] >= 16 && corners[1] >= 16) found.push_back(w);
+    }
+    return found;
+}
+
+void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const std::vector<WorldGroup>& groups, const std::vector<uint8_t>& leave, std::vector<Tower>* towers,
+                  const std::vector<Well>& wells) {
     for (Tower& t : *towers) {
         float least = 1e9f;
         for (int k = 0; k < t.rings; ++k) least = (std::min)(least, t.ring[k].side);
@@ -139,7 +201,8 @@ void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const 
         for (size_t g = 0; g < groups.size() && g < leave.size(); ++g) {
             if (leave[g] != 2) continue;
             for (uint32_t i = groups[g].firstIndex; i + 2 < groups[g].firstIndex + groups[g].indexCount; i += 3) {
-                const float *a = v[idx[i]].pos, *b = v[idx[i + 1]].pos, *c = v[idx[i + 2]].pos;
+                float a[3], b[3], c[3];
+                for (int k = 0; k < 3; ++k) { a[k] = v[idx[i]].pos[k]; b[k] = v[idx[i + 1]].pos[k]; c[k] = v[idx[i + 2]].pos[k]; }
                 float far_ = 0, lo[3], hi[3], e = 0, q = 0;
                 for (int k = 0; k < 3; ++k) {
                     lo[k] = (std::min)(a[k], (std::min)(b[k], c[k])); hi[k] = (std::max)(a[k], (std::max)(b[k], c[k]));
@@ -160,6 +223,7 @@ void KeepForRooms(const WorldVertex* v, const std::vector<uint32_t>& idx, const 
                     const float s = x / (float)n, u = y / (float)n;
                     float p[3];
                     for (int k = 0; k < 3; ++k) p[k] = a[k] + (b[k] - a[k]) * s + (c[k] - a[k]) * u;
+                    for (const Well& w : wells) WellMove(w, p);
                     const float dx = p[0] - t.x, dz = p[2] - t.z, r = sqrtf(dx * dx + dz * dz);
                     if (r < least - kRoomGap || p[1] < t.ring[0].y - 60) continue;
                     float side, out;
@@ -203,19 +267,20 @@ std::vector<Tower> TowersIn(const WorldVertex* v, uint32_t nv) {
 }
 
 uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>& towers, const std::vector<uint8_t>& leave,
-                     std::vector<WorldVertex>* more, std::vector<uint32_t>* idx, std::vector<WorldGroup>* groups) {
-    if (towers.empty()) return 0;
+                     std::vector<WorldVertex>* more, std::vector<uint32_t>* idx, std::vector<WorldGroup>* groups, const std::vector<Well>& wells) {
+    if (towers.empty() && wells.empty()) return 0;
     const std::vector<uint32_t> old = std::move(*idx);
     idx->clear();
     idx->reserve(old.size() + old.size() / 16);
-    Work w = {v, nv, towers, *more};
+    Work w = {v, nv, towers, wells, *more};
     struct Tri { WorldVertex c[3]; int deep; };
     std::vector<Tri> todo;
     for (size_t g = 0; g < groups->size(); ++g) {
         WorldGroup& gr = (*groups)[g];
         const uint32_t from = gr.firstIndex, count = gr.indexCount;
         gr.firstIndex = (uint32_t)idx->size();
-        const bool whole = g < leave.size() && leave[g] != 0;
+        w.room = g < leave.size() && leave[g] == 2;
+        const bool whole = g < leave.size() && leave[g] != 0 && !(w.room && !wells.empty());
         for (uint32_t i = from; i + 2 < from + count; i += 3) {
             Tri t = {{w.At(old[i]), w.At(old[i + 1]), w.At(old[i + 2])}, 0};
             bool touched = false;
@@ -231,11 +296,17 @@ uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>
             float n[3] = {e[2] * f[1] - e[1] * f[2], e[0] * f[2] - e[2] * f[0], e[1] * f[0] - e[0] * f[1]};
             const float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
             const Tower* wall = nullptr;
-            float way = 0;
+            const Well* well = nullptr;      // or a staircase's wall or core
+            float way = 0, wayOut = 0;       // the direction it faces; the one from the axis to it
             if (l > 1e-3f) {
                 for (float& x : n) x /= l;
                 const float flat = sqrtf(n[0] * n[0] + n[2] * n[2]), mid[3] = {(t.c[0].pos[0] + t.c[1].pos[0] + t.c[2].pos[0]) / 3, (t.c[0].pos[1] + t.c[1].pos[1] + t.c[2].pos[1]) / 3, (t.c[0].pos[2] + t.c[1].pos[2] + t.c[2].pos[2]) / 3};
-                for (const Tower& o : towers) {
+                if (w.room && flat > 0.99f) for (const Well& o : wells) {
+                    const float side = (mid[0] - o.x) * n[0] + (mid[2] - o.z) * n[2], across = fabsf((mid[0] - o.x) * n[2] - (mid[2] - o.z) * n[0]);
+                    if (fabsf(FromMiddle(o, n[0], n[2])) > 0.05f || mid[1] < o.low || mid[1] > o.high || (fabsf(side + o.side) > kWellNear && fabsf(side - o.core) > kWellNear) || across > fabsf(side) * 0.45f) continue;
+                    well = &o; way = atan2f(n[2], n[0]); wayOut = side > 0 ? way : way + kPi;
+                }
+                if (!w.room) for (const Tower& o : towers) {
                     if (flat < 0.35f || fabsf(FromMiddle(o, n[0], n[2])) > 0.2f) continue;
                     const float dx = mid[0] - o.x, dz = mid[2] - o.z, side = (dx * n[0] + dz * n[2]) / flat, across = fabsf(dx * n[2] - dz * n[0]) / flat;
                     float a, out;
@@ -270,6 +341,12 @@ uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>
                         FromMiddle(*wall, cosf(way + at * 0.5f), sinf(way + at * 0.5f), &corner);   // of this side, also for what is a little past its corner
                         Outside(KeepAt(*wall, corner, p.pos[1]), fabsf(at), &turn);
                         if (at < 0) turn = -turn;
+                        const float co = cosf(turn), si = sinf(turn);
+                        p.nrm[0] = n[0] * co - n[2] * si; p.nrm[1] = n[1]; p.nrm[2] = n[0] * si + n[2] * co;
+                    }
+                    if (well) {
+                        float turn = atan2f(p.pos[2] - well->z, p.pos[0] - well->x) - wayOut;
+                        turn -= 2 * kPi * floorf(turn / (2 * kPi) + 0.5f);
                         const float co = cosf(turn), si = sinf(turn);
                         p.nrm[0] = n[0] * co - n[2] * si; p.nrm[1] = n[1]; p.nrm[2] = n[0] * si + n[2] * co;
                     }
