@@ -22,7 +22,7 @@ namespace g2r {
 namespace {
 constexpr UINT kFrames = 3, kMips = 6;   // of the glow: full size, then five halvings
 constexpr uint64_t kSlotBytes = (uint64_t)kG2MaxEffectVerts * sizeof(EffectVertex);
-struct EffectConstants { float viewProj[16], fogColor[4], fogRange[2], depthToZ[2]; uint32_t flags, kind; };   // effects.hlsl
+struct EffectConstants { float viewProj[16], fogColor[4], fogRange[2], depthToZ[2]; uint32_t flags, kind; float share, webbed, tile[2][4], eye[3], flat; };   // effects.hlsl
 DXGI_FORMAT g_scene = DXGI_FORMAT_UNKNOWN;
 constexpr uint32_t kLit = 16;             // effects.hlsl: takes the light of its place
 ComPtr<ID3D12RootSignature> g_root, g_rayRoot, g_glowRoot;   // g_rayRoot: with rt_draw.hlsli's parameters
@@ -222,6 +222,8 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
     memcpy(k.fogColor, f.fogColor, sizeof(k.fogColor));
     k.fogRange[0] = p.fog.start; k.fogRange[1] = p.fog.end;
     k.depthToZ[0] = p.proj[10]; k.depthToZ[1] = p.proj[14];
+    memcpy(k.eye, f.eye, sizeof(k.eye));
+    const EffectVertex* const verts = (const EffectVertex*)(effectSlot + kG2MaxEffectDraws * sizeof(EffectDraw));
     bool light = false;
     for (uint32_t i = 0; i < p.effectDraws; ++i) {
         const EffectDraw& d = draws[i];
@@ -237,9 +239,21 @@ bool EffectsDraw(ID3D12GraphicsCommandList* cl, const FramePacket& p, const uint
         k.kind = d.dstBlend == D3D12_BLEND_ONE ? 1 : d.dstBlend == D3D12_BLEND_ZERO ? 2 : 0;
         light |= k.kind == 1;
         cl->SetPipelineState(pso);
-        cl->SetGraphicsRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
-        cl->SetGraphicsRootDescriptorTable(1, srv);
-        cl->DrawInstanced(d.count, 1, d.first, 0);
+        WebDraw web = {};
+        const bool blends = d.srcBlend == D3D12_BLEND_SRC_ALPHA && (d.dstBlend == D3D12_BLEND_ONE || d.dstBlend == D3D12_BLEND_INV_SRC_ALPHA);   // what is half there can be drawn half
+        if (d.count && blends && (d.flags & (d.dstBlend == D3D12_BLEND_ONE ? EFFECT_TEX_ALPHA | EFFECT_TEX_COLOR : EFFECT_TEX_ALPHA))) {
+            const float* at = verts[d.first].pos;
+            const float x = at[0] - f.eye[0], y = at[1] - f.eye[1], z = at[2] - f.eye[2];
+            if (!f.web(d.texId, sqrtf(x * x + y * y + z * z), &web)) web.share = 0;
+        }
+        for (int webbed = web.share >= 1 ? 1 : 0; webbed <= (web.share > 0 ? 1 : 0); ++webbed) {   // the game's picture goes as the threads come
+            k.webbed = (float)webbed;
+            k.share = webbed ? web.share : 1 - web.share;
+            if (webbed) { memcpy(k.tile, web.kind->tile, sizeof(k.tile)); k.flat = web.kind->flat; k.flags |= kLit; }   // the game shows its own as bright in the dark
+            cl->SetGraphicsRoot32BitConstants(0, sizeof(k) / 4, &k, 0);
+            cl->SetGraphicsRootDescriptorTable(1, webbed ? web.srv : srv);
+            cl->DrawInstanced(d.count, 1, d.first, 0);
+        }
     }
     MipState(cl, 0, false);
     if (!light || p.glow <= 0) return false;

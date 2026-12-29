@@ -101,7 +101,7 @@ struct SkyConstants {   // see sky.hlsl
     float dir0[3], time, dirX[3], cloudTime, dirY[3], rain, sunDir[3], unused, moonDir[3], clouds, fog[3], pad;
 };
 
-struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; uint32_t nameId = 0; int face = -1; bool metal = false; };   // cutout: some texel has alpha < 0.5. face: its map in g_hair
+struct Tex { ComPtr<ID3D12Resource> res; UINT slot; bool cutout, old = false; HdTex* hd = nullptr; UINT w = 0; uint32_t nameId = 0; int face = -1; bool metal = false; int web = -1; };   // cutout: some texel has alpha < 0.5. face: its map in g_hair
 
 ComPtr<ID3D12RootSignature> g_root;
 ComPtr<ID3D12Resource> g_trees;       // Phase 1E: the world's WorldTree table (upload heap), entry 0 still
@@ -1085,7 +1085,7 @@ bool AddTexture(const TexRecord& r, const uint8_t* payload, std::vector<ComPtr<I
     memcpy(name, r.name, 64);
     for (char& c : name) if (c >= 'a' && c <= 'z') c -= 32;
     const uint32_t nameId = HdTexId(name);
-    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w, nameId, FaceOf(nameId), PolishedMetal(name)};
+    g_tex[r.id] = {res, slot, cutout, false, (r.id & 3) == 2 ? nullptr : HdTexFor(name), r.w, nameId, FaceOf(nameId), PolishedMetal(name), WebOf(r, payload)};
     return true;
 }
 }  // namespace
@@ -2573,6 +2573,17 @@ static bool EffectTexture(uint32_t id, D3D12_GPU_DESCRIPTOR_HANDLE* srv) {
     return !id || slot;
 }
 
+// The pack's threads for a cobweb (webs.h)
+static bool EffectWeb(uint32_t id, float away, WebDraw* out) {
+    const auto it = id ? g_tex.find(id) : g_tex.end();
+    if (it == g_tex.end() || it->second.web < 0) return false;
+    out->kind = &WebKindAt(it->second.web);
+    const HdTexDraw d = HdTexUse(HdTexFor(out->kind->picture), 1, away);
+    out->srv = SrvGpu(d.slot);
+    out->share = (d.bits >> kTexShareAt) / 31.0f;
+    return d.slot != 0;
+}
+
 // Scene (HDR) and its depth -> the shared targets, through the tone curve, scaled up to their size. Leaves those COMMON, the scene's RENDER_TARGET.
 // The picture for the upscalers: made when first wanted, for the present output size.
 static bool UpscaledTarget() {
@@ -2984,7 +2995,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
             }
             if (effectSlot && p.effectDraws) {   // Phase 1H: over everything solid, the depth readable meanwhile
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - (g_waterDrawn ? 6 : 1)), rtv[0], Rtv(7), dsv, EffectTexture, c.viewProj, c.fogColor, g_fi, g_gbuffer};
+                const EffectsFrame ef = {g_srvHeap.Get(), SrvGpu(kSrvSlots - (g_waterDrawn ? 6 : 1)), rtv[0], Rtv(7), dsv, EffectTexture, EffectWeb, c.viewProj, c.fogColor, cam, g_fi, g_gbuffer};
                 if (EffectsDraw(cl, p, effectSlot, ef)) glow = p.glow * 2.0f;
                 Barrier(g_sceneZ.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 cl->OMSetRenderTargets(3, rtv, FALSE, &dsv);

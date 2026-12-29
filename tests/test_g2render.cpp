@@ -2847,6 +2847,22 @@ static void test_hd_part_with_the_games_texture() {
     CHECK(green[1] == red[0]);               // the detailed shape in the game's texture
     CHECK(green[2] > 0 && green[2] != green[1]);   // the game's own model stays
 }
+// spider webs: a part in the pack's own picture that covers only some of what lies behind it
+static void test_hd_see_through_part_of_its_own() {
+    g2r::HdLod l = HdQuad(1e9f, 5);
+    l.i = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};   // both sides
+    l.subs[0].alphaMode = WORLD_BLEND; l.subs[0].opacity = 0.5f; l.subs[0].indexCount = 12;
+    if (!g_hdTargets.preview.h) g_hdTargets = MakeTargets(610, 64, 64);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64));
+    HdScene s("WEB", {l});
+    uint32_t c = 0;
+    for (int i = 0; i < 200; ++i, Sleep(5)) { c = s.Draw(true); if (Ch(c, 0) > 100) break; }   // no longer the game's, which is green
+    s.Draw(true, 1); c = s.Draw(true);
+    s.in.world[12] += 3000;                                // out of the way
+    s.Draw(true); const uint32_t wall = s.Draw(true);
+    printf("  %d %d %d over %d %d %d\n", Ch(c, 0), Ch(c, 1), Ch(c, 2), Ch(wall, 0), Ch(wall, 1), Ch(wall, 2));
+    for (int k = 0; k < 3; ++k) CHECK(abs(Ch(c, k) - ((k ? 0 : 255) + Ch(wall, k)) / 2) <= 3);   // once, not from both sides
+}
 // Phase 4E: the game hides the far side of what it shows in the inventory; a letter's two sides lie in one plane
 static void test_hd_preview_hides_back_faces() {
     HdScene s("SHEET", {HdQuad(1e9f, 5)});                // its targets and level
@@ -5724,6 +5740,16 @@ static FramePacket EffectPacket(uint32_t seq, uint32_t wall = 0xFF404040) {
     CHECK(g2r::LoadWorld(w.data(), w.size()));
     return Packet(128, 128, seq);
 }
+static void PutNamed(uint32_t id, uint32_t argb, const char* name) {
+    std::vector<uint8_t> ring(sizeof(TexRingHeader) + 4096);
+    G2TexRingInit(ring.data(), ring.size());
+    TexRecord r = {id, 1, 1, 1, G2TEX_BGRA8, 4};
+    strcpy_s(r.name, name);
+    uint8_t* data = ring.data() + sizeof(TexRingHeader);
+    memcpy(data, &r, sizeof(r)); memcpy(data + sizeof(r), &argb, 4);
+    ((TexRingHeader*)ring.data())->writePos = G2TexRecordSize(4);
+    g2r::ConsumeTextures(ring.data());
+}
 static uint32_t EffectPixel(FramePacket p, const EffectScene& e, uint32_t x = 64, uint32_t y = 64) {
     p.effectDraws = e.draws; p.effectVerts = e.verts;
     uint32_t c = 0; float d = 0;
@@ -5894,6 +5920,37 @@ static void test_effects_blend_as_the_engine_asked() {
     EffectPixel(p, none); CHECK(g2r::ReadBack(64, 64, &c, &d0));
     EffectPixel(p, alpha); CHECK(g2r::ReadBack(64, 64, &c, &d1));
     CHECK(d0 == d1);   // the wall's depth stays
+}
+// The game's cobwebs are flat pictures. The pack's threads take their place, in two layers with room between them; a web like a wheel is flat
+static void test_cobwebs_are_drawn_from_the_packs_threads() {
+    const std::wstring dir = HdFolder();
+    Put(dir + L"\\textures\\HD_WEB.g2t", HdTexFile("HD_WEB", 0x80FF0000));
+    Put(dir + L"\\textures\\HD_WEB_WHEEL.g2t", HdTexFile("HD_WEB_WHEEL", 0x80FF0000));
+    g2r::HdTexOpen(dir.c_str());
+    static Targets t = MakeTargets(93, 128, 128);
+    CHECK(g2r::OpenTargets(GetCurrentProcessId(), 93, 128, 128));
+    FramePacket p = EffectPacket(93, 0xFF000000);
+    PutNamed(0x3111, 0x8000FF00, "OWDISPIDERWEB");
+    PutNamed(0x3115, 0x8000FF00, "MODISPIDERSILK01");
+    PutNamed(0x3119, 0x8000FF00, "SMOKE");
+    EffectScene web, wheel, smoke, slanted, bare;
+    bare.Quad(0, 0, 20, 30, 0xFFFFFFFF, 5, 2, 0x3111); ((EffectDraw*)bare.slot.data())->flags = EFFECT_TEX_COLOR;   // how the game draws most of them: the colour alone, on black
+    web.Quad(0, 0, 20, 30, 0xFFFFFFFF, 5, 2, 0x3111); wheel.Quad(0, 0, 20, 30, 0xFFFFFFFF, 5, 2, 0x3115); smoke.Quad(0, 0, 20, 30, 0xFFFFFFFF, 5, 2, 0x3119);
+    slanted.Quad(0, 0, 20, 30, 0xFFFFFFFF, 5, 6, 0x3111, 0, 0, 0.3f);
+    p.highDetail = 0;
+    const uint32_t off = EffectPixel(p, web, 104, 24);
+    p.highDetail = 1;
+    uint32_t c = 0;
+    for (int i = 0; i < 300; ++i, Sleep(5)) { c = EffectPixel(p, web, 104, 24); const uint32_t o = EffectPixel(p, wheel, 104, 24); if (Ch(c, 1) == 0 && Ch(o, 1) == 0) break; }
+    const uint32_t w = EffectPixel(p, wheel, 104, 24), s = EffectPixel(p, smoke, 104, 24), l = EffectPixel(p, slanted, 104, 24), b = EffectPixel(p, bare, 104, 24);
+    printf("  off %08X web %08X wheel %08X smoke %08X slanted %08X colour only %08X\n", off, c, w, s, l, b);
+    CHECK(Ch(off, 1) > 100 && Ch(off, 0) == 0);
+    CHECK(Near(Ch(c, 0), 191, 4) && Ch(c, 1) == 0);            // two layers of a half
+    CHECK(Near(Ch(w, 0), 128, 4) && Ch(w, 1) == 0);            // one
+    CHECK(Ch(s, 1) > 100 && Ch(s, 0) == 0);                    // what is no web stays
+    CHECK(Near(Ch(l, 0), 191, 4));
+    CHECK(Near(Ch(b, 0), 191, 4) && Ch(b, 1) == 0);
+    g2r::WaitIdle(); g2r::HdTexClose();
 }
 static void test_effect_texture_arriving_with_a_new_level_is_kept() {
     PutTexture(0x3105, 0xFFFFFFFF);        // odd: known by its surface, sent while the level was still loading
@@ -6520,6 +6577,7 @@ int main(int argc, char** argv) {
     RUN(test_hd_distance_versions_dissolve);
     RUN(test_hd_veil_is_smooth_when_upscaled);
     RUN(test_hd_part_with_the_games_texture);
+    RUN(test_hd_see_through_part_of_its_own);
     RUN(test_hd_shape_inside_the_simple_one_is_lit);
     RUN(test_hd_stone_keeps_the_shadow_of_a_small_thing);
     RUN(test_hd_preview_hides_back_faces);
@@ -6617,6 +6675,7 @@ int main(int argc, char** argv) {
     RUN(test_steam_is_a_soft_puff);
     RUN(test_water_mirrors_what_the_screen_does_not_show);
     RUN(test_blob_shadows_make_way_for_real_ones);
+    RUN(test_cobwebs_are_drawn_from_the_packs_threads);
     RUN(test_effect_texture_arriving_with_a_new_level_is_kept);
     RUN(test_particle_fades_into_the_wall_behind_it);
     RUN(test_haze_fades_into_the_waters_surface);

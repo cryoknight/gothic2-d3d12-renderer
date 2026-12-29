@@ -259,6 +259,7 @@ bool HdRead(const wchar_t* path, HdModel* out, std::string* why) {
     return true;
 }
 
+uint32_t HdCrc(const uint8_t* p, size_t n) { return Crc(p, n); }
 bool HdReadTexture(const wchar_t* path, HdTexture* out, std::string* why) {
     std::vector<uint8_t> pay;
     if (!Payload(path, kHdTexMagic, &pay, why)) return false;

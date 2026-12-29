@@ -242,6 +242,8 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 ## Phase 4E, group 6 (market stalls, firewood, see-through textures)
 - What lies on the four stalls gets bodies, the firewood stack gets log ends. The earlier choice to leave some models as they are is withdrawn: the user wants a detailed version of every model.
 - Textures in which hardly anything is solid keep the game's transparency as it is. Cost if wrong: a cobweb looks a little thinner.
+- Spider webs (2026-12-28): drawn thread by thread on soft sheets, two behind each other, blended (tools/hd/web.py). The leaves and roots called "caveweb" are none. Cost if wrong: a web that touches no wall fades out in the air, as the game's ends there.
+- Cobwebs that the game draws as flat decals (most of them) get the same threads: `g2render/webs.cpp` knows their seven pictures by a CRC of the 32 x 32 level (effects have no names), `effects.hlsl: Web` shows two bulging sheets by parallax and ends them unevenly. They take the light of their place, but never less than 0.75 of the game's fixed brightness (0.3 with rays alone): lit by the cave alone they could not be seen. Part of High-Detail Models; fades with the picture's share. The game adds most of them by colour alone, so the threads' colour is multiplied by their cover.
 - Details and what was not checked: `phase4e6-acceptance.md`.
 
 ## Phase 4E, group 7 (weapons, arrows, bolts)

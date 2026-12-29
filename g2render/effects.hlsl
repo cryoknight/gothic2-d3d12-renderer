@@ -6,6 +6,11 @@ cbuffer Effect : register(b0) {
     float2 depthToZ;      // view z = depthToZ.y / (depth - depthToZ.x)
     uint flags;           // EffectFlags
     uint kind;            // 0: covers what is behind, 1: adds light, 2: darkens
+    float share;          // how much of this picture is there, while a cobweb changes into the pack's
+    float webbed;         // 1: tex holds the pack's threads (webs.h)
+    float4 tile[2];       // u0 v0 u1 v1 of each layer
+    float3 eye;
+    float flat;           // 1: one layer, a spider's wheel
 };
 Texture2D<float4> tex : register(t0);
 Texture2D<float> depth : register(t1);
@@ -15,7 +20,7 @@ SamplerState texSampler : register(s0);
 #include "rt_draw.hlsli"
 #endif
 struct VIn { float3 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD; float soft : SOFT; };
-struct VOut { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; nointerpolation float soft : SOFT; };
+struct VOut { float4 pos : SV_Position; float4 col : COLOR; float2 uv : TEXCOORD0; nointerpolation float soft : SOFT; float3 at : AT; };
 struct POut { float4 color : SV_Target0; float4 glow : SV_Target1; float reactive : SV_Target2; };
 
 VOut VSMain(VIn i) {
@@ -30,10 +35,11 @@ VOut VSMain(VIn i) {
     if (flags & 16) {   // EFFECT_LIT: in place of the light the game gave it. A constant light (stained glass) stays
         const float3 light = rt::Shown(rt::LightIn(i.pos, o.pos.w));
         if (flags & 8) { if (any(abs(i.col.rgb * 255 - 200) > 0.6)) o.col.rgb = light; }
-        else o.col.rgb *= clamp(light, rt::seep > 0 ? 0.2 : 0, 1.3);
+        else o.col.rgb *= clamp(light, webbed > 0.5 ? (rt::seep > 0 ? 0.75 : 0.3) : rt::seep > 0 ? 0.2 : 0, 1.3);   // cobwebs stay visible in the dark
     }
 #endif
     o.uv = i.uv;
+    o.at = i.pos;
     o.soft = i.soft;
     return o;
 }
@@ -50,12 +56,52 @@ float Puff(float2 uv) {
     const float torn = Cloud(at) * 0.55 + Cloud(at * 2.1 + 9) * 0.3 + Cloud(at * 4.3 + 4) * 0.15, edge = saturate(1 - dot(q, q));
     return edge * edge * saturate(0.25 + 1.5 * (torn - 0.2));
 }
+// Threads in place of the game's flat picture: two sheets that belly out before and behind the polygon and wave a little, seen from the eye
+float4 Web(VOut i) {
+    const float3 px = ddx(i.at), py = ddy(i.at);
+    const float2 ux = ddx(i.uv), uy = ddy(i.uv);
+    const float turn = ux.x * uy.y - ux.y * uy.x;
+    const float3 n = normalize(cross(px, py) + 1e-12), ray = normalize(i.at - eye);
+    float3 along = 0, down = 0;                      // cm to one u, one v
+    if (abs(turn) > 1e-14) { along = (px * uy.y - py * ux.y) / turn; down = (py * ux.x - px * uy.x) / turn; }
+    const float wide = length(along), high = length(down), lean = dot(ray, n);
+    const float room = clamp(min(wide, high) * 0.05, 0, 12);
+    float4 sum = 0;
+    float open = 1;
+    for (int k = 0; k < 2 - (flat > 0.5 ? 1 : 0); ++k) {
+        float2 uv = i.uv;
+        if (flat < 0.5 && wide > 1 && high > 1) {
+            const float belly = 4 * saturate(uv.x * (1 - uv.x)) * saturate(0.35 + 0.65 * uv.y), wave = 0.6 * sin(uv.x * 9 + k * 2.1 + 2 * uv.y) + 0.4 * sin(uv.y * 7 + k * 4 + uv.x * 3);
+            const float h = room * ((k ? 1 : -1) + 0.5 * wave) * belly;
+            const float3 go = ray * (h * lean / (lean * lean + 0.04)) - n * h * (lean * lean / (lean * lean + 0.04));   // to where the ray meets the sheet; not endless along it
+            uv += float2(dot(go, along) / (wide * wide), dot(go, down) / (high * high));
+        }
+        const float2 span = tile[k].zw - tile[k].xy;
+        float4 t = tex.SampleGrad(texSampler, tile[k].xy + saturate(uv) * span, ux * span, uy * span);
+        if (any(uv != saturate(uv))) t.a = 0;        // its edges are empty
+        if (flat < 0.5) {                            // it seldom reaches a wall there: no straight end, some threads go farther than others
+            const float far = 0.07 + 0.16 * Cloud(float2(uv.y * 14 + k * 31, uv.x * 2.5)) + 0.10 * Cloud(float2(uv.y * 47 + k * 7, uv.x * 5));
+            const float end = 0.04 + 0.12 * Cloud(float2(uv.x * 14 + k * 13, uv.y * 2.5 + 3));
+            t.a *= smoothstep(0, far, min(uv.x, 1 - uv.x)) * smoothstep(0, end, min(uv.y, 1 - uv.y));
+        }
+        sum.rgb += open * t.a * t.rgb;
+        open *= 1 - t.a;
+    }
+    sum.a = 1 - open;
+    sum.rgb /= max(sum.a, 1e-4);
+    return sum;
+}
 POut PSMain(VOut i) {
-    const float4 t = tex.Sample(texSampler, i.uv);
+    float4 t = tex.Sample(texSampler, i.uv);
+    if (webbed > 0.5) {
+        t = Web(i);
+        if (!(flags & 2)) t.rgb *= t.a;              // the game adds the colour alone, its picture being black between the threads
+    }
     float4 c = i.col;
     if (flags & 1) c.rgb *= t.rgb;
     if (flags & 2) c.a *= t.a;
     if (flags & 128) c.a *= Puff(i.uv);
+    c.a *= share;
     const float z = i.pos.w;
     if (flags & 4) c.rgb = lerp(fogColor.rgb, c.rgb, saturate((fogRange.y - z) / max(fogRange.y - fogRange.x, 1e-4)));
     if (i.soft > 0) {
