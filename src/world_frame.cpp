@@ -1,4 +1,5 @@
 #include "cauldron.h"
+#include "doors.h"
 #include "sky_state.h"
 #include "world_frame.h"
 #include "ipc/air_warm.h"
@@ -344,6 +345,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (SkyTimeOfDay(&hour)) {               // windows open and close
         static double was = 0;
         const double now = NowMs();
+        DoorsFrame(p->view, g_highDetail);
         WindowsFrame(hour, now - was < 250 ? (now - was) / 1000 : 0.25, g_previews > 0);
         was = now;
     }
@@ -366,7 +368,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         g_rayFlames = RayFlames(flames, 256, cam);
         DynLightsFlames(flames, g_rayFlames);
     } else DynLightsFlames(nullptr, 0);
-    if (slot) WindowsDress(slot, p->instanceCount);
+    if (slot) { WindowsDress(slot, p->instanceCount); DoorsDress(slot, p->instanceCount); }
     WindowsPoses(p->windowClosed, kG2MaxWindows);
     WindowsBoth(c->windowBoth);
     RayVobWindowModels();
@@ -379,6 +381,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
                                           (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
                        : 0;
+    if (ms) DoorsDressModels((ModelInstance*)ms, p->modelCount);
     // Phase 1E: last frame's inventory previews, rendered into their atlas cells
     uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
     p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;

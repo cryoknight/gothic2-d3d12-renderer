@@ -34,6 +34,7 @@
 #include "creature_range.h"
 #include <array>
 #include "cauldron.h"
+#include "doors.h"
 #include "experience.h"
 #include "loot_armor.h"
 #include "settings_screen.h"
@@ -3661,6 +3662,76 @@ static WorldWindow WindowAt(uint32_t id, float x, float z, float into) {   // in
     WorldWindow w = {WINDOW_IN_2, id, {into, 0, 0, 0, 1, 0, 0, 0, into, x, 100, z}};
     return w;
 }
+// Doors of cupboards and of the stove: the one looked at, by itself; not from behind, from afar or with something else in the way
+static void test_doors_open_singly() {
+    DoorsReset();
+    CHECK(DoorsKind("NW_CITY_CUPBOARD_RICH_01.3DS") >= 0 && DoorsKind("nw_city_cupboard_poor_02.3ds") >= 0 && DoorsKind("STOVE_NW_CITY_01") >= 0);
+    CHECK(DoorsKind("NW_CITY_CUPBOARD_RICH_011.3DS") < 0 && DoorsKind("NW_CITY_CHEST") < 0 && DoorsKind("") < 0);
+    const int high = DoorsKind("NW_CITY_CUPBOARD_RICH_01.3DS"), stove = DoorsKind("STOVE_NW_CITY_01");
+    float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1000, 105, 2000, 1};   // its front looks to -z
+    auto eye = [&](float x, float y, float z, float tx, float ty, float tz, bool on = true) {   // the camera there, looking at that
+        float l[3] = {tx - x, ty - y, tz - z}, v[16] = {};
+        const float n = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+        for (float& a : l) a /= n;
+        const float r = sqrtf(l[0] * l[0] + l[2] * l[2]), right[3] = {l[2] / r, 0, -l[0] / r};
+        const float up[3] = {l[1] * right[2] - l[2] * right[1], l[2] * right[0] - l[0] * right[2], l[0] * right[1] - l[1] * right[0]};
+        for (int k = 0; k < 3; ++k) { v[4 * k] = right[k]; v[4 * k + 1] = up[k]; v[4 * k + 2] = l[k]; }
+        v[12] = -(x * right[0] + y * right[1] + z * right[2]); v[13] = -(x * up[0] + y * up[1] + z * up[2]); v[14] = -(x * l[0] + y * l[1] + z * l[2]); v[15] = 1;
+        DoorsFrame(v, on);
+    };
+    auto shown = [&] { return DoorsSeen(high, world, &high); };
+    auto wait = [&](double s, bool busy = false) { for (double t = 0; t < s; t += 0.02) { shown(); DoorsStep(0.02, busy); } };
+    WindowHand hand = {{1000, 105, 1880}, {0, 0, 1}, true};
+    const float cx = 1000, cy = 260, cz = 1550;                          // behind the player, over the shoulder
+    CHECK(shown() == 0);
+    wait(0.1);
+    const float door[4][2] = {{-23, -62}, {23, -62}, {-23, 48}, {23, 48}};
+    uint32_t want = 0;
+    for (int d = 0; d < 4; ++d) {
+        eye(cx, cy, cz, 1000 + door[d][0], 105 + door[d][1], 1965);
+        CHECK(DoorsTake(hand, nullptr));
+        wait(0.3);
+        const uint32_t half = shown() >> (8 * d) & 255;
+        CHECK(half > 5 && half < 250);
+        wait(2);
+        want |= 255u << (8 * d);
+        CHECK(shown() == want);
+    }
+    float again[16]; memcpy(again, world, sizeof(again));                // a savegame of the same level; and places come through the camera
+    again[12] += 1.5f;
+    CHECK(DoorsSeen(high, again, &want) == want);
+    eye(cx, cy, cz, 1000 - 23, 105 - 62, 1965);
+    CHECK(DoorsTake(hand, nullptr));
+    wait(2);
+    CHECK(shown() == (want & ~255u));
+    // not these
+    WindowHand h = hand; h.at[2] = 1700; CHECK(!DoorsTake(h, nullptr));    // too far
+    h = hand; h.ahead[2] = -1; CHECK(!DoorsTake(h, nullptr));             // turned away
+    h = hand; h.at[2] = 2120; h.ahead[2] = -1; CHECK(!DoorsTake(h, nullptr));   // behind it
+    h = hand; h.at[1] += 400; CHECK(!DoorsTake(h, nullptr));              // on the floor above
+    CHECK(!DoorsTake(hand, &hand));                                       // the game has something else in focus
+    eye(cx, cy, cz, 1000, 105, 1965, false); CHECK(!DoorsTake(hand, nullptr) && shown() == 0);   // the simple models have no doors
+    eye(cx, cy, cz, 1000, 105, 1965);
+    for (int i = 0; i < 9; ++i) DoorsStep(0.02, false);                   // out of sight
+    CHECK(!DoorsTake(hand, nullptr));
+    // the stove, which the game acts on too
+    int pan = 0;
+    float at[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5000, 0, 0, 1};    // its front looks to +z
+    auto stoved = [&](double s, bool busy) { for (double t = 0; t < s; t += 0.02) { DoorsSeen(stove, at, &pan); DoorsStep(0.02, busy); } return DoorsSeen(stove, at, &pan); };
+    stoved(0.1, false);
+    WindowHand cook = {{5000, 90, 150}, {0, 0, -1}, true};
+    eye(5000, 200, 450, 5000, 60, 50);
+    CHECK(!DoorsTake(cook, &hand) && DoorsTake(cook, &pan));
+    CHECK(stoved(3, true) == 0);                                          // they cook
+    CHECK(DoorsTake(cook, &pan) && stoved(3, false) == 255);              // nothing to cook: the door
+    CHECK(DoorsTake(cook, nullptr) && stoved(3, false) == 0);
+    DoorsReset();
+    CHECK(shown() == 0);
+    VobInstance none[1] = {};
+    none[0].meshId = kG2PaintedMesh;                                      // not an object of the game's
+    DoorsDress(none, 1);
+    CHECK(none[0].doors == 0);
+}
 static void test_windows_open_and_close() {
     const WorldWindow w[2] = {WindowAt(11, 0, 0, 1), WindowAt(12, 5000, 0, 1)};
     const float noon = 0, night = 0.5f, evening = 7 / 24.0f, nine = 9 / 24.0f;
@@ -5393,6 +5464,7 @@ int main() {
     RUN(test_models_behind_the_camera_keep_their_shadow);
     RUN(test_windows_are_listed);
     RUN(test_windows_open_and_close);
+    RUN(test_doors_open_singly);
     RUN(test_painted_windows_are_found);
     RUN(test_out_of_view_objects_cast_shadows);
     RUN(test_tree_names);

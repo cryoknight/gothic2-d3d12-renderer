@@ -2,6 +2,7 @@
 #include <string.h>
 #include <unordered_map>
 #include <vector>
+#include "doors.h"
 #include "window_state.h"
 
 namespace {
@@ -54,6 +55,7 @@ bool WindowsScheduledShut(uint32_t id, float hour) {
     return hour < 6 + 0.4f * Own(own, 1) || hour >= 20 + 0.7f * Own(own, 2);
 }
 void WindowsSet(const WorldWindow* w, uint32_t n) {
+    DoorsReset();
     g_windows.clear();
     g_places.clear();
     g_order.clear();
@@ -132,5 +134,6 @@ void WindowsFrame(float dayTime, double seconds, bool busy) {
     WindowHand hand = {};
     const bool there = g_source && g_source(&hand, busy);
     if (busy) hand.pressed = false;
+    DoorsStep(seconds, hand.busy);
     WindowsStep(dayTime, seconds, there ? &hand : nullptr);
 }

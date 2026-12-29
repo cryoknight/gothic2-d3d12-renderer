@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <vector>
 #include "cauldron.h"
+#include "doors.h"
+#include "vob_frame.h"
 #include "input_hook.h"
 #include "window_state.h"
 #include "input_trace.h"
@@ -142,6 +144,9 @@ static bool ReadPlayer(WindowHand* h, bool pressed, bool busy) {
         const void* const focus = *(void* const*)(player + g2::Npc_FocusVob);
         h->pressed = pressed && !busy && *(const int*)(player + g2::Npc_FightMode) == 0 && *(const int*)(player + g2::Npc_HitPoints) > 0 && !Talking();
         if (h->pressed && !*(void* const*)(player + g2::Npc_InteractMob) && CauldronTake(*h, focus)) h->pressed = false;   // the fire under a pot, which may be in focus
+        h->busy = *(void* const*)(player + g2::Npc_InteractMob) != nullptr;
+        // a door of a cupboard; or of a stove, which is in focus itself
+        if (h->pressed && !h->busy && DoorsTake(*h, focus ? *(void* const*)((const uint8_t*)focus + kVobVisualOffset) : nullptr)) h->pressed = false;
         if (focus) h->pressed = false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
