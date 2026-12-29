@@ -381,7 +381,7 @@ bool StartFrame(const WorldDrawInfo& d) {
     p->modelCount = ms ? ModelFrameCommit((ModelInstance*)ms, (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)),
                                           (float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance) + (size_t)kG2MaxNodes * 48))
                        : 0;
-    if (ms) DoorsDressModels((ModelInstance*)ms, p->modelCount);
+    if (ms) DoorsDressModels((ModelInstance*)ms, p->modelCount, (const float*)(ms + (size_t)kG2MaxModels * sizeof(ModelInstance)));
     // Phase 1E: last frame's inventory previews, rendered into their atlas cells
     uint8_t* ps = g_ops->previewSlot ? g_ops->previewSlot(seq) : nullptr;
     p->previewCount = ps ? PreviewFrameCommit((PreviewInstance*)ps, kG2MaxPreviews) : 0;

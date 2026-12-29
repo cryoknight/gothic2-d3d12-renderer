@@ -14,7 +14,7 @@ def free_memory():
         x = (ctypes.c_uint64 * 8)(); ctypes.cast(x, ctypes.POINTER(ctypes.c_uint32))[0] = 64
         return min(x[2], x[4]) / 2 ** 30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(x) else 99       # RAM, and what may be promised
     except (AttributeError, OSError): return 99
-WORKERS = max(1, min(20, (os.cpu_count() or 1) * 5 // 8, int(free_memory() / .5)))
+WORKERS = max(1, min(20, (os.cpu_count() or 1) * 5 // 8, int(free_memory() / 1.2)))
 FIRS = ['NW_NATURE_' + n for n in ('TANNE_75P', 'TANNE_100P', 'HOHETANNE_59P', 'HOHETANNE_91P', 'HOHETANNE_MIDDLE_59P',
                                    'HOHETANNE_VERYHIGH_59P', 'HOHETANNEN_01_531P', 'HOHETANNEN_02_531P')]
 TEX = ['HD_FIR_BARK', 'HD_FIR_TWIGS']

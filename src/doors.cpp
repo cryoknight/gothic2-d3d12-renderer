@@ -3,6 +3,7 @@
 #include <string.h>
 #include <unordered_map>
 #include <vector>
+#include "common.h"
 #include "model_probe.h"
 #include "vob_mesh.h"
 #include "world_dump.h"
@@ -57,7 +58,7 @@ bool DoorsTake(const WindowHand& h, const void* focus) {
     if (!g_on) return false;
     Thing* found = nullptr;
     int which = 0;
-    float best = 0.7f;                     // the cosine of how far from the middle of the picture
+    float best = h.busy ? -2 : 0.7f;       // the cosine of how far from the middle of the picture
     for (Thing& t : g_things) {
         if (g_step - t.seen > 2 || (focus && focus != t.visual)) continue;
         const Kind& k = kKinds[t.kind];
@@ -74,8 +75,9 @@ bool DoorsTake(const WindowHand& h, const void* focus) {
             if (cosine > best) { best = cosine; found = &t; which = d; }
         }
     }
+    if (found) Log("doors: door %d of %s taken%s", which + 1, kKinds[found->kind].name, focus && !h.busy ? ", if the game does nothing with it" : "");
     if (!found) return false;
-    if (!focus) { found->want[which] = !found->want[which]; return true; }
+    if (!focus || h.busy) { found->want[which] = !found->want[which]; return true; }
     memcpy(g_asked.at, found->world + 12, sizeof(g_asked.at));
     g_asked.kind = found->kind; g_asked.door = which; g_asked.wait = kGames;
     return true;
@@ -112,6 +114,19 @@ int KindOf(uint32_t id, bool model) {
 void DoorsDress(VobInstance* in, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) { const int k = KindOf(in[i].meshId, false); if (k >= 0) in[i].doors = DoorsSeen(k, in[i].world, (const void*)(uintptr_t)in[i].meshId); }
 }
-void DoorsDressModels(ModelInstance* in, uint32_t n) {
-    for (uint32_t i = 0; i < n; ++i) { if (!in[i].rigidCount) continue; const int k = KindOf(in[i].modelId, true); if (k >= 0) in[i].doors = DoorsSeen(k, in[i].world, (const void*)(uintptr_t)in[i].modelId); }
+bool DoorsPartAt(const ModelInstance& in, const float* nodes, float world[16]) {
+    if (!in.rigidCount || in.rigid[0][1] >= in.nodeCount) return false;
+    const float* n = nodes + 12 * ((size_t)in.firstNode + in.rigid[0][1]);
+    const float size = in.scale > 0 ? in.scale : 1;
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k)
+        world[4 * r + k] = size * (n[r] * in.world[k] + n[4 + r] * in.world[4 + k] + n[8 + r] * in.world[8 + k]) + (r == 3 ? in.world[12 + k] : 0);
+    return true;
+}
+void DoorsDressModels(ModelInstance* in, uint32_t n, const float* nodes) {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!in[i].rigidCount) continue;
+        const int k = KindOf(in[i].modelId, true);
+        float at[16];
+        if (k >= 0 && DoorsPartAt(in[i], nodes, at)) in[i].doors = DoorsSeen(k, at, (const void*)(uintptr_t)in[i].modelId);
+    }
 }

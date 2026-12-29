@@ -10,8 +10,9 @@ void DoorsFrame(const float view[16], bool on);                 // where the cam
 int DoorsKind(const char* name);                                // -1: it has none
 uint32_t DoorsSeen(int kind, const float world[16], const void* visual);   // one that is in this frame: how far its doors are open, as VobInstance::doors
 void DoorsDress(VobInstance* in, uint32_t n);
-void DoorsDressModels(ModelInstance* in, uint32_t n);
+void DoorsDressModels(ModelInstance* in, uint32_t n, const float* nodes);
+bool DoorsPartAt(const ModelInstance& in, const float* nodes, float world[16]);   // where the stiff part with the door is: on its node
 // The action key went down: true when it meant a door. focus: the visual of what the game would act on, which it is left to do: a stove's
-// door only opens when no cooking came of it
+// door only opens when no cooking came of it. hand.busy: they are using that already, and the key is free
 bool DoorsTake(const WindowHand& hand, const void* focus);
 void DoorsStep(double seconds, bool busy);                      // once a frame; busy: the player is using something of the game's

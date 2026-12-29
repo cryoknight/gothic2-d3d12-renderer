@@ -3725,6 +3725,22 @@ static void test_doors_open_singly() {
     CHECK(stoved(3, true) == 0);                                          // they cook
     CHECK(DoorsTake(cook, &pan) && stoved(3, false) == 255);              // nothing to cook: the door
     CHECK(DoorsTake(cook, nullptr) && stoved(3, false) == 0);
+    eye(5000, 200, 450, 5400, 60, 450);                                   // while they cook the key is free: at once, wherever the camera looks
+    cook.busy = true;
+    CHECK(!DoorsTake(cook, &hand) && DoorsTake(cook, &pan) && stoved(3, true) == 255);
+    CHECK(DoorsTake(cook, &pan) && stoved(3, true) == 0);
+    cook.busy = false;
+    eye(5000, 200, 450, 5000, 60, 50);
+    // a jointed thing's part hangs on a node: turned half round and 40 higher here, twice the size
+    ModelInstance in = {};
+    memcpy(in.world, at, sizeof(at));
+    in.scale = 2; in.nodeCount = 2; in.firstNode = 1; in.rigidCount = 1; in.rigid[0][1] = 1;
+    float nodes[36] = {}, part[16];
+    const float turned[12] = {-1, 0, 0, 0, 0, 1, 0, 40, 0, 0, -1, 5};
+    memcpy(nodes + 24, turned, sizeof(turned));
+    CHECK(DoorsPartAt(in, nodes, part));
+    CHECK(part[0] == -2 && part[5] == 2 && part[10] == -2 && part[12] == 5000 && part[13] == 80 && part[14] == 10);
+    in.rigid[0][1] = 2; CHECK(!DoorsPartAt(in, nodes, part));               // no such node
     DoorsReset();
     CHECK(shown() == 0);
     VobInstance none[1] = {};

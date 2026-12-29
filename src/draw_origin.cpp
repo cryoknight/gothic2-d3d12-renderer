@@ -144,9 +144,13 @@ static bool ReadPlayer(WindowHand* h, bool pressed, bool busy) {
         const void* const focus = *(void* const*)(player + g2::Npc_FocusVob);
         h->pressed = pressed && !busy && *(const int*)(player + g2::Npc_FightMode) == 0 && *(const int*)(player + g2::Npc_HitPoints) > 0 && !Talking();
         if (h->pressed && !*(void* const*)(player + g2::Npc_InteractMob) && CauldronTake(*h, focus)) h->pressed = false;   // the fire under a pot, which may be in focus
-        h->busy = *(void* const*)(player + g2::Npc_InteractMob) != nullptr;
-        // a door of a cupboard; or of a stove, which is in focus itself
-        if (h->pressed && !h->busy && DoorsTake(*h, focus ? *(void* const*)((const uint8_t*)focus + kVobVisualOffset) : nullptr)) h->pressed = false;
+        const uint8_t* mob = *(const uint8_t* const*)(player + g2::Npc_InteractMob);
+        static const uint8_t* s_mob = nullptr;      // what they used a frame ago: the press that began it is the game's
+        h->busy = mob != nullptr;
+        // a door of a cupboard; or of a stove, which is in focus itself or already being used
+        const uint8_t* what = mob ? mob : (const uint8_t*)focus;
+        if (h->pressed && mob == s_mob && DoorsTake(*h, what ? *(void* const*)(what + kVobVisualOffset) : nullptr)) h->pressed = false;
+        s_mob = mob;
         if (focus) h->pressed = false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
