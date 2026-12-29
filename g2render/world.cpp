@@ -1249,7 +1249,8 @@ bool HasTexture(uint32_t id) { return g_tex.count(id) != 0; }
 uint32_t TextureSlotsInUse() { return (uint32_t)g_tex.size(); }
 
 constexpr float kCube = 1000;
-void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<WorldGroup>& groups) {   // with the graphics card idle
+// own, away: vertices from number `own` on are `away` places farther in the level's vertex buffer than in v
+void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_t ni, const std::vector<WorldGroup>& groups, uint32_t own = ~0u, uint32_t away = 0) {   // with the graphics card idle
     if (g_land.work.valid()) g_land.work.wait();
     g_land = {};
     std::vector<bool> land(ni / 3, false);
@@ -1260,7 +1261,7 @@ void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_
         for (uint32_t t = g.firstIndex / 3; t < (g.firstIndex + g.indexCount) / 3 && t < land.size(); ++t) land[t] = any = true;
     }
     if (!any) return;
-    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups, seq = g_worldSeq] {
+    g_land.work = std::async(std::launch::async, [v = std::vector<WorldVertex>(v, v + nv), ix = std::vector<uint32_t>(ix, ix + ni), land = std::move(land), groups, own, away, seq = g_worldSeq] {
         LandJob j;
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<LandTri> all = LandShape(v.data(), (uint32_t)v.size(), ix.data(), (uint32_t)ix.size(), land, &j.bent);
@@ -1273,6 +1274,7 @@ void LandNewLevel(const WorldVertex* v, uint32_t nv, const uint32_t* ix, uint32_
             LandSplit(v.data(), ix.data(), groups[g].firstIndex, groups[g].indexCount, all, 3000, &j.c);
             j.at[g].second = (uint32_t)j.c.cells.size();
         }
+        for (uint32_t& i : j.c.idx) if (i >= own) i += away;
         j.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return j;
     });
@@ -1483,12 +1485,15 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         plain.vtx.insert(plain.vtx.begin(), (const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
     }
     g_roundTowers = !towers.empty();
+    uint32_t plainAway = 0;                              // where its own vertices are in the buffer: behind the two copies'
     if (!cut.groups.empty()) {
         for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
         for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
         for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
         cut.vtx.insert(cut.vtx.end(), rays.vtx.begin(), rays.vtx.end());
         cut.idx.insert(cut.idx.end(), rays.idx.begin(), rays.idx.end());
+        plainAway = (uint32_t)cut.vtx.size();
+        if (!plain.vtx.empty()) cut.vtx.insert(cut.vtx.end(), plain.vtx.begin() + h.vtxCount, plain.vtx.end());
     }
     const uint64_t ownVb = (uint64_t)h.vtxCount * sizeof(WorldVertex), ownIb = (uint64_t)h.idxCount * 4;
     const uint64_t vbBytes = ownVb + cut.vtx.size() * sizeof(WorldVertex), ibBytes = ownIb + cut.idx.size() * 4;
@@ -1568,7 +1573,7 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
     if (landGroups.empty()) LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, g_groups);
-    else LandNewLevel(plain.vtx.data(), (uint32_t)plain.vtx.size(), plain.idx.data(), (uint32_t)plain.idx.size(), landGroups);
+    else LandNewLevel(plain.vtx.data(), (uint32_t)plain.vtx.size(), plain.idx.data(), (uint32_t)plain.idx.size(), landGroups, h.vtxCount, plainAway);
     // What grows on the ground stands on the drawn one
     const bool moved = !landGroups.empty();
     const WorldVertex* gv = moved ? plain.vtx.data() : (const WorldVertex*)(region + h.vtxOffset);
