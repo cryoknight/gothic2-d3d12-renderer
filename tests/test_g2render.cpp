@@ -2543,29 +2543,51 @@ static void test_level_change_while_matching() {
     for (int i = 0; i < 20; ++i) s.Draw(true);
     CHECK(s.Settle(true));               // the models are in memory already
 }
-static void test_ground_is_drawn_rounded() {   // seen from above and aside: no hole anywhere, another shape than the flat one, and back again
+static void GroundDrawnRounded(bool tower) {
+    const float to[3] = {tower ? 67698.4f : 0, tower ? 4300.0f : 0, tower ? -21801.5f : 0};
     std::vector<WorldVertex> v; std::vector<uint32_t> ix;
     Hill(&v, &ix, 600, 40);
+    const uint32_t ground = (uint32_t)ix.size();
+    g2r::HdLod l = HdQuad(1e9f, 45);
+    l.subs[0].texId = 0x10000; l.subs[0].indexCount = 3;
+    l.subs.push_back({0x10001, WORLD_OPAQUE, 3, 3, 1.0f, 0.0f});
+    HdScene s("NW_CITY_WINDOW_WOOD_OUT_01", {l});
+    for (WorldVertex& q : v) for (int k = 0; k < 3; ++k) q.pos[k] += to[k];
+    if (tower) {                             // the farm tower's corners, and far off a wall that a window opens
+        for (int k = 0; k < 8; ++k) for (float y : {4000.0f, 5000.0f}) {
+            const float a = (13.524f + 22.5f + 45 * k) * 3.14159265f / 180, r = 476 / cosf(3.14159265f / 8);
+            WorldVertex q = {}; q.pos[0] = to[0] + r * cosf(a); q.pos[1] = y; q.pos[2] = to[2] + r * sinf(a); v.push_back(q);
+        }
+        for (int n = 0; n < 3000; ++n) for (int i : {0, 2, 1}) ix.push_back((uint32_t)v.size() + i);   // as much as in a town: the numbers of the opened copy are others by far
+        for (auto& c : {std::array<float, 2>{-400, -400}, {0, 400}, {400, -400}}) { WorldVertex q = {}; q.pos[0] = c[0]; q.pos[1] = c[1]; q.pos[2] = 90; q.nrm[2] = -1; v.push_back(q); }
+    }
+    const uint32_t seq = 6300 + tower;
     WorldHeader h = {};
-    h.magic = G2WORLD_MAGIC; h.worldSeq = 6300;
-    h.vtxCount = (uint32_t)v.size(); h.idxCount = (uint32_t)ix.size(); h.matCount = h.groupCount = 1;
+    h.magic = G2WORLD_MAGIC; h.worldSeq = seq;
+    h.vtxCount = (uint32_t)v.size(); h.idxCount = (uint32_t)ix.size(); h.matCount = h.groupCount = tower ? 2 : 1;
     h.vtxOffset = 128; h.idxOffset = h.vtxOffset + v.size() * sizeof(WorldVertex);
-    h.matOffset = h.idxOffset + ix.size() * 4; h.groupOffset = h.matOffset + sizeof(WorldMaterial);
-    std::vector<uint8_t> w((size_t)h.groupOffset + sizeof(WorldGroup), 0);
+    h.matOffset = h.idxOffset + ix.size() * 4; h.groupOffset = h.matOffset + 2 * sizeof(WorldMaterial);
+    h.treeOffset = (h.groupOffset + 2 * sizeof(WorldGroup) + 15) & ~(size_t)15;
+    const size_t at = (size_t)G2WindowsOffset(h);
+    std::vector<uint8_t> w(at + sizeof(WorldWindowTable) + sizeof(WorldWindow), 0);
     memcpy(w.data(), &h, sizeof(h));
     memcpy(w.data() + h.vtxOffset, v.data(), v.size() * sizeof(WorldVertex));
     memcpy(w.data() + h.idxOffset, ix.data(), ix.size() * 4);
-    WorldMaterial m = {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0};
-    m.land = 1;
-    memcpy(w.data() + h.matOffset, &m, sizeof(m));
-    const WorldGroup g = {0, 0, 0, h.idxCount};
-    memcpy(w.data() + h.groupOffset, &g, sizeof(g));
+    WorldMaterial m[2] = {{0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0}, {0, WORLD_OPAQUE, 0, 0xFFFFFFFF, 0}};
+    m[0].land = 1;
+    memcpy(w.data() + h.matOffset, m, sizeof(m));
+    const WorldGroup g[2] = {{0, 0, 0, ground}, {1, 0, ground, h.idxCount - ground}};
+    memcpy(w.data() + h.groupOffset, g, sizeof(g));
+    const WorldWindowTable wt = {G2WINDOWS_MAGIC, tower ? 1u : 0u, {}};
+    const WorldWindow win = {WINDOW_WOOD_OUT, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 80}};
+    memcpy(w.data() + at, &wt, sizeof(wt)); memcpy(w.data() + at + sizeof(wt), &win, sizeof(win));
     Targets t = MakeTargets(6300, 128, 128);
     CHECK(g2r::OpenTargets(GetCurrentProcessId(), 6300, 128, 128));
     CHECK(g2r::LoadWorld(w.data(), w.size()));
-    FramePacket p = SeaPacket(6300);
+    FramePacket p = SeaPacket(seq);
     p.water = 0;
     p.view[13] = -2500 * 0.8660254f + 5000 * 0.5f; p.view[14] = 2500 * 0.5f + 5000 * 0.8660254f;   // 25 m up, 50 m away from the hill
+    for (int k = 0; k < 3; ++k) p.view[12 + k] -= to[0] * p.view[k] + to[1] * p.view[4 + k] + to[2] * p.view[8 + k];
     p.proj[0] *= 8; p.proj[5] *= 8;                          // through a telescope: the pieces are as fine as the picture needs
     std::vector<float> z[3];
     for (int on = 0; on < 3; ++on) {
@@ -2576,8 +2598,16 @@ static void test_ground_is_drawn_rounded() {   // seen from above and aside: no 
     uint32_t holes = 0, other = 0, left = 0;
     for (size_t i = 0; i < z[0].size(); ++i) { holes += z[1][i] >= 1 && z[0][i] < 1; other += z[1][i] != z[0][i]; left += z[2][i] != z[0][i]; }
     const size_t seen = z[0].size() - std::count(z[0].begin(), z[0].end(), 1.0f);
-    printf("  %zu points, %zu on the ground: %u holes, %u moved, %u left behind\n", z[0].size(), seen, holes, other, left);
+    printf("  %s%zu points, %zu on the ground: %u holes, %u moved, %u left behind\n", tower ? "at a round tower: " : "", z[0].size(), seen, holes, other, left);
     CHECK(seen > 800 && holes == 0 && other > 50 && left == 0);
+    CHECK(!tower || g2r::OpeningsNow() == 0);
+    p.highDetail = 1;
+    CHECK(g2r::RenderFrame(p));
+    CHECK(g2r::OpeningsNow() == (tower ? 1u : 0u));   // the copy with the open wall has other numbers than the ground's
+}
+static void test_ground_is_drawn_rounded() {   // seen from above and aside: no hole anywhere, another shape than the flat one, and back again
+    GroundDrawnRounded(false);
+    GroundDrawnRounded(true);
 }
 static void test_window_shows_what_is_behind() {   // the blue wall 10 cm behind a pane: with detail the wall is open there and the pane is glass
     g2r::HdLod l = HdQuad(1e9f, 45);

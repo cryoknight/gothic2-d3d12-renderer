@@ -255,7 +255,7 @@ void Run(const AutoStep& s) {
             break;
         }
         case AutoStep::Zoom: WorldFrameZoom(s.a[0], g_met); break;
-        case AutoStep::Key: g_key = (int)s.a[0] & 255; break;
+        case AutoStep::Key: g_key = (int)s.a[0] & 0xFFFF; break;   // two at once: first + 256 * second; from 240 on the mouse's buttons
         case AutoStep::Rain:
         case AutoStep::Snow: {   // moves today's shower to now
             uint8_t* sky = *(uint8_t**)g2::OBJ_ActiveSkyController;
@@ -307,12 +307,17 @@ void AutoTestOnFrame() {
         __except (EXCEPTION_EXECUTE_HANDLER) { Log("autotest: step %zu failed", g_step); }
     }
 }
-int AutoTestHeldKey() { return g_key; }
-bool AutoTestKeyEvent(int* key, bool* down) {
-    if (g_key == g_keySent) return false;
-    *down = !g_keySent;                 // another key: the old one is let go first
-    *key = g_keySent ? g_keySent : g_key;
-    g_keySent = *down ? g_key : 0;
-    return true;
+int AutoTestHeldKey(int n) { return g_key >> 8 * n & 255; }
+bool AutoTestKeyEvent(bool mouse, int* key, bool* down) {
+    const auto in = [](int k, int keys) { return k == (keys & 255) || k == keys >> 8; };
+    for (int n = 0; n < 2; ++n) {       // what is no longer held is let go first
+        const int k = g_keySent >> 8 * n & 255;
+        if (k && k >= 240 == mouse && !in(k, g_key)) { *key = k; *down = false; g_keySent &= ~(255 << 8 * n); return true; }
+    }
+    for (int n = 0; n < 2; ++n) {
+        const int k = AutoTestHeldKey(n);
+        if (k && k >= 240 == mouse && !in(k, g_keySent) && (!(g_keySent & 255) || !(g_keySent >> 8))) { *key = k; *down = true; g_keySent |= k << (g_keySent & 255 ? 8 : 0); return true; }
+    }
+    return false;
 }
 bool AutoTestTakeShot() { const bool s = g_shot; g_shot = false; return s; }

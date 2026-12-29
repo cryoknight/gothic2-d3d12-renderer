@@ -26,6 +26,7 @@ void ModelFrameNoteLights(const void* model, uint32_t ambient, const VobLight* l
 void ModelFrameEndFrame(double nowMs);
 bool ModelFrameDrawn(const void* model);     // the next packet has it to be drawn (not just for the rays)
 void ModelFrameKeepNear(bool on);            // Phase 3: no time limit: a character behind the camera keeps its shadow
+void ModelFrameHide(const void* model);      // first person: in the packet for its shadow and mirror image, not in the picture; null: none
 void ModelFrameForget(const void* model);    // its vob left the world
 // Fresh pose at commit: reads node matrices and world of a recorded model; null = use the recorded ones (tests).
 using ModelPoseReader = bool (*)(const void* model, float world[16], std::vector<float>* nodes);

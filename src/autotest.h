@@ -38,6 +38,6 @@ bool ParseAutoScript(const char* text, AutoScript* out, std::string* error);
 bool AutoTestActive();          // G2_AUTOTEST is set and its script was read
 void AutoTestInstall();         // the hook that loads the save instead of showing the menu
 void AutoTestOnFrame();         // Present: runs the script
-int AutoTestHeldKey();          // 0: none
-bool AutoTestKeyEvent(int* key, bool* down);   // true once per press and release
+int AutoTestHeldKey(int n);          // 0: none
+bool AutoTestKeyEvent(bool mouse, int* key, bool* down);   // true once per press and release
 bool AutoTestTakeShot();        // true once per "shot"

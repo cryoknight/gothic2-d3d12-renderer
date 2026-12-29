@@ -237,6 +237,8 @@ uint32_t ModelFrameMorphPositions(const void* model, const float* pos, uint32_t 
     return count;
 }
 
+static const void* g_hidden = nullptr;
+void ModelFrameHide(const void* model) { g_hidden = model; }
 uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
     g_covered.clear(); g_coveredSwaps.clear();
     uint32_t count = 0, nodeAt = 0, morphAt = 0;
@@ -291,7 +293,7 @@ uint32_t ModelFrameCommit(ModelInstance* slot, float* nodes, float* morph) {
             in.ambient = e.ambient;
             in.numLights = e.numLights;
             memcpy(in.lights, e.lights, sizeof(VobLight) * e.numLights);
-            in.flags = e.drawn ? MODEL_DRAWN : 0;
+            in.flags = e.drawn && e.model != g_hidden ? MODEL_DRAWN : 0;
             in.modelId = (uint32_t)(uintptr_t)e.model;
             memcpy(in.world, world, sizeof(world));
             in.fatness = e.fatness;

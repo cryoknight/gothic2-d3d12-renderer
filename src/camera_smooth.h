@@ -38,3 +38,8 @@ void CameraSetYawCorrection(float deg, float pivotX, float pivotZ);
 // Diagonal running: the next CameraSmoothBefore also moves the camera by (dx, dy, dz) and adds dPitch degrees to its
 // pitch (before smoothing; DiagOut camDX/DY/DZ/camPitchCorrection). A non-finite value cancels it. Lasts one render.
 void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch);
+// First person: the next render's camera stands at (x, z), whatever else moves it sideways: the game's own falls half a metre behind a
+// running hero. A non-finite place changes nothing. Lasts one render.
+void CameraHoldAt(float x, float z);
+bool CameraNearHead(const float camera[16], const float hero[16]);   // no flight of a scene's camera, which keeps that mode
+bool CameraInHead(const void* cameraAi);   // the game's camera is in its first-person mode
