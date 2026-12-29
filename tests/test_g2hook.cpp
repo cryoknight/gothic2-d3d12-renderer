@@ -598,6 +598,12 @@ static void test_camera_stays_in_the_head() {
     CHECK(memcmp(seen, m, sizeof(m)) == 0);
     CameraSmoothAfter();
 }
+static void test_camera_flight_is_not_held_in_the_head() {   // a scene's camera takes over without a change of mode
+    float hero[16] = {1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 200, 0, 0, 0, 1}, cam[16];
+    const auto near_ = [&](float x, float y, float z) { memcpy(cam, hero, sizeof(cam)); cam[3] += x; cam[7] += y; cam[11] += z; return CameraNearHead(cam, hero); };
+    CHECK(near_(0, 81, 0) && near_(35, 74, -40) && near_(-60, 85, 60));   // standing, running, faster
+    CHECK(!near_(300, 81, 0) && !near_(0, 81, -200) && !near_(0, 600, 0) && !near_(NAN, 81, 0));
+}
 static void test_camera_mode_is_first_person() {
     uint8_t ai[0x300] = {};
     CHECK(!CameraInHead(nullptr) && !CameraInHead(ai));          // no name yet
@@ -5265,6 +5271,7 @@ int main() {
     RUN(test_camera_diagonal_offset_for_one_render);
     RUN(test_camera_stays_in_the_head);
     RUN(test_camera_mode_is_first_person);
+    RUN(test_camera_flight_is_not_held_in_the_head);
     RUN(test_camera_diagonal_offset_never_reaches_the_game_camera);
     RUN(test_camera_smooth_only_in_the_hero_world);
     RUN(test_key_binding_parses_gothic_ini_codes);

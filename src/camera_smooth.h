@@ -41,4 +41,5 @@ void CameraSetDiagonalOffset(float dx, float dy, float dz, float dPitch);
 // First person: the next render's camera stands at (x, z), whatever else moves it sideways: the game's own falls half a metre behind a
 // running hero. A non-finite place changes nothing. Lasts one render.
 void CameraHoldAt(float x, float z);
+bool CameraNearHead(const float camera[16], const float hero[16]);   // no flight of a scene's camera, which keeps that mode
 bool CameraInHead(const void* cameraAi);   // the game's camera is in its first-person mode

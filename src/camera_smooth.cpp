@@ -112,6 +112,10 @@ void CameraHoldAt(float x, float z) {
     g_hold = _finite(x) && _finite(z);
     g_holdX = x; g_holdZ = z;
 }
+bool CameraNearHead(const float c[16], const float h[16]) {
+    const float x = c[3] - h[3], y = c[7] - h[7], z = c[11] - h[11];   // the game's own trails a runner by half a metre
+    return x * x + z * z < 150 * 150 && fabsf(y) < 250;
+}
 bool CameraInHead(const void* ai) {
     static const char kName[] = "CAMMODFIRSTPERSON";
     if (!ai) return false;

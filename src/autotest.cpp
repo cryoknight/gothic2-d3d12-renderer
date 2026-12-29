@@ -316,7 +316,7 @@ bool AutoTestKeyEvent(bool mouse, int* key, bool* down) {
     }
     for (int n = 0; n < 2; ++n) {
         const int k = AutoTestHeldKey(n);
-        if (k && k >= 240 == mouse && !in(k, g_keySent)) { *key = k; *down = true; g_keySent |= k << (g_keySent & 255 ? 8 : 0); return true; }
+        if (k && k >= 240 == mouse && !in(k, g_keySent) && (!(g_keySent & 255) || !(g_keySent >> 8))) { *key = k; *down = true; g_keySent |= k << (g_keySent & 255 ? 8 : 0); return true; }
     }
     return false;
 }
