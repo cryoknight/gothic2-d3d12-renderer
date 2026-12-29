@@ -562,7 +562,7 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
     done();
     for (int k = 0; k < 8; ++k) quad(corner(k, 0, 585), corner(k + 1, 0, 585), corner(k + 1, 700, 500), corner(k, 700, 500));   // a room so near that it would move
     done();
-    quad({9000, 0, 9000}, {9000, 0, 9400}, {9400, 0, 9400}, {9400, 0, 9000});
+    quad({0.37f, 0.3f, 9123.4f}, {1.13f, 0.3f, 9400.9f}, {41.31f, 0.3f, 9399.7f}, {40.17f, 0.3f, 9101.9f});   // numbers that do not come back the same from a sum
     done();
     for (int kind = 0; kind < 2; ++kind) {   // a tree against the wall; a room well inside
         for (int k = 0; k < 8; ++k) quad(corner(k, 0, kind ? 450.0f : 600.0f), corner(k + 1, 0, kind ? 450.0f : 600.0f), corner(k + 1, 700, kind ? 400.0f : 500.0f), corner(k, 700, kind ? 400.0f : 500.0f));
@@ -589,6 +589,13 @@ static void test_towers_are_round() {       // eight sides 6 m from the axis, 8 
     float stays[3] = {1000 + 600 * cosf(10 * 3.14159265f / 180), 0, -2000 + 600 * sinf(10 * 3.14159265f / 180)}, x0 = stays[0], z0 = stays[2];
     g2r::RoomMove({t}, stays);               // a door in the middle of a side
     CHECK(fabsf(stays[0] - x0) < 0.01f && fabsf(stays[2] - z0) < 0.01f);
+    const float dir[2] = {cosf((10 + 12) * 3.14159265f / 180), sinf((10 + 12) * 3.14159265f / 180)};
+    const float rr = 600 / cosf(12 * 3.14159265f / 180);
+    float in[3] = {1000 + rr * dir[0], 0, -2000 + rr * dir[1]}, outw[3] = {in[0], in[1], in[2]};
+    g2r::RoomMove({t}, in);                  // the rim of a wide opening, on the outside wall: the room's side of it goes where the wall's goes
+    g2r::TowerMove(t, outw);
+    printf("  a rim on the wall: %.3f cm between the room's and the wall's\n", hypotf(in[0] - outw[0], in[2] - outw[2]));
+    CHECK(hypotf(in[0] - outw[0], in[2] - outw[2]) < 0.05f);
     printf("  the room behind the wall: %.2f cm past it at most, %.2f farther in than need be, %u triangles\n", past, -inner, g[2].indexCount / 3);
     CHECK(past < 0.5f && inner > -1.5f);
     float off = 0, lean = 1, bump = 0, uv = 0;
@@ -2648,15 +2655,37 @@ static void test_window_gets_one_on_the_other_side() {   // an inner window, a w
     CHECK(fabsf(d[0] - DepthAt(52)) < 1e-4f && g2r::OpeningsNow() == 3 && fabsf(d[1] - DepthAt(85)) < 1e-4f);
     g2r::HdClose();
 }
-static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays; it is there but cannot be read: the wall's own picture stands in
-    for (int torn = 0; torn < 2; ++torn) {
+static void AddTower(std::vector<uint8_t>& w) {   // the farm's, far off: a level with a tower is another one with high detail, windows or not
+    WorldHeader h;
+    memcpy(&h, w.data(), sizeof(h));
+    std::vector<WorldVertex> v((WorldVertex*)(w.data() + h.vtxOffset), (WorldVertex*)(w.data() + h.vtxOffset) + h.vtxCount);
+    std::vector<uint32_t> ix((uint32_t*)(w.data() + h.idxOffset), (uint32_t*)(w.data() + h.idxOffset) + h.idxCount);
+    const uint32_t from = (uint32_t)v.size();
+    for (int k = 0; k < 8; ++k) for (float y : {4000.0f, 5000.0f}) {
+        const float a = (13.524f + 22.5f + 45 * k) * 3.14159265f / 180, r = 476 / cosf(3.14159265f / 8);
+        WorldVertex q = {}; q.pos[0] = 67698.4f + r * cosf(a); q.pos[1] = y; q.pos[2] = -21801.5f + r * sinf(a); v.push_back(q);
+    }
+    for (uint32_t k = 0; k < 8; ++k) for (uint32_t c : {0u, 2u, 3u, 0u, 3u, 1u}) ix.push_back(from + (k * 2 + c) % 16);
+    ((WorldGroup*)(w.data() + h.groupOffset))[h.groupCount - 1].indexCount += 48;
+    h.vtxOffset = (uint32_t)((w.size() + 15) & ~(size_t)15); h.vtxCount = (uint32_t)v.size();
+    h.idxOffset = (uint32_t)(h.vtxOffset + v.size() * sizeof(WorldVertex)); h.idxCount = (uint32_t)ix.size();
+    w.resize(h.idxOffset + ix.size() * 4);
+    memcpy(w.data() + h.vtxOffset, v.data(), v.size() * sizeof(WorldVertex));
+    memcpy(w.data() + h.idxOffset, ix.data(), ix.size() * 4);
+    memcpy(w.data(), &h, sizeof(h));
+}
+static void test_painted_window_without_its_model() {   // the pack lacks it: the wall stays, also in a level with a round tower; it is there but cannot be read: the wall's own picture stands in
+    if (g_only) { g_hdTargets = MakeTargets(610, 64, 64); CHECK(g2r::OpenTargets(GetCurrentProcessId(), 610, 64, 64)); }   // alone: no test before it has opened any
+    for (int kind = 0; kind < 3; ++kind) {
+        const int torn = kind == 1;
         const std::wstring d = HdFolder();
         g2r::HdLod l = HdQuad(1e9f, 45);
         l.subs[0].texId = 0x10000;
         Put(d + (torn ? L"\\meshes\\NW_CITY_WINDOW_PAINTED_SHUT_ROOM.g2hd" : L"\\meshes\\STONE.g2hd"), HdFile("STONE", 60, 60, {l}, nullptr), torn ? 90 : 0);
         g2r::HdOpen(d.c_str());
         CHECK(g2r::HdHas("NW_CITY_WINDOW_PAINTED_SHUT_ROOM") == (torn == 1));
-        auto w = MakeWorld(6200 + torn, 90, 0xFF0000FF, 0);
+        auto w = MakeWorld(6200 + kind, 90, 0xFF0000FF, 0);
+        if (kind == 2) AddTower(w);
         WorldHeader h;
         memcpy(&h, w.data(), sizeof(h));
         h.treeOffset = (w.size() + 15) & ~(size_t)15; h.treeCount = 0;
@@ -2667,8 +2696,8 @@ static void test_painted_window_without_its_model() {   // the pack lacks it: th
         const WorldWindow win = {WINDOW_PAINTED_SHUT | WINDOW_ROOM, 1, {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 90}};
         memcpy(w.data() + at, &t, sizeof(t)); memcpy(w.data() + at + sizeof(t), &win, sizeof(win));
         CHECK(g2r::LoadWorld(w.data(), w.size()));
-        VobInstance in = InstanceAt(kG2PaintedMesh + 2 * win.kind, 90, 0xFFFFFFFF);
-        FramePacket p = VobPacket(6200 + torn, 1);
+        VobInstance in = InstanceAt(kG2PaintedMesh + 2 * win.kind, kind == 2 ? 70.0f : 90.0f, 0xFFFFFFFF);   // with the tower: before the wall, so that it shows if it is drawn
+        FramePacket p = VobPacket(6200 + kind, 1);
         float z[2] = {};
         for (int on = 0; on < 2; ++on) {
             p.highDetail = on;
@@ -2676,7 +2705,7 @@ static void test_painted_window_without_its_model() {   // the pack lacks it: th
             uint32_t c = 0;
             g2r::ReadBack(32, 32, &c, &z[on]);
         }
-        printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
+        printf("  %s: %u open, depth %.4f and %.4f\n", torn ? "damaged" : kind ? "not in the pack, a round tower" : "not in the pack", g2r::OpeningsNow(), z[0], z[1]);
         CHECK(g2r::OpeningsNow() == (uint32_t)torn);
         CHECK(z[0] < 1 && fabsf(z[1] - z[0]) < 2e-4f);           // no hole
         if (torn) {                                                // from behind, in the house: the small room is only for those in front of it

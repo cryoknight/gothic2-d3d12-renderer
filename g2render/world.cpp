@@ -356,6 +356,7 @@ const char* WindowModel(uint32_t kind) {
 struct WindowPlace { float at[3]; uint32_t kind; bool indoors, bare, toRoom; float world[16]; uint32_t light, index, other; };   // index: in the level's table; other: which of the two inner models
 std::vector<WindowPlace> g_windowPlaces;
 std::vector<VobInstance> g_dressed;                     // this frame's objects with them
+bool g_roundTowers = false;                             // the level has some: then the cut level is another one even without windows
 bool g_cutNow = false;                                  // what the rays and the picture have at present
 uint32_t g_ownIndices = 0;                              // the level's as it was sent
 constexpr float kGlass = 1.07f;                          // over 1: a pane with lead lines (vobs.hlsl), the rest is how milky it is
@@ -365,6 +366,7 @@ constexpr float kBroth = 2.36f, kWater = 2.3f;   // green soup over the camp fir
 bool HasBroth(const std::string& mesh, size_t subs) { return (subs == 3 && !mesh.compare(0, 15, "OC_FIREPLACE_V5")) || (subs == 2 && mesh == "PART_10C6F174"); }   // that one is CAULDRON_OC
 const std::vector<WorldGroup>& CutGroups() { return g_cutGroups.empty() ? g_groups : g_cutGroups; }
 const std::vector<WorldGroup>& RaysNow() { return g_cutNow && !g_rayGroups.empty() ? g_rayGroups : g_groups; }
+bool WallsOpen() { return g_cutNow && !g_openings.empty(); }
 const std::vector<WorldGroup>& LevelNow() { return g_cutNow ? CutGroups() : g_groups; }
 // The windows of a level's blob as openings, with the walls behind them measured
 std::vector<Opening> OpeningsOf(const uint8_t* region, size_t cap, const WorldHeader& h, std::vector<WindowPlace>* found) {
@@ -1461,9 +1463,9 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         RLog("world %u: %u windows are in rooms; %u get another one on the room's side, %u on the street's", h.worldSeq, in, inner, outer);
     }
     const std::vector<Tower> towers = TowersIn((const WorldVertex*)(region + h.vtxOffset), h.vtxCount);
+    std::vector<uint8_t> leave(groups.size());
     if (!towers.empty()) {
         const double t1 = (double)GetTickCount64();
-        std::vector<uint8_t> leave(groups.size());
         for (size_t g = 0; g < groups.size(); ++g) leave[g] = mats[groups[g].matIndex].treePart != WORLD_NO_TREE || mats[groups[g].matIndex].fall ? 1 : groups[g].lmTexId ? 2 : 0;   // light pictures are in rooms alone
         uint32_t added = 0;
         for (CutLevel* c : {&cut, &rays}) {
@@ -1473,9 +1475,15 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         RLog("world %u: %zu towers rounded, %u triangles more, %.0f ms", h.worldSeq, towers.size(), added, (double)GetTickCount64() - t1);
     }
     std::vector<WorldGroup> landGroups;                  // the ground at a tower's foot goes along with it
-    size_t landIdx = 0;
+    CutLevel plain;                                      // the level as it was, its walls whole, but for the towers
+    if (!towers.empty()) {
+        plain.idx.assign((const uint32_t*)(region + h.idxOffset), (const uint32_t*)(region + h.idxOffset) + h.idxCount);
+        landGroups = groups;
+        RoundTowers((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, towers, leave, &plain.vtx, &plain.idx, &landGroups);
+        plain.vtx.insert(plain.vtx.begin(), (const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
+    }
+    g_roundTowers = !towers.empty();
     if (!cut.groups.empty()) {
-        if (!towers.empty()) { landGroups = cut.groups; landIdx = cut.idx.size(); }
         for (WorldGroup& g : cut.groups) g.firstIndex += h.idxCount;
         for (WorldGroup& g : rays.groups) g.firstIndex += h.idxCount + (uint32_t)cut.idx.size();
         for (uint32_t& i : rays.idx) if (i >= h.vtxCount) i += (uint32_t)cut.vtx.size();
@@ -1560,18 +1568,18 @@ bool LoadWorld(const uint8_t* region, size_t cap) {
         AirNewLevel(AirGroundOf((const WorldVertex*)(region + h.vtxOffset), (const uint32_t*)(region + h.idxOffset), h.idxCount, ground, &nature));
     }
     if (landGroups.empty()) LandNewLevel((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount, g_groups);
-    else {
-        std::vector<WorldVertex> all((const WorldVertex*)(region + h.vtxOffset), (const WorldVertex*)(region + h.vtxOffset) + h.vtxCount);
-        all.insert(all.end(), cut.vtx.begin(), cut.vtx.end());
-        LandNewLevel(all.data(), (uint32_t)all.size(), cut.idx.data(), (uint32_t)landIdx, landGroups);
-    }
+    else LandNewLevel(plain.vtx.data(), (uint32_t)plain.vtx.size(), plain.idx.data(), (uint32_t)plain.idx.size(), landGroups);
+    // What grows on the ground stands on the drawn one
+    const bool moved = !landGroups.empty();
+    const WorldVertex* gv = moved ? plain.vtx.data() : (const WorldVertex*)(region + h.vtxOffset);
+    const uint32_t* gi = moved ? plain.idx.data() : (const uint32_t*)(region + h.idxOffset);
+    const uint32_t gvn = moved ? (uint32_t)plain.vtx.size() : h.vtxCount, gin = moved ? (uint32_t)plain.idx.size() : h.idxCount;
+    const std::vector<WorldGroup>& gg = moved ? landGroups : g_groups;
     WaterLoad(region, cap);
     if (g_clutterJob.valid()) g_clutterJob.get();   // it reads the triangles that are replaced now
-    ClutterBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
-                 g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    ClutterBuild(gv, gvn, gi, gin, gg.data(), (uint32_t)gg.size(), g_mats.data(), h.worldSeq);
     if (g_floorJob.valid()) g_floorJob.get();
-    FloorBuild((const WorldVertex*)(region + h.vtxOffset), h.vtxCount, (const uint32_t*)(region + h.idxOffset), h.idxCount,
-               g_groups.data(), (uint32_t)g_groups.size(), g_mats.data(), h.worldSeq);
+    FloorBuild(gv, gvn, gi, gin, gg.data(), (uint32_t)gg.size(), g_mats.data(), h.worldSeq);
     if (ClutterTriangles()) RLog("clutter: grass can grow on %u triangles", ClutterTriangles());
     RLog("world %u loaded: %u vertices, %u indices, %u materials, %u groups, %u swaying trees", h.worldSeq, h.vtxCount, h.idxCount, h.matCount, h.groupCount, g_treeCount - 1);
     return true;
@@ -1981,7 +1989,7 @@ void DrawVobs(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobInst
         }
         if (IsPainted(in.meshId) && ((in.meshId - kG2PaintedMesh) / 2 & WINDOW_ROOM)   // its small room is for those in front of it: in the house it would stand in the way
             && in.world[8] * away[0] + in.world[9] * away[1] + in.world[10] * away[2] < 0) continue;
-        if (IsPainted(in.meshId) && !g_cutNow) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
+        if (IsPainted(in.meshId) && !WallsOpen()) continue;   // the wall shows it. Where the wall is open and the model is not there (yet), its picture stands in
         StaticGpu sg = {};
         VobGpu& g = sg.v;
         memcpy(g.world, in.world, sizeof(g.world));
@@ -2386,7 +2394,7 @@ bool GatherRays(ID3D12GraphicsCommandList* cl, const FramePacket& p, const VobIn
     };
     for (uint32_t i = 0; instances && i < p.instanceCount && i < kG2MaxInstances; ++i) {
         const VobInstance in = instances[i];
-        if (IsPainted(in.meshId) && !g_cutNow) continue;
+        if (IsPainted(in.meshId) && !WallsOpen()) continue;
         const bool shut = G2VobClosed(in.flags) > 0.6f;
         if (in.transparency <= 0.5f && object(in.meshId, shut)) RtObject(in.meshId + shut, in.world, RT_OBJECT);
     }
@@ -2729,7 +2737,7 @@ static bool RenderDressed(const FramePacket& p, const VobInstance* instances, co
     hdClock = g_now;
     ++g_frameNo;
     HdFrame(p.highDetail != 0);
-    if (const bool want = !g_cutGroups.empty() && (p.highDetail != 0 || g_firs.share > 0); want != g_cutNow) {   // the detailed firs are drawn from the cut level's indices
+    if (const bool want = !g_cutGroups.empty() && (p.highDetail != 0 || g_firs.share > 0 || (g_roundTowers && g_land.share > 0)); want != g_cutNow) {   // the detailed firs are drawn from the cut level's indices
         WaitIdle();
         g_cutNow = want;
         RtNewLevel();

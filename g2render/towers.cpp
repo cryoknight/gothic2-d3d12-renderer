@@ -8,7 +8,7 @@ namespace {
 constexpr float kPi = 3.14159265358979f, kFade = 200;   // cm: beyond a ring's `out` the ground and other buildings go along less and less
 constexpr float kFlat = 0.4f, kLong = 250, kShort = 40;  // cm: how far an edge may be off its curve; the longest edge near a tower; what is shorter stays whole
 constexpr float kFlatOff = 3, kShortOff = 90, kNear = 60;   // the same for what is not the outside wall (the ground, floors), and how near to it counts as the wall
-constexpr float kFlatRoom = 1.5f, kShortRoom = 12, kBehind = 15, kPast = 60;  // rooms: how far off; what stays whole; how far behind the round wall they end at the old corners (the walls are up to 13 cm off the profile above); over how far beyond the old wall that fades
+constexpr float kFlatRoom = 1.5f, kShortRoom = 12, kBehind = 15, kRim = 40, kPast = 60;  // rooms: how far off; what stays whole; how far behind the round wall they end at the old corners (the walls are up to 13 cm off the profile above); over how far beyond the old wall that fades
 constexpr int kDeep = 12;                               // halvings of a triangle, at most
 // Measured in the level files. All are regular: eight sides, opposite ones equally far from the axis within a few cm.
 const Tower kTowers[] = {
@@ -110,7 +110,8 @@ WorldVertex Middle(const WorldVertex& a, const WorldVertex& b) {
 void TowerMove(const Tower& t, float p[3]) {
     const float dx = p[0] - t.x, dz = p[2] - t.z, r = sqrtf(dx * dx + dz * dz);
     if (r < 1) return;
-    const float c = cosf(FromMiddle(t, dx, dz)), k = 1 - Share(t, r * c, p[1]) * (1 - c);
+    const float c = cosf(FromMiddle(t, dx, dz)), by = Share(t, r * c, p[1]) * (1 - c), k = 1 - by;
+    if (by <= 0) return;                     // to the last bit: what is far off is not made anew
     p[0] = t.x + dx * k; p[2] = t.z + dz * k;
 }
 
@@ -119,8 +120,10 @@ void RoomMove(const std::vector<Tower>& towers, float p[3]) {
         const float dx = p[0] - t.x, dz = p[2] - t.z, r = sqrtf(dx * dx + dz * dz);
         float a, out;
         RingAt(t, p[1], &a, &out);
-        if (r <= a - kBehind || r > a * 1.09f + kPast || p[1] < t.ring[0].y - kPast) continue;
-        const float c = cosf(FromMiddle(t, dx, dz)), end = a - (std::min)(kBehind, (a / c - a) * 0.5f);   // the middle of a side, where doors and windows are, stays
+        if (r <= a - kRim || r > a * 1.09f + kPast || p[1] < t.ring[0].y - kPast) continue;
+        const float c = cosf(FromMiddle(t, dx, dz)), side = r * c;
+        float end = a - (std::min)(kBehind, (a / c - a) * 0.5f);   // the middle of a side, where doors and windows are, stays
+        if (side <= a) end += (side - end) * (std::min)(1.0f, (std::max)(0.0f, (side - a + kRim) / (kRim - kBehind)));   // on the old wall itself, at an opening's rim: where that goes
         if (r <= end) continue;
         // Not what lies outside the old wall as well (a passage to the next tower), nor what the next tower hides
         float share = (std::min)(1.0f, (std::max)(0.0f, 1 - (r * c - a) / kPast));
@@ -131,6 +134,7 @@ void RoomMove(const std::vector<Tower>& towers, float p[3]) {
             const float x = p[0] - o.x, z = p[2] - o.z;
             share *= (std::min)(1.0f, (std::max)(0.0f, 1 - (b - sqrtf(x * x + z * z)) / kPast));
         }
+        if (share <= 0) continue;
         const float k = 1 - share * (r - end) / r;
         p[0] = t.x + dx * k; p[2] = t.z + dz * k;
     }
@@ -176,7 +180,7 @@ uint32_t RoundTowers(const WorldVertex* v, uint32_t nv, const std::vector<Tower>
             for (int k = 0; k < 3 && !whole && !touched; ++k) {
                 float p[3] = {t.c[k].pos[0], t.c[k].pos[1], t.c[k].pos[2]};
                 w.Move(p);
-                touched = memcmp(p, t.c[k].pos, 12) != 0 || w.Halve(t.c[k].pos, t.c[(k + 1) % 3].pos);
+                touched = memcmp(p, t.c[k].pos, 12) != 0 || (Before(t.c[k].pos, t.c[(k + 1) % 3].pos) ? w.Halve(t.c[k].pos, t.c[(k + 1) % 3].pos) : w.Halve(t.c[(k + 1) % 3].pos, t.c[k].pos));
             }
             if (!touched) { idx->insert(idx->end(), old.begin() + i, old.begin() + i + 3); continue; }
             // An outside wall: its direction, turned along the circle at every corner. It is seen from where its corners go round backwards.
