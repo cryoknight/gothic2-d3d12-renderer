@@ -156,14 +156,14 @@ def grow(o, tree, version, big, seed):
     flare = flare * (version < 2)
     lobes = 1 + flare * (0.12 + 0.3 * np.maximum(0, np.cos(a * 5 + 0.7)) + 0.08 * np.cos(a * 2 + 2))      # no wider than the original: things lean on it
     tube(o, tree.axis(y), tree.thick * (1 - np.clip(y, 0, H) / H) ** 0.85 + 1.2, sides, 150, max(1, round(tree.thick / 13)), lobes, 0)
-    if version < 2 and tree.dead is not None:                # dry branches under the crown
-        for i in range(int((tree.crown + 60 - tree.dead) / (9 if fine else 18)) + 6):
+    if version < 2 and tree.dead is not None:                # what is left of dry branches under the crown: broken stubs, no whips without needles
+        for i in range(int((tree.crown + 60 - tree.dead) / (13 if fine else 26)) + 4):
             y0 = tree.dead + (tree.crown + 60 - tree.dead) * rng.random()
-            az, L = rng.random() * 2 * math.pi, tree.dead_r * rng.uniform(.2, .6)
-            s = np.linspace(0, 1, 4)
+            az, L = rng.random() * 2 * math.pi, tree.thick * (1 - y0 / H) ** .85 + 8 + 34 * rng.random() ** 2
+            s = np.linspace(0, 1, 3)
             out = np.array([math.cos(az), 0, math.sin(az)])
             c = tree.axis(y0) + np.outer(s * L, out) + np.outer(L * (rng.uniform(-.1, .15) * s - .25 * s ** 2), UP) + np.outer(rng.normal(0, .12) * L * s ** 2, np.cross(UP, out))
-            tube(o, c, (1 + L * .008) * (1 - .85 * s), 3, 60, 1)
+            tube(o, c, (1 + L * .02) * (1 - .55 * s), 3, 60, 1)
     size_of = lambda L: np.clip(L * .40, 40, 140) * big
     step, levels = big ** .6, 0
     yy, ph = tree.crown + 0.03 * high, 0.0
