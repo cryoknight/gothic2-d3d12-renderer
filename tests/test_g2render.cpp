@@ -1670,7 +1670,10 @@ static void test_view_under_water() {
         printf("  rays %d: bed near %08X, far %08X, nothing %08X, upwards %08X\n", rays, near_, far_, open, up);
         auto red = [](uint32_t c) { return (int)Ch(c, 0) - (int)Ch(c, 2); };
         CHECK(Ch(open, 3) == 255 && Ch(up, 3) == 255 && (open & 0xFFFFFF) != 0);
-        CHECK(red(near_) > red(far_) + 30 && abs(red(far_) - red(open)) < abs(red(near_) - red(open)));
+        int bed[2] = {}, n = 0;                                     // the light on the bed moves: single pixels swing by 70, their mean by 10
+        for (int x = 12; x < 120; x += 6, ++n) for (int k = 0; k < 2; ++k) { uint32_t c = 0; CHECK(g2r::ReadBack(x, k ? 82 : 124, &c, &d)); bed[k] += red(c); }
+        printf("  mean red of the bed: near %d, far %d\n", bed[0] / n, bed[1] / n);
+        CHECK(bed[0] / n > bed[1] / n + 30 && abs(bed[1] / n - red(open)) < abs(bed[0] / n - red(open)));
         CHECK(Ch(up, 1) > Ch(open, 1) + 8);
         p.sky.on = 1; p.view[13] = -700;                           // above it all stays
         CHECK(g2r::RenderFrame(Next(p)) && g2r::ReadBack(64, 3, &dry, &d));

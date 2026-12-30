@@ -9,6 +9,7 @@ MODELS = ['NW_MISC_CHAIN_01', 'OC_LOB_CHAIN']
 IRON = 'HD_IRON'                                          # 1024 x 512: left 2 x 4 pictures of a quarter of a link (from its bow to its side, from inside to outside), right plain iron, 64 cm wide
 cupboard.SIZE[IRON] = (512, 1024)
 PITCH, WIRE, WIDE = 11.5, 2.5, 16.8                       # cm: from link to link as painted, half as thick as the bar, across
+EYE = 1.7                                                 # half as thick as the ring that goes round the cuff's band
 CUFF, BAND, THICK = 16.4, 4.8, 1.8                        # radius, half as wide as the band, half as thick
 
 def iron():
@@ -37,15 +38,16 @@ def link(o, c, way, side, v, rng, long=None, wide=WIDE, wire=WIRE):
     long = long or PITCH + 4 * wire - .3; n, k = ((32, 12), (16, 7), (8, 4))[v]; t = np.linspace(0, 2 * np.pi, n + 1); s = wide / 2 - wire; h = long / 2 - wire - s
     m = c + side * (np.cos(t) * s)[:, None] + way * (np.sin(t) * s + h * np.tanh(3.2 * np.sin(t)))[:, None]; z = np.cross(way, side)
     w = np.linspace(0, 2 * np.pi, k + 1); r = wire * (1 + .07 * np.abs(np.sin(t)) ** 6)[:, None] * np.ones(k + 1)              # a little thicker where it was welded
-    if v < 2: r = r * (1 + .05 * np.sin(3 * t + rng.uniform(0, 6))[:, None] * np.cos(w + rng.uniform(0, 6))) * (1 + .03 * np.sin(5 * w + rng.uniform(0, 6)))        # hammered
+    e = rng.uniform(0, 6, 3)                              # as many in every version, else the links turn when it changes
+    if v < 2: r = r * (1 + .05 * np.sin(3 * t + e[0])[:, None] * np.cos(w + e[1])) * (1 + .03 * np.sin(5 * w + e[2]))        # hammered
     a = 1 - np.abs(np.sin(t)); a = np.arcsin(np.clip(1 - a, 0, 1)) / (np.pi / 2); bow = 1 - a      # 0 at the bows, 1 at the sides
     d = np.roll(m[:-1], -1, 0) - np.roll(m[:-1], 1, 0); d = unit(np.r_[d, d[:1]]); out = np.cross(d, z); out *= np.sign((out * (m - c)).sum(1))[:, None]
     inner = np.arccos(np.clip(np.sin(w), -1, 1)) / np.pi  # 0 inside, 1 outside
     p = m[:, None] - (r * np.sin(w))[..., None] * out[:, None] + (r * np.cos(w))[..., None] * z; p[:, -1] = p[:, 0]; p[-1] = p[0]
-    col, row = rng.integers(2), rng.integers(4); q = np.stack(np.broadcast_arrays((col * 256 + 4 + 248 * bow[:, None]) / 1024, (row * 128 + 4 + 120 * inner[None]) / 512), -1)
+    col, row = rng.integers(2), rng.integers(4); q = np.stack(np.broadcast_arrays((col * 256 + 12 + 232 * bow[:, None]) / 1024, (row * 128 + 10 + 108 * inner[None]) / 512), -1)
     grid(o, 1, p, q, True)
 
-def plain(x, y): return np.stack([(520 + 496 * (1 - abs(x / 62 % 2 - 1))) / 1024, (8 + 496 * (1 - abs(y / 62 % 2 - 1))) / 512], -1)
+def plain(x, y): return np.stack([(528 + 480 * (1 - abs(x / 60 % 2 - 1))) / 1024, (8 + 496 * (1 - abs(y / 62 % 2 - 1))) / 512], -1)
 def cuff(o, c, v, rng):
     """hangs from its top at c, in the plane of x and y"""
     n, k = ((72, 16), (36, 10), (16, 4))[v]; mid = c - [0, CUFF + THICK, 0]; t = np.linspace(0, 2 * np.pi, n + 1); w = np.linspace(0, 2 * np.pi, k + 1)
@@ -65,17 +67,17 @@ def cuff(o, c, v, rng):
     for y in (-1.9, 1.9):                                  # two ears that a bolt holds together
         w2 = np.linspace(0, 2 * np.pi, (16, 10, 6)[v] + 1); f = np.stack([e(np.cos(w2), .6) * 3.0, np.zeros(len(w2)), e(np.sin(w2), .6) * 3.3], -1) + mid + [out + 1.6, y, 0]; h = np.array([0, 1.1, 0])
         ring = [f * 0 + (mid + [out + 1.6, y, 0]) - h, f - h]; top = [f + h, f * 0 + (mid + [out + 1.6, y, 0]) + h]
-        for P in (np.stack(ring), np.stack([f - h, f + h]), np.stack(top)): grid(o, 1, P, plain(P[..., 0] + 40, P[..., 1] + P[..., 2] + 30), True)
+        for P in (np.stack(ring[::-1]), np.stack([f + h, f - h]), np.stack(top[::-1])): grid(o, 1, P, plain(P[..., 0] + 40, P[..., 1] + P[..., 2] + 30), True)
     q = np.linspace(0, 2 * np.pi, (12, 8, 5)[v] + 1)
     for lo, hi, r in ((-4.6, 4.6, .95), (3.4, 5.4, 1.9), (-4.6, -3.4, 1.7)):
         z = np.array([(0, lo), (r, lo), (r, lo), (r, hi), (r, hi), (0, hi)]); P = np.stack([z[:, :1] * np.cos(q), np.broadcast_to(z[:, 1:], (6, len(q))), z[:, :1] * np.sin(q)], -1) + mid + [out + 2.2, 0, 0]
-        for j in (0, 2, 4): grid(o, 1, P[j:j + 2], plain(P[j:j + 2, :, 0] + 50, P[j:j + 2, :, 1] + P[j:j + 2, :, 2] + 40), True)
+        for j in (0, 2, 4): Q = P[j:j + 2][::-1]; grid(o, 1, Q, plain(Q[..., 0] + 50, Q[..., 1] + Q[..., 2] + 40), True)
 
 def plate(o, c, v):
     """what the chain is fastened to: round, bevelled, with four nails, against the ceiling at c"""
     k = (40, 20, 10)[v]; q = np.linspace(0, 2 * np.pi, k + 1); C = np.stack([np.cos(q), 0 * q, np.sin(q)], -1); up = np.array([0, 1., 0])
     def turned(rows, at):
-        for (r, y), (s, z) in zip(rows, rows[1:]): P = np.stack([at + C * r + up * y, at + C * s + up * z]); grid(o, 1, P, plain(P[..., 0] - c[0] + 30, P[..., 2] - c[2] + P[..., 1] - c[1] + 90), True)
+        for (r, y), (s, z) in zip(rows, rows[1:]): P = np.stack([at + C * s + up * z, at + C * r + up * y]); grid(o, 1, P, plain(P[..., 0] - c[0] + 30, P[..., 2] - c[2] + P[..., 1] - c[1] + 90), True)
     turned([(0, -2.2), (9.5, -2.2), (10.8, -1.2), (10.8, 1.5)], c)
     for a in np.arange(4) * np.pi / 2 + .8 if v < 2 else (): turned([(0, -3.2), (.8, -3.0), (1.3, -2.1)], c + np.array([np.cos(a), 0, np.sin(a)]) * 7.6)
 
@@ -88,10 +90,10 @@ def build(m):
     import fir
     C = sorted(fir.components(m.parts[0][1]), key=len); q = C[1][..., :3].reshape(-1, 3); top = float(q[:, 1].max()); low = float(C[0][..., 1].min()); versions = []
     for v in range(3):
-        o = odds.Out(); rng = np.random.default_rng(8); end = np.array([0, low + 2 * (CUFF + THICK), 0]); eye = end + [0, 1.2, 0]
+        o = odds.Out(); rng = np.random.default_rng(8); end = np.array([0, low + 2 * (CUFF + THICK), 0]); ring = 2 * (BAND + .3 + 2 * EYE); hole = BAND + .3; eye = end + [0, hole - 2 * THICK - .5, 0]      # its lower bar under the band, the band's rims inside it
         cuff(o, end, v, rng)                              # an upright ring round the band, the links above it
-        x, y, z = np.eye(3); link(o, eye + [0, 1.6, 0], y, z, v, rng, long=11.6, wide=15.4, wire=2.0)
-        a = eye + [0, 1.6 + 11.6 / 2 - 2.0 - WIRE - 1.4 + PITCH / 2 + WIRE, 0]; n = int(np.ceil((top - a[1]) / PITCH)); turn = np.cumsum(rng.normal(0, .07, n)); lean = np.cumsum(rng.normal(0, .12, (n, 2)), 0) * np.linspace(1, 0, n)[:, None] ** .5
+        x, y, z = np.eye(3); link(o, eye, y, z, v, rng, long=ring, wide=ring, wire=EYE)
+        a = eye + [0, hole - 2 * WIRE + (PITCH + 4 * WIRE - .3) / 2, 0]; n = int(np.ceil((top - a[1]) / PITCH)); turn = np.cumsum(rng.normal(0, .07, n)); lean = np.cumsum(rng.normal(0, .12, (n, 2)), 0) * np.linspace(1, 0, n)[:, None] ** .5
         for j in range(n):
             t = turn[j] + (0 if j % 2 == 0 else np.pi / 2); link(o, a + [lean[j, 0], j * PITCH, lean[j, 1]], y, np.array([np.cos(t), 0, np.sin(t)]), v, rng)
         plate(o, np.array([0, top, 0]), v); versions.append(o.joined())
