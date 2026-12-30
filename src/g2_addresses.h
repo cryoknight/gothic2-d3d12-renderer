@@ -151,4 +151,11 @@ constexpr uintptr_t Sky_RainStart = 0x6A8, Sky_RainStop = 0x6AC;   // zCSkyContr
 // ---- zCModel
 constexpr uintptr_t Model_HomeVob = 0x60;
 constexpr uintptr_t Model_NodeList = 0x70;
+constexpr uintptr_t Model_NumActiveAnis = 0x34, Model_AniChannels = 0x38;   // int; zCModelAniActive*[6], whose first field is the zCModelAni
+constexpr uintptr_t AniActive_Frame = 0x0C;                 // zCModelAniActive: float, the frame it is at
+// zCModelAni (read in the running game, 2026-12-30: S_RUNL 20 frames of 34 nodes, T_RUN_2_RUNL's next is S_RUNL)
+constexpr uintptr_t Ani_Name = 0x24, Ani_Next = 0x94;       // zSTRING; zCModelAni* that follows
+constexpr uintptr_t Ani_RootColumn = 0xB8, Ani_NodeList = 0xC8, Ani_NumColumns = 0xC0;   // int; zCModelNode** of the columns; their number
+constexpr uintptr_t Ani_Samples = 0xCC, Ani_PosMin = 0xD0, Ani_PosScale = 0xD4, Ani_NumFrames = 0xD8, Ani_NumNodes = 0xDA;   // 12-byte samples; floats; uint16
+constexpr uintptr_t Node_Name = 0x04;                       // zCModelNode: zSTRING
 }  // namespace g2

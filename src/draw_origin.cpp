@@ -24,6 +24,7 @@
 #include "camera_smooth.h"
 #include "model_frame.h"
 #include "diagonal.h"
+#include "even_run.h"
 #include "frame_profile.h"
 
 namespace {
@@ -233,6 +234,9 @@ static bool TraceUsable() {
     }
     return ok == 1;
 }
+static const void* HeroModel(void* hero) {
+    __try { return hero ? *(const void* const*)((const uint8_t*)hero + g2::Vob_Visual) : nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
 static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, long long freq, int mouseDy) {
     static long long last = 0;
     const float dt = last > 0 && freq > 0 ? (float)(ticks - last) / (float)freq : 0.0f;
@@ -305,6 +309,7 @@ void WorldRenderCameraBegin(void* world, void* cam) {
     InputHookPoll();
     const InputFrame input = InputTake();   // what the game read from DirectInput since the last render
     CameraTraceSample(cam, hero, now, &input);   // the game's own camera (snapshot CSV)
+    EvenRunFrame(HeroModel(hero));
     if (s_diagOn && hero && cam) DiagonalFrame(world, hero, cam, ticks.QuadPart, freq.QuadPart, input.dy);   // [Movement] Diagonal
     HeadFrame((const uint8_t*)hero, (const uint8_t*)cam);
     CameraSmoothBefore(cam, ticks.QuadPart, freq.QuadPart);   // [Camera] SmoothVertical: the render sees a camera without the step bounce

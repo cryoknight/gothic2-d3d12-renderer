@@ -43,6 +43,7 @@
 #include "model_mesh.h"
 #include "model_frame.h"
 #include "diagonal.h"
+#include "even_run.h"
 #include "world_dump.h"
 #include "world_extract.h"
 #include "world_trees.h"
@@ -281,8 +282,8 @@ static void test_camera_trace_records_hero_and_input() {
     CameraTraceReset();
     CHECK(CameraTraceSample(c.cam, hero, 1.5, &in));
     std::string csv = CameraTraceCsv();
-    CHECK(csv.find("playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn\n") != std::string::npos);
-    CHECK(csv.find(",100.00,-50.00,0.6000,0.8000,11 20,-7,3,1\n") != std::string::npos);
+    CHECK(csv.find("playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn,ani,aniFrame\n") != std::string::npos);
+    CHECK(csv.find(",100.00,-50.00,0.6000,0.8000,11 20,-7,3,1,,\n") != std::string::npos);
 }
 
 static void test_hero_dump_writes_hero_bytes() {
@@ -1000,6 +1001,131 @@ static void test_diagonal_camera_does_not_dive_at_a_ledge() {
     }
     printf("  ledge: the camera ends at %.1f cm, lowest %.1f\n", last, low);
     CHECK(fabsf(last - 50) < 3 && low > 25);
+}
+// A run made here: the hips go with a surge, each foot stands for a part of the stride. Bones hang down (0, -45, 0) and bend about x.
+struct MadeRun {
+    enum { F = 20, N = 9 };     // root, pelvis, left thigh, calf, foot, right thigh, calf, foot, head
+    AniSample s[F * N];
+    RunLoop loop;
+    static constexpr float kMin = -200, kScale = 800.0f / 65535;
+    void Set(int f, int n, float ax, float x, float y, float z) {   // turned by ax about x, as the game stores it (the inverse turn)
+        AniSample& a = s[f * N + n];
+        const float q[3] = {-sinf(ax / 2), 0, 0}, p[3] = {x, y, z};
+        for (int i = 0; i < 3; ++i) { a.rot[i] = (uint16_t)(q[i] / 2.1f * 65535 + 32767.5f); a.pos[i] = (uint16_t)((p[i] - kMin) / kScale + 0.5f); }
+    }
+    float Pos(int f, int n, int i) const { return s[f * N + n].pos[i] * kScale + kMin; }
+    float Angle(int f, int n) const { return -2 * asinf((s[f * N + n].rot[0] - 32767) / 65535.0f * 2.1f); }
+    void Ankle(int f, int leg, float out[2]) const {   // height and way ahead, in the world
+        float a = 0, y = Pos(f, 0, 1), z = Pos(f, 0, 2);
+        for (int k = 0; k < 3; ++k) {
+            const int n = 2 + 3 * leg + k;
+            const float dy = Pos(f, n, 1), dz = Pos(f, n, 2);
+            y += dy * cosf(a) - dz * sinf(a); z += dy * sinf(a) + dz * cosf(a);
+            a += Angle(f, n);
+        }
+        out[0] = y; out[1] = z;
+    }
+    float Turn(int f, int leg) const { return Angle(f, 2 + 3 * leg) + Angle(f, 3 + 3 * leg) + Angle(f, 4 + 3 * leg); }
+    MadeRun(float surge) {
+        for (int f = 0; f < F; ++f) {
+            const float ph = f / (float)F, root = 13.8f * f + surge * sinf(ph * 6.2831853f);
+            Set(f, 0, 0, 0, 95, root);
+            Set(f, 1, 0, 0, 0, 0);
+            Set(f, 8, 0.2f * sinf(ph * 6.2831853f), 0, 60, 0);
+            for (int leg = 0; leg < 2; ++leg) {
+                float u = ph + 0.5f * leg;
+                u -= floorf(u);
+                const float base = 13.8f * f;   // stands for half of the time, then swings on
+                const float z = u < 0.5f ? -276 * (u - 0.25f) : -69 + 138 * (u - 0.5f) * 2, y = u < 0.5f ? 14 : 14 + 25 * sinf((u - 0.5f) * 6.2831853f);
+                const float dz = base + z * 0.5f - root, dy = y - 95, d = fminf(sqrtf(dz * dz + dy * dy), 89), knee = 2 * acosf(d / 90);
+                const float thigh = atan2f(-dz, -dy) - knee / 2;   // a turn by a takes (0, -1) to (sin a, -cos a) in (z, y) with the sign below
+                Set(f, 2 + 3 * leg, -thigh - knee, leg ? 10.0f : -10.0f, 0, 0);
+                Set(f, 3 + 3 * leg, knee, 0, -45, 0);
+                Set(f, 4 + 3 * leg, thigh, 0, -45, 0);
+            }
+        }
+        loop = {s, F, N, kMin, kScale, {{0, 1, 2, 3, 4}, {0, 1, 5, 6, 7}}};
+    }
+};
+static void test_even_run() {
+    const MadeRun old(7);
+    MadeRun now = old;
+    now.loop.samples = now.s;
+    const float was = EvenRun(now.loop);
+    float lo = 1e9f, hi = -1e9f, foot = 0, turn = 0, y = 0, shift = 0;
+    for (int f = 0; f < MadeRun::F; ++f) {
+        if (f) { const float d = now.Pos(f, 0, 2) - now.Pos(f - 1, 0, 2); lo = fminf(lo, d); hi = fmaxf(hi, d); }
+        y = fmaxf(y, fabsf(now.Pos(f, 0, 1) - old.Pos(f, 0, 1)));
+        shift += now.Pos(f, 0, 2) - old.Pos(f, 0, 2);
+        for (int leg = 0; leg < 2; ++leg) {
+            float a[2], b[2];
+            old.Ankle(f, leg, a); now.Ankle(f, leg, b);
+            foot = fmaxf(foot, fabsf(a[0] - b[0]) + fabsf((a[1] - b[1]) - 0));
+            turn = fmaxf(turn, fabsf(old.Turn(f, leg) - now.Turn(f, leg)));
+        }
+        CHECK(!memcmp(&now.s[f * MadeRun::N + 8], &old.s[f * MadeRun::N + 8], sizeof(AniSample)));   // the rest is not touched
+    }
+    printf("  even run: to and fro %.1f cm; now %.2f to %.2f cm a frame, feet off by %.2f cm and %.4f\n", was, lo, hi, foot, turn);
+    CHECK(was > 12 && was < 16);
+    CHECK(hi - lo < 0.05f && fabsf(lo - 13.8f) < 0.3f);   // even, and as fast as before
+    CHECK(foot < 0.3f && turn < 0.01f && y < 0.02f);
+    CHECK(fabsf(shift / MadeRun::F) < 6);
+    const MadeRun once = now;
+    CHECK(EvenRun(now.loop) == 0 && !memcmp(once.s, now.s, sizeof(now.s)));   // a second time: nothing
+    MadeRun still(0);
+    const MadeRun same = still;
+    still.loop.samples = still.s;
+    CHECK(EvenRun(still.loop) == 0 && !memcmp(same.s, still.s, sizeof(same.s)));
+    RunLoop bad = now.loop;
+    bad.chain[1][4] = 99;
+    CHECK(EvenRun(bad) == 0);
+    bad = now.loop; bad.samples = nullptr;
+    CHECK(EvenRun(bad) == 0);
+    EvenRunFrame(nullptr);
+}
+// The game's objects made up in memory: a person whose start of the run is playing, with the run to follow.
+struct MadeModel {
+    struct Str { uint32_t vt, alloc; const char* text; int len, res; };
+    uint8_t model[0x80], start[0x100], run[0x100], node[10][0x40], inst[10][0x10];
+    const void *list[10], *insts[10], *channel;
+    template <class T> static void Put(uint8_t* o, size_t at, T v) { memcpy(o + at, &v, sizeof(v)); }
+    static void Name(uint8_t* o, size_t at, const char* s) { Put(o, at, Str{1, 0, s, (int)strlen(s), 31}); }
+    MadeModel(MadeRun& r, const char* name, bool hands) {
+        memset(this, 0, sizeof(*this));
+        static const char* const kNodes[10] = {"BIP01", "BIP01 PELVIS", "BIP01 L THIGH", "BIP01 L CALF", "BIP01 L FOOT", "BIP01 R THIGH", "BIP01 R CALF", "BIP01 R FOOT", "BIP01 HEAD", "ZS_RIGHTHAND"};
+        for (int i = 0; i < 10; ++i) { Name(node[i], g2::Node_Name, kNodes[i]); Put(inst[i], 4, (void*)node[i]); list[i] = node[i]; insts[i] = inst[i]; }
+        Name(start, g2::Ani_Name, "T_RUN_2_RUNL"); Put(start, g2::Ani_Next, (void*)run); Put(start, g2::Ani_Samples, (void*)start);
+        Name(run, g2::Ani_Name, name);
+        Put(run, g2::Ani_Samples, (void*)r.s); Put(run, g2::Ani_NodeList, (void*)list); Put(run, g2::Ani_NumColumns, (int)MadeRun::N);
+        Put(run, g2::Ani_PosMin, r.loop.posMin); Put(run, g2::Ani_PosScale, r.loop.posScale);
+        Put(run, g2::Ani_NumFrames, (uint16_t)MadeRun::F); Put(run, g2::Ani_NumNodes, (uint16_t)MadeRun::N);
+        channel = start;
+        Put(model, g2::Model_NumActiveAnis, 1); Put(model, g2::Model_AniChannels, (void*)&channel);
+        Put(model, g2::Model_NodeList, (void*)insts); Put(model, g2::Model_NodeList + 8, hands ? 10 : 9);
+    }
+};
+static void test_even_run_finds_the_animation() {
+    static MadeRun a(7), b(7), c(7), d(7);   // each at a place of its own: a place is looked at once
+    const MadeRun old(7);
+    const auto same = [&](const MadeRun& r) { return !memcmp(r.s, old.s, sizeof(old.s)); };
+    MadeModel person(a, "S_RUNL", true), animal(b, "S_FISTRUNL", false), walk(c, "S_WALKL", true), broken(d, "S_RUNL", true);
+    EvenRunFrame(person.model); CHECK(!same(a));            // before it plays
+    EvenRunFrame(animal.model); CHECK(same(b));
+    EvenRunFrame(walk.model); CHECK(same(c));
+    MadeModel::Put(broken.run, g2::Ani_NodeList, (void*)8);  // no such place in memory
+    EvenRunFrame(broken.model); CHECK(same(d));
+    EvenRunFrame((const void*)16);
+    // the recording says which animation he is in, and how far
+    static uint8_t hero[0x200], vob[0x200], cam[0x1000];
+    const struct { const void* ani; const void* next; float dir, frame; } playing = {person.run, nullptr, 1, 12.25f};
+    person.channel = &playing;
+    MadeModel::Put(person.model, g2::Model_AniChannels, (void*)&playing);
+    MadeModel::Put(hero, g2::Vob_Visual, (void*)person.model);
+    MadeModel::Put(cam, g2::Cam_ConnectedVob, (void*)vob);
+    CameraTraceReset();
+    CHECK(CameraTraceSample(cam, hero, 1.0, nullptr));
+    CHECK(CameraTraceCsv().find(",S_RUNL,12.250\n") != std::string::npos);
+    CameraTraceReset();
 }
 static void test_camera_distance_is_steady_while_running() {
     for (const float fps : {40.0f, 144.0f}) {
@@ -5617,6 +5743,8 @@ int main() {
     RUN(test_diagonal_camera_ignores_the_swing_after_a_long_look);
     RUN(test_diagonal_camera_stays_back_when_the_hero_is_slowed);
     RUN(test_diagonal_camera_turns_by_no_frame_after_the_release);
+    RUN(test_even_run);
+    RUN(test_even_run_finds_the_animation);
     RUN(test_camera_distance_is_steady_while_running);
     RUN(test_camera_distance_gives_way);
     RUN(test_diagonal_camera_does_not_bob_on_a_slope);

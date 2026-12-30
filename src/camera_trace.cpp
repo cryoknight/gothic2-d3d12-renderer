@@ -6,12 +6,14 @@
 #include "camera_trace.h"
 #include "g2_addresses.h"
 #include "input_trace.h"
+#include "world_dump.h"
 
 namespace {
 struct Sample {
     double t; float pos[3], at[3], up[3]; float playerY; bool hasPlayer; uintptr_t vob;
     float heroX, heroZ, heroAtX, heroAtZ; bool hasHero;   // the hero's trafo (position, forward axis)
     InputFrame in; bool hasInput;
+    char ani[24]; float aniFrame;                         // what he plays: the first of his animations
 };
 Sample g_ring[kCameraTraceSamples];
 int g_next = 0, g_count = 0;
@@ -42,6 +44,16 @@ bool ReadHero(const void* player, Sample* s) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+void ReadAni(const void* player, Sample* s) {
+    if (!player) return;
+    __try {
+        const uint8_t* m = *(const uint8_t* const*)((const uint8_t*)player + g2::Vob_Visual);
+        if (!m || *(const int*)(m + g2::Model_NumActiveAnis) < 1) return;
+        const uint8_t* active = *(const uint8_t* const*)(m + g2::Model_AniChannels);
+        if (!active || !ReadZString(*(const uint8_t* const*)active + g2::Ani_Name, s->ani, sizeof(s->ani))) return;
+        s->aniFrame = *(const float*)(active + g2::AniActive_Frame);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { s->ani[0] = 0; }
+}
 }  // namespace
 
 void CameraTraceReset() { g_next = g_count = 0; }
@@ -53,6 +65,7 @@ bool CameraTraceSample(const void* camera, const void* player, double seconds, c
     s.t = seconds;
     s.hasPlayer = ReadPlayerY(player, &s.playerY);
     s.hasHero = ReadHero(player, &s);
+    ReadAni(player, &s);
     if (input) { s.in = *input; s.hasInput = true; }
     g_ring[g_next] = s;
     g_next = (g_next + 1) % kCameraTraceSamples;
@@ -61,7 +74,7 @@ bool CameraTraceSample(const void* camera, const void* player, double seconds, c
 }
 
 std::string CameraTraceCsv() {
-    std::string out = "t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn\n";
+    std::string out = "t,camX,camY,camZ,atX,atY,atZ,upX,upY,upZ,playerY,camVob,playerX,playerZ,heroAtX,heroAtZ,keys,mdx,mdy,mbtn,ani,aniFrame\n";
     char line[384];
     for (int i = 0; i < g_count; ++i) {
         const Sample& s = g_ring[(g_next - g_count + i + kCameraTraceSamples) % kCameraTraceSamples];
@@ -75,6 +88,8 @@ std::string CameraTraceCsv() {
             for (int k = 0; k < s.in.nHeld; ++k) n += sprintf_s(line + n, sizeof(line) - n, k ? " %02X" : "%02X", s.in.held[k]);
             n += sprintf_s(line + n, sizeof(line) - n, ",%d,%d,%u", s.in.dx, s.in.dy, (unsigned)s.in.buttons);
         } else n += sprintf_s(line + n, sizeof(line) - n, ",,,");
+        if (s.ani[0]) n += sprintf_s(line + n, sizeof(line) - n, ",%s,%.3f", s.ani, s.aniFrame);
+        else n += sprintf_s(line + n, sizeof(line) - n, ",,");
         sprintf_s(line + n, sizeof(line) - n, "\n");
         out += line;
     }
