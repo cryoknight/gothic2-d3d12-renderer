@@ -786,7 +786,7 @@ static Seen DiagStep(DiagState* s, DiagIn* in, GameCam* g, const GameCam& target
     g->along += (target.along - g->along) * k; g->lat += (target.lat - g->lat) * k;
     g->up += (target.up - g->up) * k; g->pitch += (target.pitch - g->pitch) * k;
     const float groundY = slope * t;
-    in->heroY = groundY + 4 * sinf(t * 6.2831853f / 0.35f);   // run bob, 8 cm peak to peak
+    in->heroY = groundY + 4 * sinf(t * 6.2831853f / 0.4f);   // run bob, 8 cm peak to peak, 2.5 steps a second (recorded)
     in->camYaw += (in->heroYaw - g->yawLag - in->camYaw) * (1 - expf(-in->dt / 0.15f));   // turns toward the hero
     PlaceGameCam(in, {g->along, g->lat, groundY + g->up, g->pitch, 0});
     const DiagOut o = DiagonalUpdate(s, *in);
@@ -938,6 +938,69 @@ static void test_diagonal_camera_turns_by_no_frame_after_the_release() {
         CHECK(lag > 2 && yaw < 0.05f && lat < 0.6f);   // (half a cm: the end of handing back)
     }
 }
+// User: "the camera is bobbing up and down too much": on a slope the hero's steps came through, 2 cm at each.
+static void test_diagonal_camera_does_not_bob_on_a_slope() {
+    for (const float fps : {40.0f, 144.0f})
+        for (const float slope : {-150.0f, 0.0f, 100.0f}) {
+            DiagState s = {};
+            DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1 / fps, -11};
+            in.trace = &NoWall;
+            GameCam g = {-340, 0, 150, -11, 0};
+            float t = 0, lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+            for (int i = 0; i < 10 * fps; ++i, t += in.dt) {
+                in.keys.right = t < 8;   // then straight on, while the camera is handed back
+                const Seen r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t, slope);
+                const float y = r.y - slope * t;
+                const int k = t < 8 ? 0 : 1;
+                if (t > 6) { lo[k] = fminf(lo[k], y); hi[k] = fmaxf(hi[k], y); }
+            }
+            printf("  slope %4.0f cm/s at %3.0f fps: the camera bobs by %.2f cm, %.2f after the release\n", slope, fps, hi[0] - lo[0], hi[1] - lo[1]);
+            CHECK(hi[0] - lo[0] < 0.5f && hi[1] - lo[1] < 0.5f);
+        }
+}
+// Bumps in the ground, one a second: the camera takes less of them than the hero does, and is not left behind on the hill they are on.
+static void test_diagonal_camera_softens_bumpy_ground() {
+    for (const float fps : {40.0f, 144.0f}) {
+        DiagState s = {};
+        DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1 / fps, -11};
+        in.trace = &NoWall;
+        GameCam g = {-340, 0, 150, -11, 0};
+        float t = 0, lo = 1e9f, hi = -1e9f;
+        for (int i = 0; i < 10 * fps; ++i, t += in.dt) {
+            PlaceGameCam(&in, g);
+            const float hill = t < 1 ? 0 : -130 * (t - 1);
+            in.heroY = hill + 5 * sinf(t * 6.2831853f) + 4 * sinf(t * 6.2831853f / 0.4f);
+            in.camY = hill + 150;
+            const DiagOut o = DiagonalUpdate(&s, in);
+            in.heroYaw += o.heroTurn;
+            in.heroX += 350 * in.dt;
+            const float y = in.camY + o.camDY - hill;
+            if (t > 7) { lo = fminf(lo, y); hi = fmaxf(hi, y); }
+        }
+        printf("  bumps of 10 cm at %.0f fps: the camera moves by %.1f cm, %.1f off its height over the hero\n", fps, hi - lo, (lo + hi) / 2 - 150);
+        CHECK(hi - lo < 7 && fabsf((lo + hi) / 2 - 150) < 3);
+    }
+}
+// Down a ledge of a metre: the camera comes after him, and does not dive far under where it ends.
+static void test_diagonal_camera_does_not_dive_at_a_ledge() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 40, -11};
+    in.trace = &NoWall;
+    GameCam g = {-340, 0, 150, -11, 0};
+    float t = 0, low = 1e9f, last = 0;
+    for (int i = 0; i < 240; ++i, t += in.dt) {
+        PlaceGameCam(&in, g);
+        const float f = t - 2;
+        in.heroY = f < 0 ? 0 : fmaxf(-100, -490 * f * f);   // falls, lands
+        const DiagOut o = DiagonalUpdate(&s, in);
+        in.heroYaw += o.heroTurn;
+        in.heroX += 350 * in.dt;
+        last = in.camY + o.camDY;
+        low = fminf(low, last);
+    }
+    printf("  ledge: the camera ends at %.1f cm, lowest %.1f\n", last, low);
+    CHECK(fabsf(last - 50) < 3 && low > 25);
+}
 static void test_diagonal_camera_eases_back_after_diagonal() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -1046,12 +1109,15 @@ static void test_diagonal_camera_follows_slopes() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
     GameCam g = {-340, 0, 150, -11, 0};
-    float t = 0, worst = 0;
-    for (int i = 0; i < 144 * 3; ++i, t += in.dt) {
-        const Seen r = DiagStep(&s, &in, &g, g, t, 100);   // climbing 1 m/s
-        if (t > 0.5f) worst = fmaxf(worst, fabsf(r.y - (100 * t + 150)));
+    float t = 0, worst = 0, later = 0;
+    for (int i = 0; i < 144 * 5; ++i, t += in.dt) {
+        const Seen r = DiagStep(&s, &in, &g, g, t, 100);   // climbing 1 m/s, all at once
+        const float off = fabsf(r.y - (100 * t + 150));
+        worst = fmaxf(worst, off);
+        if (t > 2.5f) later = fmaxf(later, off);
     }
-    CHECK(worst < 20);
+    printf("  climbing from one moment to the next: the camera is %.1f cm behind at most, %.1f later\n", worst, later);
+    CHECK(worst < 35 && later < 10);   // soft: a stiff follower shows every bump
 }
 static void test_diagonal_camera_cut_drops_the_hold() {
     DiagState s = {};
@@ -5502,6 +5568,9 @@ int main() {
     RUN(test_diagonal_camera_ignores_the_swing_after_a_long_look);
     RUN(test_diagonal_camera_stays_back_when_the_hero_is_slowed);
     RUN(test_diagonal_camera_turns_by_no_frame_after_the_release);
+    RUN(test_diagonal_camera_does_not_bob_on_a_slope);
+    RUN(test_diagonal_camera_softens_bumpy_ground);
+    RUN(test_diagonal_camera_does_not_dive_at_a_ledge);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_comes_in_at_walls);

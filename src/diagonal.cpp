@@ -48,6 +48,48 @@ float DiagonalTargetOffset(DiagKeys k) {
 
 static void RotY(float& x, float& z, float c, float s);
 
+float StepMeanAdd(StepMean* s, float y, float dt) {
+    const float kStep = 0.4f, kSoft = 2, kDamp = 1.4f;   // softer falls behind for long, stiffer shows the bumps in the ground
+    if (!_finite(y)) { s->n = 0; return y; }
+    if (s->n > 0 && !(fabsf(y - s->y[s->n - 1]) <= 200)) s->n = 0;   // a teleport
+    if (s->n == 0) { s->h = s->m = y; s->v = 0; }
+    // above 500 fps the newest one is replaced, so that a whole step always fits
+    if (s->n > 1 && s->dt[s->n - 1] + dt < 0.004f) { s->dt[s->n - 1] += dt; s->y[s->n - 1] = y; }
+    else {
+        if (s->n == StepMean::kMax) {
+            memmove(s->dt, s->dt + 1, sizeof(float) * (s->n - 1));
+            memmove(s->y, s->y + 1, sizeof(float) * (s->n - 1));
+            --s->n;
+        }
+        s->dt[s->n] = dt; s->y[s->n++] = y;
+    }
+    // the mean of the last step, relative to y (the game's FPU has 24 bits); lines between the frames
+    float sum = 0, len = 0;
+    int i = s->n - 1;
+    for (; i > 0 && len < kStep; --i) {
+        const float d = s->dt[i], a = s->y[i] - y, b = s->y[i - 1] - y;
+        if (!(d > 0)) continue;
+        const float part = fminf(d, kStep - len);
+        sum += (a + (b - a) * 0.5f * part / d) * part;
+        len += part;
+    }
+    if (i > 0) {   // older ones are not needed any more
+        memmove(s->dt, s->dt + i, sizeof(float) * (s->n - i));
+        memmove(s->y, s->y + i, sizeof(float) * (s->n - i));
+        s->n -= i;
+    }
+    const float mean = len > 0 ? y + sum / len : y;
+    const int n = (int)ceilf(dt / 0.004f);   // small steps: the same at any frame rate
+    for (int k = 0; k < n; ++k) {
+        const float at = s->m + (mean - s->m) * (k + 0.5f) / n, t = dt / n;   // evenly on within the frame: else it runs ahead by half a frame
+        const float e = at + s->v * kStep / 2 - s->h;   // the mean is where he was half a step ago
+        s->v += kSoft * kSoft * e * t;
+        s->h += (s->v + 2 * kDamp * kSoft * e) * t;
+    }
+    s->m = mean;
+    return s->h;
+}
+
 static float Wrap(float d) {   // to (-180, 180]
     d = fmodf(d, 360.0f);
     if (d > 180) d -= 360;
@@ -63,7 +105,7 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
         !_finite(in.heroZ) || !_finite(in.camPitch)) {
         s->init = false;   // a pause or a broken frame: speed is unknown, nothing turns; camera corrections restart
         s->camMode = 0;
-        s->avgY.init = false;
+        s->avgY.n = 0;
         return o;
     }
     const bool had = s->init;
@@ -97,7 +139,7 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     const float aimR = (in.camYaw + corr) / kDeg, fx = sinf(aimR), fz = cosf(aimR);
     float ox = in.camX - in.heroX, oz = in.camZ - in.heroZ;
     RotY(ox, oz, cc, cs);
-    const float avgY = Smooth2Step(&s->avgY, in.heroY, in.dt, 4, 6, 200);   // the run bob (~8 cm) removed
+    const float avgY = StepMeanAdd(&s->avgY, in.heroY, in.dt);   // the run bob (~8 cm) removed
     const float gA = ox * fx + oz * fz, gL = ox * fz - oz * fx, gU = in.camY - avgY, gP = in.camPitch;
     if (!_finite(gA) || !_finite(gL) || !_finite(gU) || !_finite(gP)) { s->camMode = 0; return o; }
     if (!had) s->camMode = 0;

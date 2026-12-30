@@ -13,6 +13,11 @@ struct KeyBinding { uint8_t dik[4]; int nDik; uint8_t mouseMask; };
 KeyBinding ParseKeyBinding(const char* hex);
 bool KeyBindingHeld(const KeyBinding& b, const bool keyDown[256], uint8_t mouseButtons);
 
+// The hero's height without his step bounce: the mean over exactly one step (he runs 2.5 steps a second at any frame rate, recorded
+// sessions), then followed softly by h, which knows the climbing speed v and so does not fall behind on a hill. An elastic filter
+// did, and let the whole bounce through there (user: "the camera is bobbing up and down too much").
+struct StepMean { enum { kMax = 256 }; int n; float dt[kMax], y[kMax], h, v, m; };   // the last step, newest last; dt: since the one before; m: the last mean
+float StepMeanAdd(StepMean* s, float y, float dt);
 struct DiagKeys { bool fwd, back, left, right; };
 // +45 forward-right / back-left, -45 forward-left / back-right, 0 otherwise.
 float DiagonalTargetOffset(DiagKeys k);
@@ -24,7 +29,7 @@ bool StrafeHideNow(bool drawHide, DiagKeys keysNow);
 // (along / lateral in the aim frame, cm; up above the hero's average height, cm; pitch, deg). g*: last game camera.
 struct DiagState {
     bool init; float offset, mid, camW, lastX, lastZ;
-    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseP; Smooth2 avgY;   // mouseP: tilt the mouse asked for lately and has not got yet (deg)
+    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseP; StepMean avgY;   // mouseP: tilt the mouse asked for lately and has not got yet (deg)
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
     const void* hero; const void* world;   // whose state this is (DiagonalNoteOwner)
     float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset
