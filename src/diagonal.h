@@ -16,8 +16,12 @@ bool KeyBindingHeld(const KeyBinding& b, const bool keyDown[256], uint8_t mouseB
 // The hero's height without his step bounce: the mean over exactly one step (he runs 2.5 steps a second at any frame rate, recorded
 // sessions), then followed softly by h, which knows the climbing speed v and so does not fall behind on a hill. An elastic filter
 // did, and let the whole bounce through there (user: "the camera is bobbing up and down too much").
-struct StepMean { enum { kMax = 256 }; int n; float dt[kMax], y[kMax], h, v, m; };   // the last step, newest last; dt: since the one before; m: the last mean
+struct StepMean { enum { kMax = 512 }; int n; float dt[kMax], y[kMax], h, v, m; };   // the last step, newest last; dt: since the one before; m: the last mean
 float StepMeanAdd(StepMean* s, float y, float dt);
+// How much longer (cm) the way from the hero out to the camera should be, dist being the game's. The hero runs in surges, one at each step, and
+// the game's camera follows late: 17 cm to and fro (user: "the camera seems to pull back a bit then suddenly pull forward over
+// and over"). Kept at its mean over two steps (one leg pushes harder), at most 12 cm off the game's. A sudden pull-in or a cut is the game's at once.
+float SteadyDistance(StepMean* s, float dist, float dt);
 struct DiagKeys { bool fwd, back, left, right; };
 // +45 forward-right / back-left, -45 forward-left / back-right, 0 otherwise.
 float DiagonalTargetOffset(DiagKeys k);

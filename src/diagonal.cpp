@@ -48,11 +48,8 @@ float DiagonalTargetOffset(DiagKeys k) {
 
 static void RotY(float& x, float& z, float c, float s);
 
-float StepMeanAdd(StepMean* s, float y, float dt) {
-    const float kStep = 0.4f, kSoft = 2, kDamp = 1.4f;   // softer falls behind for long, stiffer shows the bumps in the ground
-    if (!_finite(y)) { s->n = 0; return y; }
-    if (s->n > 0 && !(fabsf(y - s->y[s->n - 1]) <= 200)) s->n = 0;   // a teleport
-    if (s->n == 0) { s->h = s->m = y; s->v = 0; }
+static const float kStep = 0.4f;
+static float MeanOver(StepMean* s, float y, float dt, float time) {   // the newest y is noted too
     // above 500 fps the newest one is replaced, so that a whole step always fits
     if (s->n > 1 && s->dt[s->n - 1] + dt < 0.004f) { s->dt[s->n - 1] += dt; s->y[s->n - 1] = y; }
     else {
@@ -66,10 +63,10 @@ float StepMeanAdd(StepMean* s, float y, float dt) {
     // the mean of the last step, relative to y (the game's FPU has 24 bits); lines between the frames
     float sum = 0, len = 0;
     int i = s->n - 1;
-    for (; i > 0 && len < kStep; --i) {
+    for (; i > 0 && len < time; --i) {
         const float d = s->dt[i], a = s->y[i] - y, b = s->y[i - 1] - y;
         if (!(d > 0)) continue;
-        const float part = fminf(d, kStep - len);
+        const float part = fminf(d, time - len);
         sum += (a + (b - a) * 0.5f * part / d) * part;
         len += part;
     }
@@ -78,7 +75,14 @@ float StepMeanAdd(StepMean* s, float y, float dt) {
         memmove(s->y, s->y + i, sizeof(float) * (s->n - i));
         s->n -= i;
     }
-    const float mean = len > 0 ? y + sum / len : y;
+    return len > 0 ? y + sum / len : y;
+}
+float StepMeanAdd(StepMean* s, float y, float dt) {
+    const float kSoft = 2, kDamp = 1.4f;   // softer falls behind for long, stiffer shows the bumps in the ground
+    if (!_finite(y)) { s->n = 0; return y; }
+    if (s->n > 0 && !(fabsf(y - s->y[s->n - 1]) <= 200)) s->n = 0;   // a teleport
+    if (s->n == 0) { s->h = s->m = y; s->v = 0; }
+    const float mean = MeanOver(s, y, dt, kStep);
     const int n = (int)ceilf(dt / 0.004f);   // small steps: the same at any frame rate
     for (int k = 0; k < n; ++k) {
         const float at = s->m + (mean - s->m) * (k + 0.5f) / n, t = dt / n;   // evenly on within the frame: else it runs ahead by half a frame
@@ -90,6 +94,14 @@ float StepMeanAdd(StepMean* s, float y, float dt) {
     return s->h;
 }
 
+float SteadyDistance(StepMean* s, float dist, float dt) {
+    if (!(dt > 0) || dt > 0.25f || !(dist > 100 && dist < 700)) { s->n = 0; return 0; }   // a pause; in his head; a scene's camera
+    if (s->n > 0 && fabsf(dist - s->y[s->n - 1]) > 5 + 1000 * dt) s->n = 0;   // a wall, a cut: running makes 300 cm/s at most
+    const float d = MeanOver(s, dist, dt, 2 * kStep) - dist, want = fminf(fmaxf(d, -12), 12);
+    if (want != d)   // the distance itself changes: what was before comes along, so that nothing is made up for later (to and fro)
+        for (int i = 0; i < s->n - 1; ++i) s->y[i] += want - d;
+    return want;
+}
 static float Wrap(float d) {   // to (-180, 180]
     d = fmodf(d, 360.0f);
     if (d > 180) d -= 360;

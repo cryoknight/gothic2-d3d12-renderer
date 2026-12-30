@@ -1001,6 +1001,55 @@ static void test_diagonal_camera_does_not_dive_at_a_ledge() {
     printf("  ledge: the camera ends at %.1f cm, lowest %.1f\n", last, low);
     CHECK(fabsf(last - 50) < 3 && low > 25);
 }
+static void test_camera_distance_is_steady_while_running() {
+    for (const float fps : {40.0f, 144.0f}) {
+        StepMean s = {};
+        const float dt = 1 / fps;
+        float lo = 1e9f, hi = -1e9f, glo = 1e9f, ghi = -1e9f;
+        for (int i = 0; i < 4 * fps; ++i) {
+            const float t = i * dt, g = 385 + 8 * sinf(t * 6.2831853f / 0.8f) + 2 * sinf(t * 6.2831853f / 0.4f), r = g + SteadyDistance(&s, g, dt);
+            if (t < 1.5f) continue;
+            lo = fminf(lo, r); hi = fmaxf(hi, r); glo = fminf(glo, g); ghi = fmaxf(ghi, g);
+        }
+        printf("  running at %.0f fps: the game's camera swings by %.1f cm, ours by %.2f\n", fps, ghi - glo, hi - lo);
+        CHECK(hi - lo < 0.5f);
+    }
+}
+static void test_camera_distance_gives_way() {
+    const float dt = 1.0f / 40;
+    {   // a wall: in one frame, or within a quarter of a second
+        for (const float fall : {130.0f, 13.0f}) {
+            StepMean s = {};
+            float g = 380, most = -1e9f, atLast = 0;
+            for (int i = 0; i < 40; ++i) SteadyDistance(&s, g, dt);
+            for (int i = 0; i < 60; ++i) {
+                g = fmaxf(250, g - fall);
+                atLast = SteadyDistance(&s, g, dt);
+                most = fmaxf(most, atLast);
+            }
+            printf("  wall, %.0f cm a frame: at most %.1f cm further out than the game's\n", fall, most);
+            CHECK(most < (fall > 100 ? 0.01f : 12.5f) && fabsf(atLast) < 0.1f);
+        }
+    }
+    for (const float way : {140.0f, -140.0f}) {   // he starts to run and the camera drops back, or it comes in: smoothly on, never to and fro
+        StepMean s = {};
+        float last = 400, back = 0, step = 0;
+        for (int i = 0; i < 40; ++i) SteadyDistance(&s, 400, dt);
+        for (int i = 1; i < 120; ++i) {
+            const float g = 400 + way * (1 - expf(-i * dt / 0.35f)), r = g + SteadyDistance(&s, g, dt);
+            back = fmaxf(back, way > 0 ? last - r : r - last); step = fmaxf(step, fabsf(r - last));
+            last = r;
+        }
+        printf("  start: %.2f cm the wrong way, largest step %.1f\n", back, step);
+        CHECK(back < 0.1f && step < 11 && fabsf(last - 400 - way) < 1);
+    }
+    {   // in his head, far away (a scene) or broken: the game's own
+        StepMean s = {};
+        for (int i = 0; i < 40; ++i) CHECK(SteadyDistance(&s, 50.0f + i % 5, dt) == 0);
+        for (int i = 0; i < 40; ++i) CHECK(SteadyDistance(&s, 900.0f + i % 5, dt) == 0);
+        CHECK(SteadyDistance(&s, sqrtf(-1.0f), dt) == 0 && SteadyDistance(&s, 380, 0) == 0);
+    }
+}
 static void test_diagonal_camera_eases_back_after_diagonal() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -5568,6 +5617,8 @@ int main() {
     RUN(test_diagonal_camera_ignores_the_swing_after_a_long_look);
     RUN(test_diagonal_camera_stays_back_when_the_hero_is_slowed);
     RUN(test_diagonal_camera_turns_by_no_frame_after_the_release);
+    RUN(test_camera_distance_is_steady_while_running);
+    RUN(test_camera_distance_gives_way);
     RUN(test_diagonal_camera_does_not_bob_on_a_slope);
     RUN(test_diagonal_camera_softens_bumpy_ground);
     RUN(test_diagonal_camera_does_not_dive_at_a_ledge);

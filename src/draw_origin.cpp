@@ -249,9 +249,22 @@ static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, l
     DiagIn in = {{KeyBindingHeld(s_kFwd, keys, mb), KeyBindingHeld(s_kBack, keys, mb), KeyBindingHeld(s_kLeft, keys, mb),
                   KeyBindingHeld(s_kRight, keys, mb)},
                  true, h[3], h[11], VobYawDeg(h), VobYawDeg(c), dt, CamPitchDeg(c), h[7], c[3], c[7], c[11], mouseDy};
-    if (DiagonalNoteOwner(&s_diag, hero, world)) Log("movement: diagonal state reset (new hero or world)");
+    const bool newOwner = DiagonalNoteOwner(&s_diag, hero, world);
+    if (newOwner) Log("movement: diagonal state reset (new hero or world)");
     TraceCtx tc = {world, hero};
     if (TraceUsable()) { in.trace = &EngineTrace; in.traceCtx = &tc; }
+    static StepMean s_dist = {};
+    if (newOwner) s_dist.n = 0;
+    float sx = 0, sz = 0;   // the game's camera swings to and fro at each step: everything below starts from a steady one
+    if (CameraSmoothEnabled()) {
+        const float x = c[3] - h[3], z = c[11] - h[11], dist = sqrtf(x * x + z * z), more = SteadyDistance(&s_dist, dist, dt);
+        if (more != 0) { sx = x / dist * more; sz = z / dist * more; }
+        if (more > 0 && in.trace) {   // further out than the game's: not into a wall
+            const float k = (more + 25) / dist, from[3] = {h[3], h[7] + 60, h[11]}, to[3] = {c[3] + x * k, c[7], c[11] + z * k};
+            if (in.trace(in.traceCtx, from, to) < 1) sx = sz = 0;
+        }
+        in.camX += sx; in.camZ += sz;
+    }
     const DiagOut o = DiagonalUpdate(&s_diag, in);
     InputHookHideStrafe(o.hideStrafe);
     if (o.heroTurn != 0) {
@@ -259,8 +272,8 @@ static void DiagonalFrame(void* world, void* hero, void* cam, long long ticks, l
         __try { memcpy((uint8_t*)hero + g2::Vob_TrafoObjToWorld, h, sizeof(h)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     }
     if (o.camYawCorrection != 0) CameraSetYawCorrection(o.camYawCorrection, h[3], h[11]);
-    if (o.camDX != 0 || o.camDY != 0 || o.camDZ != 0 || o.camPitchCorrection != 0)
-        CameraSetDiagonalOffset(o.camDX, o.camDY, o.camDZ, o.camPitchCorrection);
+    if (o.camDX + sx != 0 || o.camDY != 0 || o.camDZ + sz != 0 || o.camPitchCorrection != 0)
+        CameraSetDiagonalOffset(o.camDX + sx, o.camDY, o.camDZ + sz, o.camPitchCorrection);
 }
 // First person: the camera stays in the hero's head, and the hero is not in the picture (the game hides them then).
 static void HeadFrame(const uint8_t* hero, const uint8_t* cam) {
