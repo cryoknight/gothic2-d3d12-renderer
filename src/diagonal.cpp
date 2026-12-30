@@ -128,10 +128,23 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     }
     s->lastYd = yd;
     s->mouseT = in.mouseDy != 0 ? 0.6f : (s->mouseT > in.dt ? s->mouseT - in.dt : 0);
-    if ((s->camMode == 1 || s->camMode == 2) && s->mouseT > 0) {   // mouse look up/down: the game's own change passes (it lags the mouse)
-        s->rA += gA - s->gA;
-        s->rU += gU - s->gU;
-        s->rP += gP - s->gP;
+    // mouse look up/down: the game's own tilt passes (it lags the mouse), but no more of it than the mouse asked for, and only its way:
+    // the rest is the game camera's swing. One mouse step tilts the game's camera by 0.06 to 0.13 deg (recorded sessions).
+    if (s->mouseT <= 0) s->mouseP = 0;
+    const float ask = -0.15f * (float)in.mouseDy;
+    s->mouseP = ask * s->mouseP < 0 ? ask : s->mouseP + ask;
+    if ((s->camMode == 1 || s->camMode == 2) && s->mouseT > 0) {
+        const float d = gP - s->gP;
+        const float pass = d * s->mouseP <= 0 ? 0 : fabsf(d) < fabsf(s->mouseP) ? d : s->mouseP;
+        s->mouseP -= pass;
+        const float p0 = s->rP / kDeg, p1 = (s->rP + pass) / kDeg;
+        if (pass != 0 && fabsf(p0) < 1.4f && fabsf(p1) < 1.4f) {   // the camera circles the point over the hero that it looks at
+            const float dist = sqrtf(s->rA * s->rA + s->rL * s->rL), len = dist / cosf(p0);
+            const float n = cosf(p1) / cosf(p0);
+            s->rU += len * (sinf(p0) - sinf(p1));
+            s->rA *= n; s->rL *= n;
+            s->rP += pass;
+        }
     } else if (s->camMode == 3) {
         const float k = 1 - expf(-in.dt / 0.4f);
         s->rA += (gA - s->rA) * k; s->rL += (gL - s->rL) * k; s->rU += (gU - s->rU) * k; s->rP += (gP - s->rP) * k;

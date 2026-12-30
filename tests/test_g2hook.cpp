@@ -824,6 +824,34 @@ static void test_diagonal_camera_follows_mouse_pitch_while_held() {
     }
     CHECK(fabsf((r.pitch - before) - (g.pitch + 11)) < 1.0f);   // the rendered camera looked down with the mouse
     CHECK(r.pitch - before < -7);
+    CHECK(r.y > 150 + 30 && r.along < -250);   // it circles the hero: higher up, not farther away or in his neck
+    CHECK(sqrtf(r.along * r.along + r.lat * r.lat) < 345);
+}
+// User 2026-12-29: "a little quick jiggle when I run diagonally and then change to running forward". The mouse is never quite
+// still while steering: 3 steps up or down let the game camera's whole swing through (replayed sessions: 8.5 deg, 1 m).
+static void test_diagonal_camera_ignores_the_swing_with_a_touched_mouse() {
+    for (int dir = -1; dir <= 1; dir += 2) {
+        DiagState s = {};
+        DiagIn in = {{true, false, false, false}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+        GameCam g = {-340, 0, 150, -11, 0};
+        float t = 0;
+        Seen r = {};
+        for (int i = 0; i < 144; ++i, t += in.dt) r = DiagStep(&s, &in, &g, g, t);
+        const Seen rig = r;
+        in.keys.right = true;
+        for (int i = 0; i < 288; ++i, t += in.dt) DiagStep(&s, &in, &g, {-290, 100, 155, -15, 0}, t);
+        in.keys.right = false;
+        float most[3] = {};
+        for (int i = 0; i < 72; ++i, t += in.dt) {
+            in.mouseDy = i % 20 == 5 ? dir : 0;   // four single steps in half a second
+            r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+            most[0] = fmaxf(most[0], fabsf(r.along - rig.along) + fabsf(r.lat - rig.lat));
+            most[1] = fmaxf(most[1], fabsf(r.pitch - rig.pitch));
+            most[2] = fmaxf(most[2], fabsf(r.y - rig.y));
+        }
+        printf("  touched mouse %+d: moved %.1f cm, tilt %.2f deg, height %.1f cm\n", dir, most[0], most[1], most[2]);
+        CHECK(most[0] < 3 && most[1] < 0.8f && most[2] < 6);
+    }
 }
 static void test_diagonal_camera_eases_back_after_diagonal() {
     DiagState s = {};
@@ -5384,6 +5412,7 @@ int main() {
     RUN(test_diagonal_ignores_bad_frames);
     RUN(test_diagonal_camera_holds_still_when_diagonal_starts);
     RUN(test_diagonal_camera_follows_mouse_pitch_while_held);
+    RUN(test_diagonal_camera_ignores_the_swing_with_a_touched_mouse);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_comes_in_at_walls);

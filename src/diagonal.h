@@ -24,7 +24,7 @@ bool StrafeHideNow(bool drawHide, DiagKeys keysNow);
 // (along / lateral in the aim frame, cm; up above the hero's average height, cm; pitch, deg). g*: last game camera.
 struct DiagState {
     bool init; float offset, mid, camW, lastX, lastZ;
-    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT; Smooth2 avgY;
+    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT, mouseP; Smooth2 avgY;   // mouseP: tilt the mouse asked for and has not got yet (deg)
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
     const void* hero; const void* world;   // whose state this is (DiagonalNoteOwner)
     float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset
@@ -41,7 +41,7 @@ struct DiagIn {
 // Held camera (DM-7; user: "it needs to not move at all, or tilt"): while the hero runs diagonally, the rendered
 // camera keeps the distance, side offset, height and pitch it had when the diagonal began, relative to the hero
 // and the aim; its height follows the hero's average height (the run bob removed). Mouse look up/down still
-// applies; a camera cut (dialog) drops the hold; afterwards it eases back to the game camera (~0.4 s).
+// applies (as much tilt as the mouse asked for, the camera circling the hero); a camera cut (dialog) drops the hold; afterwards it eases back to the game camera (~0.4 s).
 // camDX/DY/DZ: world offset to add to the game camera's position, and camPitchCorrection degrees to its pitch,
 // before the yaw correction (which turns the camera about the hero).
 struct DiagOut { bool hideStrafe; float heroTurn, camYawCorrection, camDX, camDY, camDZ, camPitchCorrection; };
