@@ -24,7 +24,7 @@ bool StrafeHideNow(bool drawHide, DiagKeys keysNow);
 // (along / lateral in the aim frame, cm; up above the hero's average height, cm; pitch, deg). g*: last game camera.
 struct DiagState {
     bool init; float offset, mid, camW, lastX, lastZ;
-    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseT, mouseP; Smooth2 avgY;   // mouseP: tilt the mouse asked for and has not got yet (deg)
+    int camMode; float rA, rL, rU, rP, gA, gL, gU, gP, mouseP; Smooth2 avgY;   // mouseP: tilt the mouse asked for lately and has not got yet (deg)
     float holdT, settleT, lastYd;   // after the diagonal: held until the game camera settles
     const void* hero; const void* world;   // whose state this is (DiagonalNoteOwner)
     float lim;   // shown distance behind the hero (cm): comes in where the game pulls its camera in at a wall; 0 unset

@@ -853,6 +853,56 @@ static void test_diagonal_camera_ignores_the_swing_with_a_touched_mouse() {
         CHECK(most[0] < 3 && most[1] < 0.8f && most[2] < 6);
     }
 }
+// What a long look up or down did not use up is no licence for the swing that follows (review, 2026-12-29).
+static void test_diagonal_camera_ignores_the_swing_after_a_long_look() {
+    for (int release = 0; release < 2; ++release) {
+        DiagState s = {};
+        DiagIn in = {{true, false, false, release == 1}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+        GameCam g = {-340, 0, 150, -11, 0};
+        float t = 0;
+        Seen r = {};
+        const GameCam from = release ? GameCam{-290, 100, 155, -11, 0} : GameCam{-340, 0, 150, -11, 0};
+        for (int i = 0; i < 288; ++i, t += in.dt) r = DiagStep(&s, &in, &g, from, t);
+        for (int i = 0; i < 144; ++i, t += in.dt) {   // a second of looking down, 288 steps for 14 deg (the game: 0.05 a step)
+            in.mouseDy = 2;
+            GameCam look = from;
+            look.pitch = -11 - 16.0f * i / 144;
+            r = DiagStep(&s, &in, &g, look, t);
+        }
+        in.mouseDy = 0;
+        const float end = g.pitch;
+        for (int i = 0; i < 29; ++i, t += in.dt) { GameCam look = from; look.pitch = end; r = DiagStep(&s, &in, &g, look, t); }   // 0.2 s later
+        const float before = r.pitch;
+        in.keys.right = release == 0;
+        float most = 0;
+        for (int i = 0; i < 72; ++i, t += in.dt) {
+            GameCam swing = release ? GameCam{-340, 0, 150, end - 6, 0} : GameCam{-290, 100, 155, end - 6, 0};
+            r = DiagStep(&s, &in, &g, swing, t);
+            most = fmaxf(most, fabsf(r.pitch - before));
+        }
+        printf("  %s after a long look: tilt %.2f deg, the game's %.2f\n", release ? "release" : "start", most, fabsf(g.pitch - end));
+        CHECK(fabsf(g.pitch - end) > 4 && most < 1.3f);
+    }
+}
+static float NoWall(void*, const float*, const float*) { return 1; }
+// The game's camera comes closer when the hero bumps into something and slows down: with our own wall test that is no wall.
+static void test_diagonal_camera_stays_back_when_the_hero_is_slowed() {
+    DiagState s = {};
+    DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
+    in.trace = &NoWall;
+    GameCam g = {-400, 0, 150, -11, 0};
+    float t = 0, most = 0;
+    Seen r = {};
+    for (int i = 0; i < 288; ++i, t += in.dt) r = DiagStep(&s, &in, &g, g, t);
+    const float along = r.along;
+    in.keys.right = false;
+    for (int i = 0; i < 72; ++i, t += in.dt) {
+        r = DiagStep(&s, &in, &g, {-260, 0, 150, -11, 0}, t);
+        most = fmaxf(most, fabsf(r.along - along));
+    }
+    printf("  slowed hero: the game's camera at %.0f cm, ours moved %.1f\n", -g.along, most);
+    CHECK(g.along > -320 && most < 3);
+}
 static void test_diagonal_camera_eases_back_after_diagonal() {
     DiagState s = {};
     DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1.0f / 144, -11};
@@ -5413,6 +5463,8 @@ int main() {
     RUN(test_diagonal_camera_holds_still_when_diagonal_starts);
     RUN(test_diagonal_camera_follows_mouse_pitch_while_held);
     RUN(test_diagonal_camera_ignores_the_swing_with_a_touched_mouse);
+    RUN(test_diagonal_camera_ignores_the_swing_after_a_long_look);
+    RUN(test_diagonal_camera_stays_back_when_the_hero_is_slowed);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_comes_in_at_walls);

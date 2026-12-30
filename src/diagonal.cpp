@@ -127,25 +127,24 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
         if (s->settleT >= 0.1f || s->holdT > 2.5f) s->camMode = 3;   // then ease the small rest
     }
     s->lastYd = yd;
-    s->mouseT = in.mouseDy != 0 ? 0.6f : (s->mouseT > in.dt ? s->mouseT - in.dt : 0);
     // mouse look up/down: the game's own tilt passes (it lags the mouse), but no more of it than the mouse asked for, and only its way:
     // the rest is the game camera's swing. One mouse step tilts the game's camera by 0.06 to 0.13 deg (recorded sessions).
-    if (s->mouseT <= 0) s->mouseP = 0;
-    const float ask = -0.15f * (float)in.mouseDy;
-    s->mouseP = ask * s->mouseP < 0 ? ask : s->mouseP + ask;
-    if ((s->camMode == 1 || s->camMode == 2) && s->mouseT > 0) {
+    // What is not used soon is forgotten (0.15 s, about the game's own lag), else a long look saves up enough for a whole swing.
+    s->mouseP = cut || !had ? 0 : s->mouseP * expf(-in.dt / 0.15f) - 0.15f * (float)in.mouseDy;
+    if (s->mouseP != 0) {
         const float d = gP - s->gP;
         const float pass = d * s->mouseP <= 0 ? 0 : fabsf(d) < fabsf(s->mouseP) ? d : s->mouseP;
         s->mouseP -= pass;
         const float p0 = s->rP / kDeg, p1 = (s->rP + pass) / kDeg;
-        if (pass != 0 && fabsf(p0) < 1.4f && fabsf(p1) < 1.4f) {   // the camera circles the point over the hero that it looks at
+        if ((s->camMode == 1 || s->camMode == 2) && pass != 0 && fabsf(p0) < 1.4f && fabsf(p1) < 1.4f) {   // the camera circles the point over the hero that it looks at
             const float dist = sqrtf(s->rA * s->rA + s->rL * s->rL), len = dist / cosf(p0);
             const float n = cosf(p1) / cosf(p0);
             s->rU += len * (sinf(p0) - sinf(p1));
-            s->rA *= n; s->rL *= n;
+            s->rA *= n; s->rL *= n; s->lim *= n;
             s->rP += pass;
         }
-    } else if (s->camMode == 3) {
+    }
+    if (s->camMode == 3) {
         const float k = 1 - expf(-in.dt / 0.4f);
         s->rA += (gA - s->rA) * k; s->rL += (gL - s->rL) * k; s->rU += (gU - s->rU) * k; s->rP += (gP - s->rP) * k;
         if (fabsf(gA - s->rA) < 0.5f && fabsf(gL - s->rL) < 0.5f && fabsf(gU - s->rU) < 0.5f && fabsf(gP - s->rP) < 0.05f)
@@ -155,7 +154,8 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     if (s->camMode == 0) { s->lim = 0; s->wallB = 0; return o; }
     // in at once where the game's camera meets a wall, back out gently once it is clear
     const float dHeld = sqrtf(s->rA * s->rA + s->rL * s->rL);
-    const bool wallNow = dHeld > 1 && dG < 0.8f * dHeld && gA * s->rA + gL * s->rL > 0.7f * dG * dHeld;
+    // (without a wall test of our own; with it this would only mistake a hero slowed by an obstacle for a wall)
+    const bool wallNow = !in.trace && dHeld > 1 && dG < 0.8f * dHeld && gA * s->rA + gL * s->rL > 0.7f * dG * dHeld;
     const float want = wallNow ? dG : dHeld;
     if (!(s->lim > 0)) s->lim = dHeld;
     s->lim += (want - s->lim) * (1 - expf(-in.dt / (want < s->lim ? 0.04f : 0.35f)));
