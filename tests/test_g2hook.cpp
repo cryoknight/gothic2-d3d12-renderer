@@ -473,6 +473,20 @@ static void test_camera_view_swapped_only_during_activate() {
     CameraActivateEnd();
     CameraSmoothAfter();
 }
+// Running down a slope at 25 to 28 ms a frame: the smoothed height falls evenly, not fast and slow by turns.
+static void test_smooth_height_is_even_on_a_slope_at_40_fps() {
+    Smooth2 s = {};
+    float y = 0, last = 0, lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < 120; ++i) {
+        const float dt = i & 1 ? 0.028f : 0.025f;
+        y -= 150 * dt;
+        const float out = Smooth2Step(&s, y, dt, 4, 6, 200), v = (last - out) / dt;
+        if (i > 60) { lo = fminf(lo, v); hi = fmaxf(hi, v); }
+        last = out;
+    }
+    printf("  down a slope at 150 cm/s: smoothed %.0f to %.0f cm/s, %.1f cm behind\n", lo, hi, last - y);
+    CHECK(lo > 135 && hi < 165 && last - y > 3 && last - y < 25);
+}
 static void test_camera_smooth_restores_the_vob() {
     FakeCamera c;
     float m[16];
@@ -902,6 +916,27 @@ static void test_diagonal_camera_stays_back_when_the_hero_is_slowed() {
     }
     printf("  slowed hero: the game's camera at %.0f cm, ours moved %.1f\n", -g.along, most);
     CHECK(g.along > -320 && most < 3);
+}
+// Going straight again, the game's camera still swings back when the hero has finished turning: no single frame may show it.
+static void test_diagonal_camera_turns_by_no_frame_after_the_release() {
+    for (const float fps : {40.0f, 144.0f}) {
+        DiagState s = {};
+        DiagIn in = {{true, false, false, true}, true, 0, 0, 10, 10, 1 / fps, -11};
+        in.trace = &NoWall;
+        GameCam g = {-340, 0, 150, -11, 0};
+        float t = 0, yaw = 0, lat = 0, lag = 0;
+        Seen r = {};
+        for (int i = 0; i < 2 * fps; ++i, t += in.dt) r = DiagStep(&s, &in, &g, {-290, 100, 155, -11, 0}, t);
+        in.keys.right = false;
+        for (int i = 0; i < fps; ++i, t += in.dt) {
+            const Seen p = r;
+            r = DiagStep(&s, &in, &g, {-340, 0, 150, -11, 0}, t);
+            yaw = fmaxf(yaw, fabsf(r.yaw - p.yaw)); lat = fmaxf(lat, fabsf(r.lat - p.lat));
+            if (s.camMode == 2 && lag == 0) lag = fabsf(in.camYaw - 10);
+        }
+        printf("  after the release at %.0f fps: largest turn in a frame %.3f deg, sideways %.2f cm (game's camera %.1f deg off)\n", fps, yaw, lat, lag);
+        CHECK(lag > 2 && yaw < 0.05f && lat < 0.6f);   // (half a cm: the end of handing back)
+    }
 }
 static void test_diagonal_camera_eases_back_after_diagonal() {
     DiagState s = {};
@@ -5441,6 +5476,7 @@ int main() {
     RUN(test_cam_smooth_no_jolt_when_lagging);
     RUN(test_cam_smooth_holds_when_no_time_passed);
     RUN(test_cam_set_pitch_keeps_right_and_position);
+    RUN(test_smooth_height_is_even_on_a_slope_at_40_fps);
     RUN(test_camera_smooth_restores_the_vob);
     RUN(test_cam_smooth_recovers_from_nan);
     RUN(test_camera_smooth_leaves_a_nan_camera_alone);
@@ -5465,6 +5501,7 @@ int main() {
     RUN(test_diagonal_camera_ignores_the_swing_with_a_touched_mouse);
     RUN(test_diagonal_camera_ignores_the_swing_after_a_long_look);
     RUN(test_diagonal_camera_stays_back_when_the_hero_is_slowed);
+    RUN(test_diagonal_camera_turns_by_no_frame_after_the_release);
     RUN(test_diagonal_camera_eases_back_after_diagonal);
     RUN(test_diagonal_camera_holds_until_game_camera_settles);
     RUN(test_diagonal_camera_comes_in_at_walls);

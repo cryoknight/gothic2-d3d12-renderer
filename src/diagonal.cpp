@@ -84,8 +84,9 @@ DiagOut DiagonalUpdate(DiagState* s, const DiagIn& in) {
     s->offset += step;
     o.heroTurn = step;
     // the camera follows the aim while the hero is turned; afterwards it hands back to the game over ~0.15 s
-    // held at full weight while the game camera is still swinging back after a diagonal (camMode 2)
-    if (hide || fabsf(s->offset) > 0.5f || s->camMode == 2) s->camW = 1;
+    // held at full weight while the game camera is still swinging back after a diagonal (camMode 2, which mode 1 becomes further down:
+    // the frame between them must not let go, else the view turns by a part of that swing for one frame)
+    if (hide || fabsf(s->offset) > 0.5f || s->camMode == 1 || s->camMode == 2) s->camW = 1;
     else s->camW *= expf(-in.dt / 0.4f);
     if (s->camW < 0.01f) s->camW = 0;
     const float aim = in.heroYaw + step - s->offset;

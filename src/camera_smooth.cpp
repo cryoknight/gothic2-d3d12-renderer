@@ -17,10 +17,14 @@ float Smooth2Step(Smooth2* s, float raw, float dt, float rate, float scale, floa
     if (dt <= 0) return s->b;   // no time passed (two renders in one clock step): hold, never a cut
     // Elastic (session CB-3): the further behind, the faster it follows, continuously - no clamp that switches the
     // follow speed within one frame (CB-2: choppy climbs), no slow tail after slopes or mouse look (CB-3).
-    const float e = fabsf(raw - s->b) / scale;
-    const float k = 1 - expf(-dt * rate * (1 + e * e * e));
-    s->a += (raw - s->a) * k;
-    s->b += (s->a - s->b) * k;
+    // In steps of 4 ms at most: in one step of 25 ms (40 fps) it overshoots on a slope and moves fast and slow by turns.
+    const int n = (int)ceilf(dt / 0.004f);
+    for (int i = 0; i < n; ++i) {
+        const float e = fabsf(raw - s->b) / scale;
+        const float k = 1 - expf(-dt / n * rate * (1 + e * e * e));
+        s->a += (raw - s->a) * k;
+        s->b += (s->a - s->b) * k;
+    }
     return s->b;
 }
 

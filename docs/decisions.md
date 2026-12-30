@@ -315,3 +315,13 @@ Collected from the working notes of each stage. A ruling is a decision taken whe
 - Cobwebs (2026-12-29): threads 1.9 times as wide and 1.45 times as dense to the eye (web.py: THICK, HEAVY), as the user asked. Cost if wrong: far webs look like a veil; the check allows no more than 14 % covered.
 - Review of the shackles (2026-12-29): the ring at the cuff goes round its band with room for the first link, plate and bolts face outwards, every version draws the same chance numbers (fixed). `test_view_under_water` compared single pixels of light that moves on the bed (12 to 84 from one second to the next); it compares means now.
 - Diagonal running, jiggle when going back to straight ahead (2026-12-29, user): while the camera is held, any vertical mouse step let the game camera's whole motion through for 0.6 s, and on the way back that motion is a swing (3 steps: 8.5 deg, 1 m, in a recorded session). Now a step lets through at most 0.15 deg of the game's own tilt, only in the mouse's direction (measured: 0.06 to 0.13 deg a step), and the camera circles the hero for it instead of copying the game's distance and height. What the game does not use within 0.15 s is forgotten, so a long look does not save up enough for a swing (review). With our own wall test the game camera coming closer no longer counts as a wall: it also does that when the hero bumps into something and slows down, and the view jumped in by a metre. Cost if wrong: with a much higher mouse sensitivity, or the game's inverted look-around, looking up or down during a diagonal run answers too little.
+
+## 2026-12-30: the jiggle after diagonal running, second part
+
+- The user: "jiggle happens every time". The recordings show it: 0.25 to 0.35 s after the strafe key is released, one single frame is turned
+  by 0.5 to 1 degree (up to 6 cm sideways) and the next is back. 198 of 305 recorded releases had it. The frame lies between "the hero is
+  still turned" (mode 1) and "wait for the game's camera" (mode 2); in it the yaw correction was already fading out, by 6 % at 40 fps, of
+  a game camera still 8 to 15 degrees off. Now held in mode 1 too. The rest (9 releases) is the user's own turning with the mouse.
+  The first fix missed it because its check looked at ranges over seconds and took half a degree for nothing.
+- Found with it: on slopes at 40 fps the smoothed height moved fast and slow by turns (47 to 218 cm/s), because the elastic filter overshoots
+  in steps of 25 ms. It is computed in steps of at most 4 ms now; at high frame rates nothing changes.
