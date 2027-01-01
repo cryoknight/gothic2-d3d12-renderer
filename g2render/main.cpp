@@ -78,9 +78,28 @@ int wmain(int argc, wchar_t** argv) {
         sprintf_s(c->message, "the graphics card dropped our device (%08lX)", (unsigned long)g2r::Device()->GetDeviceRemovedReason());
         _exit(6);
     };
+    bool fence = false;
+    auto setUp = [&] {
+        const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
+        device = g2r::InitDevice(luid);
+        if (!device) return;
+        wchar_t dir[MAX_PATH];
+        GetModuleFileNameW(nullptr, dir, MAX_PATH);
+        if (wchar_t* slash = wcsrchr(dir, L'\\')) *slash = 0;
+        g2r::UpscaleInit(dir);
+        g2r::FrameGenInit(dir);
+        g2r::HdOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
+        g2r::HdTexOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
+        strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
+        MemoryBarrier();
+        strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
+        c->upscalers = Abilities();
+    };
     for (;;) {
-        DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1000);
+        DWORD w = WaitForMultipleObjects(2, hs, FALSE, device ? 1000 : 100);
         if (w == WAIT_OBJECT_0) { RLog("parent exited"); break; }
+        static bool early = false;              // once, as soon as the card is known: the game is in its menu. If it fails, the first frame tries again
+        if (!device && !early && *(volatile uint32_t*)&c->adapterLuidLo) { early = true; setUp(); }
         if (w == WAIT_TIMEOUT && device && g2r::LastSignal() > g2r::SharedFenceCompleted()) {
             // idle for a second while our last signal is still not complete: say what the queue is stuck on
             static uint64_t reported = 0;
@@ -107,23 +126,10 @@ int wmain(int argc, wchar_t** argv) {
         FramePacket p;
         memcpy(&p, view + G2PacketOffset(seq), sizeof(p));
         const uint32_t gen = c->gen;
-        if (gen && !device) {
-            const uint64_t luid = ((uint64_t)(uint32_t)c->adapterLuidHi << 32) | c->adapterLuidLo;
-            device = g2r::InitDevice(luid);
-            if (device) {
-                wchar_t dir[MAX_PATH];
-                GetModuleFileNameW(nullptr, dir, MAX_PATH);
-                if (wchar_t* slash = wcsrchr(dir, L'\\')) *slash = 0;
-                g2r::UpscaleInit(dir);
-                g2r::FrameGenInit(dir);
-                g2r::HdOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
-                g2r::HdTexOpen((std::wstring(dir) + L"\\gothic_d3d12_hd").c_str());
-                strncpy_s(c->fsrName, g2r::UpscaleName(g2r::UpscaleMode::Fsr), _TRUNCATE);
-                MemoryBarrier();
-                strncpy_s(c->frameGenNote, g2r::FrameGenNote(), _TRUNCATE);
-                c->upscalers = Abilities();
-            }
-            if (!device || !g2r::OpenFence(pid)) {   // right after a crash of the graphics driver another try can work
+        if (gen && !fence) {
+            if (!device) setUp();
+            fence = device && g2r::OpenFence(pid);
+            if (!fence) {   // right after a crash of the graphics driver another try can work
                 RLog("no D3D12 device or shared fence - ending");
                 strcpy_s(c->message, device ? "no shared fence" : "no D3D12 device");
                 _exit(6);

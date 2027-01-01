@@ -12,6 +12,8 @@
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "texture_feed.h"
+#include "render_link.h"
+#include "ipc/g2ipc.h"
 #include "world_frame.h"
 #include "world_light.h"
 #include "vob_probe.h"
@@ -47,7 +49,14 @@ static void PresentFrame() {
     const bool pairHalf = !s_pairStem.empty();
     SettingsScreenFrame(GameDir(), NowMs());
     const uint64_t between = WorldFrameBetween();   // Phase 2: g2render makes the picture halfway to this one
-    if (pairHalf || SnapshotKeyPressed() || AutoTestTakeShot()) {
+    uint64_t traffic = 0;
+    if (const uint8_t* blob = LinkBlob(nullptr)) {   // all textures and meshes sent so far
+        size_t size = 0;
+        LinkBlob(&size);
+        traffic = ((const TexRingHeader*)blob)->writePos + ((const TexRingHeader*)(blob + G2MeshRingOffset(size)))->writePos;
+    }
+    const bool hold = WorldFrameHoldPicture(NowMs(), traffic);   // after loading: the loading screen stays until the level is complete
+    if (!hold && (pairHalf || SnapshotKeyPressed() || AutoTestTakeShot())) {
         UINT w = 0, h = 0;
         rd::GetRTSize(w, h);
         std::vector<uint32_t> px;
@@ -75,7 +84,10 @@ static void PresentFrame() {
         }
         if (pairHalf) s_pairStem.clear();
     }
-    { ProfileScope p(kProfPresent); if (between) rd::PresentWithBetween(between); else rd::Present(); }
+    { ProfileScope p(kProfPresent);
+      if (hold) { if (between) rd::WaitWorldFence(between, 1000); rd::SkipPresent(); }
+      else if (between) rd::PresentWithBetween(between);
+      else rd::Present(); }
     static uint32_t s_paced = 0;
     if (between && ++s_paced % 600 == 0) {
         const rd::PaceStats s = rd::PacingStats(true);

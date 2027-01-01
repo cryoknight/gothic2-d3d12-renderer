@@ -1102,20 +1102,109 @@ static void test_a_long_frame_is_waited_for() {
     for (uint32_t q : {(uint32_t)RAYS_OFF, (uint32_t)RAYS_HIGH, (uint32_t)RAYS_VERY_HIGH, (uint32_t)RAYS_ULTRA}) {
         ResetFake(7, 7);
         WorldFrameSetRays(q);
+        PlainFrame();                                     // the level's first is another matter
         WorldFrameBspBegin();
         WorldFrameOnDraw(WorldDraw());
-        CHECK(g_waitedFor == (q == RAYS_ULTRA ? 150u : 60u));
+        CHECK(g_waitedFor == 1000u);
         WorldFrameBspEnd();
         WorldFrameOnPresent();
     }
     WorldFrameSetRays(RAYS_OFF);
     ResetFake(7, 7);
-    WorldFrameInstall(&kFakeOps, 100);                    // who sets more gets more
+    WorldFrameInstall(&kFakeOps, 1500);                   // who sets more gets more
+    PlainFrame();
     WorldFrameBspBegin();
     WorldFrameOnDraw(WorldDraw());
-    CHECK(g_waitedFor == 100);
+    CHECK(g_waitedFor == 1500);
     WorldFrameBspEnd();
     WorldFrameOnPresent();
+    WorldFrameInstall(nullptr, 0);
+}
+// After loading, the game's own picture must not show up while g2render still loads: the first frame of a level waits.
+static void test_first_frame_of_a_level_waits_for_it() {
+    ResetFake(7, 7);
+    WorldFrameSetLevelPatience(30000);
+    CHECK(PlainFrame());
+    CHECK(g_waitedFor == 30000);
+    CHECK(PlainFrame());
+    CHECK(g_waitedFor == 1000);                            // an ordinary one again
+    g_ackNow = false;
+    CHECK(!PlainFrame());                                  // a packet is under way when the next level comes
+    g_ackNow = true;
+    g_fc.worldSeq = g_reportWorld = 8;
+    CHECK(PlainFrame());                                   // waited for as well: no picture of the game's in between
+    CHECK(g_waitedFor == 30000);
+    g_ackNow = false;                                      // one that never answers is waited for only once
+    g_fc.worldSeq = g_reportWorld = 9;
+    CHECK(!PlainFrame() && g_waitedFor == 30000);
+    const int waits = g_waits;
+    CHECK(!PlainFrame() && g_waits == waits + 1 && g_waitedFor == 1000);
+    WorldFrameSetLevelPatience(20);
+    WorldFrameInstall(nullptr, 0);
+}
+// The first pictures of a level lack textures and far trees: they are drawn, but not shown, until nothing new comes.
+static void test_unfinished_pictures_are_not_shown() {
+    ResetFake(7, 7);
+    CHECK(!WorldFrameHoldPicture(0, 0));                   // in the menu
+    CHECK(PlainFrame());
+    double t = 1000;
+    uint64_t sent = 0;
+    for (int i = 0; i < 20; ++i) { CHECK(WorldFrameHoldPicture(t += 30, sent += 64)); CHECK(PlainFrame()); }
+    int quiet = 0;
+    while (quiet < 60 && WorldFrameHoldPicture(t += 30, sent)) { ++quiet; PlainFrame(); }
+    printf("  shown after %d quiet frames\n", quiet);
+    CHECK(quiet >= 4 && quiet <= 12);
+    for (int i = 0; i < 5; ++i) { PlainFrame(); CHECK(!WorldFrameHoldPicture(t += 30, sent += 64)); }   // later ones are just shown
+    g_fc.worldSeq = g_reportWorld = 8;
+    CHECK(PlainFrame());
+    int held = 0;
+    while (held < 1000 && WorldFrameHoldPicture(t += 30, sent += 64)) ++held;       // something new all the time: not for ever
+    CHECK(held * 30 >= 2000 && held * 30 <= 4000);
+    g_fc.worldSeq = g_reportWorld = 9;
+    CHECK(PlainFrame() && WorldFrameHoldPicture(t += 30, sent));
+    WorldFrameSetVanilla(true);                            // the game draws: nothing to wait for
+    CHECK(!WorldFrameHoldPicture(t += 30, sent));
+    WorldFrameSetVanilla(false);
+    g_reportWorld = 9; g_fc.worldSeq = 10;                 // no picture came: the game's is shown
+    CHECK(!PlainFrame() && !WorldFrameHoldPicture(t += 30, sent));
+    WorldFrameInstall(nullptr, 0);
+}
+// A picture between two frames that is late must not cost the next frame.
+static void test_late_between_keeps_g2render() {
+    BetweenFake();
+    CHECK(PlainFrame());
+    CHECK(WorldOnly());
+    g_betweenNow = false;
+    CHECK(WorldFrameBetween() == 0);
+    WorldFrameOnPresent();
+    std::thread later([s = g_fc.betweenSignal] { Sleep(60); rd::DebugSignalWorldFence(s); });
+    CHECK(WorldOnly());                                    // waits those 60 ms
+    later.join();
+    WorldFrameOnPresent();
+    g_betweenNow = true;
+    WorldFrameSetFrameGen(0);
+    WorldFrameInstall(nullptr, 0);
+}
+// A new g2render after a crash loads the level while the game goes on: nobody wants to stand still in a fight.
+static void test_replaced_g2render_is_not_waited_for() {
+    MortalFake();
+    CHECK(PlainFrame());
+    WorldFrameSetLevelPatience(30000);
+    g_health = LinkHealth::Ended;
+    PlainFrame();
+    g_fc.worldSeq = g_reportWorld = 8;                     // sent again
+    PlainFrame();
+    CHECK(g_relaunched == 1 && g_waitedFor == 1000);
+    WorldFrameSetLevelPatience(20);
+    WorldFrameInstall(nullptr, 0);
+}
+// g2render sets itself up while the game is in its menu: it only needs to know the graphics card.
+static void test_graphics_card_is_told_before_any_level() {
+    ResetFake(0, 0);
+    WorldFrameOnPresent();
+    const uint64_t luid = rd::AdapterLuid();
+    CHECK(luid && g_fc.adapterLuidLo == (uint32_t)luid && g_fc.adapterLuidHi == (int32_t)(luid >> 32));
+    CHECK(g_fc.gen == 0 && g_sent == 0);
     WorldFrameInstall(nullptr, 0);
 }
 static void test_deadline_miss_uses_stream() {
@@ -1131,7 +1220,7 @@ static void test_deadline_miss_uses_stream() {
     WorldFrameBspEnd();
     WorldFrameOnPresent();
     CHECK(g_sent == 1);
-    CHECK(LogCount("missed the 60 ms deadline") == 1);
+    CHECK(LogCount("missed the 1000 ms deadline") == 1);
     FakeRender();                                         // the late frame arrives
     g_ackNow = true;
     Clear(0xFF000000);
@@ -2208,6 +2297,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HWND hwnd = MakeWindow();
     if (!rd::Init(hwnd, W, H)) { printf("rd::Init failed\n"); return 1; }
+    WorldFrameSetLevelPatience(20);   // renderers that never answer are tested here; the long wait has its own test
     RUN(test_clear_and_readback);
     RUN(test_pretransformed_triangle);
     RUN(test_world_matches_pretransformed);
@@ -2248,6 +2338,11 @@ int main() {
     RUN(test_missing_fence_signal_does_not_hang);
     RUN(test_no_composite_without_current_world);
     RUN(test_a_long_frame_is_waited_for);
+    RUN(test_first_frame_of_a_level_waits_for_it);
+    RUN(test_unfinished_pictures_are_not_shown);
+    RUN(test_late_between_keeps_g2render);
+    RUN(test_replaced_g2render_is_not_waited_for);
+    RUN(test_graphics_card_is_told_before_any_level);
     RUN(test_deadline_miss_uses_stream);
     RUN(test_vanilla_with_a_packet_under_way);
     RUN(test_fence_wait_after_a_late_frame);

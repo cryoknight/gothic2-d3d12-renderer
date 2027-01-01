@@ -45,6 +45,9 @@ struct WorldDrawInfo {
 
 // ops null: the real link. deadlineMs <= 0 turns the driver off.
 void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs);
+// Once per present: true while a new level's picture still fills up (textures, objects): it is not shown yet, the loading screen stays.
+bool WorldFrameHoldPicture(double nowMs, uint64_t feedTraffic);
+void WorldFrameSetLevelPatience(double ms);   // how long the first picture of a level is waited for: until then the loading screen stays
 bool WorldFrameEnabled();
 void WorldFrameSetPatience(double ms, double start = 120000);   // how long g2render may leave a frame unanswered before it is replaced (20 s); until it has drawn the level once (120 s)
 void WorldFrameSetReviveClock(double ms);   // one that ends soon after its start: the next waits this long, twice, four times... (500)

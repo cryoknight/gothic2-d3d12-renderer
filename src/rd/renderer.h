@@ -95,6 +95,7 @@ HWND Window();
 bool ReadRT(const RECT& r, std::vector<uint32_t>& out);   // D3DCOLOR pixels, row by row
 void SetGamma(const uint16_t* r, const uint16_t* g, const uint16_t* b);   // 256 entries each; null = identity
 void Present();
+void SkipPresent();   // ends the frame like Present, but the screen keeps its last picture
 void SetVSync(bool on);
 // Phase 2: shows g2render's picture between (once the shared fence reaches `ready`), and this frame's half a frame later, from a
 // thread of its own. As Present() when a capture is asked for or anything is missing.

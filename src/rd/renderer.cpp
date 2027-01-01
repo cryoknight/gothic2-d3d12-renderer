@@ -1251,6 +1251,19 @@ void Present() {
     EndFrameSlot();
 }
 
+void SkipPresent() {
+    if (!g_ready || !g_swap) return;
+    PacerWait(false);
+    if (g_listOpen) {
+        g_cl->Close();
+        ID3D12CommandList* l[] = {g_cl.Get()};
+        g_queue->ExecuteCommandLists(1, l);
+        g_listOpen = false;
+    }
+    g_queue->Signal(g_fence.Get(), ++g_fenceValue);
+    EndFrameSlot();
+}
+
 void CaptureNextPresent() { g_captureReq = true; g_capReady = false; }
 
 bool GetCapture(std::vector<uint32_t>& out, UINT& w, UINT& h) {

@@ -127,7 +127,17 @@ double g_sentAt = 0;                // the packet under way
 // the game alone may draw several frames in the time g2render has for one
 // How long a frame waits for g2render, in ms: a long frame is better than the game's own picture in its place, which is for a g2render that hangs.
 int Deadline() { return (std::max)(g_deadline, g_rays >= RAYS_ULTRA ? 150 : 60); }
-void StillBusy() { if (NowMs() - g_sentAt > Deadline()) g_answers = 0; }
+// The level's picture is waited for longer: one of the game's own in between, lit in another way, is worse than a stutter.
+int Patience() { return (std::max)(Deadline(), 1000); }
+// And longest for the first one of a level, while g2render still loads it: the loading screen stays until then.
+double g_levelPatience = 60000;
+uint32_t g_awaited = 0;             // the level whose first picture came, or was waited for in vain
+bool g_settling = false;            // the level's first pictures: drawn, not shown (WorldFrameHoldPicture)
+double g_settleSince = 0;           // 0: no present yet
+int g_settleFrames = 0, g_settleQuiet = 0;
+uint64_t g_settleTraffic = 0;
+bool g_revivedNow = false;          // its next level is the same one for a new g2render: the game goes on meanwhile
+void StillBusy() { if (NowMs() - g_sentAt > Patience()) g_answers = 0; }
 bool g_vanilla = false, g_forceStream = false, g_lastComposited = false, g_afterWorldBsp = false;
 uint32_t g_openFog = 0, g_openFogWorld = 0;   // the last fog colour of the open air in this world
 enum { LATE_GAME, LATE_WATER, LATE_SOLID } g_late = LATE_GAME;   // the last late polygons drawn through once: whose they are (the shine passes that follow belong to them)
@@ -236,6 +246,7 @@ bool Revive() {   // true: a new one was started just now
     g_backoffLength = kBackoffMin;
     g_endedAt = 0;
     g_revivedAt = now;
+    g_revivedNow = true;
     return g_ops->relaunch();
 }
 
@@ -257,17 +268,33 @@ bool StartFrame(const WorldDrawInfo& d) {
         g_pendingSignal = g_released = 0;
         g_tw = g_th = 0;
     }
+    int patience = Patience();
+    bool firstOfLevel = false;
+    if (c->worldSeq != g_awaited) {
+        g_awaited = c->worldSeq;
+        if (!g_revivedNow) {
+            firstOfLevel = true;
+            patience = (std::max)(patience, (int)g_levelPatience);
+            DisableProcessWindowsGhosting();             // Windows would call the game hung and paint over the loading screen
+            g_backingOff = false;
+            g_missesInRow = 0;
+        }
+        g_revivedNow = false;
+    }
     const bool answered = g_outstanding || g_pendingSignal;   // so far: a packet is under way
     if (g_outstanding) {
-        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq) { StillBusy(); return false; }   // with an old packet
+        if (*(volatile uint32_t*)&c->rendererFrameDone != g_outSeq && (g_backingOff || !g_ops->waitAck((DWORD)patience))) {   // with an old packet
+            if (g_backingOff) StillBusy(); else NoteMiss();
+            return false;
+        }
         g_outstanding = false;
         g_pendingSignal = g_outSignal;          // a late ack: its signal must complete before the next packet
         g_pendingSince = NowMs();
         g_pendingLogged = false;
     }
     if (g_pendingSignal) {
-        if (!rd::WaitWorldFence(g_pendingSignal, 0)) {
-            StillBusy();
+        if (!rd::WaitWorldFence(g_pendingSignal, g_backingOff ? 0 : (DWORD)patience)) {
+            if (g_backingOff) StillBusy(); else NoteMiss();
             const double waited = NowMs() - g_pendingSince;
             if (waited > 2000 && !g_pendingLogged) {
                 g_pendingLogged = true;
@@ -420,18 +447,18 @@ bool StartFrame(const WorldDrawInfo& d) {
     g_outSignal = g_released + 1;
     g_released = 0;
     if (g_backingOff) return false;
-    if (!g_ops->waitAck((DWORD)Deadline())) {
+    if (!g_ops->waitAck((DWORD)patience)) {
         ++g_misses;
         NoteMiss();
-        LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", Deadline());
+        LOG_ONCE("world: g2render missed the %d ms deadline - the stream draws the world in such frames", patience);
         return false;
     }
     g_outstanding = false;
     const double acked = NowMs() - t0;
     const uint64_t release = g_outSignal - 1;   // the game's own queue has to reach this first
-    const bool reached = rd::WaitWorldFence(release, acked < Deadline() ? (DWORD)(Deadline() - acked) + 1 : 1);
+    const bool reached = rd::WaitWorldFence(release, acked < patience ? (DWORD)(patience - acked) + 1 : 1);
     const double ownQueue = NowMs() - t0;
-    if (!rd::WaitWorldFence(g_outSignal, ownQueue < Deadline() ? (DWORD)(Deadline() - ownQueue) + 1 : 1)) {
+    if (!rd::WaitWorldFence(g_outSignal, ownQueue < patience ? (DWORD)(patience - ownQueue) + 1 : 1)) {
         if (g_lateSignals < 40)
             Log("world: late frame: asked after %.1f ms, the game's own queue %s after %.1f ms, given up after %.1f ms", acked,
                 reached ? "done" : "still busy", ownQueue, NowMs() - t0);
@@ -441,7 +468,7 @@ bool StartFrame(const WorldDrawInfo& d) {
         ++g_lateSignals;
         NoteMiss();
         LOG_ONCE("world: g2render acked frame %u but its fence signal did not arrive within %d ms (fence at %llu, want %llu) - "
-                 "the stream draws the world until it does", g_outSeq, Deadline(), (unsigned long long)rd::WorldFenceCompleted(),
+                 "the stream draws the world until it does", g_outSeq, patience, (unsigned long long)rd::WorldFenceCompleted(),
                  (unsigned long long)g_outSignal);
         return false;
     }
@@ -454,6 +481,11 @@ bool StartFrame(const WorldDrawInfo& d) {
     if (acked > g_ackMax) g_ackMax = acked;
     if (done > g_doneMax) g_doneMax = done;
     if (!rd::CompositeWorld(g_toGame)) return false;
+    if (firstOfLevel) {
+        g_settling = true;
+        g_settleSince = 0;
+        Log("world: the first picture of level %u came after %.0f ms", p->worldSeq, NowMs() - t0);
+    }
     PreviewFrameCover();
     ++g_composites;
     ++g_goodFrames;
@@ -464,6 +496,21 @@ bool StartFrame(const WorldDrawInfo& d) {
 }
 }  // namespace
 
+bool WorldFrameHoldPicture(double now, uint64_t feedTraffic) {
+    constexpr int kQuiet = 6;              // frames in a row without a new texture or mesh
+    constexpr double kLongest = 2500;      // ms; somewhere new ones come all the time
+    if (!g_settling) return false;
+    if (!WorldFrameEnabled() || g_vanilla) { g_settling = false; return false; }
+    if (!g_settleSince) { g_settleSince = now; g_settleFrames = 0; g_settleQuiet = 0; g_settleTraffic = ~0ull; }
+    ++g_settleFrames;
+    g_settleQuiet = feedTraffic == g_settleTraffic ? g_settleQuiet + 1 : 0;
+    g_settleTraffic = feedTraffic;
+    if (g_settleQuiet < kQuiet && now - g_settleSince < kLongest) return true;
+    g_settling = false;
+    Log("world: the level's picture is complete after %d frames, %.0f ms - shown from here on", g_settleFrames, now - g_settleSince);
+    return false;
+}
+void WorldFrameSetLevelPatience(double ms) { g_levelPatience = ms; }
 void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_ops = ops ? ops : &kRealOps;
     g_deadline = deadlineMs;
@@ -476,6 +523,9 @@ void WorldFrameInstall(const WorldLinkOps* ops, int deadlineMs) {
     g_backingOff = false;
     g_backoffLength = kBackoffMin;
     g_goodFrames = 0;
+    g_awaited = 0;
+    g_settling = false;
+    g_revivedNow = false;
     g_haveDraw = false;
     g_silentFor = g_revivedAt = g_endedAt = 0;
     g_lookedAt = NowMs();
@@ -586,6 +636,11 @@ void WorldFrameBspEnd() {
         if (StartFrame(d)) g_frame = Frame::Composited;
         else { VobFrameUncover(); ModelFrameUncover(); }
     }
+    static uint32_t s_switches = 0;
+    if (g_lastComposited != (g_frame == Frame::Composited) && s_switches < 60) {
+        ++s_switches;
+        Log("world: from here on %s draws the level", g_lastComposited ? "the game" : "g2render");
+    }
     g_lastComposited = g_frame == Frame::Composited;
     g_afterWorldBsp = true;
     g_frame = Frame::Idle;
@@ -639,8 +694,18 @@ bool WorldFrameOnDraw(const WorldDrawInfo& d) {
     return g_frame == Frame::Composited;
 }
 
+// g2render sets up the graphics card, DLSS and FSR as soon as it knows which card: in the game's menu, not after loading.
+void TellCard() {
+    ControlBlock* c = WorldFrameEnabled() && g_ops->alive() ? g_ops->control() : nullptr;
+    if (!c || c->adapterLuidLo || !rd::DeviceAlive()) return;
+    const uint64_t luid = rd::AdapterLuid();
+    c->adapterLuidHi = (int32_t)(luid >> 32);
+    MemoryBarrier();
+    c->adapterLuidLo = (uint32_t)luid;
+}
 void WorldFrameOnPresent() {
     g_afterWorldBsp = false;
+    TellCard();
     // not while g2render may still signal: rd's release must come after (above) g2render's last signal
     if (!WorldFrameEnabled() || !rd::WorldColor() || g_outstanding || g_pendingSignal || g_released) return;
     g_released = rd::ReleaseWorldTargets();
