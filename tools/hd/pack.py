@@ -3,7 +3,7 @@ python pack.py --selftest | --check | --textures <folder> [--out <pack folder>]"
 import argparse, concurrent.futures, glob, hashlib, os, struct, sys, tempfile, zlib
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')         # each worker is one of many: threads of its own only cost memory
 import numpy as np
-import board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, kettle, web, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts, furniture
+import bare, board, bow, weed, broken, cloth, fern, fir, fit, fur, hair, grass, grille, item, kettle, web, leafy, logs, mrm, plants, rock, roots, rope, stall, weapon, wood, worn, odds, cover, shade, paint, parts, furniture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(mrm.GAME, 'system', 'gothic_d3d12_hd')
@@ -73,32 +73,33 @@ def legible(names):
     """without those whose file is there but cannot be read"""
     return [n for n in names if n + '.MRM' not in mrm.catalog() or able(lambda m: m.parts, n)]
 BUSHES = {n: BUSHES[n] for n in legible(BUSHES)}
+BARE = [n for n in bare.MODELS if able(bare.kind, n)]                                    # trees without leaves, old and dead ones
 PLANTS = [n for n in plants.MODELS if n not in BUSHES and able(plants.kind, n)]
 PLAIN = set(GRILLES + WINDOWS + PAINTED + POSED + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + [n for n in ROOTS if 'TREE' not in n])                                  # in the game's own pictures, nothing on them that moves
 FURNITURE = [n for n in furniture.MODELS if furniture.there(n) and (furniture.kind(mrm.Mesh(n)) if n in parts.MODELS else able(furniture.kind, n))]
 WEBS = [n for n in web.MODELS if able(web.kind, n)]
 KETTLES = [n for n in kettle.MODELS if (kettle.kind(mrm.Mesh(n)) if n in parts.MODELS else able(kettle.kind, n))]
-_known = set(WEBS) | set(FURNITURE) | set(KETTLES) | set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
+_known = set(BARE) | set(WEBS) | set(FURNITURE) | set(KETTLES) | set(FIRS) | set(LEAFY) | set(BUSHES) | set(FERNS) | set(GRASSES) | set(ROOTS) | set(PLANTS) | PLAIN
 ODDS = [n[:-4] for n in sorted(mrm.catalog()) if n.endswith('.MRM') and n[:-4] not in _known and not n.startswith(('INVISIBLE', 'ITMW_', 'ITRW_')) and able(odds.kind, n[:-4])]       # everything else
 PARTS = [n for n in parts.MODELS if n not in KETTLES + FURNITURE]
 PLAIN |= {n for n in ODDS if not odds.textures(n)} | set(PARTS + KETTLES + FURNITURE)
-MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS + KETTLES + WEBS + FURNITURE
-def textures_of(name): return [web.TEX] if name in WEBS else furniture.textures(name) if name in FURNITURE else odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
+MODELS = GRILLES + FIRS + list(LEAFY) + list(BUSHES) + FERNS + ROCKS + ITEMS + WOOD + STALLS + LOGS + WEAPONS + BOWS + WEEDS + BOARDS + FITTED + CLOTHS + BROKEN + WORN + GRASSES + list(ROOTS) + PLANTS + ODDS + WINDOWS + PAINTED + POSED + PARTS + KETTLES + WEBS + FURNITURE + BARE
+def textures_of(name): return bare.MODELS[name][5] if name in BARE else [web.TEX] if name in WEBS else furniture.textures(name) if name in FURNITURE else odds.textures(name) if name in ODDS else plants.MODELS[name][1] if name in PLANTS else ROOTS[name] if name in ROOTS else LEAFY[name][1] if name in LEAFY else BUSHES[name][0] if name in BUSHES else F if name in FERNS else ['HD_ROOT_BARK', grass.TEX] if name in GRASSES else [] if name in PLAIN else TEX
 EFFECTS = [web.TEX, web.WHEEL]     # g2render draws them in place of flat effects, whatever models there are
 TEXTURES = list(dict.fromkeys([t for n in MODELS for t in textures_of(n)] + EFFECTS))
 # ours -> the game's picture whose mean colour it gets, how much brighter, how much more contrast
 TINT = {'HD_MAPLE_TWIGS': ('TREE_04', 1.2, 1), 'HD_MAPLE_SUNNY_TWIGS': ('TREE_01', 1.2, 1), 'HD_BUSH_TWIGS': ('LEAVE_03', .87, 1.35),
         'HD_SMALLTREE_TWIGS': ('BRANCH_02', .95, 1.2), 'HD_FERN_FRONDS': ('FARN_01', 1.05, 1.1),
         'HD_DARK_TWIGS': ('BRANCH_07', 1.2, 1.2), 'HD_PINE_TWIGS': ('NW_SEQ_NATURE_PINE_03', 1.35, 1.2), 'HD_CANYON_TWIGS': ('NW_SEQ_NATURE_CANYONBUSH_02', 1.1, 1.1),
-        'HD_LOB_TWIGS_1': ('MOWOTREETOP01', 1.15, 1.2), 'HD_LOB_TWIGS_2': ('MOWOTREETOP02', 1.15, 1.2), 'HD_LOB_TWIGS_3': ('MOWOTREETOP03', 1.15, 1.2), 'HD_BROWN_TWIGS': ('OW_NATURE_BIGTREE_01', 1.15, 1.25)}
+        'HD_LOB_TWIGS_1': ('MOWOTREETOP01', 1.15, 1.2), 'HD_LOB_TWIGS_2': ('MOWOTREETOP02', 1.15, 1.2), 'HD_LOB_TWIGS_3': ('MOWOTREETOP03', 1.15, 1.2), 'HD_BROWN_TWIGS': ('OW_NATURE_BIGTREE_01', 1.15, 1.25), 'HD_DRY_TWIGS': (bare.DRY, 1.5, 1.2)}
 def game_name(n): return n if n.startswith(('OW_', 'NW_', 'MOWO')) else 'NW_NATURE_' + n
 BARKS = {'HD_MAPLE_BARK': 'BARK_04', 'HD_THIN_BARK': 'BARK_01', 'HD_ROOT_BARK': 'BARK_02', 'HD_OLD_ROOT_BARK': 'BARK_02', 'HD_JUNGLE_BARK': 'NW_SEQ_NATURE_TREEBARK_01', 'HD_CANYON_BARK': 'NW_SEQ_NATURE_CANYONTREEBARK_01',
          'HD_LOB_BARK_3': 'MOWOBARK03', 'HD_LOB_BARK_4': 'MOWOBARK04', 'HD_LOB_BARK_5': 'MOWOBARK05'}                 # these keep the game's look
-RENDERED = {'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS', 'HD_PINE_TWIGS': 'HD_FIR_TWIGS', 'HD_CANYON_TWIGS': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_1': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_2': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_3': 'HD_BUSH_TWIGS'}
+RENDERED = {'HD_DRY_TWIGS': 'HD_FIR_TWIGS', 'HD_MAPLE_SUNNY_TWIGS': 'HD_MAPLE_TWIGS', 'HD_SMALLTREE_TWIGS': 'HD_MAPLE_TWIGS', 'HD_DARK_TWIGS': 'HD_BUSH_TWIGS', 'HD_BROWN_TWIGS': 'HD_MAPLE_TWIGS', 'HD_PINE_TWIGS': 'HD_FIR_TWIGS', 'HD_CANYON_TWIGS': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_1': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_2': 'HD_BUSH_TWIGS', 'HD_LOB_TWIGS_3': 'HD_BUSH_TWIGS'}
 CUTOUT = [t for t in TEXTURES if 'BARK' not in t and t not in (grass.TEX, web.TEX, web.WHEEL, *furniture.PICTURES, 'HD_SPIKES', 'HD_WHEAT', 'HD_RICE')]      # blades are cut out by their shape
 PICTURES_OF = {'BIGTREE': ('BARK_04', 'TREE_01', 'TREE_04', 'BRANCH_01', 'BRANCH_04'), 'BUSH': ('BARK_01', 'LEAVE_01', 'LEAVE_03'),
                'SMALLTREE': ('BARK_01', 'BRANCH_02', 'BRANCH_03'), 'FARN': ('BARK_02', 'FARN_01')}
-def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + [game_name(BARKS[t]) for t in textures_of(name) if t in BARKS] if name in PLANTS or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P', *CROWNS) else [roots.TEX, *(game_name(BARKS[t]) for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
+def pictures_of(name): return [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] + [plants.LIKE[t] for t in textures_of(name) if t in plants.LIKE] + [game_name(TINT[t][0]) for t in textures_of(name) if t in TINT] + [game_name(BARKS[t]) for t in textures_of(name) if t in BARKS] if name in PLANTS + BARE or name in ('OW_LOB_BUSH_V4', 'NW_NATURE_BUSH_01', 'NW_NATURE_BUSH_25P', 'OW_NATURE_BIG_TREE_02_380P', *CROWNS) else [roots.TEX, *(game_name(BARKS[t]) for t in ROOTS[name])] if name in ROOTS else [t for t, _ in mrm.Mesh(name).parts if t + '-C.TEX' in mrm.catalog()] if name in BOARDS + FITTED + CLOTHS + BROKEN + WORN else ['NW_NATURE_GRASS_DECAL_01', grass.LIKE, 'NW_NATURE_BARK_02'] if name in GRASSES else weapon.pictures(mrm.Mesh(name)) if name in WEAPONS else [stall.STALLS[name][0]] if name in STALLS else ([logs.PICTURE] if name in LOGS else [mrm.Mesh(name).parts[0][0]] if name in ITEMS and item.kind(mrm.Mesh(name)) == item.RUNE else []) if name in PLAIN else ['NW_NATURE_' + p for k, v in PICTURES_OF.items() if k in name for p in v]
 PICTURES = [game_name(n) for n in sorted({v[0] for v in TINT.values()} | set(BARKS.values()) | {'BRANCH_01', 'BRANCH_03', 'BRANCH_04', 'LEAVE_01'})]     # the game's, looked at by these scripts
 def without(lacking):
     """models and textures, less those that need a file of the game this version of it does not have"""
@@ -252,7 +253,7 @@ def one_or_none(name):
     try:
         r = one(name)
         if not finite(r[2]): return name, None, 'its game file holds invalid numbers', 0
-        bad = shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else kettle.faults(*r[1:3]) if name in KETTLES else bow.faults(*r[1:3]) if name in BOWS else grille.faults(*r[1:3]) if name in GRILLES else []       # made from any shape, so looked at every time
+        bad = bare.faults(*r[1:3], solid) if name in BARE else shades(*r[:3]) if name in WINDOWS + PAINTED + POSED else arms(*r[:3]) if name in WEAPONS else fences(*r[:3]) if name in BOARDS + CLOTHS + BROKEN + WORN else fittings(*r[:3]) if name in FITTED else turfs(*r[:3]) if name in GRASSES else rooted(*r[:3]) if name in ROOTS else grown(*r[:3]) if name in PLANTS else refined(*r[:3]) if name in ODDS else kettle.faults(*r[1:3]) if name in KETTLES else bow.faults(*r[1:3]) if name in BOWS else grille.faults(*r[1:3]) if name in GRILLES else []       # made from any shape, so looked at every time
         return r if not bad else (name, None, bad[0], 0)
     except Exception as e: return name, None, repr(e), 0
 
@@ -298,6 +299,7 @@ def one(name):
     elif name in WORN: versions, trees = worn.build(m)
     elif name in GRASSES: versions, trees = grass.build(m)
     elif name in ROOTS: versions, trees = roots.build(m)
+    elif name in BARE: versions, trees = bare.build(m)
     elif name in ODDS: versions, trees = odds.build(m)
     elif name in PLANTS: versions, trees = plants.build(m)
     elif name in KETTLES: versions, trees = kettle.build(m)
@@ -937,6 +939,7 @@ def outline(name, m, versions):
     if name in BOARDS + CLOTHS + BROKEN + WORN: return fences(name, m, versions)
     if name in FITTED: return fittings(name, m, versions)
     if name in GRASSES: return turfs(name, m, versions)
+    if name in BARE: return bare.faults(m, versions, solid)
     if name in ROOTS: return rooted(name, m, versions)
     if name in PLANTS: return grown(name, m, versions)
     if name in LEAFY:
@@ -1103,7 +1106,7 @@ def selftest():
             same = same and all((a[1] == b[1]).all() and (a[2] == b[2]).all() and b[2].max() < len(b[1]) and np.isfinite(b[1]).all() for a, b in zip(versions, back))
             if not same: bad.append(name + ': does not come back as written')
             pics = {t for t, a in m.parts if 'BARK' not in t}
-            want = LEAVES if name in BUSHES or name in FERNS or name in GRASSES or name in ROOTS or name in PLANTS or name in ODDS or name in WEBS or name in PLAIN else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
+            want = LEAVES if name in BUSHES or name in FERNS or name in GRASSES or name in ROOTS or name in PLANTS + BARE or name in ODDS or name in WEBS or name in PLAIN else CROWN_SUNNY if 'NW_NATURE_TREE_01' in pics else CROWN if 'NW_NATURE_TREE_04' in pics else NEEDLES
             if kind != want or carried != (0 if name in PLAIN else sum(len(a) for t, a in m.parts if 'BARK' not in t)): bad.append('%s: kind %d, carries %d' % (name, kind, carried))
             if trees != (0 if want == LEAVES else 9 if 'TANNEN' in name else 1): bad.append('%s: %d trees' % (name, trees))
             print('%-40s %d trees, triangles %s' % (name, trees, [len(v[2]) // 3 for v in versions]))
@@ -1142,6 +1145,10 @@ def selftest():
             for n in MODELS: write(os.path.join(d, 'meshes', n + '.g2hd'), packed(MESH, b'x' * 99))
             with open(os.path.join(d, 'made-from.txt'), 'w') as f: f.write('\n'.join([stamp(d)] + unmade(broken)))
             if not up_to_date(d): bad.append('without that picture the pack counts as out of date')
+    for n in BARE[:4]:
+        _, m, V, _ = one(n)
+        for what, W in bare.damaged(V):
+            if not bare.faults(m, W, solid): bad.append('%s, %s: not noticed' % (n, what))
     for n in ROOTS:
         r = one(n)
         if not rooted(n, r[1], [(u, v, i.reshape(-1, 3)[:, ::-1].reshape(-1), s) for u, v, i, s in r[2]]): bad.append(n + ': turned inside out is not noticed')

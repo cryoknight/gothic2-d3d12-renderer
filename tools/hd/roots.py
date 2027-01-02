@@ -7,7 +7,7 @@ from grass import cards
 from leafy import rounded, unit
 
 TEX = 'NW_NATURE_ROOTS_01'
-MODELS = {'NW_CAVEWEBS_V201': 'HD_OLD_ROOT_BARK', 'NW_NATURE_SMALL_ROOTS_30P': 'HD_OLD_ROOT_BARK', 'OW_NATURE_SMALLTREE_01': 'HD_MAPLE_BARK'}     # and their bark
+MODELS = {'NW_CAVEWEBS_V201': 'HD_OLD_ROOT_BARK', 'NW_NATURE_SMALL_ROOTS_30P': 'HD_OLD_ROOT_BARK'}     # and their bark
 UNTIL = [(600, 6, 7, .12), (1600, 15, 5, .3), (3500, 38, 3, 1.1)]       # to (cm), length of a step, sides of a thick one, how thick the thinnest is that is drawn (radius)
 
 def thinned(on):
