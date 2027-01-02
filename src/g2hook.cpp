@@ -13,6 +13,7 @@
 #include "draw_origin.h"
 #include "d3d7/exports7.h"
 #include "gog_snapshot.h"
+#include "snapshot.h"
 #include "d3d7/video_scale.h"
 #include "focus_guard.h"
 #include "render_link.h"
@@ -71,6 +72,7 @@ static void InitOnce() {
     ExeBuild build = IdentifyChecksum(checksum);
     RendererMode mode = ReadRendererMode(build);   // read once, before the first export runs
     Log("renderer: %s", ModeName(mode));
+    if (build != ExeBuild::Unknown) ClearSnapshots();   // every launch of the game starts with an empty snapshot folder
     if (mode == RendererMode::D3D12) {   // snapshots are taken at Present
         InstallOwnExports(g_fn);
         if (!InstallBinkCopyHook(GetModuleHandleW(nullptr))) Log("video: BinkCopyToBuffer import not found - videos stay unscaled");

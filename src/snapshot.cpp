@@ -11,9 +11,29 @@ std::wstring SnapshotStem() {
     return name;
 }
 
+static std::wstring SnapshotDir() { return std::wstring(ModuleDir()) + L"gothic_d3d12_snapshots\\"; }
+
+int ClearSnapshots() {
+    const std::wstring dir = SnapshotDir();
+    WIN32_FIND_DATAW d;
+    HANDLE h = FindFirstFileW((dir + L"*").c_str(), &d);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int gone = 0, left = 0;
+    do {
+        if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        bool stamp = true;                              // SnapshotStem: 8 digits, '-', 6 digits, '-', 3 digits
+        for (int i = 0; i < 19 && stamp; ++i) stamp = i == 8 || i == 15 ? d.cFileName[i] == L'-' : d.cFileName[i] >= L'0' && d.cFileName[i] <= L'9';
+        if (!stamp) continue;
+        if (DeleteFileW((dir + d.cFileName).c_str())) ++gone; else ++left;
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+    if (gone || left) Log("snapshots: %d files of earlier sessions deleted, %d could not be", gone, left);
+    return gone;
+}
+
 std::wstring SaveSnapshot(const uint32_t* px, UINT w, UINT h, const std::wstring& stem) {
     if (!px || !w || !h) return L"";
-    std::wstring dir = std::wstring(ModuleDir()) + L"gothic_d3d12_snapshots\\";
+    const std::wstring dir = SnapshotDir();
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring path = dir + (stem.empty() ? SnapshotStem() : stem) + L".bmp";
     size_t row = ((size_t)w * 3 + 3) & ~(size_t)3;

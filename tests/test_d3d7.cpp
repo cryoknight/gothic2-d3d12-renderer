@@ -699,6 +699,22 @@ static void test_gamma_ramp_applies() {
     g->Release();
 }
 
+static bool FileThere(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+static void test_launch_clears_old_snapshots() {
+    const uint32_t px[1] = {0xFF102030};
+    const std::wstring bmp = SaveSnapshot(px, 1, 1, L"20260102-030405-678-engine");
+    CHECK(FileThere(bmp));
+    const std::wstring dir = bmp.substr(0, bmp.rfind(L'\\') + 1), csv = dir + L"20260102-030405-678-camera.csv", bin = dir + L"20260102-030405-678-hero.bin";
+    const std::wstring notes = dir + L"notes.txt", sub = dir + L"reference", inSub = sub + L"\\20260102-030405-678.bmp";
+    CreateDirectoryW(sub.c_str(), nullptr);
+    for (const std::wstring& p : {csv, bin, notes, inSub}) { FILE* f = _wfopen(p.c_str(), L"wb"); CHECK(f != nullptr); if (f) fclose(f); }
+    CHECK(ClearSnapshots() >= 3);
+    CHECK(!FileThere(bmp) && !FileThere(csv) && !FileThere(bin));
+    CHECK(FileThere(notes) && FileThere(inSub));   // not snapshots of a session
+    CHECK(ClearSnapshots() == 0);
+    DeleteFileW(notes.c_str()); DeleteFileW(inSub.c_str()); RemoveDirectoryW(sub.c_str());
+}
+
 static void test_snapshot_writes_bmp() {
     const uint32_t px[6] = {0xFF102030, 0xFF405060, 0xFF708090, 0xFFA0B0C0, 0xFFD0E0F0, 0xFF000000};   // 3x2, top row first
     std::wstring path = SaveSnapshot(px, 3, 2);
@@ -1065,6 +1081,7 @@ int main() {
     RUN(test_set_display_mode_resizes_backbuffer);
     RUN(test_window_survives_focus_loss);
     RUN(test_gamma_ramp_applies);
+    RUN(test_launch_clears_old_snapshots);
     RUN(test_snapshot_writes_bmp);
     RUN(test_capture_back_buffer_through_d3d7);
     RUN(test_patch_vtable_slot);

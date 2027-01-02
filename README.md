@@ -13,6 +13,9 @@ Design: `docs/2026-12-08-gothic2-d3d12-renderer-design.md`. Current phase: 1A do
 Installed files: `system\ddraw.dll`, `system\ddraw_gog.dll`, `system\gothic_d3d12.ini`; log: `system\gothic_d3d12.log`
 (overwritten each launch). Save-game backups: `backups\saves-*.zip` (one per install).
 
+## Snapshots
+Keypad minus (or Ctrl+Shift+F12) writes the picture and recordings of the moment to `system\gothic_d3d12_snapshots`. **Every launch of the game deletes the snapshots of earlier sessions**; copy the ones to keep to another folder first.
+
 ## Settings (`system\gothic_d3d12.ini`)
 Most of these are on the settings screen (F10) as well; the others are set by editing the ini with the game closed.
 
